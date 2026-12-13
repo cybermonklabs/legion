@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
@@ -431,6 +432,15 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 
 func createTypeFromTextNodes(txn *crdt.Transaction, nodes []*Node) (*crdt.YXmlText, error) {
 	text := crdt.NewYXmlText()
+	if len(nodes) == 1 {
+		node := nodes[0]
+		if node.Type == "text" && len(node.Marks) == 0 && node.Text != "" && utf8.ValidString(node.Text) {
+			// Insert inherits formatting, but this new detached text has none.
+			// Leave invalid UTF-8 to ApplyDelta so its panic remains unchanged.
+			text.Insert(txn, 0, node.Text, nil)
+			return text, nil
+		}
+	}
 	delta := make([]crdt.Delta, 0, len(nodes))
 	for _, node := range nodes {
 		if node.Type != "text" {
