@@ -930,6 +930,11 @@ type Config struct {
 	// a filter subject it names admits, and deliver each to a subject of its choosing,
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
+	// event-store, the event store's writer, whose grant creates, reads, pulls from and
+	// acknowledges its one durable of ENVOY_NOTIFICATIONS, event-store, reads the stream's info
+	// and its stored messages, and subscribes its own inbox (natsgrant.EventStore): a create can
+	// read every message of the stream and, while the durable is absent, deliver each to a subject
+	// of its choosing; its entry takes no machine id and refuses -;
 	// topology, the provisioning Job that applies topology's public table, whose grant creates
 	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any

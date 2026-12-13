@@ -146,6 +146,17 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	require.Empty(t, none)
 }
 
+func TestParseNATSServicesAdmitsEventStoreForAllProjects(t *testing.T) {
+	entry := "event-store/-/*=" + listenerAccount
+	services, err := ParseNATSServices(entry, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, "event-store", string(services[0].Kind))
+	require.True(t, services[0].AllProjects)
+	_, err = ParseNATSServices("event-store/-/-="+listenerAccount, noIssuers)
+	require.Error(t, err)
+}
+
 // An edge listener's entry names its machine id and, in place of a scope, the projects it serves,
 // comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. The projects are read
 // sorted, each once, and no other kind's entry carries any.
@@ -307,7 +318,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, event-store, topology, operator or probe")
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id
