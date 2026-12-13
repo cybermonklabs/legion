@@ -10,7 +10,6 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -124,7 +123,7 @@ func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
 	createReferenceAPIProject(t, rig.signedIn(), "PRESS")
 	block := rig.seedBlockAsk(t)
 	awaitQuietDatabase(t, rig.database, false)
-	if !slices.Contains(rig.documents.ResidentRooms(), block.artifactID) {
+	if !rig.holdsRoom(t, block.artifactID) {
 		t.Fatalf("the document service holds no room of %s, want the room its settlement loaded", block.artifactID)
 	}
 	_, trace := rig.traced(t, expertPressCase{
@@ -262,7 +261,7 @@ func (rig *expertPressRig) runPreparedWrites(t *testing.T, issueKey string, chec
 		t.Run(tc.name, func(t *testing.T) {
 			awaitQuietDatabase(t, rig.database, false)
 			if target.artifactID != "" {
-				if loaded := slices.Contains(rig.documents.ResidentRooms(), target.artifactID); loaded != roomLoaded {
+				if loaded := rig.holdsRoom(t, target.artifactID); loaded != roomLoaded {
 					t.Fatalf("the document service holds a room of %s: %t, want %t", target.artifactID, loaded, roomLoaded)
 				}
 			}
