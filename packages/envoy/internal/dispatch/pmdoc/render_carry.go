@@ -250,6 +250,7 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 		spanBudget:     maxSpanCells,
 		bareEmptyCode:  bare,
 		breakLineHTML:  context.breakLineHTML,
+		runEnds:        context.runEnds,
 		scopes:         slices.Clone(context.scopes),
 	}
 	if context.footnoteLabels.longestRuneCount > 0 {
@@ -502,6 +503,9 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 			var childHeads []carryHead
 			if canBeFirst {
 				childHeads = append(childHeads, heads...)
+				if skippedEmpty && isList(child) {
+					childHeads = appendUniqueHead(childHeads, carryHead{line: prefix})
+				}
 			}
 			if index > 0 && (!skippedEmpty || index > 1) {
 				childHeads = appendUniqueHead(childHeads, carryHead{line: prefix})
@@ -682,6 +686,8 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 		c.syntax(strings.Repeat("\n"+strings.TrimRight(prefix+"> ", " "), context.quotedListBlanks(renderLast(n), context.quoteEndsAtFence())))
 		context.leave()
 	case "bullet_list", "ordered_list":
+		afterTable := context.listAfterTable
+		context.listAfterTable = false
 		loose := renderReadsLoose(n)
 		for index, item := range n.children {
 			if index > 0 {
@@ -705,8 +711,12 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			if renderSkipsEmpty(item) {
 				from = 1
 			}
+			bare := from == 1 && firstLineHoldsMarkersAlone(item) && !(index == 0 && afterTable)
 			context.enterItem(item, indent, loose)
-			c.itemBlocks(item, from, item.record.spread, prefix, indent, from == 1 && marker != "* ")
+			if bare {
+				c.syntax("\n" + indent)
+			}
+			c.itemBlocks(item, from, item.record.spread, prefix, indent, from == 1 && !bare && marker != "* ")
 			context.leave()
 		}
 	case "footnote_definition":
@@ -779,14 +789,19 @@ func (c *carryComposer) itemBlocks(n *carrySelection, from int, spread bool, pre
 	var markers listMarkers
 	for index := from; index < len(n.children); index++ {
 		child := n.children[index]
+		afterTable := false
 		if index > from {
-			blanks, quote := c.context.itemSeparation(n.children[index-1], child, spread, renderSpreadElsewhere(n, from))
+			previous := n.children[index-1]
+			textBeforeTable := index > from+1 && n.children[index-2].record.typ == "paragraph" && n.children[index-2].renderLen() > 0
+			blanks, quote := c.context.itemSeparation(previous, child, spread, renderSpreadElsewhere(n, from), textBeforeTable)
 			c.syntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
 			if quote {
 				c.syntax(">\n" + indent)
 			}
+			afterTable = blanks == 0 && previous.record.typ == "table"
 		}
 		asterisk := child.record.typ == "hr" && (index > from && n.children[index-1].record.typ == "paragraph" && !spread || firstRule && index == from)
+		c.context.listAfterTable = afterTable && renderIsList(child)
 		c.compose(child, indent, markers.next(carryMarkerClass(child)), asterisk)
 	}
 }

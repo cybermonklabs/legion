@@ -134,12 +134,18 @@ func scanMarkdownMentions(resolver mentions.Resolver, markdown string, origins t
 //
 // The room's rendering is read inside a view of its live document, as every reader of it reads
 // it (atPoint), because the room's commit replaces it under that lock.
+// Only immutable metadata for these exact bytes is borrowed, not the room's current state,
+// so an instance that later becomes stale cannot supply another version's layout.
 func (s *Service) versionLayout(artifactID, markdown string, rendered *pmdoc.Layout) *pmdoc.Layout {
 	if rendered != nil {
 		return rendered
 	}
-	live, state := s.residentRoom(artifactID)
-	if live == nil || state == nil {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return nil
+	}
+	state := s.renderingOf(live)
+	if state == nil {
 		return nil
 	}
 	var layout *pmdoc.Layout

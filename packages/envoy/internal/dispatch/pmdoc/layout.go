@@ -622,7 +622,8 @@ const (
 //     after every block of the whole render (record) and after every block rendered here.
 //   - bareEmptyCode and wroteBlankEmptyCode: false in an incremental render (finish) and in each
 //     rendered block (G7).
-//   - breakLineHTML is computed from each rendered block and its written form.
+//   - breakLineHTML and runEnds are computed for each rendered block, so their inline-node keys
+//     refer to that block's written tree rather than the previous block's.
 //   - blockOffsets do not shape the markdown. The renderer records a rendered block's offsets as a
 //     whole render records them there, its buffer holding the new markdown up to the block; a kept
 //     block's are its old ones, moved by as many bytes as its start moved, since its bytes are its
@@ -1050,9 +1051,9 @@ func (l *Layout) readChange(markdown string, runs []BlockRun, read func(index in
 				if err != nil || node == nil {
 					return spliceChange{}, causeBlockRefused
 				}
-				written := asWritten(node)
+				written, ends := asWrittenWithRunEnds(node)
 				labels := FootnoteDefinitionLabels(written)
-				change.touched = append(change.touched, touchedBlock{node: node, written: written, labels: labels})
+				change.touched = append(change.touched, touchedBlock{node: node, written: written, labels: labels, ends: ends})
 				change.labelsKept = change.labelsKept && len(labels) == 0
 				index++
 			}
@@ -1374,11 +1375,12 @@ func takeBlock[T any](records []T, at *int, block func(T) int32, old int) []T {
 	return records[from:*at]
 }
 
-// touchedBlock is one block a splice renders: the node read for it, that node as the renderer
-// writes it (asWritten) and the footnote labels it defines, all read once by readChange.
+// touchedBlock keeps each written tree paired with its run ends, whose keys identify rewritten
+// text nodes, so rendering needs no second projection of the block.
 type touchedBlock struct {
 	node, written *Node
 	labels        []string
+	ends          runEnds
 }
 
 // decline records why the splice declined and answers false, the answer every step of it gives
@@ -1526,7 +1528,8 @@ func (s *splicer) rerender(old int) bool {
 	labels, at := s.l.labelsFrom(s.atRerenderLabels, old)
 	s.atRerenderLabels = at
 	s.rendered = append(s.rendered, index)
-	return s.render(touchedBlock{node: node, written: asWritten(node), labels: labels}, old)
+	written, ends := asWrittenWithRunEnds(node)
+	return s.render(touchedBlock{node: node, written: written, labels: labels, ends: ends}, old)
 }
 
 // runsTouchSorted reports whether any BlockChanged run overlaps a record's block index in sorted
@@ -1617,7 +1620,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	}
 	spans := r.spanBudget
 	start := r.b.Len()
-	r.breakLineHTML = htmlOnBreakLines(node, written)
+	r.breakLineHTML, r.runEnds = htmlOnBreakLines(node, written), block.ends
 	r.block(written, "")
 	switch {
 	case r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32:

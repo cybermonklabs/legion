@@ -18,7 +18,8 @@ func (s *Service) LayoutFlagsForTest(artifactID string) []byte {
 			panic("dispatch: load the layout's reader flags: " + err.Error())
 		}
 	}
-	live, room := s.residentRoom(artifactID)
+	live := s.srv.GetDoc(artifactID)
+	room := s.renderingOf(live)
 	if live != nil && room != nil {
 		live.View(func(*crdt.ApplyView) {
 			if room.rendering != nil {
@@ -43,7 +44,8 @@ func (s *Service) LayoutFlagsForTest(artifactID string) []byte {
 // cache. Slice capacities and retained payloads are counted, not allocator rounding or map slack.
 func (s *Service) LayoutAddedBytesForTest(artifactID string) []byte {
 	blocks, parts := (*pmdoc.Layout)(nil).AddedBytesForTest()
-	live, room := s.residentRoom(artifactID)
+	live := s.srv.GetDoc(artifactID)
+	room := s.renderingOf(live)
 	if live != nil && room != nil {
 		live.View(func(*crdt.ApplyView) {
 			if room.rendering != nil {

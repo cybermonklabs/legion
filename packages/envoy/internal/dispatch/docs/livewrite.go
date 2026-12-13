@@ -66,6 +66,9 @@ type liveWrite struct {
 	// warm fork would store ahead of its own are what the append gate refuses on a closed issue
 	// (gateAppend, appendBrowser). Every write reads the owner as it opens (joinLiveWrite).
 	ownerClosed bool
+	// deletes is the document's delete count read under the advisory lock readFork holds until
+	// this transaction ends. Every later room lookup rejects an instance from before that count.
+	deletes int64
 	// clientID authors every item the transaction writes, inside the speculation each of its
 	// operations runs (speculateOperation). It is drawn before the first speculation that
 	// writes, and drawn again where the read point already holds it, so no operation writes
@@ -586,6 +589,10 @@ var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this d
 // the mark belongs on the text the store holds, so this write reads the store and stores nothing
 // of the room. Its update still reaches the resident room at its publish (publishLiveWrite), so
 // the anchor is visible to everyone in it.
+//
+// A room that dropped a refused update or outlived the document's delete is stale too
+// (residentRoomAt). It can hold browser updates the gate will never store, even after a restore
+// clears the deleted mark. The write reads the store rather than building on those updates.
 func (s *Service) readFork(ctx context.Context, write *liveWrite) error {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting
@@ -594,14 +601,11 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) error {
 	if err := s.allowWriteInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}, !write.ownerClosed); err != nil {
 		return fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
-	head, err := headUnderDocumentLock(ctx, tx, write.artifactID)
+	head, deletes, err := headUnderDocumentLock(ctx, tx, write.artifactID)
 	if err != nil {
 		return err
 	}
-	live := s.srv.GetDoc(write.artifactID)
-	// Whether a room of this process held the document at this read, which the write's log line
-	// reports apart from the path it then takes (liveWrite.roomResident).
-	write.roomResident = live != nil
+	write.deletes = deletes
 	// Do not wait for catchUpRoom here while holding the document lock and the
 	// transaction's shared-pool connection. The follower takes instance.catchUp
 	// before acquiring a shared-pool connection in readCatchUp. If the pool is
@@ -609,10 +613,22 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) error {
 	// for that mutex closes a cycle: transaction -> catchUp -> pool -> transaction.
 	// holdOpen's TryRLock avoids the close-gate/document-lock cycle, but does not
 	// break this pool cycle. The cold load uses the separate document-load pool.
-	if live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	live, warm := s.roomToForkFrom(ctx, write, head, deletes)
+	write.roomResident = live != nil
+	if warm {
 		return s.warmPoint(write, live)
 	}
-	return s.coldFork(ctx, write, head)
+	return s.coldFork(ctx, write, head, deletes)
+}
+
+// roomToForkFrom also retains a valid room the write cannot build on: a cold write registers
+// against its later commits, so another operation cannot miss a concurrent change
+// (takeColdFork). A stale instance is absent through residentRoomAt instead: no part of the
+// write may use browser state that the document's deletion or an append refusal excluded.
+func (s *Service) roomToForkFrom(ctx context.Context, write *liveWrite, head, deletes int64) (live *crdt.Doc, warm bool) {
+	live = s.residentRoomAt(write.artifactID, deletes)
+	warm = live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head)
+	return live, warm
 }
 
 // closedIssueCommentMark is whether write is a comment's anchor on a closed issue: the read
@@ -716,16 +732,16 @@ func (s *Service) warmPoint(write *liveWrite, live *crdt.Doc) error {
 	return nil
 }
 
-// coldFork reads the document of a write no room holds, or whose room stands behind head:
-// the stored document, decoded into the private document its operations speculate on.
-// It loads no room, and its publish only arms settlement when no room is held (roomHeld).
-// A room found after the store read takes the write instead, unless the owner is a closed
-// issue whose comment mark must leave that room's pending updates alone (closedIssueCommentMark).
+// coldFork reads the stored document when no valid resident room can supply the read point.
+// Its operations speculate on that private document without loading a second room.
+// A room found after the store read takes the write instead, unless it is stale, behind the
+// durable head, or belongs to a closed issue whose comment mark must leave pending updates
+// alone (roomToForkFrom).
 //
 // What an upload's version takes out (uploadCapture) is what this read held: the stored updates
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
 // room holds is a browser edit whose append may not have reached the store this read loaded.
-func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) error {
+func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes int64) error {
 	// A conditional table check already decoded a state before this lock was
 	// taken. Its version alone is insufficient after a prune and re-append:
 	// compare the row identity too, using this transaction's connection.
@@ -738,8 +754,8 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) er
 			return err
 		}
 		if stamp == prior.Stamp {
-			live := s.srv.GetDoc(write.artifactID)
-			if live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+			live, warm := s.roomToForkFrom(ctx, write, head, deletes)
+			if warm {
 				write.roomResident = true
 				return s.warmPoint(write, live)
 			}
@@ -762,8 +778,8 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) er
 		}
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	live := s.srv.GetDoc(write.artifactID)
-	if live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	live, warm := s.roomToForkFrom(ctx, write, head, deletes)
+	if warm {
 		loaded.Update = nil
 		// A room loaded while the store was read: the write takes it, and its log line says a
 		// room held the document (liveWrite.roomResident).
@@ -904,6 +920,20 @@ func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 // all for a cold write (coldFork).
 func (w *liveWrite) heldThrough() int64 {
 	return w.withOwnAppends(w.point.cursor.heldThrough())
+}
+
+// droppedRefusal is the mark of the room instance this write's fork was read from
+// (roomCursor.refusalDropped), which the gate reads for each of its appends. A cold write has no
+// instance and is not gated.
+func (w *liveWrite) droppedRefusal() bool {
+	return w.point.cursor.droppedRefusal()
+}
+
+// outlivedDelete is whether the document has been deleted since the room instance this write's
+// fork was read from loaded (roomCursor.outlivedDelete). A cold write has no instance and is not
+// gated.
+func (w *liveWrite) outlivedDelete(deletes int64) bool {
+	return w.point.cursor.outlivedDelete(deletes)
 }
 
 // withOwnAppends folds into base, the version the document a write is made on stands at, the
@@ -1062,7 +1092,7 @@ func (w *liveWrite) abandoned(panicked bool) {
 // With a write of its own open it returns the fork holding that write. Otherwise, for a caller in
 // a transaction, it takes the document owner's lock and waits until no other transaction's write
 // to artifactID is open on this process, then returns nil: what the caller reads next includes
-// every committed write, the head it reads next (readStoredHead) included. Outside a transaction
+// every committed write, the head it reads next (readStoredHeadAndDeletes) included. Outside a transaction
 // it takes nothing and returns nil. It never waits for a room's catch-up: a read of a room behind
 // the stored head reads the store instead (heldTree, docTree).
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
@@ -1081,7 +1111,7 @@ func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, e
 // docTree is the tree of the document the caller sees: the transaction's fork's when there is one
 // (joinRead), otherwise the live room's, which it loads, read as of one moment (liveTree): the
 // room's peers and the service write the room while a walk reads it. It is older than neither the
-// stored head read before the room (readStoredHead) nor the room itself: a room behind that head,
+// stored head read before the room (readStoredHeadAndDeletes) nor the room itself: a room behind that head,
 // one another process wrote past and whose catch-up has not landed, is read as the stored document
 // merged with the updates only that room holds (storedWithUpdates), so the read holds both the
 // other process's committed write and the keystroke whose append is still in flight, and waits for
@@ -1102,15 +1132,21 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 		valid, err := s.readForkTree(ctx, write)
 		return valid.Node(), err
 	}
-	head, err := s.readStoredHead(ctx, artifactID)
+	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
 	var tree *pmdoc.Node
 	var treeErr error
 	var unstored []byte
-	behind := false
+	behind, stale := false, false
 	err = s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		// The room the Apply found, or loaded, is read through the one door: a stale instance is
+		// absent, and the stored document is what the read answers (residentRoomAt).
+		if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
+			stale = true
+			return
+		}
 		if !s.roomHoldsHead(doc, head) {
 			behind = true
 			unstored, treeErr = s.unstoredShare(artifactID, doc)
@@ -1123,6 +1159,9 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return nil, err
+	}
+	if stale {
+		return s.storedTree(ctx, artifactID)
 	}
 	if behind {
 		return s.storedWithUpdates(ctx, artifactID, unstored)

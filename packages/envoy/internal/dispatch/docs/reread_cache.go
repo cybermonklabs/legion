@@ -173,11 +173,17 @@ func (c *rereadCache) advanceLatest(number int) {
 
 // rereadRoom is the re-read cache of artifactID's resident room, and nil where no room of this
 // process holds the document: a cold edit renders the compared version whole and keeps nothing.
+// Entries belong to immutable version numbers, not to the room's current document state.
+// This metadata lookup also runs after commit, when no transaction can read a deletion fence.
 func (s *Service) rereadRoom(artifactID string) *rereadCache {
 	if s == nil {
 		return nil
 	}
-	_, rendering := s.residentRoom(artifactID)
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return nil
+	}
+	rendering := s.renderingOf(live)
 	if rendering == nil {
 		return nil
 	}
@@ -267,12 +273,14 @@ func rereadFactsFrom(ctx context.Context, tx pgx.Tx, version rereadVersion, tree
 		return nil, err
 	}
 	if service := ledgerFrom(ctx).rereadService(); service != nil {
-		if live, room := service.residentRoom(version.artifactID); live != nil && room != nil {
-			live.View(func(*crdt.ApplyView) {
-				if room.rendering != nil && entry.text == room.rendering.markdown {
-					entry.text = room.rendering.markdown
-				}
-			})
+		if live := service.srv.GetDoc(version.artifactID); live != nil {
+			if room := service.renderingOf(live); room != nil {
+				live.View(func(*crdt.ApplyView) {
+					if room.rendering != nil && entry.text == room.rendering.markdown {
+						entry.text = room.rendering.markdown
+					}
+				})
+			}
 		}
 	}
 	rereadKeep(ctx, tx, version, entry)

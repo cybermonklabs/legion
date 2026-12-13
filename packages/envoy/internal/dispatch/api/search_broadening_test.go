@@ -51,11 +51,11 @@ func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 
 // A search of the present ranks its keyword half by BM25: any word of the
 // query may match, and an item that holds every word ranks above items that hold some of them.
-// So the comment holding all of a query's words leads each decoy holding one of them, and it still
-// leads when the query adds a word no item holds, in one statement each time: no second search
-// over fewer words. A build that ANDs the words answers the second query with nothing; one that
-// broadens runs a second statement; one that weighs a match by nothing but its kind or its time
-// can put a decoy first.
+// So the page holds each decoy, which holds one of the query's words, below the comment holding
+// all of them, and it still does when the query adds a word no item holds, in one statement each
+// time: no second search over fewer words. A build that ANDs the words answers the first query
+// with the comment alone and the second with nothing; one that broadens runs a second statement;
+// one that weighs a match by nothing but its kind or its time can put a decoy first.
 func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -88,7 +88,12 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 			t.Fatalf("q=%q: results = %v, want the comment %s, which holds every word but one the query adds", q, searchRowsOf(page), answer)
 		}
 		for word, decoy := range decoys {
-			if place := searchPlaceOf(page, "comment", decoy); place >= 0 && place < lead {
+			place := searchPlaceOf(page, "comment", decoy)
+			if place < 0 {
+				t.Fatalf("q=%q: results = %v, want the comment %s, which holds %q, on the page: any word of the query may match",
+					q, searchRowsOf(page), decoy, word)
+			}
+			if place < lead {
 				t.Fatalf("q=%q: the comment %s, which holds %q alone, stands at %d, above the comment %s at %d that holds every word. results = %v",
 					q, decoy, word, place, answer, lead, searchRowsOf(page))
 			}

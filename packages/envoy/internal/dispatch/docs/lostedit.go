@@ -214,14 +214,15 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 // as it stands now - the document the room holds once the write is published, as far as the room
 // has gone, with the write's own state over it - and nil where no room holds the document or the
 // room has committed nothing since the write read it (committedSince): then no concurrent
-// change needs a loss judgement.
+// change needs a loss judgement. A room that outlived the document's delete is absent through
+// residentRoomAt, so its refused updates cannot make a valid stored edit appear lost.
 //
 // The judgement is one speculation on the room's own document, which restores it, with the
 // updates that bring it to the state the write left as its priors: the write's own updates, and
 // for a write made on a document read from the store, whatever that document holds this room
 // never took. It copies no document and reads only the blocks the write inserted into.
 func (s *Service) lostSinceTheRead(write *liveWrite) ([]int, error) {
-	live := s.srv.GetDoc(write.artifactID)
+	live := s.residentRoomAt(write.artifactID, write.deletes)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}
@@ -258,7 +259,7 @@ func (s *Service) lossJudgementDocument(write *liveWrite) (*crdt.Doc, error) {
 	if err != nil || state == nil {
 		return nil, err
 	}
-	live := s.srv.GetDoc(write.artifactID)
+	live := s.residentRoomAt(write.artifactID, write.deletes)
 	if live == nil || !write.cold {
 		return state, nil
 	}

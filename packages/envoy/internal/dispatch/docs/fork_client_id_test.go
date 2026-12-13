@@ -36,7 +36,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			authored := room
 			if cold {
 				service.persistence = &forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
-				if err := service.coldFork(context.Background(), write, 1); err != nil {
+				if err := service.coldFork(context.Background(), write, 1, 0); err != nil {
 					t.Fatal(err)
 				}
 				authored = write.private

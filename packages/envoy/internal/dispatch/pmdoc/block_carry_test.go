@@ -45,9 +45,30 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 		"nested check in quote":               "> :::check{#k1 subject=\"code\" program=\"worker\"}\n> The check passes.\n> :::\n\nAfter.\n",
 		"nested check in list":                "- Intro.\n\n  :::check{#k1 program=\"worker\"}\n  The check passes.\n  :::\n\n- Tail.\n",
 		"nested check beside an ask":          "::::callout{#c1 kind=\"note\"}\n" + ask + "\n:::check{#k1 subject=\"code\" program=\"\"}\nAfter the ask.\n:::\n::::\n",
+		"bare item before nested ask":         "-\n  -\n  - Kid\n\n  :::ask{#q1 urgency=\"low\"}\n  Which?\n  :::\n",
 	} {
 		rows = append(rows, editCostShape{name: name, tree: parsedTree(t, text)})
 	}
+	for name, seed := range map[string]string{
+		"merged run in a simple ask": ":::ask{#q1 urgency=\"low\" state=\"answered\"}\nX\n:::\n",
+		"merged run in a nested ask": "::::callout{#c1 kind=\"note\"}\n:::ask{#q1 urgency=\"low\" state=\"answered\"}\nX\n:::\n::::\n",
+	} {
+		rows = append(rows, editCostShape{name: name, tree: holdingInline(t, seed, mergedTailThenTab("d"))})
+	}
+	rows = append(rows, editCostShape{
+		name: "merged run beside a leading content mark",
+		tree: holdingInline(t, ask+"\nX\n", append([]*Node{textNode("\uFEFF", nil)}, mergedTailThenTab("d")...)),
+	})
+	rows = append(rows, editCostShape{
+		name: "leading content mark after empty inline HTML",
+		tree: holdingInline(t, ask+"\nX\n", []*Node{
+			{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("")}}},
+			textNode("\uFEFFLead", nil),
+		}),
+	})
+	afterTable := parsedTree(t, "- | a |\n  | - |\n  | b |\n  - -\n    - Kid\n\n  :::ask{#q1 urgency=\"low\"}\n  Which?\n  :::\n")
+	tightening(t, afterTable)
+	rows = append(rows, editCostShape{name: "list after table before nested ask", tree: afterTable})
 	// A null mark reads as the block not holding it, beside a mark held as a string in the same
 	// check, top-level and nested.
 	nullMarks := parsedTree(t, ":::check{#k1 program=\"worker\"}\nTop.\n:::\n\n::::callout{#c1 kind=\"note\"}\n:::check{#k2 subject=\"code\"}\nNested.\n:::\n::::\n")

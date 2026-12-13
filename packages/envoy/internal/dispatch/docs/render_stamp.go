@@ -153,7 +153,10 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return "", "", false, err
 	}
-	live := s.srv.GetDoc(artifactID)
+	live, err := s.residentRoom(ctx, artifactID)
+	if err != nil {
+		return "", "", false, err
+	}
 	if live == nil {
 		return "", "", false, nil
 	}

@@ -55,7 +55,10 @@ func TestAMarginCommitOnANonIncrementalLayoutRendersNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the fresh render of the document: %v", err)
 			}
-			live, room := service.residentRoom(artifactID)
+			live, room, err := service.residentRendering(context.Background(), artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if live == nil || room == nil {
 				t.Fatal("no room of the document is resident")
 			}

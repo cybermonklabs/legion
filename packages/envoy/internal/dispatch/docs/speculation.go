@@ -73,7 +73,7 @@ func (s *Service) speculationDocument(write *liveWrite) (*crdt.Doc, error) {
 		}
 		return write.private, nil
 	}
-	live := s.srv.GetDoc(write.artifactID)
+	live := s.residentRoomAt(write.artifactID, write.deletes)
 	if live == nil {
 		return nil, errForkReleased
 	}

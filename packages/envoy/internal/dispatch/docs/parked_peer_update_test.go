@@ -31,8 +31,8 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 	seedServiceText(t, service, artifactID, "Seed.\n")
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
-	alpha := connectPeer(t, server.URL, artifactID, "alice")
-	beta := connectPeer(t, server.URL, artifactID, "alice")
+	alpha := connectWriter(t, server.URL, artifactID, "alice")
+	beta := connectWriter(t, server.URL, artifactID, "alice")
 	testwait.Until(t, "both peers to hold the room's document", func() (string, bool) {
 		a, b := strings.TrimSpace(peerMarkdown(alpha)), strings.TrimSpace(peerMarkdown(beta))
 		return fmt.Sprintf("alpha %q, beta %q", a, b), a == "Seed." && b == "Seed."
