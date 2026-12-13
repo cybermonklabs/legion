@@ -1,0 +1,12 @@
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t28-140-6f5246e4aa85
+Idempotency-Replayed: ?1
+Link: </api/v2/artifacts/c10689db-1a5e-48e6-811b-679ae0675d8c/approval-requests>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:34 GMT
+Content-Length: 83
+
