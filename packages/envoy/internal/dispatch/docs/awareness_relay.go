@@ -88,8 +88,8 @@ const (
 	// Deps.MaxDocConnections or the number of processes. When full, it can refuse new client
 	// ids even for legitimate readers (Server.MaxAwarenessClientsPerRoom,
 	// awareness.Awareness.SetMaxClients).
-	// The per-socket limit (maxAwarenessClientsPerSocket, awareness_limit.go) keeps one socket
-	// from spending this budget on thousands of invented ids before ygo reads its frame.
+	// The per-socket filter (maxAwarenessClientsPerSocket, awareness_limit.go) bounds its own
+	// tracked live-id set to four; it does not replace the room's retained-entry cap.
 	// Reclaiming departed clients' entries (reclaimAwarenessSlots) avoids retaining their
 	// tombstones for two expiries.
 	maxAwarenessClientsPerRoom = maxRoomConnections * maxAwarenessClientsPerSocket

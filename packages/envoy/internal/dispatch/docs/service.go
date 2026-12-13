@@ -1285,9 +1285,9 @@ func New(deps Deps) *Service {
 	// client ids each with a state of up to 1 MiB, and a frame of thousands of ids with
 	// cursor-sized states - or of nulls for ids the room has never held, which cost no bytes at
 	// all - grows the room's map by every id it names, which the byte bound does not stop.
-	// The per-socket limit (maxAwarenessClientsPerSocket, awareness_limit.go) keeps one socket
-	// from claiming thousands of ids before ygo reads its frames, and reclaimAwarenessSlots
-	// frees departed clients' entries rather than retaining their tombstones for two expiries.
+	// The per-socket filter (maxAwarenessClientsPerSocket, awareness_limit.go) bounds its own
+	// tracked live-id set to four, while reclaimAwarenessSlots frees departed clients' entries
+	// rather than retaining their tombstones for two expiries.
 	// Local clients, relayed clients and tombstones share a fixed 4,000-entry budget; it does
 	// not grow with configured socket capacity or the number of processes and can refuse new
 	// client ids even for legitimate readers when full.
