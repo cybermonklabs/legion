@@ -82,7 +82,7 @@ func (s *pageAccountingSuite) oracle(t *testing.T, login string, states []string
 		}
 		o.byID[row.RecordID] = row
 	}
-	s.e.write(t, map[string]any{"kind": "authoritative-list", "scale": s.scale, "physical": s.physical, "approver": login, "states": states, "source_candidates": keys, "complete_visible": legacy.Pending})
+	s.e.write(t, map[string]any{"kind": "authoritative-list", "scale": s.scale, "configuration": s.configuration, "physical": s.physical, "approver": login, "states": states, "source_candidates": keys, "complete_visible": legacy.Pending})
 	return o
 }
 func pageAccountingAfter(a, b membershipListKey) bool {
@@ -133,18 +133,104 @@ func pageAccountingSameKeys(a, b []membershipListKey) bool {
 		return a.ID == b.ID && a.CreatedAt.Equal(b.CreatedAt) && a.Expired == b.Expired
 	})
 }
-func (s *pageAccountingSuite) walk(t *testing.T, scenario, login string, states []string, limit int) bool {
+
+type pageAccountingListComparison struct {
+	Baseline, Observed               int
+	Missing, Extra                   []string
+	CandidateChanges, VisibleChanges []string
+}
+
+func (c pageAccountingListComparison) complete() bool {
+	return c.Baseline > 0 && c.Baseline == c.Observed && len(c.Missing) == 0 && len(c.Extra) == 0
+}
+
+func (c pageAccountingListComparison) fixed() bool {
+	return c.complete() && len(c.CandidateChanges) == 0 && len(c.VisibleChanges) == 0
+}
+
+func pageAccountingCompareLists(want, got map[string]pageAccountingOracle) pageAccountingListComparison {
+	c := pageAccountingListComparison{Baseline: len(want), Observed: len(got)}
+	for name, before := range want {
+		after, exists := got[name]
+		if !exists {
+			c.Missing = append(c.Missing, name)
+			continue
+		}
+		if !pageAccountingSameKeys(before.keys, after.keys) {
+			c.CandidateChanges = append(c.CandidateChanges, name)
+		}
+		if !slices.EqualFunc(before.visible, after.visible, func(a, b wire.PendingEntry) bool { return reflect.DeepEqual(a, b) }) {
+			c.VisibleChanges = append(c.VisibleChanges, name)
+		}
+	}
+	for name := range got {
+		if _, exists := want[name]; !exists {
+			c.Extra = append(c.Extra, name)
+		}
+	}
+	for _, names := range [][]string{c.Missing, c.Extra, c.CandidateChanges, c.VisibleChanges} {
+		slices.Sort(names)
+	}
+	return c
+}
+
+func pageAccountingAddedRecord(before, after pageAccountingOracle, id string) bool {
+	if id == "" || len(after.keys) != len(before.keys)+1 || len(after.visible) != len(before.visible)+1 {
+		return false
+	}
+	added, prior := 0, 0
+	for i, key := range after.keys {
+		if key.ID == id {
+			added++
+			continue
+		}
+		if prior == len(before.keys) || !pageAccountingSameKeys(before.keys[prior:prior+1], after.keys[i:i+1]) {
+			return false
+		}
+		prior++
+	}
+	if added != 1 || prior != len(before.keys) {
+		return false
+	}
+	added, prior = 0, 0
+	for _, row := range after.visible {
+		if row.RecordID == id {
+			added++
+			continue
+		}
+		if prior == len(before.visible) || !reflect.DeepEqual(before.visible[prior], row) {
+			return false
+		}
+		prior++
+	}
+	return added == 1 && prior == len(before.visible)
+}
+
+type pageAccountingViewer struct{ scenario, login string }
+
+func pageAccountingViewers(configuration, filter string) []pageAccountingViewer {
+	if configuration == "anyone_queue" {
+		return []pageAccountingViewer{{"anyone_queue", "queue-viewer@example.com"}, {"anyone_queue", "restricted-viewer@example.com"}}
+	}
+	viewers := []pageAccountingViewer{{"mixed_visibility_invalid_bodies", "alice@example.com"}, {"hidden_1000_then_one_visible_traversal", "hidden-viewer@example.com"}, {"terminal_full_100", "terminal-viewer@example.com"}, {"empty", "empty@example.com"}}
+	if filter == "expired" || filter == "both" {
+		viewers = append(viewers, pageAccountingViewer{"interleaved_live_before_expired_candidates", "sparse-viewer@example.com"})
+	}
+	return append(viewers, pageAccountingViewer{"group", "member@example.com"})
+}
+
+func (s *pageAccountingSuite) walk(t *testing.T, scenario, login string, states []string, limit int) (pageAccountingOracle, bool) {
 	t.Helper()
 	o := s.oracle(t, login, states)
 	if scenario == "hidden_1000_then_one_visible_traversal" && !slices.Equal(states, []string{"expired"}) {
 		if len(o.keys) != 1001 || len(o.visible) != 1 || o.keys[len(o.keys)-1].ID != o.visible[0].RecordID {
 			s.e.fail(t, "hidden_population", "required row must have exactly 1000 hidden candidates followed by one visible record")
-			return false
+			return o, false
 		}
 	}
 	if scenario == "terminal_full_100" && !slices.Equal(states, []string{"expired"}) && (len(o.keys) != 100 || len(o.visible) != 100) {
 		s.e.fail(t, "terminal_full_population", "required terminal-full row must hold exactly 100 visible records")
-		return false
+		return o, false
 	}
 	var key membershipListKey
 	var joined []wire.PendingEntry
@@ -205,28 +291,38 @@ func (s *pageAccountingSuite) walk(t *testing.T, scenario, login string, states 
 		ok = false
 	}
 	s.e.write(t, map[string]any{"kind": "traversal", "scenario": scenario, "scale": s.scale, "physical": s.physical, "approver": login, "states": states, "calls": calls, "traversal_total_blocks": total, "traversal_total_capped": false, "expected_visible": o.visible, "joined": joined, "equal": ok && terminal})
-	return ok && terminal
+	return o, ok && terminal
 }
 func (s *pageAccountingSuite) matrix(t *testing.T) {
 	t.Helper()
 	filters := pageAccountingFilters()
+	var lists map[string]pageAccountingOracle
+	if s.physical == "post_write_pre_vacuum" {
+		lists = map[string]pageAccountingOracle{}
+	}
 	if s.configuration == "anyone_queue" {
 		for _, filter := range filters {
-			for _, viewer := range []string{"queue-viewer@example.com", "restricted-viewer@example.com"} {
-				ok := s.walk(t, "anyone_queue", viewer, filter.states, 100)
-				s.e.require(t, fmt.Sprintf("%s/%s/anyone_queue/%s/%s", s.scale, s.physical, viewer, filter.name), ok)
+			for _, viewer := range pageAccountingViewers(s.configuration, filter.name) {
+				o, ok := s.walk(t, viewer.scenario, viewer.login, filter.states, 100)
+				if lists != nil {
+					lists[viewer.login+"/"+filter.name] = o
+				}
+				s.e.require(t, fmt.Sprintf("%s/%s/anyone_queue/%s/%s", s.scale, s.physical, viewer.login, filter.name), ok)
 			}
+		}
+		if lists != nil {
+			s.recordScaleLists(t, lists)
 		}
 		return
 	}
 	answer, batch, _, dispatchOK := s.call(t, "real_dispatch_empty", "empty@example.com", nil, "", 100)
 	s.e.require(t, s.scale+"/"+s.physical+"/real_dispatch_empty", dispatchOK && len(batch.Candidates) == 0 && len(answer.Pending) == 0 && answer.NextAfter == nil)
 	for _, filter := range filters {
-		for _, viewer := range []struct{ scenario, login string }{{"mixed_visibility_invalid_bodies", "alice@example.com"}, {"hidden_1000_then_one_visible_traversal", "hidden-viewer@example.com"}, {"terminal_full_100", "terminal-viewer@example.com"}, {"empty", "empty@example.com"}, {"interleaved_live_before_expired_candidates", "sparse-viewer@example.com"}, {"group", "member@example.com"}} {
-			if viewer.scenario == "interleaved_live_before_expired_candidates" && filter.name != "expired" && filter.name != "both" {
-				continue
+		for _, viewer := range pageAccountingViewers(s.configuration, filter.name) {
+			o, ok := s.walk(t, viewer.scenario, viewer.login, filter.states, 100)
+			if lists != nil {
+				lists[viewer.login+"/"+filter.name] = o
 			}
-			ok := s.walk(t, viewer.scenario, viewer.login, filter.states, 100)
 			s.e.require(t, fmt.Sprintf("%s/%s/%s/%s", s.scale, s.physical, viewer.scenario, filter.name), ok)
 		}
 		// Limit one exposes a second visible lookahead and a deliberately smaller
@@ -253,6 +349,9 @@ func (s *pageAccountingSuite) matrix(t *testing.T) {
 			s.e.require(t, fmt.Sprintf("%s/%s/empty_continuation/%s", s.scale, s.physical, filter.name), ok)
 		}
 	}
+	if lists != nil {
+		s.recordScaleLists(t, lists)
+	}
 }
 
 func pageAccountingFilters() []struct {
@@ -265,6 +364,24 @@ func pageAccountingFilters() []struct {
 	}{{"no_state", nil}, {"pending", []string{"pending"}}, {"expired", []string{"expired"}}, {"both", []string{"pending", "expired"}}}
 }
 func (s *pageAccountingSuite) controlPage(t *testing.T) {
+	if s.e.label == "dropped_membership_indexes" {
+		const login = "alice@example.com"
+		states := []string{"expired"}
+		o := s.oracle(t, login, states)
+		want, visible, next := o.derive(membershipListKey{}, 100)
+		answer, batch, _, _ := s.call(t, "control/dropped_membership_indexes", login, states, "", 100)
+		equal := len(want) == 101 && pageAccountingSameKeys(batch.Candidates, want) &&
+			reflect.DeepEqual(answer.Pending, visible) && next != nil && answer.NextAfter != nil
+		if equal {
+			got, err := pageAccountingDecodeCursor(*answer.NextAfter)
+			equal = err == nil && pageAccountingSameKeys([]membershipListKey{got}, []membershipListKey{*next})
+		}
+		s.e.cause(t, "page/"+s.scale+"/"+s.physical, equal)
+		if !equal {
+			s.e.fail(t, "candidate_row_trace", "dropped-index page differs from its independent 101-candidate and visible oracle")
+		}
+		return
+	}
 	if s.e.label == "empty_cursor_on_short_page" {
 		s.walk(t, "hidden_1000_then_one_visible_traversal", "hidden-viewer@example.com", nil, 100)
 		return

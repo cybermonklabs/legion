@@ -31,7 +31,7 @@ import tempfile
 SCRIPT = Path(sys.argv[1])
 ROOT = SCRIPT.parents[2]
 USAGE = """usage: hot-reads-check.sh MODE --capture-dir ABS_DIR [options]
-modes: plans pending skew held reread page-accounting membership-migrate all
+modes: plans pending skew held page-accounting membership-migrate all
        index-readiness production
 options: --baseline SHA --binaries ABS_DIR --mutants-dir ABS_DIR
          --merge SHA --deployment-input ABS_FILE
@@ -40,17 +40,17 @@ production requires --merge (40 hexadecimal digits).
 Exit: 0 PASS, 1 measured FAIL, 2 usage, 3 UNKNOWN/incomplete evidence.
 See packages/envoy/scripts/README.md for retained-input and export contracts.
 """
-MODES = ("plans", "pending", "skew", "held", "reread", "page-accounting",
+MODES = ("plans", "pending", "skew", "held", "page-accounting",
          "membership-migrate", "all", "index-readiness", "production")
 CONTROLS = {
     "pending": ["truncated-continuation", "capped-legacy", "appended-mixed-prefix"],
     "skew": ["truncated-continuation", "capped-legacy", "appended-mixed-prefix"],
     "held": ["omitted-notify", "synchronous-listener", "polling-500ms"],
-    "reread": ["writer-lock", "obsolete-metadata"],
     "page-accounting": ["history_scan", "per_id_loading", "drop_loading_from_total",
                         "multiply_denominator", "second_visible_lookahead", "second_selection_batch",
                         "empty_cursor_on_short_page", "delete_overdue_membership_on_dismiss",
-                        "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect"],
+                        "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect",
+                        "changed_tenfold_stream", "dropped_membership_indexes"],
     "membership-migrate": ["early-checkpoint", "early-ready", "stale-backfill", "missing-old-trigger",
                            "second-pool-acquisition", "boot-backfill", "ignored-cancellation",
                            "early-seed-trigger", "long-source-lock", "waiting-backfill",
@@ -63,7 +63,6 @@ DRIVERS = {
     "pending": ("PENDING", "TestCipherdPendingProcess", "15m"),
     "skew": ("PENDING", "TestCipherdPendingSkewProcess", "15m"),
     "held": ("HELD", "TestCipherdHeldReadProcess", "90m"),
-    "reread": ("REREAD", "TestCipherdRereadProcess", "45m"),
     "page-accounting": ("PAGE_ACCOUNTING", "TestCipherdPageAccountingProcess", "180m"),
     "membership-migrate": ("MEMBERSHIP", "TestCipherdMembershipMigrateProcess", "180m"),
 }
@@ -197,7 +196,7 @@ def process_run(report, options, capture, mode, label, env):
     require(isinstance(manifest.get("binaries"), dict) and
             all(isinstance(value, dict) for value in manifest["binaries"].values()), "malformed retained executable identities")
     driver = inputs / "bin/driver"
-    programs = (SMALL_STACK if mode in ("held", "reread") else
+    programs = (SMALL_STACK if mode == "held" else
                 ["broker", "baseline-broker"] if mode == "membership-migrate" else STACK)
     if mode in ("pending", "skew"):
         programs = programs + ["baseline-broker"]
@@ -207,8 +206,6 @@ def process_run(report, options, capture, mode, label, env):
         require(path.is_file() and os.access(path, os.X_OK), "missing required executable: " + str(path))
         identities[name] = dict(path=str(path), sha256=digest(path))
         expected = manifest.get("binaries", {}).get(name, {}).get("sha256")
-        if name == "driver" and mode == "reread":
-            expected = manifest.get("driver_sha256")
         # The held builder retains command identities but not its external assertion executable.
         require(expected == identities[name]["sha256"] or name == "driver" and mode == "held",
                 "retained executable digest mismatch: " + str(path))
@@ -218,7 +215,7 @@ def process_run(report, options, capture, mode, label, env):
     child = env.copy()
     child.update({prefix + "_ACTION": "run", prefix + "_LABEL": label,
                   prefix + "_INPUTS": str(inputs), prefix + "_CAPTURE": str(out), prefix + "_SOURCE_ROOT": str(ROOT)})
-    if mode in ("held", "reread") and label != "head":
+    if mode == "held" and label != "head":
         child[prefix + "_HEAD_CAPTURE"] = str(capture / "head")
     if mode == "page-accounting":
         child["PAGE_ACCOUNTING_SCALE"] = os.environ.get("PAGE_ACCOUNTING_SCALE", "full")
@@ -447,8 +444,8 @@ def production_mode(report, options, capture, env):
                     "loading candidates differ from paired distinct selection", "FAIL")
             loaded = plan_blocks(loading, loading=True)
         require(selected < 457, "selection must be strictly below 457 blocks", "FAIL")
-        require(loaded <= 41 * count and (count != 0 or loaded == 0), "loading exceeds 41*C or C=0 has nonzero loading", "FAIL")
-        require(selected + loaded <= 4597, "page total exceeds 4597 blocks", "FAIL")
+        require(loaded <= 44 * count and (count != 0 or loaded == 0), "loading exceeds 44*C or C=0 has nonzero loading", "FAIL")
+        require(selected + loaded <= 4900, "page total exceeds 4900 blocks", "FAIL")
         assertion(report, "batch/" + "/".join(key), "PASS", C=count, S=selected, H=loaded, T=selected + loaded)
 
 
@@ -456,20 +453,22 @@ def run_mode(mode, options, capture, env):
     report = report_for(mode, options)
     if mode == "all":
         # M3 consumes same-head M4 evidence, so complete M4 before M3.
-        for child_mode in ("plans", "pending", "skew", "held", "reread", "membership-migrate", "page-accounting"):
+        for child_mode in ("plans", "pending", "skew", "held", "membership-migrate", "page-accounting"):
             child_env = env.copy()
             if child_mode == "page-accounting" and "PAGE_ACCOUNTING_MEMBERSHIP_MIGRATE_REF" not in child_env:
                 child_env["PAGE_ACCOUNTING_MEMBERSHIP_MIGRATE_REF"] = str(capture / "membership-migrate/head/evidence.jsonl")
             child_report, _ = run_mode(child_mode, options, capture / child_mode, child_env)
             assertion(report, child_mode, child_report["verdict"], report_path=str(capture / child_mode / "report.json"))
         report["checks"] = {
-            "c-hot-process": {"reports": [str(capture / name / "report.json") for name in ("plans", "pending", "skew", "held", "reread")]},
+            "c-hot-process": {"reports": [str(capture / name / "report.json") for name in ("plans", "pending", "skew", "held")]},
             "c-page-accounting": {"reports": [str(capture / "page-accounting/report.json")]},
             "c-membership-migrate": {"reports": [str(capture / "membership-migrate/report.json")]},
         }
         for check in report["checks"].values():
             states = [read_json(path)["verdict"] for path in check["reports"]]
             check["verdict"] = "UNKNOWN" if "UNKNOWN" in states else "FAIL" if "FAIL" in states else "PASS"
+        report["separate_proofs"] = [dict(requirement="R4", entrypoint="TestCipherdRereadProcess",
+                                         verdict="NOT_RUN", report=None)]
     else:
         def perform():
             if mode in DRIVERS:

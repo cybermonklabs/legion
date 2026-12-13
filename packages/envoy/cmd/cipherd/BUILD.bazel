@@ -165,6 +165,7 @@ go_test(
         "page_accounting_process_handoff_test.go",
         "page_accounting_process_inputs_test.go",
         "page_accounting_process_matrix_test.go",
+        "page_accounting_process_scale_test.go",
         "page_accounting_process_test.go",
         "page_accounting_process_trace_test.go",
         "page_accounting_process_writers_test.go",

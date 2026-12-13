@@ -287,8 +287,8 @@ func (s *pageAccountingSuite) bodies(t *testing.T) {
 	s.e.require(t, "corpus/body_602_and_four_real_writer_controls", s.e.smoke || len(samples) == 606 && len(s.bodyIDs) == 605)
 }
 
-// Only irrelevant history and the other approver grow at 10x. Selected record
-// identities, timestamps, signatures, deadlines and bindings remain unchanged.
+// Isolate obstruction cost at 10x by keeping ordinary selected identities,
+// timestamps, signatures, deadlines and bindings unchanged.
 func (s *pageAccountingSuite) history(t *testing.T, factor int) {
 	t.Helper()
 	start := time.Now()
@@ -333,6 +333,8 @@ func (s *pageAccountingSuite) history(t *testing.T, factor int) {
 		if factor == 1 {
 			_, err = tx.Exec(t.Context(), `with changed as(insert into credential_requests(id,body,kind,approver,created_at,expires_at)select encode(sha256(('page-interleaved-'||i)::bytea),'hex'),'unverifiable interleaved','launcher_credential','sparse-viewer@example.com',now()+i*interval '1 microsecond',now()+case when i%1000=0 then interval '-1 hour'else interval '1 day'end from generate_series(1,5000)i returning id)
  insert into bulk_fixture_affected(record_id)select id from changed on conflict do nothing`)
+		} else if s.e.label == "changed_tenfold_stream" {
+			err = s.addTenfoldRecord(t, tx)
 		}
 		return err
 	})
@@ -354,7 +356,119 @@ create table page_accounting_launcher_intent as select id,expires_at,clock_times
 	if !s.e.smoke && (counts["grants"] < int64(1000000*factor) || counts["enrollments"] < 10000) {
 		t.Fatal("required million-grant / 10000-enrollment corpus missing")
 	}
-	s.e.write(t, map[string]any{"kind": "history", "factor": factor, "counts": counts, "build_seconds": time.Since(start).Seconds(), "selected_stream_fixed": true})
+	s.e.write(t, map[string]any{"kind": "history", "factor": factor, "counts": counts, "build_seconds": time.Since(start).Seconds()})
+}
+
+func (s *pageAccountingSuite) addTenfoldRecord(t *testing.T, tx pgx.Tx) error {
+	t.Helper()
+	first := s.visible[9]
+	var canonical string
+	if err := tx.QueryRow(t.Context(), `select body from credential_requests where id=$1`, first).Scan(&canonical); err != nil {
+		return err
+	}
+	body, err := record.ParseBody(canonical)
+	if err != nil {
+		return err
+	}
+	body.Enrollment.RuntimeID = "page-accounting-changed-tenfold-stream"
+	s.changedRecord = body.ID()
+	tag, err := tx.Exec(t.Context(), `insert into credential_requests(id,body,kind,approver,enrollment_id,expires_at,created_at,notify)
+ select $2,$3,kind,approver,enrollment_id,expires_at,created_at,notify from credential_requests where id=$1;
+ insert into requests(id,enrollment_id,reason,state,allowed_approver,rules_version,lifetime_seconds,record_id,pending_expires_at,created_at,session_id)
+ select gen_random_uuid(),enrollment_id,reason,state,allowed_approver,rules_version,lifetime_seconds,$2,pending_expires_at,created_at,session_id from requests where record_id=$1;
+ insert into request_secrets
+ select (jsonb_populate_record(null::request_secrets,to_jsonb(s)||jsonb_build_object('request_id',r.id))).*
+ from request_secrets s cross join requests r
+ where s.request_id=(select id from requests where record_id=$1)and r.record_id=$2;
+ insert into page_accounting_source_checkpoint
+ select id,record_id,state,judge_until,pending_expires_at,decided_at,clock_timestamp(),false,clock_timestamp()+interval '12 hours'
+ from requests where record_id=$2;
+ insert into bulk_fixture_affected(record_id)values($2)`, pgx.QueryExecModeSimpleProtocol, first, s.changedRecord, body.Canonical())
+	if err == nil {
+		s.e.write(t, map[string]any{"kind": "control-mutation", "label": s.e.label, "record_id": s.changedRecord, "seed_record_id": first, "affected_key_tag": tag.String()})
+	}
+	return err
+}
+
+func (s *pageAccountingSuite) compareScaleLists(t *testing.T) {
+	t.Helper()
+	lists := map[string]pageAccountingOracle{}
+	for _, filter := range pageAccountingFilters() {
+		for _, viewer := range pageAccountingViewers(s.configuration, filter.name) {
+			lists[viewer.login+"/"+filter.name] = s.oracle(t, viewer.login, filter.states)
+		}
+	}
+	s.recordScaleLists(t, lists)
+}
+
+func (s *pageAccountingSuite) recordScaleLists(t *testing.T, lists map[string]pageAccountingOracle) {
+	t.Helper()
+	if s.fixedLists == nil {
+		s.fixedLists = map[string]map[string]pageAccountingOracle{}
+	}
+	if s.scale == "one_times" {
+		if _, exists := s.fixedLists[s.configuration]; exists {
+			t.Fatal("duplicate one-times list baseline")
+		}
+		s.fixedLists[s.configuration] = lists
+		s.e.write(t, map[string]any{"kind": "scale-list-baseline", "scale": s.scale, "configuration": s.configuration, "lists": len(lists)})
+		return
+	}
+	baseline := s.fixedLists[s.configuration]
+	comparison := pageAccountingCompareLists(baseline, lists)
+	if s.e.label == "changed_tenfold_stream" {
+		if s.configuration == "primary" {
+			changed := []string{"alice@example.com/both", "alice@example.com/no_state", "alice@example.com/pending"}
+			eligible := s.changedRecord != ""
+			for _, name := range changed {
+				eligible = eligible && pageAccountingAddedRecord(baseline[name], lists[name], s.changedRecord)
+			}
+			mismatch := comparison.complete() && slices.Equal(comparison.CandidateChanges, changed) && slices.Equal(comparison.VisibleChanges, changed)
+			s.e.cause(t, "changed_record/eligible", eligible)
+			s.e.cause(t, "changed_record/oracle_mismatch", mismatch)
+			s.e.cause(t, "cross_scale/primary", eligible && mismatch && !comparison.fixed())
+		} else {
+			s.e.cause(t, "cross_scale/anyone_queue", comparison.fixed())
+		}
+	}
+	fixed := comparison.fixed()
+	row := "cross_scale_fixed_list/" + s.configuration
+	s.e.rows[row] = fixed
+	s.e.write(t, map[string]any{"kind": "cross-scale-lists", "row": row, "passed": fixed, "scale": s.scale, "baseline_scale": "one_times", "configuration": s.configuration, "comparison": comparison, "selected_stream_fixed": fixed})
+	if !fixed {
+		s.e.fail(t, "cross_scale_fixed_list", fmt.Sprintf("%s candidate-key or complete visible lists differ: %+v", s.configuration, comparison))
+	}
+}
+
+func (s *pageAccountingSuite) dropMembershipIndexes(t *testing.T) {
+	t.Helper()
+	indexes := []string{"pending_membership_entries_stored_pending", "pending_membership_entries_pending", "pending_membership_entries_expired_stored", "pending_membership_entries_expired_due"}
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	var before, after int
+	var valid bool
+	if err := tx.QueryRow(t.Context(), `select count(*),coalesce(bool_and(indisvalid and indisready),false)from pg_index where indexrelid=any(select to_regclass(x)from unnest($1::text[])x)`, indexes).Scan(&before, &valid); err != nil || before != len(indexes) || !valid {
+		t.Fatal("dropped-index control requires all four valid ready membership indexes")
+	}
+	var tags []string
+	for _, index := range indexes {
+		tag, err := tx.Exec(t.Context(), "drop index "+pgx.Identifier{index}.Sanitize())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags = append(tags, tag.String())
+	}
+	if err := tx.QueryRow(t.Context(), `select count(*)from unnest($1::text[])x where to_regclass(x)is not null`, indexes).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.e.write(t, map[string]any{"kind": "control-mutation", "label": s.e.label, "scale": s.scale, "indexes": indexes, "before": before, "after": after, "native_tags": tags})
+	s.e.cause(t, "indexes_dropped/"+s.scale, before == len(indexes) && valid && after == 0)
 }
 func (s *pageAccountingSuite) physicalState(t testing.TB) json.RawMessage {
 	t.Helper()

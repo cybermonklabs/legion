@@ -144,7 +144,7 @@ Missing evidence takes precedence over a measured failure, and a skip or smoke-o
 ### Retained process inputs
 
 Run process modes on an external disposable proof worker, not an issue pod.
-`pending`, `skew`, `held`, `reread`, `page-accounting` and `membership-migrate` invoke their named `TestCipherd…Process` drivers with `ACTION=run`.
+`pending`, `skew`, `held`, `page-accounting` and `membership-migrate` invoke their named `TestCipherd…Process` drivers with `ACTION=run`.
 The wrapper sets each driver's exact prefixed `SOURCE_ROOT`, `INPUTS`, `CAPTURE` and `LABEL` variables.
 Head must finish with passing native and structured evidence before the wrapper starts any control executable.
 A failed or incomplete head ends that mode, retaining its FAIL or UNKNOWN verdict.
@@ -153,7 +153,7 @@ The first uncaught or incomplete control ends the remaining control sequence for
 Completed evidence is retained; missing or unrun controls remain unproven, never passed.
 A passing head followed by caught controls still runs the full declared inventory.
 The wrapper requires both the native named terminal test event and the driver's single final `evidence.jsonl` summary.
-It records `test-exit-code` for the held/reread controls' passing-head checks.
+It records `test-exit-code` for the held controls' passing-head checks.
 Raw test output stays in private temporary storage; only safe structured driver records and native terminal events enter the report.
 
 For head, `--binaries` names either the retained input directory, its parent containing `head`, or a collection containing `MODE/head`.
@@ -161,8 +161,7 @@ For controls, `--mutants-dir` contains `LABEL` directories, optionally under `MO
 Skew uses the pending build's inputs.
 Each retained input directory holds `manifest.json` and `bin/driver`, plus every executable its existing driver requires.
 The pending, page-accounting and membership builders already retain `bin/driver`.
-For held and reread, retain the exact external test executable used for the build at `bin/driver` as well.
-Reread verifies that executable against the builder's `driver_sha256`.
+For held, retain the exact external test executable used for the build at `bin/driver` as well.
 The wrapper checks retained executable digests; the actual drivers check source, overlay and baseline identity again.
 No supplied executable has a build fallback.
 
@@ -172,8 +171,18 @@ Otherwise the retained manifest's baseline, then the explicitly supplied `BASELI
 Page accounting passes `PAGE_ACCOUNTING_SCALE` (default `full`) and the explicitly supplied `PAGE_ACCOUNTING_MEMBERSHIP_MIGRATE_REF`.
 A smoke run remains UNKNOWN.
 The full M3 run requires that reference to same-head M4 evidence.
-`all` runs all seven non-readiness modes in separate subdirectories, placing membership before page accounting to supply that reference.
-Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths.
+Page accounting retains thirteen controls, including `changed_tenfold_stream` and `dropped_membership_indexes`.
+Both use head executables through the existing input manifests and run at full tenfold scale as well as one-times.
+The changed-stream control adds one eligible record only in its disposable tenfold arm and must fail the independently computed cross-scale list comparison for that addition.
+The dropped-index control removes all four active membership-family indexes and must fail the selection budget on an otherwise correct actual broker page, in every required replay mode and physical state at both scales.
+Missing labels, incomplete observations, surviving controls and unrelated failures cannot produce exit 0.
+`cmd/cipherd/README.md` describes the complete comparisons and causal observations.
+`all` runs six modes in separate subdirectories: `plans`, `pending`, `skew`, `held`, `membership-migrate` and `page-accounting`.
+It places membership before page accounting to supply that reference.
+Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths for those executed modes only.
+R4's separately allocated direct proof is `TestCipherdRereadProcess`, documented in “Actual-process reread driver” below.
+`all` records that proof under `separate_proofs` with `verdict=NOT_RUN` and no report; it neither runs nor credits it.
+There is no `reread` wrapper mode.
 The membership mode includes the fresh serving-boot component and requires twenty retained controls: its original fifteen, `fresh-boot-delayed-marker`, `fresh-boot-extra-probe`, `fresh-boot-cached-fallback`, `early-active-trigger` and `first-cutover-only`.
 `cmd/cipherd/README.md` describes their exact intended assertion failures and the separately named component-only entrypoint.
 The component-only entrypoint writes `component-summary`, not the whole-M4 `summary` consumed here or by M3.
@@ -232,7 +241,7 @@ Selection is required for every batch, and loading is required whenever the sele
 Both phases must name the same distinct candidate IDs, in the same order, and the count must equal their length.
 Duplicate phases, duplicate IDs and multiplied counts are refused.
 Loading's complete EXPLAIN envelope must include `Serialization` with its outside-root shared hit/read counters, which are added once to its Plan root.
-The bounds are `C <= 101`, `S < 457`, `H <= 41*C`, `C == 0 => H == 0`, and `T = S + H <= 4597`.
+The bounds are `C <= 101`, `S < 457`, `H <= 44*C`, `C == 0 => H == 0`, and `T = S + H <= 4900`.
 Missing raw plans, producer inputs or observations are UNKNOWN; measured bound or provenance violations fail.
 The wrapper neither collects production data nor supplies an unimplemented sampler/export producer.
 

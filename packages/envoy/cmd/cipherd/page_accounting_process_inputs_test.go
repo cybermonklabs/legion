@@ -41,6 +41,8 @@ func pageAccountingMutations() []pageAccountingMutation {
 		{"delay_interval_until_sweep", "exact_boundary", "", ""},
 		{"disable_old_writer_trigger", "final_equality", "", ""},
 		{"stale_backfill_resurrect", "final_equality", "", ""},
+		{"changed_tenfold_stream", "cross_scale_fixed_list", "", ""},
+		{"dropped_membership_indexes", "selection_budget", "", ""},
 	}
 }
 func pageAccountingBuildEnv(t *testing.T) []string {

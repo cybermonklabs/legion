@@ -143,18 +143,13 @@ The control then makes a real request, finds its `request.created` row and check
 Re-enabling the heap option, or the TOAST option, makes the same check refuse.
 The control checks options only and claims no absence of automatic maintenance: such a claim would need a real positive witness on a separate unprotected control, and missing activity earns no pass.
 
-## Why the full accounting matrix runs before the parallel tests
+## Accounting coverage within the unchanged CI clocks
 
-`TestPendingPageAccountingStaysWithinApprovedBounds` does not call `t.Parallel()`, and its first line says why.
-go test runs every top-level test that does not call `t.Parallel()` before it releases the paused parallel tests, and the package's `TestMain` lets 4 of those run at once (`requestsTestParallelism`).
-As a parallel test, the whole one-times and tenfold matrix could wait for one of those slots while the package's one 20-minute deadline, the unit step's `--timeout 20m`, already ran.
-In the sequential phase it holds no slot and waits on no parallel test, though it need not be the first test the binary calls.
-Its body is unchanged: the one-times conditions, the explicit VACUUM among them, run first, then the same database is expanded tenfold and the tenfold conditions run.
-Every other test of the package still runs under the same package clock: an earlier sequential test before the matrix, and the parallel tests after it rather than beside it.
-So the whole package, not the matrix alone, must end within the 20-minute package deadline, the unit step's 30 minutes and leg 2's 48-minute job.
-Other packages of the leg still share the runner and the `postgres` service.
-This placement claims no time saved, no fit within the deadline and no physical preservation; backend reuse and physical outcomes are still observed and reported.
-The times of the `run`, `pause` and `cont` events that test2json records for a test are when that output was collected, not exact moments a parallel slot was taken or given back.
+`TestPendingPageAccountingStaysWithinApprovedBounds` calls `t.Parallel()` and retains the complete one-times matrix, its authoritative fixed-list comparison, physical guards and every one-times control.
+The actual-process `TestCipherdPageAccountingProcess` owns the tenfold page-obstruction matrix and cross-scale candidate-key and visible-list comparison.
+It also retains the dropped-membership-index causal control at both history scales.
+The whole CI package must still finish within the 20-minute package deadline, the unit step's 30 minutes and leg 2's 48-minute job.
+This allocation claims no runtime fit or physical preservation.
 
 ## What the fixture's setup stages log
 
@@ -178,19 +173,6 @@ A command that cannot start, exits non-zero, times out or exits on a signal logs
 With the variable unset or empty, the helper runs no checkpoint command and keeps the same stage log lines.
 The stage helper itself changes no statement, order, transaction, bound or assertion.
 
-Only `accountingObstructions`'s `large && factor == 10` `history_requests` INSERT uses adjacent ascending 128-block CTID ranges of the immutable temporary `accounting_grants` heap, with an open final range.
-Its one `SetupStages.Run` counts the whole staging population once before processing ranges, independently of their predicates, and includes ordinary non-ANALYZE EXPLAIN validation and all INSERTs.
-Its stage count and start/completion checkpoints do not grow with the number of ranges.
-Every INSERT plan must use TID-range access for a multi-range heap; one range over a small heap may use a single sequential scan.
-There is no per-range population count or count EXPLAIN.
-`history_request_batch event=start` records each range's physical bounds before EXPLAIN and INSERT, without a command tag or affected count.
-Its `event=done` line retains the native command tag and affected count; an INSERT's native error records `event=failed` with SQLSTATE only beside the bounds.
-A range without a returned native result has no recorded tag or affected count.
-The separate `history_request_batches` line reports the independently counted actual staging population and the sum of native affected counts, which must agree; it has no aggregate command tag.
-There is no per-range clock, context, deadline or checkpoint subprocess.
-The target expressions, staged identities, constraints, indexes, trigger state, outer transaction, later ANALYZE/derive/reconciliation order and measured read windows are unchanged.
-`TestAccountingHistoryRequestBatches` uses small real-Postgres correctness heaps to check empty, exact-boundary and partial-final coverage and rollback after a late foreign-key refusal.
-This fixture method establishes no runtime, physical-preservation or full-corpus result.
 
 ## What the no-index collection observer records
 

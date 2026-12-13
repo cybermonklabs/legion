@@ -188,13 +188,18 @@ PAGE_ACCOUNTING_ACTION=run PAGE_ACCOUNTING_LABEL=head PAGE_ACCOUNTING_SOURCE_ROO
 
 The default corpus retains one million grants, at least 10,000 enrollments, 602 body inputs and four real-writer controls.
 The same run grows irrelevant history and other-approver records tenfold without changing selected identities or keys.
+The driver retains each traversal's existing independent oracle candidate-key and visible lists, then compares tenfold with one-times after the first physical-state matrix.
+This comparison adds no oracle read, warmup or source write to the ordinary measured arm.
+The `selected_stream_fixed` evidence field is the result of that comparison; the epoch witness is not compared across scales because tenfold adds launcher history.
+The ordinary CI accounting test retains its complete one-times matrix, fixed-list authoritative-answer comparison and controls, with a leading `t.Parallel()`.
+Only the duplicated tenfold expansion leaves that CI test; this process proof retains both scales.
 `PAGE_ACCOUNTING_SCALE=smoke` uses smaller history and body fixtures and reports `SMOKE_PASS`, never a full result.
 The 1,000-hidden-record traversal remains in smoke mode.
 Each HTTP page has its own completed nonce-bounded `pgrelay.StartCapture` window.
 The driver replays the captured SQL and losslessly decoded bindings through the shared `explaintest.ExplainEnvelopeIn` helper with TEXT serialization.
 Forced custom, forced generic, fresh default and warmed default plans are retained separately, before explicit vacuum and after it.
 Every call must use one selection batch, at most one loading statement and one read-only REPEATABLE READ snapshot.
-The bounds are `C <= 101`, `S < 457`, `H <= 41*C` and `T = S + H <= 4,597`; zero candidates execute no loading SQL.
+The bounds are `C <= 101`, `S < 457`, `H <= 44*C` and `T = S + H <= 4,900`; zero candidates execute no loading SQL.
 Hidden and unverifiable candidates count once in `C`.
 The evidence retains each traversal's call count and uncapped total, including `hidden_1000_then_one_visible_traversal`.
 Each response must finish before the route's four-second deadline.
@@ -260,7 +265,16 @@ Run each retained control with its own label, inputs and fresh capture directory
 `history_scan`, `per_id_loading`, `drop_loading_from_total`, `multiply_denominator`,
 `second_visible_lookahead`, `second_selection_batch`, `empty_cursor_on_short_page`,
 `delete_overdue_membership_on_dismiss`, `delay_interval_until_sweep`,
-`disable_old_writer_trigger` and `stale_backfill_resurrect`.
+`disable_old_writer_trigger`, `stale_backfill_resurrect`, `changed_tenfold_stream`
+and `dropped_membership_indexes`.
+The last two reuse the head executables and run both full history scales on their own disposable databases.
+At tenfold only, `changed_tenfold_stream` adds one distinct eligible record for `alice@example.com` through `storetest.BulkFixture`.
+The real independent oracle must observe exactly that addition in the no-state, pending and combined lists, with every other compared list unchanged.
+The computed `selected_stream_fixed=false` must then fail exactly `cross_scale_fixed_list`; setup or unrelated failures cannot catch the control.
+`dropped_membership_indexes` drops the four active membership-family indexes on each scale's primary copy.
+Its actual broker expired page must retain all 101 independently expected candidate keys, the visible payload and exact cursor.
+Selection must fail its budget in custom, generic, fresh default and warmed default plans, before and after explicit vacuum, at both scales.
+Every mutation, page-equality and per-mode failure observation is required; missing or wrong causal evidence cannot catch either control.
 Only `control=CAUGHT` with exactly the declared failure reason is a caught control.
 Setup failures and unrelated failures report `UNKNOWN`.
 Fast local checks of the numeric and real-wire trace validators are:
@@ -269,6 +283,8 @@ Fast local checks of the numeric and real-wire trace validators are:
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess ./cmd/cipherd \
   -run '^TestPageAccounting(Evidence|Trace)Controls$' -count=1 -parallel=1 -timeout=85s -v
+go test -tags=hotreadsprocess ./cmd/cipherd \
+  -run '^TestPageAccounting(CrossScaleLists|CrossScaleEvidence|AddedRecordCause|ScaleControlCauses)$' -count=1 -parallel=1 -timeout=85s -v
 ```
 
 ### Membership initialization process driver

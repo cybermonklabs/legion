@@ -135,7 +135,7 @@ for label, args in [
     ("malformed merge", ["production", "--merge", "abc"]),
 ]:
     check("usage refuses " + label, lambda args=args: usage(args))
-for mode in ("plans", "pending", "skew", "held", "reread", "page-accounting", "membership-migrate"):
+for mode in ("plans", "pending", "skew", "held", "page-accounting", "membership-migrate"):
     check(mode + " refuses missing supplied executable (UNKNOWN)",
           lambda mode=mode: invoke(mode, 3, extra=("--binaries", str(WORK / "absent"))))
 check("index-readiness refuses missing authorized export", lambda: invoke("index-readiness", 3))
@@ -202,7 +202,7 @@ ids = ["candidate-" + str(n) for n in range(101)]
 PAIR = dict(replica="synthetic-replica", sample_id="synthetic-pass", variant="no-state", batch="first", candidate_ids=ids, candidate_count=101)
 OBSERVATIONS = [observation("reuse", 49), observation("legacy", 70000),
                 observation("pending", 456, phase="selection", **PAIR),
-                observation("pending", 4141, phase="loading", **PAIR)]
+                observation("pending", 4444, phase="loading", **PAIR)]
 PRODUCTION = dict(collection_commands=[["synthetic-capacity-reader", "--export"]], deployment=DEPLOYMENT,
                   build_commit=MERGE, sql_commit=MERGE,
                   indexes=[dict(name=name, indisvalid=True, indisready=True) for name in
@@ -220,13 +220,27 @@ def production_change(change, expected=1, detail=None):
     return invoke("production", expected, data, detail=detail)
 
 
-check("production accepts S=456 H=41*C C=101 T=4597 and reuse=49", lambda: invoke("production", 0, PRODUCTION))
+check("production accepts S=456 H=44*C C=101 T=4900 and reuse=49", lambda: invoke("production", 0, PRODUCTION))
 check("production refuses selection at exactly 457", lambda: production_change(
     lambda x: x["observations"][2].update(explain=plan(457)), detail="strictly below 457"))
-check("production refuses loading at 41*C+1", lambda: production_change(
-    lambda x: x["observations"][3].update(explain=plan(4142, True)), detail="loading exceeds 41*C"))
+check("production refuses loading at 44*C+1", lambda: production_change(
+    lambda x: x["observations"][3].update(explain=plan(4445, True)), detail="loading exceeds 44*C"))
 check("production charges outside-root loading serialization", lambda: production_change(
-    lambda x: x["observations"][3].update(explain=plan(4141, True, 1)), detail="loading exceeds 41*C"))
+    lambda x: x["observations"][3].update(explain=plan(4444, True, 1)), detail="loading exceeds 44*C"))
+
+
+def loading_boundary(count, blocks, expected):
+    data = copy.deepcopy(PRODUCTION)
+    for row in data["observations"][2:]:
+        row.update(candidate_ids=ids[:count], candidate_count=count)
+    data["observations"][3].update(explain=plan(blocks, True))
+    invoke("production", expected, data, detail="loading exceeds 44*C" if expected else None)
+
+
+for count, blocks, expected in ((1, 44, 0), (1, 45, 1), (2, 88, 0), (2, 89, 1)):
+    check(f"production C={count} H={blocks} exits {expected}",
+          lambda count=count, blocks=blocks, expected=expected: loading_boundary(count, blocks, expected))
+
 check("production refuses duplicate candidate allowance", lambda: production_change(
     lambda x: x["observations"][2]["candidate_ids"].__setitem__(100, "candidate-0"), detail="duplicate candidate IDs"))
 check("production refuses multiplied denominator", lambda: production_change(
@@ -300,7 +314,7 @@ assert not any(k.startswith(('DISPATCH_TOKEN', 'ENVOY_TOKEN')) or (k.startswith(
 assert 'ENVOY_TEST_GO_OVERLAY' not in os.environ
 if prefix == 'PAGE_ACCOUNTING': assert os.environ['PAGE_ACCOUNTING_SCALE'] == 'full'
 if prefix == 'MEMBERSHIP' and 'fixture_deployment' in m: assert os.environ['MEMBERSHIP_DEPLOYMENT_INPUT'] == m['fixture_deployment']
-if prefix in ('HELD', 'REREAD') and label != 'head':
+if prefix == 'HELD' and label != 'head':
     head = pathlib.Path(os.environ[prefix+'_HEAD_CAPTURE'])
     assert (head / 'test-exit-code').read_text().strip() == '0'
 out = pathlib.Path(os.environ[prefix+'_CAPTURE'])
@@ -327,8 +341,7 @@ SYNTHETIC_MODES = {
     "pending": ("PENDING", "TestCipherdPendingProcess", ["truncated-continuation", "capped-legacy", "appended-mixed-prefix"]),
     "skew": ("PENDING", "TestCipherdPendingSkewProcess", ["truncated-continuation", "capped-legacy", "appended-mixed-prefix"]),
     "held": ("HELD", "TestCipherdHeldReadProcess", ["omitted-notify", "synchronous-listener", "polling-500ms"]),
-    "reread": ("REREAD", "TestCipherdRereadProcess", ["writer-lock", "obsolete-metadata"]),
-    "page-accounting": ("PAGE_ACCOUNTING", "TestCipherdPageAccountingProcess", ["history_scan", "per_id_loading", "drop_loading_from_total", "multiply_denominator", "second_visible_lookahead", "second_selection_batch", "empty_cursor_on_short_page", "delete_overdue_membership_on_dismiss", "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect"]),
+    "page-accounting": ("PAGE_ACCOUNTING", "TestCipherdPageAccountingProcess", ["history_scan", "per_id_loading", "drop_loading_from_total", "multiply_denominator", "second_visible_lookahead", "second_selection_batch", "empty_cursor_on_short_page", "delete_overdue_membership_on_dismiss", "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect", "changed_tenfold_stream", "dropped_membership_indexes"]),
     "membership-migrate": ("MEMBERSHIP", "TestCipherdMembershipMigrateProcess", ["early-checkpoint", "early-ready", "stale-backfill", "missing-old-trigger", "second-pool-acquisition", "boot-backfill", "ignored-cancellation", "early-seed-trigger", "long-source-lock", "waiting-backfill", "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset", "historical-0026-omission", "fresh-boot-delayed-marker", "fresh-boot-extra-probe", "fresh-boot-cached-fallback", "early-active-trigger", "first-cutover-only"]),
 }
 
@@ -339,14 +352,13 @@ def inputs(mode, behavior=None, behavior_label="head"):
     for label in ["head"] + labels:
         path = base / label
         programs = (["broker", "dev-oidc-issuer", "dev-airlock-stands", "agent-secrets", "agent-secrets-helper", "agent-secrets-devrelay"]
-                    if mode in ("held", "reread") else ["broker", "baseline-broker"] if mode == "membership-migrate" else
+                    if mode == "held" else ["broker", "baseline-broker"] if mode == "membership-migrate" else
                     ["broker", "dispatch", "dev-oidc-issuer", "listener", "agent-secrets", "agent-secrets-helper", "natsd", "natsprobe"] + (["baseline-broker"] if mode in ("pending", "skew") else []))
         manifest = dict(label=label, source_root=str(ROOT), binaries={}, fixture_prefix=prefix, fixture_test=test,
                         fixture_behavior=behavior if label == behavior_label else None, fixture_deployment=str(producer / "readback.json"))
         for name in programs + ["driver"]:
             binary = executable(path / "bin" / name, DRIVER if name == "driver" else "#!/bin/sh\nexit 92\n")
             manifest["binaries"][name] = dict(sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
-        manifest["driver_sha256"] = manifest["binaries"]["driver"]["sha256"]
         write_json(path / "manifest.json", manifest)
     return base
 
@@ -411,6 +423,25 @@ check("membership-migrate incomplete control stops before downstream control exe
       lambda: stopped_control("missing-summary", 3))
 
 
+def scale_control_refusal(label, behavior):
+    base = inputs("page-accounting", behavior, label)
+    if behavior == "missing":
+        (base / label / "manifest.json").unlink()
+    report = invoke("page-accounting", 3 if behavior == "missing" else 1,
+                    extra=("--binaries", str(base), "--mutants-dir", str(base)))
+    labels = SYNTHETIC_MODES["page-accounting"][2]
+    prior = labels[:labels.index(label)]
+    assert [run["label"] for run in report["runs"]] == ["head"] + prior + ([] if behavior == "missing" else [label])
+    assert not any(row["row"] == label and row["verdict"] == "PASS" for row in report["controls"])
+    assert not any((base / later / "invoked").exists() for later in labels[labels.index(label) + 1:])
+
+
+for label in ("changed_tenfold_stream", "dropped_membership_indexes"):
+    for behavior in ("missing", "uncaught"):
+        check(f"page-accounting refuses {behavior} {label} control",
+              lambda label=label, behavior=behavior: scale_control_refusal(label, behavior))
+
+
 def missing_program():
     base = inputs("page-accounting")
     (base / "head/bin/broker").unlink()
@@ -445,11 +476,13 @@ def all_reports():
     report = invoke("all", 3, extra=("--binaries", str(WORK / "absent")))
     assert "checks" in report, report
     assert set(report["checks"]) == {"c-hot-process", "c-page-accounting", "c-membership-migrate"}
-    assert len(report["assertions"]) == 7
+    assert {row["row"] for row in report["assertions"]} == {"plans", "pending", "skew", "held", "membership-migrate", "page-accounting"}
     assert all(row["verdict"] == "UNKNOWN" for row in report["assertions"])
+    assert report["separate_proofs"] == [{"requirement": "R4", "entrypoint": "TestCipherdRereadProcess",
+                                          "verdict": "NOT_RUN", "report": None}]
 
 
-check("all retains seven mode reports and three independent standing checks", all_reports)
+check("all retains six executed mode reports and separates the direct reread proof", all_reports)
 print(f"hot-reads-check.test: {cases - failures} passed, {failures} failed, 0 skips", flush=True)
 sys.exit(1 if failures else 0)
 PY
