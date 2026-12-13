@@ -953,7 +953,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	w.recordStore = record.NewStore()
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
+		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
@@ -1155,32 +1156,8 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 	return w.records.EnqueueProjectController(ctx, tx, w.dispatchProject, time.Now().UTC())
 }
 
-// queueRecordedGatesPublish queues one design-gates publication for each recorded issue that
-// holds a gate and that Dispatch does not show as done. Dispatch may not yet know a recorded
-// gate, so this pass publishes it without waiting for its document set to change: a tree waiting
-// on approval may otherwise never change that set. A boot that cannot write the rows fails the
-// boot, as the project's gated-steps publication does.
-//
-// A done issue is left out, by the read itself (record.GatedIssues): Dispatch names a gate while
-// its issue is not done there (api.supersededApprovalGates), so a done issue's set is the one set
-// Dispatch would never name, and a closed issue never comes back. An issue in `triage`, `icebox`
-// or `backlog` is published, since Dispatch names its gate as it names a running one, and its tree
-// answers for it the moment a person brings it back. The status read is dispatch_status, what
-// Dispatch last showed, rather than status, which is what the daemon means by the issue.
-//
-// It queues at every boot, as the project's list does, because the daemon keeps no record of what
-// it last published, so each boot does cost Dispatch one write for every live gated issue: the
-// enqueue's payload comparison (EnqueueDesignGates) matches only a row still waiting in the
-// outbox, and a row the lane has delivered is gone. What it buys is a restart loop, where the
-// rows of the boot before are still pending and a second boot queues no row beside them. A boot
-// costs the record two queries — the issues to publish, then their gates — and one enqueue each.
-// The lane is woken on commit (projectRecords), which before attach reaches nothing: the outbox's
-// first sweep runs whatever this pass left.
-//
-// Each set says which of its rows hold their tree under this boot's steps (record.GateDocuments),
-// so a boot on a `gates.design` the operator has changed since corrects what Dispatch holds, and
-// a row still pending from an older daemon, whose set says nothing of it, takes this boot's set
-// in its place (the enqueue writes a payload that differs).
+// queueRecordedGatesPublish republishes every unfinished issue on boot, including issues with no
+// documents. Each issue's open state is evaluated against its tree root's gate.
 //
 // The same pass over the gates it holds queues one pending-basis seed (record.PendingBasisSeed)
 // for each step of the project that waits, closed, on an ancestor's approval request
@@ -1193,8 +1170,7 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 // carry their roots' generations, which the pass reads once (record.ReadIssuesAndTreeRoots, the
 // read the gate seeds below share) where any step waits so or any gate reads closed, and not at all
 // otherwise, and run on each root's lifecycle lane once the outbox attaches. An issue Dispatch
-// shows done is left out by the read (record.GatedIssues), as its gates are left out of the
-// publication. A restart loop that queues a second seed beside one still waiting costs one more
+// shows done is left out of the seeds and publication. A restart loop that queues a second seed beside one still waiting costs one more
 // read of Dispatch: the seed's fact is the step, the request, the registration it reads for and
 // what the read found, so it applies once.
 //
@@ -1214,18 +1190,32 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 	now := time.Now().UTC()
 	queued, seeded := 0, 0
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		live, err := w.records.GatedIssues(ctx, tx, w.dispatchProject)
+		all, err := w.records.PublicationIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}
-		gates, err := w.records.Gates(ctx, tx, live)
+		gateKeys := make([]string, 0, len(all))
+		roots := make(map[string]bool, len(all))
+		for _, issue := range all {
+			roots[issue.Key] = true
+			gateKeys = append(gateKeys, issue.Key)
+		}
+		gates, err := w.records.Gates(ctx, tx, gateKeys)
 		if err != nil {
 			return err
 		}
 		var pending, closed []record.DesignGate
 		var keys []string
-		for _, issue := range live {
-			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(w.gatedSteps, gates[issue])}
+		for _, item := range all {
+			if item.DispatchStatus == record.DoneStatus {
+				continue
+			}
+			issue := item.Key
+			var open *bool
+			if roots[item.Tree] {
+				open = new((record.TreeGate{Steps: w.gatedSteps, Rows: gates[item.Tree]}).Open())
+			}
+			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(w.gatedSteps, gates[issue]), Open: open}
 			if err := w.records.EnqueueDesignGates(ctx, tx, publish, now); err != nil {
 				return err
 			}

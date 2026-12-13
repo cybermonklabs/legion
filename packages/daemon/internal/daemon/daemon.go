@@ -4913,10 +4913,12 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // runs.
 type projectRecords struct {
 	record.Store
-	project  string
-	wake     func(issue string, kind record.OutboxKind)
-	live     func()
-	catchUps *catchUpPacing
+	project      string
+	wake         func(issue string, kind record.OutboxKind)
+	live         func()
+	catchUps     *catchUpPacing
+	gateSteps    []record.DesignStep
+	publishGates bool
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -4931,8 +4933,35 @@ func ProjectRecords(project string) record.Store {
 }
 
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	var before *record.Issue
+	var err error
+	if s.publishGates {
+		before, err = s.Store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+	}
 	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
 		return err
+	}
+	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
+		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
+		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
+		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		for _, member := range members {
+			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
+				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	s.liveOnCommit(ctx)
 	return nil

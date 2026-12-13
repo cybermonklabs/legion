@@ -2323,6 +2323,8 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 // its CLI can name the document a step holds without reading the daemon's record. Issue is the
 // issue key, and Gates the steps it records a document for, empty for an issue whose gates record
 // none, which is the set that clears what Dispatch holds.
+// Open is the evaluated gate of the issue's tree, or nil when its root is unavailable or the
+// payload was queued by an older daemon.
 //
 // The row belongs to its issue, unlike the gated_steps_publish beside it, so it waits on that
 // issue's board lane among the issue's other Dispatch writes. The write replaces the issue's
@@ -2330,6 +2332,7 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 type DesignGatesPublish struct {
 	Issue string               `json:"issue"`
 	Gates []DesignGateDocument `json:"gates"`
+	Open  *bool                `json:"open"`
 }
 
 // DesignGateDocument is one step of a publication, the document that step's gate recorded, and

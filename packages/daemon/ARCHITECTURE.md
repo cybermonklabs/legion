@@ -104,6 +104,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - A closed design gate holds the start of a merger; closing it over a merger already running sends a notice without moving the phase (`internal/workflow/gate.go`).
   The daemon submits no merge and changes no merge setting: the merger follows the repository's required reviews, checks and rulesets without bypassing or re-implementing them.
+  The daemon publishes each unfinished issue's tree gate state to Dispatch, including an unknown state when its tree root is unavailable; the publication is retried through the outbox.
   The merger acts only on the pull request its issue records.
   A merger's completion records its phase row without advancing an issue in `merging`; a completion taken in `verifying` rejudges the close (`internal/workflow/engine.go`, `internal/workflow/next_change.go`).
 

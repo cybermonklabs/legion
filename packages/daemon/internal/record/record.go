@@ -3718,6 +3718,8 @@ type Store interface {
 	// every per-fact read take, so a fact's cost does not grow with the done records a project
 	// keeps; a done record is read only by key (Issue, IssuesOf) or by tree (TreeIssues).
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
+	// PublicationIssues returns the project's unfinished issues and their recorded tree roots.
+	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// IssuesOf is the record of each of keys that is an issue of project, by key, leaving out a key
 	// with no record; no keys read nothing.
 	IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
@@ -4746,10 +4748,8 @@ type Store interface {
 	// under the fact lock. An issue with no gate has no entry. An empty issues makes no read and
 	// answers an empty map.
 	Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[DesignStep]DesignGate, error)
-	// GatedIssues is the key of each issue of project that holds at least one design gate and that
-	// Dispatch does not show as done, in key order: the issues a pass over every recorded gate
-	// publishes (the daemon's boot publication), read in one query rather than one per record. An
-	// issue with no gate, and one Dispatch shows done, is left out.
+	// GatedIssues is each issue of project that holds a design gate and that Dispatch does not
+	// show as done, in key order.
 	GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
 	// GatesForArtifact is every gate registered on artifactID, in issue order: the document owner's
 	// gate and each copy a hand-over carried to a child of its tree. Each row carries its own step.
