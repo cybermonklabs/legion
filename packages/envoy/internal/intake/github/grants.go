@@ -128,17 +128,17 @@ type KeeperConfig struct {
 // Keeper is the grant one loop waits on (Run, Served), and the transport its calls go through
 // (Transport).
 type Keeper struct {
-	config   KeeperConfig
-	rotating cipherclient.Rotating
-	served   chan struct{}
-	once     sync.Once
+	config KeeperConfig
+	served chan struct{}
+	once   sync.Once
 	// lifetime is the lifetime each request but a successor asks for: nil until Cipher refuses a
 	// request naming a bound below the lifetime it asked for, and that bound from then on. Run
 	// alone reads and sets it.
 	lifetime *int
 
 	mu sync.Mutex
-	// held is the live grant, nil where none is.
+	// held is the live grant with the transport its calls go through, nil where none is. One value
+	// carries both, so a call, a serve and a drop each see a grant with its own transport.
 	held *heldGrant
 	// notify wakes Run when a grant is dropped outside it (end).
 	notify chan struct{}
@@ -147,6 +147,9 @@ type Keeper struct {
 // heldGrant is a served grant as the Keeper holds it.
 type heldGrant struct {
 	grantID, requestID string
+	// transport sends a call through Cipher's proxy under this grant; a call in flight when the
+	// grant is replaced or dropped completes on it.
+	transport http.RoundTripper
 	// lifetime is the lifetime Cipher states for the grant's request, which each successor of it
 	// asks for, since Cipher refuses a successor of any other; nil for a grant that lasts until the
 	// session ends.
@@ -181,7 +184,8 @@ func NewKeeper(config KeeperConfig) (*Keeper, error) {
 // Transport is the transport of the live grant: each call goes through Cipher's proxy under it,
 // none is sent while no grant is live (cipherclient.ErrNoGrant) or once the held grant's stated end
 // has passed, and a call the proxy refuses for the grant ends that grant at once, so no later call
-// goes through it.
+// goes through it. A call in flight across a new grant's serve completes on the grant it started
+// with, and its refusal ends that grant alone.
 func (k *Keeper) Transport() http.RoundTripper { return keeperTransport{k} }
 
 type keeperTransport struct{ k *Keeper }
@@ -189,13 +193,19 @@ type keeperTransport struct{ k *Keeper }
 func (t keeperTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	t.k.dropEnded()
 	held := t.k.current()
-	response, err := t.k.rotating.RoundTrip(request)
-	if errors.Is(err, cipherclient.ErrProxyRefusedGrant) && held != nil {
+	if held == nil {
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+		return nil, cipherclient.ErrNoGrant
+	}
+	response, err := held.transport.RoundTrip(request)
+	if errors.Is(err, cipherclient.ErrProxyRefusedGrant) {
 		reason := ReasonRevoked
 		if !held.expiresAt.IsZero() && !t.k.config.Clock.Now().Before(held.expiresAt) {
 			reason = ReasonEnded
 		}
-		t.k.end(held, reason)
+		t.k.end(held.grantID, reason)
 	}
 	return response, err
 }
@@ -224,11 +234,11 @@ func (k *Keeper) current() *heldGrant {
 	return k.held
 }
 
-// end drops held for reason where it is still the held grant, and wakes Run to ask again: its
-// repositories are uncovered and no call goes through it from this moment, also while Run waits
-// for the answer to a request.
-func (k *Keeper) end(held *heldGrant, reason string) bool {
-	if !k.drop(held, reason) {
+// end drops the grant grantID names for reason where it is still the held grant, and wakes Run to
+// ask again: its repositories are uncovered and no call goes through it from this moment, also
+// while Run waits for the answer to a request.
+func (k *Keeper) end(grantID, reason string) bool {
+	if !k.drop(grantID, reason) {
 		return false
 	}
 	select {
@@ -268,9 +278,12 @@ func (k *Keeper) Run(ctx context.Context) {
 	}
 	defer func() {
 		k.mu.Lock()
+		held := k.held
 		k.held = nil
 		k.mu.Unlock()
-		k.rotating.Clear()
+		if held != nil {
+			retire(held.transport)
+		}
 		if k.config.Live != nil {
 			k.config.Live.untrack(k)
 		}
@@ -296,12 +309,14 @@ func (k *Keeper) Run(ctx context.Context) {
 				k.lifetime = &seconds
 				if replaced != nil {
 					k.mu.Lock()
-					replaced.bounded = true
+					if k.held != nil && k.held.grantID == replaced.grantID {
+						k.held.bounded = true
+					}
 					k.mu.Unlock()
 				}
 				continue
 			case replaced != nil && unknownGrant(answer, err):
-				k.drop(replaced, ReasonRevoked)
+				k.drop(replaced.grantID, ReasonRevoked)
 				continue
 			case replaced != nil && errors.As(err, &endless):
 				// Its renewal moment has passed (renewed), so waitHeld waits for its end alone.
@@ -315,7 +330,7 @@ func (k *Keeper) Run(ctx context.Context) {
 				wait = min(wait, notLater.ReplacedExpiresAt.Sub(k.config.Clock.Now())/2)
 			case decided(err):
 				if held := k.current(); held != nil {
-					k.drop(held, ReasonRefused)
+					k.drop(held.grantID, ReasonRefused)
 				}
 			}
 			if k.waitRetry(ctx, wait) {
@@ -343,7 +358,7 @@ func (k *Keeper) Run(ctx context.Context) {
 func (k *Keeper) dropEnded() {
 	held := k.current()
 	if held != nil && !held.expiresAt.IsZero() && !k.config.Clock.Now().Before(held.expiresAt) {
-		k.drop(held, ReasonEnded)
+		k.drop(held.grantID, ReasonEnded)
 	}
 }
 
@@ -460,14 +475,17 @@ func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
 	if err != nil {
 		return err
 	}
-	held := &heldGrant{grantID: answer.GrantID, requestID: answer.RequestID, lifetime: answer.LifetimeSeconds, expiresAt: expiresAt}
+	held := &heldGrant{grantID: answer.GrantID, requestID: answer.RequestID, transport: transport, lifetime: answer.LifetimeSeconds, expiresAt: expiresAt}
 	if !expiresAt.IsZero() {
 		held.renewAt = expiresAt.Add(-min(renewBefore, expiresAt.Sub(now)/2))
 	}
 	k.mu.Lock()
+	replaced := k.held
 	k.held = held
 	k.mu.Unlock()
-	k.rotating.Swap(transport)
+	if replaced != nil {
+		retire(replaced.transport)
+	}
 	k.once.Do(func() { close(k.served) })
 	if k.config.Live != nil {
 		k.config.Live.servedGrant(answer.GrantID, answer.RequestID, k.config.Entry, k.config.Target)
@@ -509,7 +527,7 @@ func (k *Keeper) waitHeld(ctx context.Context) bool {
 		case <-timer.C():
 		}
 		if !k.config.Clock.Now().Before(held.expiresAt) {
-			k.drop(held, ReasonEnded)
+			k.drop(held.grantID, ReasonEnded)
 			return false
 		}
 		k.mu.Lock()
@@ -519,22 +537,32 @@ func (k *Keeper) waitHeld(ctx context.Context) bool {
 	}
 }
 
-// drop stops using held, where it is still the held grant, and reports whether it was: no call
-// goes through it from now, its repositories are uncovered, and the event is told with its reason.
-func (k *Keeper) drop(held *heldGrant, reason string) bool {
+// drop stops using the grant grantID names, where it is still the held grant, and reports whether
+// it was: no call starts through it from now, its repositories are uncovered, and the event is
+// told with its reason. Calls in flight on it complete.
+func (k *Keeper) drop(grantID, reason string) bool {
 	k.mu.Lock()
-	if k.held != held {
+	held := k.held
+	if held == nil || held.grantID != grantID {
 		k.mu.Unlock()
 		return false
 	}
 	k.held = nil
 	k.mu.Unlock()
-	k.rotating.Clear()
-	k.config.Logger.Warn("intake grant: no live grant; its repositories are uncovered and a new grant is asked for", "entry", k.config.Entry, "target", k.config.Target.key(), "grant_id", held.grantID, "reason", reason)
+	retire(held.transport)
+	k.config.Logger.Warn("intake grant: no live grant; its repositories are uncovered and a new grant is asked for", "entry", k.config.Entry, "target", k.config.Target.key(), "grant_id", grantID, "reason", reason)
 	if k.config.Uncovered != nil {
 		k.config.Uncovered(reason)
 	}
 	return true
+}
+
+// retire closes the idle connections of a transport no new call starts on; a call in flight on it
+// keeps its own connection.
+func retire(transport http.RoundTripper) {
+	if closer, ok := transport.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 // answerLine writes the answer line of one request: the instance, the profile, the enrollment, the

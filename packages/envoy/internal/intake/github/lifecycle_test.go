@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -459,6 +460,70 @@ func TestReadGrantsCancelEveryRemovedGroupBeforeJoining(t *testing.T) {
 				if answer, err := readThrough(t, reads, "acme/proofs", "acme/proofs"); err != nil || answer.Status != http.StatusOK {
 					t.Fatalf("the unchanged group's transport answered %d, %v", answer.Status, err)
 				}
+			}
+		})
+	}
+}
+
+// pausedRefusal is a grant's transport whose call waits until release closes, then answers as the
+// proxy answers a call on a grant Cipher ended.
+type pausedRefusal struct{ entered, release chan struct{} }
+
+func (p pausedRefusal) RoundTrip(*http.Request) (*http.Response, error) {
+	close(p.entered)
+	<-p.release
+	return nil, cipherclient.ErrProxyRefusedGrant
+}
+
+// A call in flight on a grant that the proxy then refuses ends that grant, and that grant alone: a
+// successor served while the call was in flight stays in use, while the same grant served again
+// with a new end is still the grant the call was on, and is ended.
+func TestAnInFlightCallsRefusalEndsTheGrantItWasOnAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		serve   func(t *testing.T, keeper *github.Keeper, end time.Time)
+		covered bool
+		reasons []string
+	}{
+		{"a successor served meanwhile", func(t *testing.T, keeper *github.Keeper, end time.Time) {
+			keeper.HoldForTest("grant-b", http.DefaultTransport, end)
+		}, true, nil},
+		{"the same grant served again meanwhile", func(t *testing.T, keeper *github.Keeper, end time.Time) {
+			if err := keeper.ServeAgainForTest(end.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}, false, []string{github.ReasonRevoked}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			env := &grantEnv{}
+			clk := clocktest.New(time.Now())
+			cipher := &github.Cipher{Session: cipherclient.NewSessionClient(cipheraddr.New("http://127.0.0.1:1"), http.DefaultClient), Signer: &cipherclient.KeySigner{}}
+			keeper, err := github.NewKeeper(github.KeeperConfig{Cipher: cipher, Entry: readEntry, Target: github.Target{Account: "acme", Repositories: []string{"acme/proofs"}}, Clock: clk, Logger: (&lineLog{}).Logger(), Uncovered: env.uncovered})
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := clk.Now().Add(time.Hour)
+			call := pausedRefusal{entered: make(chan struct{}), release: make(chan struct{})}
+			keeper.HoldForTest("grant-a", call, end)
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, rigAPI+"/repos/acme/proofs", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan error, 1)
+			go func() {
+				_, err := keeper.Transport().RoundTrip(request)
+				answered <- err
+			}()
+			testwait.Receive(t, "the call on grant-a in flight", call.entered)
+			row.serve(t, keeper, end)
+			close(call.release)
+			if err := testwait.Receive(t, "the call on grant-a answered", answered); !errors.Is(err, cipherclient.ErrProxyRefusedGrant) {
+				t.Fatalf("the call answered %v; want %v", err, cipherclient.ErrProxyRefusedGrant)
+			}
+			if keeper.Covered() != row.covered || !slices.Equal(env.Reasons(), row.reasons) {
+				t.Fatalf("after the late refusal: covered %v, uncovered %v; want covered %v, uncovered %v", keeper.Covered(), env.Reasons(), row.covered, row.reasons)
 			}
 		})
 	}

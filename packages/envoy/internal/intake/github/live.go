@@ -204,7 +204,7 @@ func (l *Live) read(ctx context.Context) {
 		if !held.expiresAt.IsZero() && held.expiresAt.Sub(now) <= dateResolution {
 			continue
 		}
-		if k.end(held, ReasonEndedEarly) {
+		if k.end(held.grantID, ReasonEndedEarly) {
 			endedEarly = append(endedEarly, held.grantID)
 		}
 	}
