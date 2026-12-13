@@ -51,7 +51,7 @@ func newHealthzRepairRig(t *testing.T, machineID string) *grantGuardRig {
 	receiving := startReceiverRig(t, rig.client.Conn.ConnectedUrl(), machineID, "pod-a",
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	receiving.awaitState(t, receiveActive, 10*time.Second)
-	rig.deps.caches = listenerCaches(rig.deps.registry, rig.deps.sessions, nil)
+	rig.deps.caches = listenerCaches(rig.deps.registry, rig.deps.sessions, nil, nil)
 	rig.deps.receiver = receiving.receiver
 	return rig
 }
@@ -69,7 +69,7 @@ func reportsOver(d *listenerDeps) listenerReports {
 	served.Store(d)
 	met := metrics.New()
 	registerListGauges(met, &served)
-	return listenerReports{healthz: healthzHandler(&served, nil, nil), metrics: met.Handler()}
+	return listenerReports{healthz: healthzHandler(&served, nil, nil, nil), metrics: met.Handler()}
 }
 
 // healthzAnswer is one /healthz answer: its status code and its body's fields.
@@ -201,7 +201,7 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 		return restarted.Servable() == nil
 	})
 	unread := reportsOver(&listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions,
-		caches: listenerCaches(restarted, rig.deps.sessions, nil), receiver: rig.deps.receiver})
+		caches: listenerCaches(restarted, rig.deps.sessions, nil, nil), receiver: rig.deps.receiver})
 	answer := unread.health(t, "no whole read of the role claims completed")
 	if reported, _ := answer.body["error"].(string); answer.code != http.StatusOK || answer.body["status"] != "degraded" ||
 		!strings.HasPrefix(reported, "role claim view unavailable: ") {

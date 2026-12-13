@@ -51,6 +51,7 @@ type connectOpts struct {
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
 	keptBuckets                 []string
+	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
@@ -203,8 +204,8 @@ func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
 
 // WithReconnectErrClock overrides the clock the bus reads for the time-based parts of its
 // reconnect reporting: the throttle of the warning a failed reconnect attempt logs
-// (reconnectErrThrottle) and the stall HookStall reports, so a test can see a minute pass without
-// waiting one. nil, the default, is time.Now.
+// (reconnectErrThrottle) and the stall HookStall reports; and for the shared backoff on a
+// bucket request the server refused under the client's grant. nil, the default, is time.Now.
 func WithReconnectErrClock(now func() time.Time) DialOption {
 	return func(o *connectOpts) { o.reconnectErrClock = now }
 }
@@ -266,7 +267,7 @@ func WithStreamMaxBytes(n int64) ConnectOption {
 // replica count, which the keeper of a ConnectOwningStream client raises back to WithReplicas'
 // count each period (keep). Each name must be a bucket the program's NATS grant covers: the
 // keeper reads and updates each one's stream. A named bucket that does not exist yet is skipped
-// until the program creates it.
+// until it is provisioned; the keeper never creates one.
 func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
@@ -405,7 +406,8 @@ func WithWriteDeadline(d time.Duration) DialOption {
 // WithInboxPrefix has every connection the client makes name its inboxes under prefix in place
 // of nats.go's _INBOX (nats.CustomInboxPrefix): its request replies, and every inbox named by the
 // connection's NewInbox, which is how this module names each one. An edge listener takes it
-// (cmd/listener, natsgrant.EdgeInboxPrefix), so its user may subscribe its own inboxes and no other
+// (cmd/listener, natsgrant.EdgeInboxPrefix), and `envoy-infra buckets` takes _INBOX_envoy_buckets
+// (infra/buckets.InboxPrefix), so each one's user may subscribe its own inboxes and no other
 // client's.
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
@@ -790,6 +792,21 @@ type Client struct {
 	// the same credentials. A record retention has spent and anything past publishDenialDepth are
 	// dropped when the next one is recorded, and a read takes the violation it answers with out.
 	deniedPublishes map[string][]publishViolation
+	// bucketGrantMu protects grant episodes and in-flight probes. It is never held while
+	// holding mu or calling NATS.
+	bucketGrantMu       sync.Mutex
+	bucketRefusalLogged map[bucketRequestKey]struct{}
+	// hasBucketRefusalLog is set while bucketRefusalLogged holds a refusal of a request that is not
+	// scheduled (bucketRequestKey.scheduled): any but a bucket's STREAM.INFO or STREAM.UPDATE, such
+	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter)
+	// and an answered watch create (watchRefused) read it, and build subjects to clear only while
+	// it is set. A scheduled request's answer clears its own mark without reading it
+	// (refusedByRecord). It is written under bucketGrantMu and read without it.
+	hasBucketRefusalLog        atomic.Bool
+	bucketRefusedUntil         map[bucketRequestKey]time.Time
+	bucketKeeperLogged         map[bucketRequestKey]struct{}
+	bucketProbes               map[bucketRequestKey]chan struct{}
+	copiedBucketNoGrantBackoff time.Duration
 	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
 	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
 	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
@@ -944,8 +961,8 @@ type Client struct {
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
-	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
-	// never changed.
+	// client's start's hang guard (ownStartGuard, keeperStep). It is set before the keeper starts
+	// and never changed.
 	keeperStepGuard time.Duration
 	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard, read
 	// through ownStartGuard. It is set before the client connects and never changed.
@@ -997,9 +1014,11 @@ type Client struct {
 	// ensure of the stream that succeeds (startKeeperOnce). It is written and read under mu
 	// (startKeeper, awaitKeeper).
 	keeperDone chan struct{}
-	// keptBuckets are the buckets the keeper raises every period: the ones the program named at
-	// its connect (WithKeptBuckets) and the ones it opened since (KeepBucket). They are read and
-	// written under mu, so a pass takes the list as it stands when it starts.
+	// keptBuckets are the buckets the keeper raises every period, and whose refused requests the
+	// grant backoff tracks beside the copied ones (tracksBucket): the ones the program named at its
+	// connect (WithKeptBuckets) and the ones it opened since (KeepBucket). They are read and written
+	// under mu (buckets), and KeepBucket replaces the slice rather than append in place, so a pass or
+	// a lookup takes the list as it stands when it reads it.
 	keptBuckets []string
 	// keepPasses counts the keeper's passes that have ended, a pass that failed included (keep,
 	// keepPass), for a test that must know a pass ran after a change it made: a pass that finds
@@ -1092,7 +1111,7 @@ func Connect(urls []string, options ...ConnectOption) (*Client, error) {
 // copies, the byte limit, the stream's id, the age, the duplicate window and discard that a
 // concurrent start or an operator took away, adds back each of this binary's subjects the stream
 // lacks that overlaps none it carries, and removes no subject (keepStream). It also raises each
-// bucket WithKeptBuckets names that has fewer copies than WithReplicas' count (raiseReplicas).
+// bucket WithKeptBuckets names that has fewer copies than WithReplicas' count (keepBuckets).
 //
 // Only shared listeners call it in a deployment. Edge listeners and Dispatch do not own the stream.
 // It also reads the deployed stream's subjects every streamSubjectsRefresh, as Connect's client does.
@@ -1253,6 +1272,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
+		keptBuckets:                 slices.Clone(opts.keptBuckets),
+		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1262,7 +1283,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
-		keptBuckets:                 opts.keptBuckets,
 		logger:                      opts.logger,
 	}
 	stream := opts.streamConfig()
@@ -1996,8 +2016,8 @@ func (c *Client) HookStall() (time.Duration, error) {
 	return max(c.now().Sub(c.hooksDueSince), 0), c.lastHookErr
 }
 
-// now reads the clock the client takes for its reconnect reporting (WithReconnectErrClock),
-// time.Now when it took none.
+// now reads the clock the client takes for its reconnect reporting and for the keeper's no-grant
+// backoff (WithReconnectErrClock, keepBuckets), time.Now when it took none.
 func (c *Client) now() time.Time {
 	if c.reconnectErrClock == nil {
 		return time.Now()

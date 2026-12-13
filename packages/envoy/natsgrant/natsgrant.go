@@ -315,12 +315,14 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Its start reads the stream and, when the server holds none, waits for it: the start tries the
 // read again by the listener's start rule (cmd/listener/README.md, "Start"), logging at each try
 // an error that names the stream (cmd/listener's edgeStreamMissingLine), until a shared listener
-// creates it. It finds each bucket it opens (bus.EnsureKeyValue): when the server
-// lacks the interest, role, session or spent-proof bucket, or holds it at fewer copies than the
-// deployment's count, the start tries the open again by that rule, logging at each try
-// an error that names the create or raise the server refused, and so waits for the bucket; the
-// Legion agent bucket's open logs one error and is retried in the background, and so is the
-// known-session bucket's, which raises no bucket it finds. Every other listener of this build
+// creates it. It opens copied buckets without creating them: when the server lacks the interest,
+// role or session bucket, the start waits for the operator to provision it, and /healthz answers 503
+// "waiting" naming it. It finds the spent-proof bucket at its open (bus.EnsureKeyValue): when the
+// server lacks that bucket, or holds any bucket at fewer copies than the deployment's count, the
+// start tries the open again by that rule, logging at each try an error that names the create or
+// raise the server refused. The Legion agent bucket's open logs one error and is retried in the
+// background, and so is the known-session bucket's, which raises no bucket it finds. Every other
+// listener of this build
 // creates the spent-proof bucket at its start (cmd/listener's ensureSpentProofBucket), so an edge
 // listener started before any full listener waits for one. Since it holds no call of the listener
 // state bucket, an edge listener opens no delivery lease and delivers as a listener whose grant
@@ -521,9 +523,10 @@ func KVRecordStore(bucket string) []string {
 // nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
 // wider than its call. The listener of this build opens the bucket once a process, on its lease's
 // connection (cmd/listener/lease_bucket.go, openListenerState): at main's start. The lease
-// (main.go, openDeliveryLease) and the bus client's keeper (main.go's main, bus.Client.KeepBucket)
-// share that handle, and it makes the calls on the lease's key alone; a later listener build will
-// make those on the other two key families.
+// (main.go, openDeliveryLease) uses that handle. Once the open succeeds, main adds the bucket to the
+// bus client's keeper (bus.Client.KeepBucket), which raises its stream through the main client's
+// own JetStream context. The lease makes the key calls on its key alone; a later listener build
+// will make those on the other two key families.
 // Below, <u> is the machine's durable (bus.ListenerDurable) as the bucket's keys spell it
 // (bus.ListenerLeaseKey): each byte other than '-', '/', '_', '=', a letter or a digit, each '.'
 // and the '%' of each of the durable's escapes among them, is written as '/' and two upper-case
@@ -538,15 +541,15 @@ func KVRecordStore(bucket string) []string {
 //     awaitStream, from ensureKeyValue's awaitReplicasCurrent and awaitStreamLeader), the handle's
 //     open (internal/bus/kv.go, wrapKeyValue), the age raise's read (bus.RaiseMaxAge, from
 //     openListenerState), an update's read-back (internal/bus/stream.go, updateStream) and the
-//     keeper's raise (kv_ensure.go, raiseReplicas, from internal/bus/keeper.go,
-//     bus.Client.keepPass): nats.go's (*js).StreamInfo in jsm.go and jetstream's
-//     (*jetStream).Stream in jetstream/jetstream.go.
+//     keeper's read of the bucket it raises (kv_ensure.go, readBucketStream, from
+//     internal/bus/keeper.go, bus.Client.keepBuckets): nats.go's (*js).StreamInfo in jsm.go and
+//     jetstream's (*jetStream).Stream in jetstream/jetstream.go.
 //   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
 //     kv_create.go, createBucketStream, from ensureKeyValue's createBucket, from
 //     openListenerState's bus.EnsureKeyValue): nats.go's AddStream in jsm.go.
 //   - $JS.API.STREAM.UPDATE.KV_envoy_listener: the copy raise (ensureKeyValue to raiseStream to
 //     updateStream), the age raise (openListenerState to bus.RaiseMaxAge to updateStream), the
-//     keeper's raise (raiseReplicas to raiseStream) and the create's update of a bucket another
+//     keeper's raise (keepBuckets to raiseStream) and the create's update of a bucket another
 //     pod created first (createBucketStream): UpdateStream in nats.go's jsm.go.
 //   - $JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.<key>, one subject for each key family
 //     below: every Get, a direct get of the key's last message with no body, since every bucket

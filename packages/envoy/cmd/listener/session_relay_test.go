@@ -2365,6 +2365,7 @@ accounts {
 `
 	_, uri := testnats.StartConfig(t, serverConfig, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	provisionListenerServer(t, uri, nil)
 	var held []*natsgo.Conn
 	for range 2 {
 		conn, err := natsgo.Connect(uri)
@@ -2375,7 +2376,7 @@ accounts {
 		held = append(held, conn)
 	}
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "session-consumers-refused")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "session-consumers-refused")
 	const (
 		while = "its account refused the session consumers' connection"
 		line  = "session consumer connection failed; retrying"

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An account at its connection limit refuses the listener's first connection, the main client's,
@@ -31,17 +32,18 @@ accounts {
 `
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	provisionListenerServer(t, uri, nil)
 	var held []*natsgo.Conn
 	for range limit {
-		conn, err := natsgo.Connect(uri)
-		if err != nil {
-			t.Fatalf("hold a connection of the account: %v", err)
-		}
+		conn := testwait.Until(t, "a held connection to take a freed provisioning slot", func() (*natsgo.Conn, bool) {
+			conn, err := natsgo.Connect(uri, natsgo.NoReconnect())
+			return conn, err == nil
+		})
 		t.Cleanup(conn.Close)
 		held = append(held, conn)
 	}
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-refused")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-refused")
 	// The main client's connect tries ten dials a second apart before it reports a failure, so
 	// 30 s covers that and two more of the start's tries.
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {

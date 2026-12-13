@@ -18,6 +18,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -200,6 +201,7 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			rig := startReceiverRig(t, relay.relayed, stall.machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 			rig.awaitState(t, receiveActive, 10*time.Second)
 			client := rig.client
+			bustest.Fixture(client.Conn)
 			ctx := testwait.Context(t)
 			registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 			if err != nil {
@@ -220,8 +222,8 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			subscribeRoleLane(t, client)
 			fake := clocktest.New(time.Unix(0, 0))
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, roleLane: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), receiver: rig.receiver, clock: fake})
-			handler := healthzHandler(&state, nil, nil)
+			state.Store(&listenerDeps{client: client, roleLane: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), receiver: rig.receiver, clock: fake})
+			handler := healthzHandler(&state, nil, nil, nil)
 			serve := func() <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			}

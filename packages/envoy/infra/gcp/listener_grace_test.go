@@ -29,6 +29,11 @@ import (
 // lease, when the pod being replaced runs that older build's grace, and how long its reads,
 // creations, policy corrections or subscribes of the durable have failed, after which a lease
 // holder gives the lease up.
+//
+// Both listener pods wait to become Ready while a required copied bucket is missing:
+// /healthz answers 503 "waiting" until the operator provisions it, then 503 "starting" until
+// the listener can serve and the interest copy's first read completes. Neither wait imposes a
+// deadline on the old pod's stop; the replacement waits for the delivery lease without one.
 func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 	t.Parallel()
 	hub := runClusteredHub(t, clusteredArgs())

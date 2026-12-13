@@ -46,6 +46,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -417,13 +418,14 @@ func mpNATS(t *testing.T) string {
 // mpStartNATS starts a row's NATS server, where every pod the row starts connects as mpMachine's
 // nkey user holding exactly the grant grant reads for mpMachine: testnats.ListenerGrant, the grant
 // envoy-infra renders for a listener, unless the row's pods need another role's (testnats.HostGrant
-// for a pod with ENVOY_SUBSCRIBE_ALL_TOPICS, which only a host's grant allows). It returns the
-// server and the URL the row's own clients (a publisher, a reader) use, as the server's admin,
-// which mpStartPod takes.
+// for a pod with ENVOY_SUBSCRIBE_ALL_TOPICS, which only a host's grant allows). The server's admin
+// provisions the buckets listeners copy before any pod starts. It returns the server and the URL
+// the row's own clients (a publisher, a reader) use, as the admin, which mpStartPod takes.
 func mpStartNATS(t *testing.T, grant func(testing.TB, string) testnats.Grant) (*testnats.Server, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant(t, mpMachine)})
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	mpSeeds.Store(granted.AdminURL, seed)
 	t.Cleanup(func() { mpSeeds.Delete(granted.AdminURL) })
 	return granted.Server, granted.AdminURL

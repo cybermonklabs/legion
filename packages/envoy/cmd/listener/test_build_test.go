@@ -38,6 +38,14 @@ func silentCutListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
 }
 
+// shortGrantBackoffListenerBinary builds the listener with promptListenerBuildFlags and
+// a 100 ms wait after a copied bucket's grant refusal. The test waits for the bucket to open,
+// not for a span of time.
+func shortGrantBackoffListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.copiedBucketNoGrantBackoffBuild=100ms")
+}
+
 // shortBudgetListenerBinary builds the listener with promptListenerBuildFlags and
 // sendRequestBudgetBuild=350ms, for rows whose request must run out of route budget. Tests must
 // not decide their verdict by any of their values.
