@@ -260,6 +260,7 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	defer tx.Rollback(r.Context())
+	defer answerOn(w, tx)()
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
@@ -568,6 +569,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		return model.Ask{}, false
 	}
 	defer tx.Rollback(r.Context())
+	defer answerOn(w, tx)()
 	// A block ask's text lives in its `:::ask` block and the row projects it, so writing both
 	// needs the document: the edit joins the ledger here, before it takes any lock.
 	//

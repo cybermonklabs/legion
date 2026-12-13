@@ -551,6 +551,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	for _, tuple := range typedTuples {
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
+	version.Typed.markActorAuthors(&indexing.stated)
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed}
 	return indexing, nil

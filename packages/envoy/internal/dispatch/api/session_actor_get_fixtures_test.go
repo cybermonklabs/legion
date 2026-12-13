@@ -24,17 +24,24 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 		}
 	}
 
+	deleteThroughT := func(kind string, document model.Artifact) {
+		if kind == "session" {
+			w.writeT(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, http.StatusNoContent)
+			return
+		}
+		token := w.readerToken(t, rlsOwner, "get-deleter-"+document.ID, []string{model.ScopePerson})
+		wantStatus(t, "the person's delete through T", w.bearer(t, token.Token, http.MethodDelete,
+			"/api/v1/artifacts/"+document.ID+"?session="+sightHidden, nil), http.StatusNoContent)
+	}
 	for _, kind := range []string{"session", "act"} {
 		deleted := w.document(t, owner, "deleted-actor-"+kind+".md", "# Deleted actor\n\nThe retained text.\n").Artifact
 		projectDeleted := w.document(t, "/api/v1/projects/"+rlsOpen, "deleted-project-actor-"+kind+".md", "# Deleted actor\n\nThe retained text.\n").Artifact
+		// Deleting a document keeps any pending-settlement row for a later restore, and no
+		// settlement clears it while deleted, so settle these before deleting them or the
+		// final awaitSettledDocuments waits forever.
+		awaitSettled(t, w.database, deleted.ID, projectDeleted.ID)
 		for _, document := range []model.Artifact{deleted, projectDeleted} {
-			if kind == "session" {
-				w.writeT(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, http.StatusNoContent)
-			} else {
-				token := w.readerToken(t, rlsOwner, "get-deleter-"+document.ID, []string{model.ScopePerson})
-				wantStatus(t, "the person's delete through T", w.bearer(t, token.Token, http.MethodDelete,
-					"/api/v1/artifacts/"+document.ID+"?session="+sightHidden, nil), http.StatusNoContent)
-			}
+			deleteThroughT(kind, document)
 		}
 		link := w.document(t, owner, "deleted-links-"+kind+".md", "Read dispatch://"+w.issue+"/artifact/"+deleted.Slug+".\n")
 		both("/artifacts/{id}/references", "/artifacts/"+link.Artifact.ID+"/references")
@@ -77,7 +84,22 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 	outsidePlan := w.seedGETReviewedPlan(t, outside.Key)
 	outsidePost, _ := w.seedGETCommentThread(t, "/api/v1/issues/"+outside.Key)
 	outsideRef := "dispatch://" + outside.Key + "/artifact/" + outsidePlan.Artifact.Slug
-	w.document(t, owner, "notes.md", "# Covered notes\n\nThe lantern also cites "+outsideRef+" and dispatch://"+outside.Key+"/comment/"+outsidePost+".\n")
+	// An issue's references list as members the documents of other issues its content links to,
+	// never its own, each with its deleted mark: one deleted by T, one by a person through T.
+	var outsideDeleted []model.Artifact
+	outsideCites := ""
+	for _, kind := range []string{"session", "act"} {
+		document := w.document(t, "/api/v1/issues/"+outside.Key, "deleted-outside-"+kind+".md", "# Deleted actor\n\nThe retained text.\n").Artifact
+		outsideDeleted = append(outsideDeleted, document)
+		outsideCites += " and dispatch://" + outside.Key + "/artifact/" + document.Slug
+	}
+	notes := w.document(t, owner, "notes.md", "# Covered notes\n\nThe lantern also cites "+outsideRef+" and dispatch://"+outside.Key+"/comment/"+outsidePost+outsideCites+".\n")
+	// The links are indexed while their documents stand, and each is settled before its delete
+	// for the reason the loop above gives.
+	awaitSettled(t, w.database, notes.Artifact.ID, outsideDeleted[0].ID, outsideDeleted[1].ID)
+	for index, kind := range []string{"session", "act"} {
+		deleteThroughT(kind, outsideDeleted[index])
+	}
 
 	guideOwner := "/api/v1/artifacts/" + w.values["guide"]
 	w.personT(t, rlsOwner, http.MethodPost, guideOwner+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)

@@ -1268,8 +1268,22 @@ func TestDeletedByFollowsSessionSightBothVersions(t *testing.T) {
 	w.hush(t)
 	for _, document := range documents {
 		_, stored := deletedMark(t, w.database, document.ID)
-		if stored == nil || (stored.Kind == "session" && stored.Origin == nil) || (stored.Kind == "user" && (stored.Act == nil || stored.Act.TokenID == "")) {
-			t.Fatalf("deleted_by has no stored session detail to mask: %+v", stored)
+		if stored == nil {
+			t.Fatal("deleted_by has no stored actor to mask")
+		}
+		switch stored.Kind {
+		case "session":
+			if stored.ID != sightHidden || stored.Origin == nil || stored.Origin.SessionTitle != sightHiddenTitle {
+				t.Fatalf("deleted_by has no stored session origin to mask: %+v", stored)
+			}
+		case "user":
+			if stored.ID != rlsOwner || stored.Origin != nil || !stored.Proven || stored.Act == nil ||
+				stored.Act.Session != sightHidden || stored.Act.SessionProven || stored.Act.TokenID == "" ||
+				stored.Act.TokenName != "probe" || !slices.Equal(stored.Act.Scopes, []string{model.ScopePerson}) {
+				t.Fatalf("deleted_by is not the person's token act without a session origin: %+v", stored)
+			}
+		default:
+			t.Fatalf("deleted_by kind = %q, want session or user", stored.Kind)
 		}
 		for _, version := range []string{"v1", "v2"} {
 			t.Run(version+"/"+document.Name, func(t *testing.T) {
@@ -1284,14 +1298,24 @@ func TestDeletedByFollowsSessionSightBothVersions(t *testing.T) {
 					if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 						t.Fatal(err)
 					}
-					if login == rlsOwner {
-						requireWholeActor(t, "alice's deleted_by", body.DeletedBy, *stored)
-					} else if stored.Kind == "session" {
-						requireBareActor(t, "bob's deleted_by", body.DeletedBy, sightHidden)
+					if stored.Kind == "session" {
+						if login == rlsOwner {
+							requireWholeActor(t, "alice's deleted_by", body.DeletedBy, *stored)
+						} else {
+							requireBareActor(t, "bob's deleted_by", body.DeletedBy, sightHidden)
+						}
 					} else {
 						want := *stored
-						want.Act = &model.ActorAct{Session: sightHidden}
-						requireWholeActor(t, "bob's deleted_by act", body.DeletedBy, want)
+						if login == rlsMember {
+							want.Act = &model.ActorAct{Session: sightHidden}
+						}
+						encoded, err := json.Marshal(want)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !sameJSON(body.DeletedBy, encoded) {
+							t.Errorf("%s's deleted_by = %s, want the complete actor %s", login, body.DeletedBy, encoded)
+						}
 					}
 					list := dispatchRequest(t, w.handler, http.MethodGet, "/api/"+version+"/issues/"+w.issue+"/artifacts?include_deleted=true", nil, login)
 					if list.Code != http.StatusOK {

@@ -2384,6 +2384,10 @@ accounts {
 		}
 		defer lane.client.Close()
 		defer lane.stopWatch()
+		if _, err := bus.CreateCopiedBucket(t.Context(), client.Conn, client.JS(), bus.SessionBucket, 1); err != nil {
+			returned <- outcome{err: fmt.Errorf("create the session registry bucket: %w", err)}
+			return
+		}
 		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 		if err != nil {
 			returned <- outcome{err: fmt.Errorf("open the session registry: %w", err)}

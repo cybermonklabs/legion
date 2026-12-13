@@ -134,7 +134,8 @@ var agentSessionsSeenQuery = `
 // (agentSessionsSeenQuery), read through q, which sends the request's viewer (dispatch_viewer()):
 // the request store's pool, for both versions of the agents and states lists (rosterSessions),
 // or a write's transaction, which asks whether its writer sees that session
-// (refusalOfSeenSession).
+// (refusalOfSeenSession) or reads the sight of an answer the write gives while it holds it
+// (answerOn).
 func sessionsSeenThrough(ctx context.Context, q queryer, sessionIDs []string) (map[string]bool, error) {
 	rows, err := q.Query(ctx, agentSessionsSeenQuery, sessionIDs)
 	if err != nil {

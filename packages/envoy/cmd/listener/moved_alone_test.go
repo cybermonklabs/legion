@@ -123,6 +123,9 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open JetStream as the hub's own user: %v", err)
 			}
+			if err := bustest.Provision(admin, 1); err != nil {
+				t.Fatalf("provision the hub with the listener's copied buckets: %v", err)
+			}
 			deployed := mainsStream()
 			if _, err := js.AddStream(&deployed); err != nil {
 				t.Fatalf("create the stream as main's start created it: %v", err)

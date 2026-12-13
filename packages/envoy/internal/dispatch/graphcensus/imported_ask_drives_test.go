@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -181,11 +182,26 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			if _, err := r.database.Pool.Exec(ctx, `update asks set block_artifact_id = $1, block_id = 'foreign' where id = $2`, hiddenDoc, hiddenAsk); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.database.Pool.Exec(ctx, `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`); err != nil {
-				t.Fatal(err)
+			if err := access.WriteWithBucket(ctx, r.database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+				if _, _, err := access.SetOwner(ctx, tx, bucket, r.broker, "HIDDEN", "alice", alice); err != nil {
+					return err
+				}
+				_, _, err := access.SetVisibility(ctx, tx, bucket, r.broker, "HIDDEN", model.ProjectPrivate, alice)
+				return err
+			}); err != nil {
+				t.Fatalf("make HIDDEN private: %v", err)
 			}
 		},
 		Drive: func(t *testing.T) {
+			// Later drives share this server's viewer resolution.
+			defer func() {
+				if err := access.WriteWithBucket(ctx, r.database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+					_, _, err := access.SetVisibility(ctx, tx, bucket, r.broker, "HIDDEN", model.ProjectPublic, alice)
+					return err
+				}); err != nil {
+					t.Fatalf("make HIDDEN public again: %v", err)
+				}
+			}()
 			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+hiddenDoc,
 				map[string]any{"actor": sessionActor("ses_asker")}, "", http.StatusNoContent)
 			var state, kind string

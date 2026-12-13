@@ -83,6 +83,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		return model.Ask{}, false
 	}
 	defer tx.Rollback(r.Context())
+	defer answerOn(w, tx)()
 	// The owner's lock, which every writer of an ask takes before it reads the ask's state, so
 	// the ask read under it holds still until this transaction ends and needs no row lock of its
 	// own (readAskForTransition). A closed issue is 409 ISSUE_CLOSED here; a project document is

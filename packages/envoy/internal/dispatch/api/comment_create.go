@@ -992,6 +992,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		})
 	}
 	defer tx.Rollback(r.Context())
+	defer answerOn(w, tx)()
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	// The owner lock above decided this comment is written, a closed issue's included, so its

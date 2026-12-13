@@ -59,6 +59,7 @@ const (
 // (docs.Service.SettleNow).
 type writersRig struct {
 	database  *store.Store
+	broker    *events.Broker
 	documents *docs.Service
 	handler   http.Handler
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
@@ -145,8 +146,8 @@ func newWritersRig(t *testing.T) *writersRig {
 	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
 	requestStore := storetest.Request(t, rig.database)
-	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Request: requestStore, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
+	rig.broker = events.NewBroker()
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Request: requestStore, Events: rig.broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -178,7 +179,7 @@ func newWritersRig(t *testing.T) *writersRig {
 		// retry, so no take-over window runs and production's twelve-second window stays.
 		Clock:  clock,
 		Docs:   rig.documents,
-		Events: broker,
+		Events: rig.broker,
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)

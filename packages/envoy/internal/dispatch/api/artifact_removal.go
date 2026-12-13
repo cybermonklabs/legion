@@ -249,7 +249,8 @@ const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 // reads it. The caller, the locks and their order (owner's lock, then the document's room) are
 // the delete's (deleteArtifactAs), and so is the refusal of a file, an image and a file of an
 // agent's conversation. A live document is answered as it stands, with nothing written and no
-// event appended, from the row read under the owner's lock and before the room's.
+// event appended, from the row read under the owner's lock and before the room's, its actors read
+// as the caller reads them on that transaction (answerOn).
 //
 // It runs in two phases as the delete does. The clear of the mark is the first write it queues,
 // so every write after it in the batch reads the document live. The asks its delete withdrew
@@ -281,6 +282,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	defer answerOn(w, tx)()
 	if refusal := deletedNotDocumentRefusal(artifact, "restored"); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return

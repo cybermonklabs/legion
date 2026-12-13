@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -42,6 +43,13 @@ func TestTheSessionConsumerDrainSaysWhenTheShutdownLeftItNoTime(t *testing.T) {
 			_, uri := testnats.Start(t)
 			conn := testnats.Connect(t, uri)
 			t.Cleanup(conn.Close)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream for the fixture: %v", err)
+			}
+			if _, err := bus.CreateCopiedBucket(t.Context(), conn, js, bus.SessionBucket, 1); err != nil {
+				t.Fatalf("create the session registry bucket: %v", err)
+			}
 			sessions, err := session.OpenSessionRegistry(testwait.Context(t), conn, session.WithSessionReplicas(1))
 			if err != nil {
 				t.Fatalf("open the session registry: %v", err)

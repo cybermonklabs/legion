@@ -476,6 +476,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	defer tx.Rollback(ctx)
+	defer answerOn(w, tx)()
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -605,6 +606,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	defer answerOn(w, tx)()
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -732,6 +734,7 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	defer answerOn(w, tx)()
 	if input.PreventedBy != nil {
 		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
 			s.writeHandlerError(w, r, err)

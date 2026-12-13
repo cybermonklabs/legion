@@ -225,6 +225,9 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			}
 			client := opened.client
 			t.Cleanup(client.Close)
+			if _, err := bus.CreateCopiedBucket(t.Context(), client.Conn, client.JS(), bus.SessionBucket, 1); err != nil {
+				t.Fatalf("create the session registry bucket: %v", err)
+			}
 			sessions, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1))
 			if err != nil {
 				t.Fatalf("open the listener's session registry: %v", err)

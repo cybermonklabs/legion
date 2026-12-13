@@ -95,6 +95,11 @@ func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes)
 // the mark for each row it reads, as the meaning arm of a search at a cut does for each window it
 // checks (api's searchAsOfMeaningBody), reads no block of events for a document never deleted
 // (api.TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent).
+//
+// The mark is read under the viewer's row security, which follows its artifact_id
+// (migration 20261213161747_row_security_artifact_deletions). The owner lookups
+// dispatch_artifact_deletion_at and dispatch_artifact_deletes_at take only that row's artifact_id
+// and the cut (form F2), so no event of another document reaches the shadow.
 func artifactDeletionsShadow(cut string) string {
 	return `select d.artifact_id as artifact_id,
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,

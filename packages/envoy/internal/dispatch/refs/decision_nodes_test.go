@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -681,6 +682,172 @@ func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 			}
 			if ties := currentTies(t, database.Pool, BlockNodeKind, document.address("d1"), typedKinds...); len(ties) != 0 {
 				t.Errorf("the removed decision's node states %v, want no tie of the typed kinds", ties)
+			}
+		})
+	}
+}
+
+func TestBothTypedPlansOwnOnlyTrustedSessionAuthorFacts(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	owner := "alice"
+	session := model.Actor{Kind: "session", ID: "ses_decider"}
+	proved := model.Actor{Kind: "session", ID: session.ID, Owner: &owner, Act: &model.ActorAct{Session: session.ID}}
+	for index, test := range []struct {
+		name           string
+		writer, author model.Actor
+		want           []string
+	}{
+		{"the body-named writer", session, session, []string{"authored_by", "decided_by"}},
+		{"the proved writer and its owner", session, proved, []string{"alias_of", "authored_by", "decided_by"}},
+		{"an earlier session", session, model.Actor{Kind: "session", ID: "ses_earlier"}, []string{"authored_by", "decided_by"}},
+		{"an earlier proved session", model.Actor{Kind: "session", ID: "ses_later"}, proved, []string{"alias_of", "authored_by", "decided_by"}},
+		{"a person", model.Actor{Kind: "user", ID: owner}, model.Actor{Kind: "user", ID: owner}, nil},
+		{"a person's proved session is not its author", session, model.Actor{Kind: "user", ID: owner, Act: &model.ActorAct{Session: session.ID}}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := newParentDocument(t, database, fmt.Sprintf("OWN%d", index), "notes")
+			version := renderTypedVersion(t, "::::decision{#d1}\nWe chose Postgres.\n\n"+
+				":::reading{#g1}\nEvery record goes in Postgres.\n:::\n::::\n")
+			written := document.writeVersion(t, 1, version.markdown, test.writer)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the typed plans: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			facts, err := versionFacts(ctx, tx, document.artifact, 1, version, writerSources(tx, document.artifact, test.author))
+			if err != nil {
+				t.Fatalf("read the typed facts: %v", err)
+			}
+			index, err := ReadBlockIndex(ctx, tx, document.artifact)
+			if err != nil {
+				t.Fatalf("read the block index: %v", err)
+			}
+			blocks, err := PlanBlocks(ctx, tx, index, BlockIndexMarkingRule, written.at, VersionBlocks{
+				ArtifactID: document.artifact, Record: facts.document, Number: 1, At: written.at,
+				Markdown: version.markdown, Blocks: version.blocks, Located: version.located,
+				Pointers: version.pointers, Typed: facts,
+			})
+			if err != nil {
+				t.Fatalf("plan the block index: %v", err)
+			}
+			deferred, err := PlanDecisionNodes(ctx, tx, index, document.artifact, 1, written.at, facts, graphstore.Uncaused{})
+			if err != nil {
+				t.Fatalf("plan the deferred typed nodes: %v", err)
+			}
+			for _, plan := range []struct {
+				name  string
+				write graphstore.Uncaused
+			}{{"the block index", blocks.Stated()}, {"the deferred typed pass", deferred.Stated()}} {
+				var owned []string
+				for _, tuple := range plan.write.Tuples {
+					if tuple.ToActor {
+						owned = append(owned, tuple.Kind)
+					}
+				}
+				slices.Sort(owned)
+				if !slices.Equal(owned, test.want) {
+					t.Errorf("%s owns the facts %v, want %v", plan.name, owned, test.want)
+				}
+			}
+		})
+	}
+	// A retained decision whose author the writer does not see: the request role reads none of its
+	// decided_by, so the pass restates its author, while the decision's block_refs row already
+	// holds the tie and the reconcile states no decided_by naming the session's node.
+	for index, entry := range []struct {
+		name string
+		pass func(ctx context.Context, tx pgx.Tx, document parentDocument, version typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error)
+	}{
+		{"the block index", func(ctx context.Context, tx pgx.Tx, document parentDocument, version typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
+			_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 2, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+			if err == nil && !won {
+				err = fmt.Errorf("version 2 lost the revision fence")
+			}
+			return write, err
+		}},
+		{"the deferred typed pass", func(ctx context.Context, tx pgx.Tx, document parentDocument, _ typedVersion, record versionRecord, facts TypedFacts) (graphstore.Uncaused, error) {
+			return indexTypedAlone(ctx, tx, document.artifact, 2, record.at, facts)
+		}},
+	} {
+		t.Run("a retained decision's hidden session author, by "+entry.name, func(t *testing.T) {
+			retained := parentDatabase(t)
+			name := fmt.Sprintf("RET%d", index)
+			document := newParentDocument(t, retained, name, "notes")
+			// The document's node, as its upload writes it (docs.QueueNewArtifact): d1's part_of ends
+			// there, and the writer reads the parents the store holds through it.
+			if err := pgx.BeginFunc(ctx, retained.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(document.refKey, parentProject(name), "", model.Actor{Kind: "user", ID: owner}, time.Now().UTC())}, nil)
+			}); err != nil {
+				t.Fatalf("write the document's node: %v", err)
+			}
+			hidden := model.Actor{Kind: "session", ID: "ses_retained"}
+			version := renderTypedVersion(t, ":::decision{#d1}\nWe chose Postgres.\n:::\n")
+			indexWhole(t, retained, document, 1, version, document.writeVersion(t, 1, version.markdown, hidden))
+			for _, statement := range []string{
+				`insert into projects (key, name, default_assignee, visibility) values ('BLKHIDE', 'Hidden', 'alice', 'private')`,
+				`insert into session_projects (session_id, project_key, first_at) values ('ses_retained', 'BLKHIDE', now())`,
+				`insert into session_projects_filled default values`,
+			} {
+				if _, err := retained.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("hide the decision's author: %v", err)
+				}
+			}
+			viewed := store.WithViewer(ctx, model.Viewer{Open: true, Sees: []string{parentProject(name)}, AnyPrivate: true})
+			request := storetest.Request(t, retained)
+			count := func(ctx context.Context, q store.Queryer, sql string, args ...any) int {
+				t.Helper()
+				var n int
+				if err := q.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+					t.Fatalf("count (%s): %v", strings.Join(strings.Fields(sql), " "), err)
+				}
+				return n
+			}
+			const sessionNode = `select count(*) from graph_nodes where kind = 'session' and id = 'ses_retained'`
+			const decidedBy = `select count(*) from graph_tuples
+				where from_kind = 'block' and from_id = $1 and kind = 'decided_by'
+				and to_kind = 'session' and to_id = 'ses_retained' and asserted`
+			const decidedRow = `select count(*) from block_refs
+				where artifact_id = $1 and block_id = 'd1' and kind = 'decided_by'
+				and to_kind = 'session' and to_id = 'ses_retained' and node_kind is not null`
+			d1 := document.address("d1")
+			if got := []int{
+				count(ctx, retained.Pool, sessionNode), count(viewed, request.Pool, sessionNode),
+				count(ctx, retained.Pool, decidedBy, d1), count(viewed, request.Pool, decidedBy, d1),
+				count(viewed, request.Pool, decidedRow, document.artifact),
+			}; !slices.Equal(got, []int{1, 0, 1, 0, 1}) {
+				t.Fatalf("before version 2 [the author's node, as the owner and as the writer; d1's decided_by, the same; d1's row, as the writer] = %v, want [1 0 1 0 1]", got)
+			}
+			record := document.writeVersion(t, 2, version.markdown, model.Actor{Kind: "session", ID: "ses_later"})
+			tx, err := request.Pool.Begin(viewed)
+			if err != nil {
+				t.Fatalf("begin version 2's index as the writer: %v", err)
+			}
+			defer tx.Rollback(viewed)
+			facts, err := versionFacts(viewed, tx, document.artifact, 2, version, writerSources(tx, document.artifact, hidden))
+			if err != nil {
+				t.Fatalf("read version 2's typed facts as the writer: %v", err)
+			}
+			write, err := entry.pass(viewed, tx, document, version, record, facts)
+			if err != nil {
+				t.Fatalf("index version 2 as a writer who does not see %s: %v", hidden.ID, err)
+			}
+			if slices.ContainsFunc(write.Tuples, func(tuple graphstore.UncausedTuple) bool { return tuple.Kind == graphstore.TupleDecidedBy }) ||
+				!slices.ContainsFunc(write.Nodes, func(node graphstore.Node) bool { return node.Kind == graphstore.KindSession && node.ID == hidden.ID }) {
+				t.Fatalf("version 2 states %+v of the nodes %+v, want the author's node and no decided_by", write.Tuples, write.Nodes)
+			}
+			if err := graphstore.Caused(viewed, tx, write, record.event); err != nil {
+				t.Fatalf("append version 2's facts as the writer: %v", err)
+			}
+			if err := tx.Commit(viewed); err != nil {
+				t.Fatalf("commit version 2's index: %v", err)
+			}
+			if got := []int{
+				count(ctx, retained.Pool, sessionNode), count(viewed, request.Pool, sessionNode),
+				count(ctx, retained.Pool, decidedBy, d1), count(viewed, request.Pool, decidedBy, d1),
+			}; !slices.Equal(got, []int{1, 0, 1, 0}) {
+				t.Errorf("after version 2 [the author's node, as the owner and as the writer; d1's decided_by, the same] = %v, want [1 0 1 0]", got)
 			}
 		})
 	}
