@@ -31,13 +31,16 @@ var (
 )
 
 // readState is how the store's copy takes a record (decodeState), with whether it keeps it and the
-// snapshot it settles (State.Hash), which a claim and a settlement name.
+// snapshot of its ordinary runs that a claim and a settlement name (State.Hash). The head leaves a
+// run marked as the merge window's own (Check.MergeWindow) out of State.Hash; a release before that
+// mark hashes it too, which deploy/README.md's "CI listener rollout" accepts. So both builds answer
+// the snapshot of the runs other than marked ones.
 func readState(key string, data []byte) (any, map[string]any, error) {
 	st, kept, err := decodeState(kvwatch.Entry{Key: key, Value: data})
 	if err != nil {
 		return nil, nil, err
 	}
-	return st, map[string]any{"kept": kept, "hash": st.Hash()}, nil
+	return st, map[string]any{"kept": kept, "ordinary_runs_hash": st.Hash()}, nil
 }
 
 // readReadRequest is how Writer.ReadRequests takes a read request: decoded, and asked for only

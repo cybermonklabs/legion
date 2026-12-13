@@ -39,13 +39,22 @@ func ReleaseRecords() []releaserecordtest.Record {
 }
 
 // releaseRecordsReadState is how this release's store takes a record (decodeState), with whether
-// it keeps it and the snapshot it settles.
+// it keeps it and this release's snapshot of its runs other than those marked as the merge window's
+// own (Check.MergeWindow). The head leaves marked runs out of its snapshot, while releases before
+// that mark hash them.
 func releaseRecordsReadState(key string, data []byte) (any, map[string]any, error) {
 	st, kept, err := decodeState(kvwatch.Entry{Key: key, Value: data})
 	if err != nil {
 		return nil, nil, err
 	}
-	return st, map[string]any{"kept": kept, "hash": st.Hash()}, nil
+	ordinary := st
+	ordinary.Checks = make(map[string]Check, len(st.Checks))
+	for name, check := range st.Checks {
+		if !check.MergeWindow {
+			ordinary.Checks[name] = check
+		}
+	}
+	return st, map[string]any{"kept": kept, "ordinary_runs_hash": ordinary.Hash()}, nil
 }
 
 // releaseRecordsReadReadRequest is how this release's Writer.ReadRequests takes a read request.
