@@ -29,6 +29,7 @@ import {
   type ModEvent,
   type ModTurnReason,
   type ModUnreadMessage,
+  sessionContextText,
   type ModWithdrawal,
   unreadRowPrompt,
   WITHDRAWABLE_MESSAGE_LIMIT,
@@ -161,6 +162,10 @@ export interface MessageWriter {
   /** A request of the turn is going out: a row stored before this moment is in this request,
    *  and one stored after it is in none. */
   readonly stepRequested: () => void
+  readonly writeContext: (
+    engine: WriterHost,
+    args: ModCallArguments["session.context"],
+  ) => Promise<ModCallResults["session.context"]>
   readonly claimRow: (content: readonly ModContentBlock[]) => "message" | "pointer" | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
@@ -581,6 +586,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   return {
     writeMessage,
+    async writeContext(engine, args) {
+      const answer = await engine.append({
+        message: { type: "user", content: [{ type: "text", text: sessionContextText(args) }] },
+      })
+      if (answer.deny !== undefined) throw new Error(answer.deny)
+      return { uuid: answer.uuid }
+    },
     writeOnce,
     turnStarted: (turnId: string): void => {
       turn = turnId

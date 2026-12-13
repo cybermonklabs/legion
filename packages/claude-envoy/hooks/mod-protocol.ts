@@ -632,6 +632,43 @@ export type ComposerAdmissionResult =
   | Exclude<ComposerRecoveryResult, { readonly kind: "command" }>
   | { readonly kind: "command" }
 
+export interface ModSessionContext {
+  readonly id: string
+  readonly content: string
+}
+
+const CONTEXT_OPEN = "<legion-context>\n"
+const CONTEXT_CLOSE = "\n</legion-context>"
+
+/** The stable id travels in the native row, since a replacement pod restores the transcript,
+ * not the mod's key-value store. */
+export function sessionContextText(context: ModSessionContext): string {
+  return `${CONTEXT_OPEN}${JSON.stringify({ id: context.id, content: context.content })}${CONTEXT_CLOSE}`
+}
+
+export function sessionContextsInText(text: string): ModSessionContext[] {
+  const contexts: ModSessionContext[] = []
+  let from = 0
+  for (;;) {
+    const start = text.indexOf(CONTEXT_OPEN, from)
+    if (start === -1) return contexts
+    const end = text.indexOf(CONTEXT_CLOSE, start + CONTEXT_OPEN.length)
+    if (end === -1) return contexts
+    from = end + CONTEXT_CLOSE.length
+    let value: unknown
+    try {
+      value = JSON.parse(text.slice(start + CONTEXT_OPEN.length, end))
+    } catch {
+      continue
+    }
+    if (
+      typeof value === "object" && value !== null &&
+      "id" in value && typeof value.id === "string" && value.id.length > 0 &&
+      "content" in value && typeof value.content === "string" && value.content.length > 0
+    ) contexts.push({ id: value.id, content: value.content })
+  }
+}
+
 /** The argument of each call the server may ask the mod to make. `undefined` for a call that takes
  *  none, so every request carries the key and no arm is special. */
 export interface ModCallArguments {
@@ -666,6 +703,8 @@ export interface ModCallArguments {
      *  words (`asUser`) and how the prompt at a row no request read quotes it. */
     readonly message: ModUnreadMessage
   }
+  /** Append inert context. No prompt, unread watch or pointer may be made for this row. */
+  "session.context": ModSessionContext
   "session.state": undefined
   "session.withdraw": {
     readonly turnId: string
@@ -725,6 +764,7 @@ export interface ModCallResults {
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
     | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
+  "session.context": { readonly uuid: string }
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
   /** `cancelled` says the armed withdrawal was dropped before a turn's end took it. `stop` is
