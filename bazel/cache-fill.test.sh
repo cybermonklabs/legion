@@ -143,7 +143,7 @@ repository_case() {
 echo "case: repository on ARM64 analyses //... and the arm64 class population"
 repository_case arm Linux ARM64
 check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
-check "fetches the module graph bazel-diff reads" "$(contains "$calls" '^ARGS: mod graph --output=json$')"
+check "fetches the module graph bazel-diff reads, since targets runs here" "$(contains "$calls" '^ARGS: mod graph --output=json$')"
 check "queries tests(//...) less the ci-inner tests" \
   "$(contains "$calls" 'let t = tests(//\.\.\.) except attr(tags, "\\bci-inner\\b", //\.\.\.) in ')"
 check "queries the arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls")" 1)"
@@ -157,6 +157,8 @@ check "writes step summary" "$(contains "$(cat "$summary_file")" 'cache-fill: re
 echo "case: repository on X64 analyses the x86_64 and the browser class populations"
 repository_case x64 Linux X64
 check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "fetches no module graph, since targets, which runs bazel-diff, does not run here" \
+  "$(is "$(contains "$calls" '^ARGS: mod graph')" false)"
 check "queries the browser class" "$(contains "$calls" " in attr(tags, \"\\\\bbrowser\\\\b\", \$t) + ")"
 check "queries the x86_64 class" "$(is "$(grep -cF "$X86_PART" <<<"$calls")" 1)"
 check "queries no arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls" || true)" 0)"
@@ -198,7 +200,7 @@ check "names the query" "$(contains "$err" 'classes browser x86_64: bazel query 
 
 status=0
 err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" STUB_MOD_FAIL=1 REPOSITORY_CACHE="$work/mod-fail-repo" \
-  bazel/cache-fill.sh repository Linux X64 2>&1) || status=$?
+  bazel/cache-fill.sh repository Linux ARM64 2>&1) || status=$?
 check "failing module graph exits 1" "$(is "$status" 1)"
 check "names the module graph" "$(contains "$err" 'module graph: bazel mod graph --output=json failed')"
 
