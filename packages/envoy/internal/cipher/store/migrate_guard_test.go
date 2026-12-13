@@ -65,6 +65,97 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
+// The refresh reads before it writes. Waiting for the migration's actual lock request makes the
+// old SHARE-to-ACCESS-EXCLUSIVE upgrade deadlock without relying on the index build's duration.
+func TestMigration0063LetsAnInFlightRefreshFinishBeforeBuilding(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := emptySchemaStore(t, "pool_max_conns=1")
+	s.locking = pgmigrate.Locking{Timeout: testwait.Remaining(t, time.Second).Truncate(time.Millisecond)}
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier, through63 := fstest.MapFS{}, fstest.MapFS{}
+	for _, migration := range migrations {
+		if migration.Version > 63 {
+			continue
+		}
+		data, err := migrationFiles.ReadFile("migrations/" + migration.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := &fstest.MapFile{Data: data}
+		through63["migrations/"+migration.Name] = file
+		if migration.Version < 63 {
+			earlier["migrations/"+migration.Name] = file
+		}
+	}
+	if err := s.migrate(ctx, earlier); err != nil {
+		t.Fatalf("migrate through 0062: %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, `insert into oauth_refresh_tokens
+		(signature, request_id, request, expires_at)
+		values ('refresh', 'family', '{}', now() + interval '1 day')`); err != nil {
+		t.Fatal(err)
+	}
+	var runnerPID uint32
+	if err := s.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&runnerPID); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	refresh, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refresh.Rollback(context.Background())
+	var active bool
+	if err := refresh.QueryRow(ctx, `select active from oauth_refresh_tokens where signature = 'refresh'`).Scan(&active); err != nil || !active {
+		t.Fatalf("read the live refresh token: active %t, error %v", active, err)
+	}
+	migrationCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var migrationErr error
+	go func() {
+		defer close(done)
+		migrationErr = s.migrate(migrationCtx, through63)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		refresh.Rollback(context.Background())
+		<-done
+	})
+	testwait.Until(t, "0063 to queue behind the refresh's read", func() (bool, bool) {
+		select {
+		case <-done:
+			t.Fatalf("migration finished without waiting for the refresh: %v", migrationErr)
+		default:
+		}
+		var blocked bool
+		if err := refresh.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2::int))",
+			holder.PgConn().PID(), runnerPID).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
+	if _, err := refresh.Exec(ctx, `update oauth_refresh_tokens set active = false where signature = 'refresh'`); err != nil {
+		t.Fatalf("write after the refresh's read while 0063 waits: %v", err)
+	}
+	if err := refresh.Commit(ctx); err != nil {
+		t.Fatalf("commit the refresh: %v", err)
+	}
+	testwait.Receive(t, "0063 to commit after the refresh", done)
+	if migrationErr != nil {
+		t.Fatalf("0063 beside a refresh: %v", migrationErr)
+	}
+	if err := s.Pool.QueryRow(ctx, `select active from oauth_refresh_tokens where signature = 'refresh'`).Scan(&active); err != nil || active {
+		t.Fatalf("refresh update after migration: active %t, error %v", active, err)
+	}
+}
+
 // A set with two files numbered 2 could apply one and pass over the other as already applied,
 // so the broker refuses it before applying anything.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
@@ -799,9 +890,10 @@ func (m schemaMigration) reading(t *testing.T, holderPID uint32) func() (migrati
 }
 
 // On a broker_schema_migrations an earlier runner created, the ALTER TABLE that adds the identity
-// columns takes ACCESS EXCLUSIVE on the table, and a request's read of the table
-// (requests.writtenBeforeMigration13) queues behind that lock. The runner commits the ALTER in a
-// short transaction of its own, so the lock is gone before any pending migration runs: here the
+// columns takes ACCESS EXCLUSIVE on the table, and every read of the table queues behind that
+// lock, a request's of an earlier release among them (its rollout bridge for migration 0013 read
+// the table on each ask beside a live grant). The runner commits the ALTER in a short
+// transaction of its own, so the lock is gone before any pending migration runs: here the
 // pending migration records, while it runs, how many ACCESS EXCLUSIVE locks on the table are
 // granted, and finds none. The control is a table this runner created, which needs no ALTER and
 // reads none either; with the ALTER back in the run's one transaction, the first row reads 1.

@@ -205,7 +205,7 @@ var grantList = listUnderTest{
 		t.Helper()
 		if m.Groups == nil {
 			retag(t, m, policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"))
-			withGroupApprovers(t, m, fixtureOperator, outsider, insider)
+			withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), fixtureOperator, outsider, insider)
 		}
 		pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
 		return pod, signRequest(t, m, key, reason, "LIST_KEY")
@@ -762,7 +762,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 		retag(t, m,
 			policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"),
 			taggedSecret("PRIV_LIST_KEY", approversForm, policy.TierHuman, privProject, "priv-list-v1"))
-		withGroupApprovers(t, m, fixtureOperator)
+		withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), fixtureOperator)
 		_, plain := approvedGrant(t, m, testAudience, pod, key, fixtureOperator, "LIST_KEY")
 		_, tagged := approvedGrant(t, m, testAudience, pod, key, fixtureOperator, "PRIV_LIST_KEY")
 		if listed := approverGrants(t, m, fixtureOperator); !slices.Equal(listed, []string{tagged, plain}) {

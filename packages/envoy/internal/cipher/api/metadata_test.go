@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -116,7 +115,7 @@ func TestTheMetadataDocumentIsJSONForAnyCaller(t *testing.T) {
 func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
-		store.Reused = enroll.RevokeReusedCredential
+		store.Reused = d.Enroll.RevokeReusedCredential
 		secret, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)

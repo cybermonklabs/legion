@@ -32,6 +32,12 @@ import (
 // The whole fleet's transient at that depth is 2 pods × 10 rereads × 2 store reads × 2 metadata
 // reads = 80 metadata reads, eight seconds of the shared 600 a minute, after which the rate above
 // holds the traffic down again.
+//
+// A notified peer whose complete reread candidate equals the committed head makes no listing.
+// When another name differs too, its one catch-up additionally lists the whole prefix: one call
+// per page and one version read per listed secret, plus two metadata reads per re-described
+// source. The rate and burst above are set from the per-name cost alone and leave this rarer path
+// out.
 var RereadBudget = ratelimit.Limit{Every: time.Second, Burst: 10}
 
 // Backend is the GCP store's registry entry.
@@ -48,6 +54,13 @@ func (Backend) ServiceSDKs() []string {
 func (Backend) Development() bool             { return false }
 func (Backend) RereadBudget() ratelimit.Limit { return RereadBudget }
 func (Backend) Variables() []string           { return []string{keyVariable} }
+
+// OpenVariables are none, and ParseOpen answers cfg: the store opens under Application Default
+// Credentials, which no BROKER_* variable names.
+func (Backend) OpenVariables() []string { return nil }
+func (Backend) ParseOpen(cfg secretstore.Config, _ func(string) string) (secretstore.Config, error) {
+	return cfg, nil
+}
 
 // OpenStore opens Secret Manager under Application Default Credentials (NewClient) and reads the
 // agent secrets on the key cfg names.
