@@ -231,6 +231,7 @@ var testHookNames = []string{
 	"GET /api/v1/artifacts/_test/rooms",
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
 	"GET /api/v1/artifacts/{id}/_test/room-counters",
+	"GET /api/v1/artifacts/{id}/_test/durable-tree",
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
 	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
@@ -238,6 +239,8 @@ var testHookNames = []string{
 	"POST /api/v1/writes/_test/slow",
 	"POST /api/v1/settings/new-issue/_test",
 	"GET /api/v1/messages/_test/queued",
+	"POST /api/v1/markdown/_test/display-tree",
+	"POST /api/v1/markdown/_test/parse",
 }
 
 // testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its

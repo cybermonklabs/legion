@@ -197,6 +197,11 @@ func newTestHooks() *testHooks {
 	}
 }
 
+// TestHooksEnabled reports whether this document service was built with Deps.TestHooks.
+func (s *Service) TestHooksEnabled() bool {
+	return s.hooks != nil
+}
+
 // ResidentRooms lists the documents this process holds a room of now, sorted.
 func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
@@ -260,6 +265,42 @@ func (s *Service) RoomCounters(artifactID string) (RoomCounters, error) {
 	}
 	counted.AwarenessClients = clients
 	return counted, nil
+}
+
+// DurableTree is a document as its stored snapshot and updates rebuild it, beside this process's
+// room of it at the read (Service.DurableTree).
+type DurableTree struct {
+	// Tree is rebuilt in a document of its own, so an edit a room holds whose append has not
+	// landed is not in it.
+	Tree *pmdoc.Node
+	// Connections is the browsers registered on this process's room of the document, and Resident
+	// whether ygo holds that room, read together once the rebuild has returned, so a read that
+	// finds neither saw no browser of this process connected and no room at that moment.
+	Connections int
+	Resident    bool
+}
+
+// DurableTree rebuilds artifactID from what the store holds (storedWithUpdates), never from a
+// resident room's tree, and reads how many browsers this process has connected to it and whether
+// a room of it is resident here.
+func (s *Service) DurableTree(ctx context.Context, artifactID string) (DurableTree, error) {
+	if s.hooks == nil {
+		return DurableTree{}, ErrTestHooksOff
+	}
+	tree, err := s.storedWithUpdates(ctx, artifactID, nil)
+	if err != nil {
+		return DurableTree{}, err
+	}
+	// A cold document needs the record too: holding it keeps a connection from registering
+	// between an empty record lookup and the room-registry read. unlockState drops an unused
+	// record without loading a room.
+	state := s.lockState(artifactID)
+	durable := DurableTree{Tree: tree, Resident: slices.Contains(s.srv.Rooms(), artifactID)}
+	if durable.Resident {
+		durable.Connections = len(state.connected)
+	}
+	s.unlockState(artifactID, state)
+	return durable, nil
 }
 
 // heldAwarenessClients is how many client entries this process's room of artifactID holds now,

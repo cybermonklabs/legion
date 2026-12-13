@@ -697,8 +697,8 @@ func (r *renderer) endLine(continues bool) {
 	}
 	tail := line[candidate.at-lineFrom+width:]
 	r.b.Truncate(candidate.at)
-	r.b.WriteString(escape)
-	r.b.WriteString(tail)
+	r.append(escape)
+	r.append(tail)
 	r.shiftOffsets(candidate.at, len(escape)-width)
 }
 
@@ -846,7 +846,7 @@ func codeLineOpensHTML(rest string) bool {
 }
 
 func (r *renderer) writeSyntax(value string) {
-	r.b.WriteString(value)
+	r.append(value)
 }
 
 func (r *renderer) endsWith(char byte) bool {
@@ -855,6 +855,17 @@ func (r *renderer) endsWith(char byte) bool {
 }
 
 func (r *renderer) writeText(value string) {
+	r.append(value)
+}
+
+// append writes value to the markdown. In a bounded render a write past byteLimit is never made:
+// it panics with pastByteLimit, which unwinds the whole walk to the render's entry point, so no
+// step after it reads a rendering that lacks what it wrote, and recoverPanic answers it as the
+// render's error.
+func (r *renderer) append(value string) {
+	if r.byteLimit > 0 && r.b.Len()+len(value) > r.byteLimit {
+		panic(pastByteLimit{limit: r.byteLimit})
+	}
 	r.b.WriteString(value)
 }
 
