@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -20,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The nine read and request sites besides update arm RecordWait on the store's clock. Each call
+// The ten read and request sites besides update arm RecordWait on the store's clock. Each call
 // stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
 // The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
 // which never advances, and ReadRequests reports the test's deadline to its legacy watch, so
@@ -58,12 +59,12 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		st, _ := r.put(h, claimed)
 		// The record authorizes its claim when the stream read answers, so the row's held read is
 		// the one ClaimStillHeld makes last.
-		if _, authorized, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, first, now, time.Second); err != nil || !authorized {
+		if _, authorized, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, st.Claim.ID, st.Claim.ClaimedAt, first, now, time.Second); err != nil || !authorized {
 			t.Fatalf("the claimed record authorizes %t (%v) with nothing held, want its claim", authorized, err)
 		}
 		held := r.withhold(streamInfo, "")
 		r.bound("ClaimStillHeld", held, func() error {
-			_, _, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, first, now, time.Second)
+			_, _, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, st.Claim.ID, st.Claim.ClaimedAt, first, now, time.Second)
 			return err
 		})
 	})
@@ -150,6 +151,25 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		}
 	})
 
+	t.Run("askEpisodeRequest", func(t *testing.T) {
+		r := newBoundRig(t)
+		now := r.fake.Now().UnixMilli()
+		z := newSummarizer(r.store(), 0)
+		wait := verifyWait{generation: 1, hash: "claimed", since: now}
+		// ask reads the head's request before it writes one (episodeRequest), as the stream's
+		// leader holds it (bus.KeyValue.GetFromLeader): the stream message get of the newest
+		// message on the request's subject, within ask's own bound.
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
+		logs := &logtest.Buffer{}
+		r.bound("askEpisodeRequest", held, func() error {
+			z.ask(logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
+			return loggedError(logs, "checks verify request not read")
+		})
+		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
+			t.Fatalf("the verify request not read leaves the wait %+v, want it kept with no request, asked at %d", kept, now)
+		}
+	})
+
 	t.Run("requestHeld", func(t *testing.T) {
 		r := newBoundRig(t)
 		// The read is the stream message get of the newest message on the request's subject, which
@@ -163,8 +183,9 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 }
 
 // boundRig's writer reaches NATS through proxy on conn. Its store runs on fake, which stands at
-// start until the subtest moves it, and logs to logs. listener made the bucket on a connection
-// of its own, through which the subtest writes what its held call reads.
+// start until the subtest moves it, and logs to logs. listener made the bucket on a fixture's
+// connection of its own (bustest.Connect), through which the subtest writes what its held call
+// reads.
 type boundRig struct {
 	t        *testing.T
 	fake     *clocktest.Fake
@@ -179,7 +200,7 @@ type boundRig struct {
 func newBoundRig(t *testing.T) *boundRig {
 	t.Helper()
 	url := testnats.URL(t)
-	direct := testnats.Connect(t, url)
+	direct := bustest.Connect(t, url)
 	t.Cleanup(direct.Close)
 	listener := openStore(t, direct)
 	proxy := testnats.StartProxy(t, url)

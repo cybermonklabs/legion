@@ -245,10 +245,11 @@ nats_address=""
 nats_url=""
 if ((local_stack == 1)); then
   mkdir -p "${scratch}/bin"
-  note "building natsd and the listener from ${repo_root}/packages/envoy"
+  note "building natsd, fixturebuckets and the listener from ${repo_root}/packages/envoy"
   build_natsd "${repo_root}/packages/envoy" "${scratch}/bin/natsd" &&
+    build_fixturebuckets "${repo_root}/packages/envoy" "${scratch}/bin/fixturebuckets" &&
     build_listener "${repo_root}/packages/envoy" "${scratch}/bin/listener" ||
-    refuse "go build of natsd or the listener failed (the reason is above)"
+    refuse "go build of natsd, fixturebuckets or the listener failed (the reason is above)"
   # Each binds a port the kernel chooses and reports it, so no port of theirs is one this script
   # picked and another process could have taken first.
   set_natsd_argv "${scratch}/bin/natsd" "${scratch}/nats-store"
@@ -260,6 +261,8 @@ if ((local_stack == 1)); then
   natsd_address "${scratch}/natsd.log" client nats_address ||
     refuse "natsd named no client address: $(tail -n 5 "${scratch}/natsd.log")"
   nats_url="nats://${nats_address}"
+  provision_natsd "${scratch}/bin/fixturebuckets" "$nats_url" "${scratch}/fixturebuckets.log" ||
+    refuse "fixturebuckets could not provision natsd: $(tail -n 5 "${scratch}/fixturebuckets.log")"
   set_listener_env "$nats_url" "smoke-registration-stall-$$"
   env -i PATH="$PATH" HOME="${scratch}/listener-home" "${listener_env[@]}" \
     "${scratch}/bin/listener" >"${scratch}/listener.log" 2>&1 &
