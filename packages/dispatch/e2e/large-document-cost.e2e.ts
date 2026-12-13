@@ -19,6 +19,7 @@ import {
   PLACEMENT_PARTS,
   type PlacementInterval,
   type PlacementPart,
+  type PlacementParts,
   type PlacementReading,
   type PlacementSummary,
   type PlacementToken,
@@ -85,6 +86,19 @@ const MARKDOWN_FILE = process.env.LARGE_DOCUMENT_MARKDOWN || undefined;
 /** Where each app phase's Chromium performance trace goes (`LARGE_DOCUMENT_PLACEMENT_TRACE`). A
  *  traced run also times the tracing, so its figures are slower than an untraced run's. */
 const PLACEMENT_TRACE = process.env.LARGE_DOCUMENT_PLACEMENT_TRACE || undefined;
+/** `LARGE_DOCUMENT_PLACEMENT=absent` names a build with no placement collector, as at the `main`
+ *  a head's cost is compared against: the row then prints the presses and no placement figure.
+ *  Unset, a page with no collector fails the row, and so does a collector on an `absent` build. */
+const PLACEMENT_ABSENT = placementAbsent();
+
+function placementAbsent(): boolean {
+  const value = process.env.LARGE_DOCUMENT_PLACEMENT;
+  if (value === undefined || value === "") return false;
+  if (value === "absent") return true;
+  throw new Error(
+    `LARGE_DOCUMENT_PLACEMENT must be unset or "absent", not ${JSON.stringify(value)}`
+  );
+}
 const PLACEMENT_TRACE_CATEGORIES = [
   "devtools.timeline",
   "disabled-by-default-devtools.timeline",
@@ -122,8 +136,10 @@ type Press = {
 type PhaseResult = {
   start: number;
   end: number;
-  placementIntervals: PlacementInterval[];
+  /** Null on a page with no placement collector. */
+  placementIntervals: PlacementInterval[] | null;
   unfinishedPlacements: PlacementToken[];
+  placementSinceLoad: PlacementParts | null;
   presses: Press[];
   longTasks: number[];
   arrivals: [string, number][];
@@ -562,8 +578,9 @@ function installMeasurement(page: Page, selector: string) {
           return {
             start,
             end,
-            placementIntervals: placements?.intervals ?? [],
+            placementIntervals: placements === undefined ? null : placements.intervals,
             unfinishedPlacements: [...(placements?.unfinished ?? [])],
+            placementSinceLoad: placements === undefined ? null : { ...placements.sinceLoad },
             presses,
             longTasks: tasks.filter((task) => task.startTime >= start).map((task) => task.duration),
             arrivals: [...arrivals],
@@ -995,8 +1012,16 @@ async function timePhase(
   }
   const { start, presses, longTasks, arrivals, finalText } = result;
   let tracePath: string | undefined;
+  const app = phase !== "bare element" && phase !== "static page";
+  if (app && (result.placementIntervals === null) !== PLACEMENT_ABSENT) {
+    throw new Error(
+      PLACEMENT_ABSENT
+        ? `${reading}: LARGE_DOCUMENT_PLACEMENT=absent, but the page has a placement collector`
+        : `${reading}: the page has no placement collector`
+    );
+  }
   const placement =
-    phase === "bare element" || phase === "static page"
+    !app || result.placementIntervals === null
       ? undefined
       : summarizePlacementWork(
           result.placementIntervals,
@@ -1018,6 +1043,10 @@ async function timePhase(
         `large document ${reading} placement ${partLabel(part)}: ${coverage}largest per press ${Math.max(0, ...placement.presses.map(({ parts }) => parts[part])).toFixed(1)} ms; count ${placement.counts[part]}; total ${placement.parts[part].toFixed(1)} ms; outside windows ${placement.outside.parts[part].toFixed(1)} ms`
       );
     }
+    const sinceLoad = result.placementSinceLoad;
+    console.log(
+      `large document ${reading} placement callbacks since the page loaded: ${PLACEMENT_PARTS.map((part) => `${part} ${sinceLoad?.[part] ?? 0}`).join(", ")}`
+    );
     const evidence = JSON.stringify({
       attribution: "interval start in [keydown, next keydown); last window ends at idle",
       partTimes:
@@ -1026,6 +1055,7 @@ async function timePhase(
       end: result.end,
       intervals: result.placementIntervals,
       unfinished: result.unfinishedPlacements,
+      sinceLoad: result.placementSinceLoad,
       presses,
       placement,
     });
@@ -1334,16 +1364,13 @@ function printRuns({ label, phase, slowest, secondSlowest }: PhaseRuns) {
   }
 }
 
-/** The per-press placement time each fourth smallest is printed against: one frame. */
-const PLACEMENT_BUDGET_MS = 16;
-
 function partLabel(part: PlacementPart): string {
   return part === "cards" ? "cards (elapsed upper bound, exclusive)" : `${part} (exclusive)`;
 }
 
-/** Print a phase's runs' largest per-press placement times with their fourth smallest against
- *  16 ms, then each part's, with each run's count of that part. The row does not fail on them.
- *  Answers the runs whose figure is a fourth smallest. */
+/** Print a phase's runs' largest per-press placement times with their fourth smallest, then each
+ *  part's, with each run's count of that part. They judge nothing: they record where press time
+ *  goes. Answers the runs whose figure is a fourth smallest. */
 function printPlacementRuns(label: string, phase: MeasuredPhase, runs: PlacementSummary[]) {
   const readings = new Set<number>();
   const incomplete = runs.some(({ unfinished }) => unfinished.length > 0);
@@ -1356,7 +1383,7 @@ function printPlacementRuns(label: string, phase: MeasuredPhase, runs: Placement
     const counts =
       part === "total" ? "" : `; counts ${runs.map(({ counts }) => counts[part]).join(", ")}`;
     console.log(
-      `large document ${label} ${phase} placement ${part === "total" ? "total" : partLabel(part)}: runs' largest per-press times ${figures.map((ms, index) => (runs[index].unfinished.length === 0 ? ms.toFixed(1) : "incomplete/unknown")).join(", ")} ms${counts}; ${incomplete ? "fourth smallest incomplete/unknown" : fourth === undefined ? `no fourth smallest: ${figures.length} of ${BOUND_RUNS} runs` : `fourth smallest ${fourth.toFixed(1)} ms, ${fourth <= PLACEMENT_BUDGET_MS ? "within" : "above"} ${PLACEMENT_BUDGET_MS} ms`}`
+      `large document ${label} ${phase} placement ${part === "total" ? "total" : partLabel(part)}: runs' largest per-press times ${figures.map((ms, index) => (runs[index].unfinished.length === 0 ? ms.toFixed(1) : "incomplete/unknown")).join(", ")} ms${counts}; ${incomplete ? "fourth smallest incomplete/unknown" : fourth === undefined ? `no fourth smallest: ${figures.length} of ${BOUND_RUNS} runs` : `fourth smallest ${fourth.toFixed(1)} ms`}`
     );
   }
   return readings;
@@ -1597,7 +1624,9 @@ test("a large marked document measures its presses and prints the fourth smalles
     }
     for (const reading of [...app, ...floors]) printRuns(reading);
     for (const reading of app) {
-      const kept = printPlacementRuns(label, reading.phase, reading.placement);
+      const kept = PLACEMENT_ABSENT
+        ? new Set<number>()
+        : printPlacementRuns(label, reading.phase, reading.placement);
       // A traced setting keeps the trace of each run whose figure is a fourth smallest, and with
       // fewer than five runs every trace.
       for (const [run, trace] of reading.traces.entries()) {

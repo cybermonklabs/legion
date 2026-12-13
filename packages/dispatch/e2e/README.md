@@ -788,12 +788,17 @@ That interval is an elapsed upper bound, not exact main-thread time: it can incl
 An interval belongs to the last measured keydown at or before its start, until the next measured keydown; work after the final keydown belongs to the final press until the page goes idle.
 Nested intervals count once: each instant goes to the innermost open interval, the last started or, at an equal start, the one that ends first, so each press's total is the time covered by placement intervals and each part's time is exclusive.
 Each run prints each phase's largest per-press placement time, its total placement time, its time outside every press window, and each part's largest exclusive per-press time, count, total and outside time.
-After a setting's runs, the row prints each phase's runs' largest per-press placement times with their fourth smallest, marked within or above 16 ms, and the same figures for each part.
+After a setting's runs, the row prints each phase's runs' largest per-press placement times with their fourth smallest, and the same figures for each part.
 It attaches each phase's raw intervals, presses and attribution summary to the Playwright result as JSON, and writes the same JSON beside a profiled run's other files.
 A render that starts but never commits its layout effect stays visible as an unfinished token, with its part and start time but no invented end time.
 A phase with unfinished tokens prints `incomplete/unknown`; its finite times describe completed work only, and its counts include unfinished work.
 The runs' fourth smallest also prints `incomplete/unknown` if any of its runs is incomplete.
 The row does not fail on those placement figures.
+Each app phase also prints each part's callback count since the page loaded.
+A `ResizeObserver` reports each box once when it starts to watch it, so the card stacks' size count is above 0 once cards mount, and a size count of 0 inside the phase windows then means that observer did not run during the presses.
+A page with no placement collector fails the row, unless `LARGE_DOCUMENT_PLACEMENT=absent` names that build as one without the collector, as `main` is when a head's cost is compared against it.
+With that setting the row prints the presses and no placement figure, and fails if the page does have a collector.
+The row imports its attribution from `web/src/features/doc/placement-time.ts`, so a build that runs the head's row files takes that file with them.
 Set `LARGE_DOCUMENT_PLACEMENT_TRACE=<directory>` to save a Chromium performance trace of each app phase, compressed as `.trace.json.gz`.
 The companion `.presses.json` file locates the worst press among completed work for the total and for each part, marks whether the phase is complete, and includes a user-timing mark that aligns the placement intervals with the trace's clock.
 Tracing adds overhead to the figures; the placement trace is diagnostic evidence, not an untraced timing run.

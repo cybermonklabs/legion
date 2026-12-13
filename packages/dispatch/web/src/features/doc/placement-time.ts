@@ -14,6 +14,10 @@ const collector = {
   enabled: false,
   intervals: [] as PlacementInterval[],
   unfinished: new Set<PlacementToken>(),
+  /** Each part's callbacks since the page loaded, outside the phases too: a ResizeObserver reports
+   *  each box once as it starts to watch it, so the card stacks' size count is above 0 once cards
+   *  mount, and a phase count of 0 then means the part did not run in that phase. */
+  sinceLoad: emptyParts(),
 };
 
 declare global {
@@ -26,6 +30,9 @@ declare global {
 if (typeof window !== "undefined") window.__dispatchPlacementTiming = collector;
 
 export function beginPlacementWork(part: PlacementPart): PlacementToken | undefined {
+  if (typeof window !== "undefined" && window.__dispatchPlacementTimingEnabled) {
+    collector.sinceLoad[part] += 1;
+  }
   if (!collector.enabled) return undefined;
   const token = { part, start: performance.now() };
   collector.unfinished.add(token);
@@ -39,6 +46,7 @@ export function endPlacementWork(token: PlacementToken | undefined): void {
 }
 
 export function recordPlacementObserver(start: number, end: number): void {
+  collector.sinceLoad.observer += 1;
   if (collector.enabled) collector.intervals.push({ part: "observer", start, end });
 }
 
