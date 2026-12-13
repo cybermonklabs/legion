@@ -92,7 +92,12 @@ export function autolinkHandlers(readSyntax: ReadSyntax) {
   ): string => {
     const handlers = state.handlers;
     const ownText = handlers.text;
-    handlers.text = (text: Text, textParent: Parent | undefined, textState: State, textInfo: Info) =>
+    handlers.text = (
+      text: Text,
+      textParent: Parent | undefined,
+      textState: State,
+      textInfo: Info
+    ) =>
       textState.stack.at(-1) === "autolink"
         ? text.value
         : ownText(text, textParent, textState, textInfo);
@@ -107,8 +112,7 @@ export function autolinkHandlers(readSyntax: ReadSyntax) {
   };
   linkHandler.peek = (node: Link, parent: Parent | undefined, state: State): string => {
     const child = node.children[0];
-    if (bareEmail(readSyntax, node, parent) && child?.type === "text")
-      return child.value.charAt(0);
+    if (bareEmail(readSyntax, node, parent) && child?.type === "text") return child.value.charAt(0);
     return bracketingPipes(node, state, () => defaultHandlers.link.peek(node, parent, state));
   };
   return { link: linkHandler };

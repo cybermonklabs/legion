@@ -95,14 +95,8 @@
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
 // keeps a copy of a shape but for six, each of which the table cannot hold:
 //
-//   - writer_spelling_test.go spells its rows itself - corpus blocks among
-//     them, and the bodies two deleted browser rows wrote - because what
-//     it asserts is the bytes Go stores for a shape, which the table does not
-//     carry: fixtures.json's rendered_by_milkdown is the browser engine's
-//     re-serialization of its own parse (a backslash escape) where Go stores a
-//     character reference, and render_test.go's
-//     TestRenderMatchesMilkdownForFixtures compares the two only through plain(),
-//     which strips both.
+//   - writer_spelling_test.go pins explicit stored Markdown in addition to the corpus's trees,
+//     including the bodies of browser rows whose input is not a corpus file.
 //   - packages/dispatch/e2e/unknown-directive.stub.e2e.ts keeps bodies of its own,
 //     because each carries a container the block schema does not know, and the
 //     generator's writing parse refuses such a document outright, as the document
@@ -124,54 +118,20 @@
 //     puts under a mark from whitespace written as it is - and its seed is that
 //     tree's spelling as references: the tree comes first and the seed from it,
 //     where a corpus file's tree is the engine's parse of its markdown.
-//   - packages/proof-editor/tests/fixtures/inline-writer-trees.json keeps five
-//     sets of paragraphs, each as the tree the editor holds, run by run, with
-//     the reading both readers must give back: this package's
-//     TestRenderWritesNoReplacementReference reads `replaced`, and
-//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
-//     browser rows of packages/dispatch/e2e/inline-writer-boundaries.e2e.ts
-//     read all five. No parse gives such a tree, where a corpus file's tree is
-//     the engine's parse of its markdown: `replaced` holds a control character
-//     or a noncharacter inside or right beside a strong, emphasis or
-//     strikethrough run, and no Markdown spelling of such a run reads as its
-//     tree in both readers - and two trees a parse does give, a symbol outside
-//     the Basic Multilingual Plane alone between two strong runs, which the set
-//     holds because the check that no writer writes a reference both readers
-//     decode as U+FFFD reads this set and no corpus entry; `literal` holds
-//     inline code holding `&#xD834;&#xDD1E;`, the references to both halves of
-//     a surrogate pair, with no mark, beside strong or emphasis runs or inside
-//     a strong, trees a parse does give, which the set holds because the
-//     browser writers' rows of characters that decode as U+FFFD read it beside
-//     `replaced` and hold each writer to writing that text as it is; `touching`
-//     holds marks held with `_`, which no parse gives, since a parse holds
-//     every mark with `*`; `astral` holds paragraphs as a paste leaves them, a
-//     space under strong among them; and
-//     `unicode` holds a strong over a tab and `Mid` with an emphasis over `Mid`
-//     alone, the tree each writer starts from, built as the editor's document
-//     because a person's edit leaves it so (a paste turns a tab into a space).
-//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 1,863
-//     paragraphs - touching and nested strong, emphasis and strikethrough
-//     marks, marks whose only text is a delimiter character, marks that
-//     differ only in the marker they hold, chains of three and four touching
-//     marks, a literal backslash at a junction or right before a run, a symbol
-//     outside the Basic Multilingual Plane alone between two runs, a mark
-//     nested at a junction, a byte-order mark at a junction, five touching
-//     marks whose first strong closes before U+0085, one-character words
-//     whose other run stands beside U+0085, and literal `$x$` under strong
-//     touching emphasis held with `_` - each as the tree the
-//     editor holds, with the reading both readers must give back from the
-//     browser writers' Markdown, which this package's
-//     TestRenderTouchingEdges, the row
-//     `touching and nested marks keep their marks at any junction` of
-//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
-//     browser row of that name in
-//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read; Go's writer,
-//     which keeps a space at a mark's edge inside the mark, is held to the
-//     tree's own reading. The corpus cannot hold them: many hold
-//     marks held with `_`, which no parse gives, since a parse holds every
-//     mark with `*`, and the set's point is the tree a person's editing leaves,
-//     from which each writer starts, where a corpus file's tree is the
-//     engine's parse of its markdown.
+//   - packages/proof-editor/tests/fixtures/inline-writer-trees.json holds paragraphs built from
+//     editor text runs and their marks, rather than from a Markdown parse. This includes edge
+//     whitespace and touching marks held with different markers, which a corpus parse need not
+//     produce. TestRenderWritesNoReplacementReference reads `replaced`;
+//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the browser rows of
+//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read every set.
+//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json holds touching and nested
+//     marks, delimiter-only text, differing mark markers, backslashes and astral characters at
+//     junctions. TestRenderTouchingEdges compares the writer's output with each input tree's exact
+//     text and mark ranges, including spaces at mark edges.
+//     The `touching and nested marks keep their marks at any junction` rows of
+//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and
+//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read the same trees.
+//     The trees represent editor transactions that a corpus file's Markdown parse need not leave.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in
