@@ -607,6 +607,24 @@ test("the Stop hook reports what this session is doing to the daemon", async () 
   }
 })
 
+test("a Stop report for a retired claim writes no warning", async () => {
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    activity: () =>
+      Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    expect(reports).toHaveLength(1)
+    expect(
+      lines.filter((line) => line.includes("activity report did not reach the daemon")),
+    ).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
 test("a report the daemon refuses still leaves the worker its reminder", async () => {
   const { endpoint, reports, lines, close } = await harness({
     record: recorded("active", 0),

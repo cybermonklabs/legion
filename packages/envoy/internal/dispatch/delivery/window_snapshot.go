@@ -22,15 +22,14 @@ var windowIssuesQuery = `
 
 // windowLinkedFrom is the SQL of the issue whose external link is the own URL of the head row h
 // (h.url), read only where the row names no issue. A link is compared as the attribution's first
-// source compares one (attributionCandidates): lowercased, under every spelling of the URL the
-// rename pairs give (refs.URLSpellingsSQL), so issue_external_links_url_lower serves the lookup, one
-// probe for each such row of the one statement that reads them (windowPullRequestsQuery). A link
-// spelled in another case, or under the other name of a renamed repository, is a link of its own,
-// so several issues can link one pull request: the first key in byte order (`collate "C"`) is the
-// one, as the attribution orders the issues one link names.
-func windowLinkedFrom(renames refs.Renames) string {
+// source compares one (attributionCandidates): lowercased, so
+// issue_external_links_url_lower serves the lookup, one probe for each such row of the one
+// statement that reads them (windowPullRequestsQuery). A link spelled in another case is a link
+// of its own, so several issues can link one pull request: the first key in byte order
+// (`collate "C"`) is the one, as the attribution orders the issues one link names.
+func windowLinkedFrom() string {
 	return `(select l.issue_key from issue_external_links l
-		where h.issue_key is null and lower(l.url) = any(` + refs.URLSpellingsSQL(renames, "h.url") + `)
+		where h.issue_key is null and lower(l.url) = any(array[lower(h.url)])
 		order by l.issue_key collate "C" limit 1)`
 }
 
@@ -44,11 +43,11 @@ type windowStore interface {
 var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
 
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
-// (WindowSnapshotInput), with the rank of each issue the pull requests name, read with a's rename
-// pairs, so that the read also gives each pull request's linking issue (windowLinkedFrom), in the
-// one statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
-// repository in check mode it holds each pull request with that mode's approval evidence and that
-// evidence (windowCheckEvidence, windowPullRequest). It reads in one read-only REPEATABLE READ
+// (WindowSnapshotInput), with the rank of each issue the pull requests name and each pull
+// request's linking issue (windowLinkedFrom), in the one statement of the head rows, and with
+// a's approval check (WithApprovalCheck), so that in a repository in check mode it holds each
+// pull request with that mode's approval evidence and that evidence (windowCheckEvidence,
+// windowPullRequest). It reads in one read-only REPEATABLE READ
 // transaction, so the facts and the queue record it reads are one snapshot of the database: a
 // queue read writes both in one transaction, and one that commits between two of its statements
 // changes neither, rather than leaving facts older than the record, which BuildSnapshot would take
@@ -63,6 +62,13 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 	read, err := readWindow(ctx, tx, a.windowQuery, repo, a.approvalCheck)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
+	}
+	if !a.mergeableReadSince.IsZero() {
+		for _, p := range read.PullRequests {
+			if f := p.Facts; f != nil && f.Mergeable == mergewindow.MergeableYes && f.MergeableReadAt.Before(a.mergeableReadSince) {
+				f.Mergeable = mergewindow.MergeableUnknown
+			}
+		}
 	}
 	in := WindowSnapshotInput(read, repo)
 	var keys []string
@@ -153,11 +159,10 @@ func windowIssueKey(p WindowPullRequest) string {
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
 // approvals, each with the time it was given, its facts at the head they were read at (none, and
-// its state unread, where no facts row is), GitHub's conflict answer at its head and base, and its
-// stack, known where it was read at its head and base. Only the layer selected by ReadWindow keeps
-// a HeadRef, so forks and alternate candidates cannot define a second chain. Its Unread holds no
-// approval check, a mark a read of one left in the facts included: review mode reads none, and in
-// check mode withWindowApprovalCheck adds the one that mode reads.
+// its state unread, where no facts row is), GitHub's mergeable answer at its head and base,
+// its check results, and its stack as selected by ReadWindow. Only the selected layer keeps a
+// HeadRef. Review mode holds no approval-check unread mark; withWindowApprovalCheck adds the
+// check-mode evidence separately.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
 	if !p.SelectedLayer {
@@ -178,25 +183,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
-	pr.Conflicting = f.Conflicting
-	if f.approvalHistory != nil {
-		pr.ApprovalReads = []mergewindow.Approval{}
-		for _, review := range f.approvalHistory.Reviews {
-			if review.State == "APPROVED" && review.opinion() && review.CanPush != nil && *review.CanPush {
-				pr.ApprovalReads = append(pr.ApprovalReads, mergewindow.Approval{Reviewer: review.Author.Login, Commit: review.Commit.OID, ReviewID: review.DatabaseID})
-			}
-		}
-		if first := f.approvalHistory.First; first != nil {
-			pr.FirstApproved = first.Commit.OID
-		}
-		// A history paged across a newer approval is not a complete read of these opinions.
-		for _, approval := range pr.Approvals {
-			if !slices.ContainsFunc(pr.ApprovalReads, func(read mergewindow.Approval) bool { return read.ReviewID == approval.ReviewID }) {
-				pr.ApprovalReads, pr.FirstApproved = nil, ""
-				break
-			}
-		}
-	}
+	pr.Mergeable, pr.SuccessfulChecks = f.Mergeable, f.SuccessfulChecks
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

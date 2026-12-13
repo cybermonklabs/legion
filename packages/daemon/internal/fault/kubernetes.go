@@ -71,7 +71,8 @@ var kubeOperations = [...]ruleRow[error]{
 	{KubeSandboxCreate, Architect, []rule[error]{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
 	{KubeSandboxGet, Architect, kubeOrdinary},
 	{KubeSandboxList, Controller, kubeOrdinary},
-	{KubeSandboxUpdate, Architect, kubeOrdinary},
+	// A write fenced by the Sandbox's resourceVersion rereads it after a conflict.
+	{KubeSandboxUpdate, Architect, []rule[error]{kubeConflict, kubeNotFound, kubeForbidden, kubeInvalid}},
 	// A fenced delete that conflicts must be decided from a fresh read.
 	{KubeSandboxDelete, Architect, []rule[error]{kubeNotFound, kubeConflict, kubeForbidden, kubeInvalid}},
 	// An Invalid JSON patch can mean the resourceVersion test failed. The

@@ -124,7 +124,7 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 		checkFault(t, &got, fault.KubernetesBoundary, fault.KubeResend, fault.Transient, row.code, cause)
 	}
 	conflict := apierrors.NewConflict(resource, "s", errors.New("modified"))
-	for _, op := range []fault.Op{fault.KubeSandboxDelete, fault.KubeSecretUpdate, fault.KubeSecretUpsert, fault.KubeProbeDelete} {
+	for _, op := range []fault.Op{fault.KubeSandboxUpdate, fault.KubeSandboxDelete, fault.KubeSecretUpdate, fault.KubeSecretUpsert, fault.KubeProbeDelete} {
 		got := fault.Kubernetes(op, conflict)
 		checkFault(t, &got, fault.KubernetesBoundary, op, fault.Transient, "Conflict", conflict)
 	}

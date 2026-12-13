@@ -1,12 +1,12 @@
 // Package bep reads Bazel's newline-delimited JSON build-event stream (--build_event_json_file)
-// and holds the invocation artifact that each CI job's collector writes from it: the results
-// directory's manifest.json and its report associations (artifact.go), and Bundle, the collector
-// itself (bundle.go).
+// and validates captured invocation artifacts: the results directory's manifest.json and its
+// report associations (artifact.go).
 //
 // The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
 // (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
-// in their proto3 JSON form. It keeps BuildStarted, TargetConfigured, TargetCompleted (or its
-// Aborted payload), each TestResult whole (its full BuildEventId.TestResultId and every
+// in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, the "command
+// options" of the StructuredCommandLine labelled canonical, TargetConfigured, TargetCompleted (or
+// its Aborted payload), each TestResult whole (its full BuildEventId.TestResultId and every
 // testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
 // the event's line in the stream, from 0.
 package bep
@@ -28,8 +28,19 @@ import (
 // Stream is what a build-event stream holds.
 type Stream struct {
 	// Events is the count of events read.
-	Events        int
-	Started       *Started
+	Events  int
+	Started *Started
+	// CommandLine is UnstructuredCommandLine: Bazel's raw argument list, as its server received
+	// it from the client, in order. Its Args are not the flags that took effect: a flag from an rc
+	// file appears only inside a --default_override=<n>:<command>=<flag> value, and for a
+	// single-valued flag a later occurrence overrides an earlier one. StructuredCommandLine
+	// "canonical", which BuildStarted announces in the same stream, records the flags that took
+	// effect; Canonical keeps them. The reader does not interpret Args. Nil means the stream
+	// holds no such event.
+	CommandLine *CommandLine
+	// Canonical is the StructuredCommandLine labelled canonical: the options after Bazel
+	// expanded every --config and rc file, as the command ran them.
+	Canonical     *CanonicalCommandLine
 	Configured    []Configured
 	Completed     []Completed
 	TestResults   []TestResult
@@ -53,6 +64,19 @@ type Started struct {
 	UUID             string
 	Command          string
 	BuildToolVersion string
+}
+
+// CommandLine is UnstructuredCommandLine.
+type CommandLine struct {
+	Event int
+	Args  []string
+}
+
+// CanonicalCommandLine is the "command options" section of a StructuredCommandLine: each
+// option's combinedForm, in the event's order.
+type CanonicalCommandLine struct {
+	Event   int
+	Options []string
 }
 
 // Configured is TargetConfigured.
@@ -277,8 +301,9 @@ func (c *configurationJSON) id() string {
 }
 
 type eventIDJSON struct {
-	Started          *struct{} `json:"started"`
-	TargetConfigured *struct {
+	Started                 *struct{} `json:"started"`
+	UnstructuredCommandLine *struct{} `json:"unstructuredCommandLine"`
+	TargetConfigured        *struct {
 		Label  string `json:"label"`
 		Aspect string `json:"aspect"`
 	} `json:"targetConfigured"`
@@ -298,8 +323,11 @@ type eventIDJSON struct {
 		Label         string             `json:"label"`
 		Configuration *configurationJSON `json:"configuration"`
 	} `json:"testSummary"`
-	BuildFinished *struct{} `json:"buildFinished"`
-	BuildMetrics  *struct{} `json:"buildMetrics"`
+	BuildFinished         *struct{} `json:"buildFinished"`
+	BuildMetrics          *struct{} `json:"buildMetrics"`
+	StructuredCommandLine *struct {
+		CommandLineLabel string `json:"commandLineLabel"`
+	} `json:"structuredCommandLine"`
 }
 
 type eventJSON struct {
@@ -310,6 +338,19 @@ type eventJSON struct {
 		Command          string `json:"command"`
 		BuildToolVersion string `json:"buildToolVersion"`
 	} `json:"started"`
+	StructuredCommandLine *struct {
+		Sections []struct {
+			SectionLabel string `json:"sectionLabel"`
+			OptionList   *struct {
+				Option []struct {
+					CombinedForm string `json:"combinedForm"`
+				} `json:"option"`
+			} `json:"optionList"`
+		} `json:"sections"`
+	} `json:"structuredCommandLine"`
+	UnstructuredCommandLine *struct {
+		Args []string `json:"args"`
+	} `json:"unstructuredCommandLine"`
 	Configured *struct {
 		TargetKind string   `json:"targetKind"`
 		TestSize   string   `json:"testSize"`
@@ -444,6 +485,31 @@ func (s *Stream) event(line []byte) error {
 			return fmt.Errorf("a second BuildStarted, after event %d", s.Started.Event)
 		}
 		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
+	case id.StructuredCommandLine != nil && id.StructuredCommandLine.CommandLineLabel == "canonical":
+		if s.Canonical != nil {
+			return fmt.Errorf("a second canonical StructuredCommandLine, after event %d", s.Canonical.Event)
+		}
+		// A canonical event with no payload is kept as no command line, never as one with no options.
+		if p := e.StructuredCommandLine; p != nil {
+			c := &CanonicalCommandLine{Event: n, Options: []string{}}
+			for _, section := range p.Sections {
+				if section.SectionLabel != "command options" || section.OptionList == nil {
+					continue
+				}
+				for _, option := range section.OptionList.Option {
+					c.Options = append(c.Options, option.CombinedForm)
+				}
+			}
+			s.Canonical = c
+		}
+	case id.UnstructuredCommandLine != nil:
+		if e.UnstructuredCommandLine == nil {
+			return errors.New("an UnstructuredCommandLine id with no unstructuredCommandLine payload")
+		}
+		if s.CommandLine != nil {
+			return fmt.Errorf("a second UnstructuredCommandLine, after event %d", s.CommandLine.Event)
+		}
+		s.CommandLine = &CommandLine{Event: n, Args: e.UnstructuredCommandLine.Args}
 	case id.TargetConfigured != nil:
 		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect}
 		if e.Configured != nil {

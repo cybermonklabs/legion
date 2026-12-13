@@ -293,6 +293,24 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.SecurityGroupId = pulumi.String(v)
 			return v
 		}},
+		{input: "clients[0].securityGroupId", set: func(a *A, s bool) string {
+			v := "sg-" + pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: "client", SecurityGroupId: pulumi.String(v)}}
+			return v
+		}},
+		{input: "clients[0].key", set: func(a *A, s bool) string {
+			v := pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: v, SecurityGroupId: pulumi.String("sg-client")}}
+			return v
+		}},
+		{input: "ingressCidrBlocks[0]", set: func(a *A, s bool) string {
+			v := pick(s, testSeed, "192.0.2.0/24")
+			a.SecurityGroupId = nil
+			a.IngressCidrBlocks = []string{v}
+			return v
+		}},
 		{input: "clusterArn", set: func(a *A, s bool) string {
 			v := "example-cluster-" + pick(s, testSeed, "other")
 			a.ClusterArn = pulumi.String(v)
@@ -451,6 +469,24 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 		{input: "securityGroupId", set: func(a *A, s bool) string {
 			v := "sg-" + pick(s, lowerSeed, "other")
 			a.SecurityGroupId = pulumi.String(v)
+			return v
+		}},
+		{input: "clients[0].securityGroupId", set: func(a *A, s bool) string {
+			v := "sg-" + pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: "client", SecurityGroupId: pulumi.String(v)}}
+			return v
+		}},
+		{input: "clients[0].key", set: func(a *A, s bool) string {
+			v := pick(s, lowerSeed, "client")
+			a.SecurityGroupId = nil
+			a.Clients = []envoyaws.TaskClientArgs{{Key: v, SecurityGroupId: pulumi.String("sg-client")}}
+			return v
+		}},
+		{input: "ingressCidrBlocks[0]", set: func(a *A, s bool) string {
+			v := pick(s, testSeed, "192.0.2.0/24")
+			a.SecurityGroupId = nil
+			a.IngressCidrBlocks = []string{v}
 			return v
 		}},
 		{input: "targetGroupArn", set: func(a *A, s bool) string {
