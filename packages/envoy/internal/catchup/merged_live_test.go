@@ -5,6 +5,8 @@ package catchup_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,13 +15,18 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Topics of no project, which every scope sees, for the topic copies of the merged-view cases.
@@ -715,6 +722,242 @@ func TestAByteLimitedEligibleCopyRemainsForTheContinuation(t *testing.T) {
 	next, frames := v.read(result.LastFrameSeq)
 	if got := sequences(frames); !slices.Equal(got, []uint64{held}) || next.BoundEnded {
 		t.Errorf("the continuation from %d sent %v (bound ended %v), want the held copy %d", result.LastFrameSeq, got, next.BoundEnded, held)
+	}
+}
+
+// When ENVOY_MAILBOXES is replicated and the read's R1 reader consumer is placed on a follower
+// whose copy has not yet applied the held copy the leader already acknowledged and captured as
+// tail, the first page still hits the byte budget at that held copy instead of reporting its tail
+// reached early, and a continuation whose reader also lands on that lagging follower still returns
+// the held copy.
+func TestAByteLimitedEligibleCopyRemainsWhenTheReaderLandsOnALaggingFollower(t *testing.T) {
+	answerSeed, answerPub := testnats.User(t)
+	storeSeed, storePub := testnats.User(t)
+	writerSeed, writerPub := testnats.User(t)
+	auth := fmt.Sprintf("authorization {\n  users: [\n    { nkey: %q }\n    { nkey: %q }\n    { nkey: %q }\n    { user: \"open\" }\n  ]\n}\nno_auth_user: \"open\"\n",
+		answerPub, storePub, writerPub)
+	cluster := testnats.StartClusterConfig(t, 3, auth)
+	admin := cluster.JetStream(t)
+	for _, store := range catchuptest.Stores() {
+		if store.Stream != nil && store.Stream.Name == native.MailboxStream {
+			store.Stream.AllowDirect = true
+		}
+		cfg := store.Config()
+		testwait.Until(t, "the meta leader to place "+cfg.Name, func() (error, bool) {
+			cluster.AwaitStatistics(t)
+			_, err := admin.AddStream(&cfg, natsgo.Context(testnats.Context(t)))
+			var refusal *natsgo.APIError
+			if errors.As(err, &refusal) && refusal.ErrorCode == 10005 && strings.Contains(refusal.Description, "peer offline") {
+				return err, false
+			}
+			if err != nil {
+				t.Fatalf("make %s: %v", cfg.Name, err)
+			}
+			return nil, true
+		})
+		cluster.AwaitStreamApplied(t, "$G", cfg.Name)
+		for _, consumer := range store.Consumers {
+			durable := consumer.Config
+			if _, err := admin.AddConsumer(cfg.Name, &durable, natsgo.Context(testnats.Context(t))); err != nil {
+				t.Fatalf("make the durable %s of %s: %v", durable.Durable, cfg.Name, err)
+			}
+		}
+	}
+
+	var (
+		hostMu      sync.Mutex
+		createReply = map[string]bool{}
+		readerHosts []string
+	)
+	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.WithOperationRecorder(func(op testnats.ProxyOperation) {
+		switch {
+		case op.Direction == testnats.FromClient && (op.Verb == "PUB" || op.Verb == "HPUB") &&
+			strings.HasPrefix(op.Subject, "$JS.API.CONSUMER.CREATE."+native.MailboxStream+".") && op.Reply != "":
+			hostMu.Lock()
+			createReply[op.Reply] = true
+			hostMu.Unlock()
+		case op.Direction == testnats.FromServer && (op.Verb == "MSG" || op.Verb == "HMSG"):
+			hostMu.Lock()
+			matched := createReply[op.Subject]
+			if matched {
+				delete(createReply, op.Subject)
+			}
+			hostMu.Unlock()
+			if !matched {
+				return
+			}
+			var answer struct {
+				Cluster *struct {
+					Leader string `json:"leader"`
+				} `json:"cluster"`
+			}
+			if err := json.Unmarshal(op.Payload, &answer); err == nil && answer.Cluster != nil && answer.Cluster.Leader != "" {
+				hostMu.Lock()
+				readerHosts = append(readerHosts, answer.Cluster.Leader)
+				hostMu.Unlock()
+			}
+		}
+	}))
+	takeHost := func() string {
+		hostMu.Lock()
+		defer hostMu.Unlock()
+		if len(readerHosts) == 0 {
+			return ""
+		}
+		last := readerHosts[len(readerHosts)-1]
+		readerHosts = readerHosts[:0]
+		return last
+	}
+
+	cc := &testnats.CatchupCluster{
+		Cluster:  cluster,
+		Answerer: testnats.CatchupUser{Seed: answerSeed, Public: answerPub},
+		Storage:  testnats.CatchupUser{Seed: storeSeed, Public: storePub},
+		Operator: testnats.CatchupUser{Seed: writerSeed, Public: writerPub},
+		Writer:   testnats.CatchupUser{Seed: writerSeed, Public: writerPub},
+	}
+	service := catchuptest.NewWith(t, cc, nil, catchup.NATSURLsSetting+"="+proxy.URL())
+	if err := service.Start(testnats.Context(t)); err != nil {
+		t.Fatalf("start the catch-up service: %v", err)
+	}
+
+	writer := catchuptest.NewWriter(t, cc)
+	identity := writer.MailboxIdentity()
+	n, x := newContext(), newContext()
+	register := func(ctx string) uint64 {
+		return writer.ContextRecord(listenerwire.CatchupContextRecord{
+			SessionID:       rigSession,
+			ContextID:       ctx,
+			Kind:            listenerwire.CatchupContextRegistration,
+			Change:          newChangeID(),
+			Scope:           native.ProjectScopePerson,
+			Projects:        []string{catchuptest.CopyProject},
+			Topics:          []string{},
+			MailboxStreamID: identity,
+			TailSeq:         writer.MailboxTail(),
+			TailAt:          time.Now(),
+		})
+	}
+	register(x)
+	cut := register(n)
+
+	conn := testnats.Connect(t, cluster.Servers[0].URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream on member 0: %v", err)
+	}
+	live, err := native.SessionLiveSubject(rigSession, n)
+	if err != nil {
+		t.Fatalf("the live subject: %v", err)
+	}
+	catchupSubject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbCatchup), rigSession, n)
+	if err != nil {
+		t.Fatalf("the catch-up subject: %v", err)
+	}
+	cluster.AwaitInterest(t, catchupSubject)
+
+	c := &client{t: t, conn: conn, sid: rigSession, ctx: n, live: live, catchups: operatorInbox + ".lag", log: &recorder[delivery]{}}
+	deliveries := make(chan *natsgo.Msg, 8192)
+	for _, subject := range []string{live, c.catchups + ".>"} {
+		if _, err := conn.ChanSubscribe(subject, deliveries); err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for msg := range deliveries {
+			c.log.add(c.read(msg))
+		}
+	}()
+	t.Cleanup(func() {
+		conn.Close()
+		close(deliveries)
+		<-done
+	})
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the client's subscriptions: %v", err)
+	}
+	cluster.AwaitInterest(t, live)
+
+	budget, err := native.StoredReadPageBudgetBytes(conn.MaxPayload())
+	if err != nil {
+		t.Fatalf("the page budget of the servers' max_payload: %v", err)
+	}
+	body := []byte(strings.Repeat("b", int(budget*2/5)))
+	first := writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n, SourceSeq: cut + 1, Data: body})
+	second := writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: x, SourceSeq: cut + 1, Data: body})
+	excl := writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: x, OriginSubject: betaTopic, SourceSeq: cut + 1, SessionContexts: []string{x}})
+	cluster.AwaitStreamStored(t, "$G", native.MailboxStream, 3, excl)
+
+	cluster.MoveStreamLeader(t, native.MailboxStream, 0)
+	lagging := cluster.Name(2)
+	release := cluster.HoldMemberBehind(t, 2, auth, native.MailboxStream)
+	defer release()
+
+	held := writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: x, SourceSeq: cut + 1, Data: body})
+
+	queueSubject := topology.CatchupRequestsSubjectPrefix + rigSession + "." + n
+	readMerged := func(readSeq uint64) (listenerwire.CatchupFramesResult, []native.Frame, string) {
+		t.Helper()
+		testwait.Until(t, "the context's earlier request to leave the queue", func() (uint64, bool) {
+			stream, err := js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
+			if err != nil {
+				t.Fatalf("read %s: %v", topology.CatchupRequestsStream, err)
+			}
+			info, err := stream.Info(testnats.Context(t), jetstream.WithSubjectFilter(queueSubject))
+			if err != nil {
+				t.Fatalf("read %s's information: %v", topology.CatchupRequestsStream, err)
+			}
+			queued := info.State.Subjects[queueSubject]
+			return queued, queued == 0
+		})
+		id := newRequestID()
+		c.send(merged(id, identity, readSeq))
+		answer, at := c.answerOf(id)
+		result := resultOf(t, "a merged read with a lagging follower", id, answer)
+		var frames []native.Frame
+		for _, f := range c.framesOf(id, at) {
+			frames = append(frames, f.frame)
+		}
+		return result, frames, takeHost()
+	}
+
+	const maxAttempts = 60
+	hitLaggingFirst := false
+	for attempt := 1; attempt <= maxAttempts && !hitLaggingFirst; attempt++ {
+		result, frames, host := readMerged(0)
+		if got := sequences(frames); !slices.Equal(got, []uint64{first, second}) {
+			t.Fatalf("attempt %d (reader on %s): first page sent %v, want %v", attempt, host, got, []uint64{first, second})
+		}
+		if !result.BoundEnded || result.LastFrameSeq != second || result.TailSeq != held {
+			t.Fatalf("attempt %d (reader on %s): the first page's answer names bound ended %v, last frame %d and tail %d, want a read that ended before its tail %d at its last frame %d, so the cursor stays before the held copy %d",
+				attempt, host, result.BoundEnded, result.LastFrameSeq, result.TailSeq, held, second, held)
+		}
+		if host == lagging {
+			hitLaggingFirst = true
+			t.Logf("first page exercised lagging follower %s on attempt %d: frames=%v result=%+v", lagging, attempt, sequences(frames), result)
+		}
+	}
+	if !hitLaggingFirst {
+		t.Fatalf("none of %d first-page reads placed its R1 reader consumer on the held-behind follower %s", maxAttempts, lagging)
+	}
+
+	hitLaggingNext := false
+	for attempt := 1; attempt <= maxAttempts && !hitLaggingNext; attempt++ {
+		next, frames, host := readMerged(second)
+		if got := sequences(frames); !slices.Equal(got, []uint64{held}) || next.BoundEnded || next.LastFrameSeq != held || next.TailSeq != held {
+			t.Fatalf("continuation attempt %d (reader on %s): sent %v (bound ended %v, last frame %d, tail %d), want the held copy %d alone reaching tail %d",
+				attempt, host, got, next.BoundEnded, next.LastFrameSeq, next.TailSeq, held, held)
+		}
+		if host == lagging {
+			hitLaggingNext = true
+			t.Logf("continuation exercised lagging follower %s on attempt %d: frames=%v result=%+v", lagging, attempt, sequences(frames), next)
+		}
+	}
+	if !hitLaggingNext {
+		t.Fatalf("none of %d continuation reads placed its R1 reader consumer on the held-behind follower %s", maxAttempts, lagging)
 	}
 }
 

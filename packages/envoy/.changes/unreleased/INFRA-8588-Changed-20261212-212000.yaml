@@ -22,6 +22,9 @@ body: |-
   sends to NATS at two commits.
   Ending the known-session watcher also waits, within the shutdown context, for its running
   chunk-collection pass, so that pass cannot issue a late stream read after the shutdown returns.
+  A catch-up read whose reader runs on a follower that has not yet stored every copy up to the
+  read's captured tail reads the rest from the stream's leader before it reports the tail reached,
+  so a copy below that tail is no longer skipped.
 time: 2026-12-12T21:20:00Z
 custom:
     Issue: INFRA-8588
