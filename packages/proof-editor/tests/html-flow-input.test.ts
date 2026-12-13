@@ -1570,9 +1570,9 @@ for (const intervening of [false, true]) {
         const { view } = construction;
         const building = construction.bind();
         try {
-          expect(
-            await Promise.race([held.promise, building.then(() => "ended" as const)])
-          ).toBe("held");
+          expect(await Promise.race([held.promise, building.then(() => "ended" as const)])).toBe(
+            "held"
+          );
           expect(view.state.doc.childCount).toBeLessThan(ydoc.getXmlFragment("prosemirror").length);
           const original = htmlAt(view.state.doc);
           view.dispatch(
@@ -2059,6 +2059,400 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
           expect(item.toJSON()).toEqual(before.firstChild!.firstChild!.toJSON());
         }
         expect(itemText(alice, 1)).toBe("Other");
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition guard: peer text in the empty preparation stays with its spacing (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, bob, aliceHandle, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        alice.dispatch(alice.state.tr.insertText("F", endOfText(alice.state.doc, "Other")));
+        separateUndoStep(alice);
+        sync();
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        sync();
+        expect(bob.state.doc.firstChild!.firstChild!.firstChild!.content.size).toBe(0);
+        bob.dispatch(bob.state.tr.insertText("Peer", 3));
+        sync();
+        expect(alice.state.doc.firstChild!.firstChild!.firstChild!.textContent).toBe("Peer");
+        expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+        await finishComposition(aliceHandle);
+        sync();
+        const kept = () => {
+          assertComposedItem(room, engine, original, { words: "Peer", spread: true });
+          expect(itemText(alice, 1)).toBe("OtherF");
+        };
+        kept();
+        historyKey(alice);
+        sync();
+        kept();
+        historyKey(alice, true);
+        sync();
+        kept();
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  for (const change of ["changed", "deleted"] as const) {
+    test(`composition guard: a peer-${change} HTML block authorizes no cleanup write (${mode.undo})`, async () => {
+      await withTwoEditors(
+        COMPOSITION_SEED,
+        async (room) => {
+          const { alice, bob, aliceHandle, server, sync } = room;
+          tighten(room);
+          const original = htmlAt(alice.state.doc);
+          select(alice, original.pos);
+          theReaderComposes(alice);
+          expect(aliceHandle.whenEmptyPreparationEnds()).toBeDefined();
+          sync();
+          const peerHtml = htmlAt(bob.state.doc);
+          bob.dispatch(
+            change === "changed"
+              ? bob.state.tr.setNodeAttribute(peerHtml.pos, "value", "<custom>\nchanged\n</custom>")
+              : bob.state.tr.delete(
+                  peerHtml.paragraphPos,
+                  peerHtml.paragraphPos + peerHtml.paragraph.nodeSize
+                )
+          );
+          sync();
+          const arrived = alice.state.doc;
+          const item = arrived.firstChild!.firstChild!;
+          expect(item.attrs.spread).toBe(true);
+          expect(item.firstChild!.content.size).toBe(0);
+          expect(item.childCount).toBe(change === "changed" ? 2 : 1);
+          if (change === "changed") {
+            expect(item.lastChild!.firstChild!.attrs.value).toBe("<custom>\nchanged\n</custom>");
+          }
+          // The repair no longer owns an empty preparation before the block it was made for.
+          expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+          await finishComposition(aliceHandle);
+          sync();
+          expect(alice.state.doc.toJSON()).toEqual(arrived.toJSON());
+          expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+          expect(
+            yXmlFragmentToProseMirrorRootNode(
+              server.getXmlFragment("prosemirror"),
+              alice.state.schema
+            ).toJSON()
+          ).toEqual(alice.state.doc.toJSON());
+        },
+        { ...mode, proofMarks: false }
+      );
+    });
+  }
+
+  test(`composition guard: a dependency the peer removes again keeps no spacing (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, bob, aliceHandle, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        alice.dispatch(alice.state.tr.insertText("F", endOfText(alice.state.doc, "Other")));
+        separateUndoStep(alice);
+        sync();
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        sync();
+        bob.dispatch(
+          bob.state.tr.insert(
+            htmlAt(bob.state.doc).paragraphPos,
+            bob.state.schema.nodes.paragraph!.create(null, bob.state.schema.text("Peer"))
+          )
+        );
+        sync();
+        expect(alice.state.doc.firstChild!.firstChild!.child(1).textContent).toBe("Peer");
+        const words = bob.state.doc.firstChild!.firstChild!.child(1);
+        const before = htmlAt(bob.state.doc).paragraphPos;
+        bob.dispatch(bob.state.tr.delete(before - words.nodeSize, before));
+        sync();
+        expect(alice.state.doc.firstChild!.firstChild!.childCount).toBe(2);
+        await finishComposition(aliceHandle);
+        sync();
+        assertComposedItem(room, engine, original, { spread: false });
+        expect(itemText(alice, 1)).toBe("OtherF");
+        historyKey(alice);
+        sync();
+        assertComposedItem(room, engine, original, { spread: false });
+        // Main's whole-document redraw of the peer edits leaves F unreachable in local history.
+        expect(itemText(alice, 1)).toBe(mode.undo === "shared" ? "Other" : "OtherF");
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition guard: a kept separator with no earlier owner joins no other Undo event (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      compositionSeed(KIND6_HTML, true),
+      async (room) => {
+        const { alice, bob, aliceHandle, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        alice.dispatch(alice.state.tr.insertText("F", endOfText(alice.state.doc, "Other")));
+        separateUndoStep(alice);
+        sync();
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        expect(alice.state.doc.firstChild!.firstChild!.attrs.spread).toBe(true);
+        sync();
+        const peerHtml = htmlAt(bob.state.doc);
+        bob.dispatch(
+          bob.state.tr.insert(
+            peerHtml.paragraphPos + peerHtml.paragraph.nodeSize,
+            bob.state.schema.nodes.paragraph!.create(null, bob.state.schema.text("Peer"))
+          )
+        );
+        sync();
+        await finishComposition(aliceHandle);
+        sync();
+        const kept = (other: string) => {
+          const item = alice.state.doc.firstChild!.firstChild!;
+          expect(item.attrs.spread).toBe(true);
+          expect(item.childCount).toBe(3);
+          expect(item.firstChild!.toJSON()).toEqual(original.paragraph.toJSON());
+          expect(item.child(1).textContent).toBe("Peer");
+          expect(item.lastChild!.textContent).toBe("Child");
+          expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+          for (const markdown of writersOf(room, engine)) {
+            expect(itemBlocks(markdown)[0]).toMatchObject([
+              { type: "html", value: KIND6_HTML },
+              { type: "paragraph", children: [{ type: "text", value: "Peer" }] },
+              { type: "list" },
+            ]);
+          }
+          expect(itemText(alice, 1)).toBe(other);
+        };
+        kept("OtherF");
+        historyKey(alice);
+        sync();
+        // Main's whole-document redraw of the peer edit leaves F unreachable in local history.
+        kept(mode.undo === "shared" ? "Other" : "OtherF");
+        historyKey(alice, true);
+        sync();
+        kept("OtherF");
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition guard: an explicit Undo while composing undoes the held entry as one event (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, aliceHandle, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        zeroCaptureTimeout(alice);
+        alice.dispatch(alice.state.tr.insertText("F", endOfText(alice.state.doc, "Other")));
+        separateUndoStep(alice);
+        sync();
+        const before = alice.state.doc;
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        laterInput(() => compositionWords(alice, "Words"));
+        expect(alice.composing).toBe(true);
+        historyKey(alice);
+        sync();
+        expect(alice.state.doc.toJSON()).toEqual(before.toJSON());
+        assertComposedItem(room, engine, original, { spread: false });
+        expect(itemText(alice, 1)).toBe("OtherF");
+        expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+        await finishComposition(aliceHandle);
+        sync();
+        expect(alice.state.doc.toJSON()).toEqual(before.toJSON());
+        historyKey(alice, true);
+        sync();
+        assertComposedItem(room, engine, original, { words: "Words", spread: true });
+        expect(itemText(alice, 1)).toBe("OtherF");
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition guard: unrelated local work while composing is its own Undo event (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, aliceHandle, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        alice.dispatch(alice.state.tr.insertText("F", endOfText(alice.state.doc, "Other")));
+        separateUndoStep(alice);
+        sync();
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        compositionWords(alice, "Words");
+        alice.dispatch(alice.state.tr.insertText("X", endOfText(alice.state.doc, "Later")));
+        await finishComposition(aliceHandle);
+        sync();
+        const check = (words: string | undefined, later: string) => {
+          assertComposedItem(
+            room,
+            engine,
+            original,
+            words === undefined ? { spread: false } : { words, spread: true }
+          );
+          expect(itemText(alice, 1)).toBe("OtherF");
+          expect(itemText(alice, 2)).toBe(later);
+        };
+        check("Words", "LaterX");
+        for (const [redo, words, later] of [
+          [false, "Words", "Later"],
+          [false, undefined, "Later"],
+          [true, "Words", "Later"],
+          [true, "Words", "LaterX"],
+        ] as const) {
+          historyKey(alice, redo);
+          sync();
+          check(words, later);
+        }
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition lifecycle: destroying the editor settles an empty preparation first (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, bob, aliceHandle, bobHandle, server, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        const ending = aliceHandle.whenCompositionEnds();
+        const empty = aliceHandle.whenEmptyPreparationEnds();
+        expect(ending).toBeDefined();
+        expect(empty).toBeDefined();
+        sync();
+        expect(bob.state.doc.firstChild!.firstChild!.childCount).toBe(2);
+        await aliceHandle.destroy();
+        await Promise.all([ending, empty]);
+        expect(aliceHandle.whenCompositionEnds()).toBeUndefined();
+        expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+        sync();
+        const item = bob.state.doc.firstChild!.firstChild!;
+        expect(item.attrs.spread).toBe(false);
+        expect(item.childCount).toBe(1);
+        expect(item.firstChild!.toJSON()).toEqual(original.paragraph.toJSON());
+        const stored = yXmlFragmentToProseMirrorRootNode(
+          server.getXmlFragment("prosemirror"),
+          bob.state.schema
+        );
+        expect(stored.toJSON()).toEqual(bob.state.doc.toJSON());
+        for (const markdown of [bobHandle.getMarkdown(), engine.serializeMarkdown(stored)]) {
+          expect(itemBlocks(markdown)[0]).toMatchObject([
+            { type: "html", value: COMPOSITION_HTML },
+          ]);
+        }
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition lifecycle: the empty-preparation promise returns when the text empties again (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, aliceHandle, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        const first = aliceHandle.whenEmptyPreparationEnds();
+        expect(first).toBeDefined();
+        compositionWords(alice, "Words");
+        await first;
+        expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+        compositionWords(alice, "");
+        expect(alice.state.doc.firstChild!.firstChild!.firstChild!.content.size).toBe(0);
+        const again = aliceHandle.whenEmptyPreparationEnds();
+        expect(again).toBeDefined();
+        expect(again).not.toBe(first);
+        let released = false;
+        const watched = again!.then(() => {
+          released = true;
+        });
+        await endOfTask();
+        expect(released).toBe(false);
+        compositionWords(alice, "New");
+        await watched;
+        expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+        await finishComposition(aliceHandle);
+        sync();
+        assertComposedItem(room, engine, original, { words: "New", spread: true });
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition lifecycle: a composition in another item is tracked until it ends (${mode.undo})`, async () => {
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, bob, aliceHandle, sync } = room;
+        tighten(room);
+        const before = alice.state.doc;
+        select(alice, endOfText(alice.state.doc, "Other"));
+        theReaderComposes(alice);
+        expect(alice.state.doc.toJSON()).toEqual(before.toJSON());
+        const ending = aliceHandle.whenCompositionEnds();
+        expect(ending).toBeDefined();
+        expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+        compositionWords(alice, "OtherWords");
+        expect(aliceHandle.whenCompositionEnds()).toBe(ending);
+        await finishComposition(aliceHandle);
+        sync();
+        expect(itemText(alice, 1)).toBe("OtherWords");
+        expect(alice.state.doc.firstChild!.firstChild!.toJSON()).toEqual(
+          before.firstChild!.firstChild!.toJSON()
+        );
+        expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+      },
+      { ...mode, proofMarks: false }
+    );
+  });
+
+  test(`composition lifecycle: its promise stays pending after composing ends until cleanup (${mode.undo})`, async () => {
+    const engine = await createHeadlessProof();
+    await withTwoEditors(
+      COMPOSITION_SEED,
+      async (room) => {
+        const { alice, aliceHandle, sync } = room;
+        tighten(room);
+        const original = htmlAt(alice.state.doc);
+        select(alice, original.pos);
+        theReaderComposes(alice);
+        const ending = aliceHandle.whenCompositionEnds();
+        let ended = false;
+        const watched = ending!.then(() => {
+          ended = true;
+        });
+        alice.dom.dispatchEvent(new window.CompositionEvent("compositionend", { bubbles: true }));
+        expect(alice.composing).toBe(false);
+        expect(aliceHandle.whenCompositionEnds()).toBe(ending);
+        expect(ended).toBe(false);
+        const item = alice.state.doc.firstChild!.firstChild!;
+        expect(item.childCount).toBe(2);
+        expect(item.firstChild!.content.size).toBe(0);
+        await watched;
+        expect(aliceHandle.whenCompositionEnds()).toBeUndefined();
+        sync();
+        assertComposedItem(room, engine, original, { spread: false });
       },
       { ...mode, proofMarks: false }
     );
