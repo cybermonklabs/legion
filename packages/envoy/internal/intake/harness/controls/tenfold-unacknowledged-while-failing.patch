@@ -1,15 +1,24 @@
 --- a/packages/envoy/internal/intake/pending/pending.go
 +++ b/packages/envoy/internal/intake/pending/pending.go
-@@ -266,6 +266,8 @@
+@@ -266,6 +266,17 @@
  	return listed && hook.Kind == hooks.App
  }
  
++// ErrWithholdAckControl is this control's CI-lane failure: Handle makes no pending copy and the
++// processor returns from the delivery's handling without acknowledging it.
 +var ErrWithholdAckControl = errors.New("control: withhold delivery acknowledgement while CI lane fails")
++
++// CarriesControl is carries for msg, a delivery of route, from the hook and event its stored
++// headers name, the two delivery.Read takes Delivery.Hook and Delivery.Event from, so the
++// processor knows before its first progress acknowledgement whether Handle may withhold it.
++func (l *Lane) CarriesControl(route delivery.Route, msg *nats.Msg) bool {
++	return l.carries(delivery.Delivery{Route: route, Hook: msg.Header.Get("Envoy-Intake-Hook"), Event: msg.Header.Get("Envoy-Intake-Event")})
++}
 +
  // Handle publishes d's CI-lane publications, d being read whole from stored, its message of the
  // delivery stream; the processor calls it once per GitHub delivery, after the GitHub lane's
  // envelopes and the CI record, with d's body and parsed map unchanged. It returns nil once d may be
-@@ -276,7 +278,7 @@
+@@ -276,7 +287,7 @@
  		return nil
  	}
  	if l.copying() {
@@ -18,7 +27,7 @@
  	}
  	item, err := cilane.Envelope(d.Event, d.SenderID, d.Body)
  	if err != nil {
-@@ -293,7 +295,7 @@
+@@ -293,7 +304,7 @@
  		return nil
  	default:
  		l.fail(tried, d, err)
@@ -37,7 +46,76 @@
  	"github.com/sjawhar/envoy/internal/intake/reads"
  	"github.com/sjawhar/envoy/internal/intake/selective"
  	"github.com/sjawhar/envoy/internal/intake/stores"
-@@ -365,6 +366,9 @@
+@@ -265,6 +266,9 @@
+ 	callbackDiagnosed bool
+ 	// materialized drops a held replay's body and slot before network publication.
+ 	materialized func()
++	// openProgress lets this delivery's progress acknowledgements go out once the CI lane took it
++	// without withholding its acknowledgement (keepInProgress).
++	openProgress func()
+ }
+ 
+ // handle processes msg, a delivery of route, to its acknowledgement, trying each step that fails
+@@ -272,9 +276,9 @@
+ // each third of the durable's acknowledgement wait meanwhile, so the durable does not give the
+ // delivery again while it is in hand. A ctx that ends leaves it unacknowledged.
+ func (p *Processor) handle(ctx context.Context, route delivery.Route, msg *nats.Msg, msgSize int, ci CIRecorder, ackWait time.Duration) {
+-	stop := keepInProgress(msg, ackWait)
++	stop, open := keepInProgress(msg, ackWait, p.lane.CarriesControl(route, msg))
+ 	defer stop()
+-	h := &handling{p: p, route: route, msg: msg, msgSize: msgSize, ci: ci}
++	h := &handling{p: p, route: route, msg: msg, msgSize: msgSize, ci: ci, openProgress: open}
+ 	for tries := 1; ; tries++ {
+ 		if h.try(ctx) == nil || ctx.Err() != nil {
+ 			return
+@@ -286,22 +290,42 @@
+ }
+ 
+ // keepInProgress sends msg's progress acknowledgement each third of ackWait until stop is called.
+-// It runs on the wall clock, since the acknowledgement wait it holds off is the server's.
+-func keepInProgress(msg *nats.Msg, ackWait time.Duration) (stop func()) {
++// It runs on the wall clock, since the acknowledgement wait it holds off is the server's. In this
++// control a gated delivery, one the CI lane carries, sends none until open is called, after the
++// lane took it without withholding its acknowledgement; open sends a tick owed before then before
++// it returns, so ahead of the acknowledgement. A delivery whose acknowledgement the lane withholds
++// never opens, so neither its first delivery nor any redelivery sends a progress acknowledgement.
++func keepInProgress(msg *nats.Msg, ackWait time.Duration, gated bool) (stop, open func()) {
+ 	ticker := time.NewTicker(ackWait / 3)
+ 	done := make(chan struct{})
++	var mu sync.Mutex
++	withheld, owed := gated, false
++	open = func() {
++		mu.Lock()
++		defer mu.Unlock()
++		if withheld && owed {
++			_ = msg.InProgress()
++		}
++		withheld, owed = false, false
++	}
+ 	go func() {
+ 		defer ticker.Stop()
+ 		for {
+ 			select {
+ 			case <-ticker.C:
+-				_ = msg.InProgress()
++				mu.Lock()
++				if withheld {
++					owed = true
++				} else {
++					_ = msg.InProgress()
++				}
++				mu.Unlock()
+ 			case <-done:
+ 				return
+ 			}
+ 		}
+ 	}()
+-	return func() { close(done) }
++	return func() { close(done) }, open
+ }
+ 
+ // try is one try of the delivery: it reads it whole, maps it, records each CI observation and
+@@ -365,9 +389,15 @@
  	}
  	if d.Route == delivery.GitHub && !h.ciDone {
  		if err := p.lane.Handle(ctx, h.msg, d); err != nil {
@@ -47,3 +125,9 @@
  			return err
  		}
  		h.ciDone = true
++		if h.openProgress != nil {
++			h.openProgress()
++		}
+ 	}
+ 	if refusal != nil {
+ 		if d.Object != "" {
