@@ -380,6 +380,7 @@ type lookIDFixture struct {
 	// implementer is the implementer that walked the checked issue to testing (toTesting), whose
 	// pane the close stops (closeMerged).
 	implementer *liveClaimant
+	settlement  proofSettlement
 }
 
 // lookIDIssue is one issue as Dispatch holds it and its events name it: its parent ("" for a
@@ -701,6 +702,7 @@ func (f *lookIDFixture) boot() {
 	if f.tune != nil {
 		f.tune(&o)
 	}
+	f.settlement.capture(&o)
 	f.logged = newRecordingLog(f.log())
 	f.d = startDaemonLogging(f.t, f.cfg, o, slog.New(f.logged))
 }
@@ -910,12 +912,8 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	// The tester's pin of a race an earlier form of this fixture lost in 3 of 10 runs: once
-	// the implementer is ready, the daemon sends it its implementing task, and this pause lets that
-	// send start before the turn below, as it can in any run. The fixture must still bring the
-	// tester its testing task. The daemon holds the tester's phase task while the implementer's send
-	// is in flight (supervise's issueInTurn), and the fake runtime runs no sweep to send it later.
-	time.Sleep(time.Second)
+	// Receive the implementing prompt before answering it or starting its turn. This orders
+	// the send itself, including the race where it begins as soon as ready returns.
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
@@ -1497,8 +1495,8 @@ func (r *lookIDLive) lateSend(f *lookIDFixture, a *lookIDAgent, task shimwire.Pr
 // in the late turn the tester reports look 2 pending with a new wake, check_opened_at and the look
 // id the look-2 task gave (read). The daemon answers 200; GET /legion/v1/state shows look 2 not
 // open with the new wake as nextWakeAt; the claim holds no task of look 2; its prompt failures and
-// prompt retirements both read 0; and no text of look 2 reaches the connection after the report,
-// for lookIDQuietSends of the daemon's send deadlines.
+// prompt retirements both read 0; and no text of look 2 reaches the connection after the report's
+// causal effects and sends have finished.
 func (r *lookIDLive) lateTurnReport(f *lookIDFixture, tester *lookIDAgent, read lookRead) {
 	t := f.t
 	t.Helper()
@@ -1535,14 +1533,16 @@ func (r *lookIDLive) lateTurnReport(f *lookIDFixture, tester *lookIDAgent, read 
 	}
 	r.note("the tester's claim is %s holding %s, with 0 prompt failures and 0 prompt retirements", held.State, describeHeld(held.Pending))
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(quiet)
+	f.settlement.readThrough(t, tester.token)
+	f.settlement.effects(t, f.st, reported.Add(quiet), f.key)
+	f.settlement.readThrough(t, tester.token)
 	for _, got := range tester.since(reported) {
 		if lookTask(got.prompt.Message, 2) {
 			r.fails("silent", "the task of look 2 reached the connection %s after the report (answered busy: %t): %s",
 				got.at.Sub(reported).Round(time.Millisecond), got.busy, firstLine(got.prompt.Message))
 		}
 	}
-	r.note("no text of look 2 reached the connection in the %s after the report", quiet)
+	r.note("no text of look 2 reached the connection after the report's effects and sends finished")
 }
 
 // seedImplementerCheck records, before any boot, the tree of part 3 of `late turn` as a daemon of
@@ -2311,8 +2311,8 @@ func (r *lookIDLive) nextTaskBehindALateTurn() {
 // rootRunsAgain is part 7: look 1's task reaches the root's tester, which answers its send late
 // (lateSend); while that turn runs a person sets the root back to todo inside its tree's linger,
 // which re-admits it, and the turn then ends. Nothing of look 1 reaches the connection after the
-// turn; the tester's report from that session, posted only after the driver read the connection
-// for lookIDQuietSends send deadlines, so the report's own retirement of the look's task cannot
+// turn; the tester's report from that session, posted only after the driver acknowledged the
+// turn-end frames and their effects, so the report's own retirement of the look's task cannot
 // hide a fence that failed, is answered 200 and recorded against look 1; and while the root runs,
 // read_record shows the check open, and a wake row made due starts no look.
 func (r *lookIDLive) rootRunsAgain() {
@@ -2510,7 +2510,14 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	twinMoved := f.move(twin, "backlog")
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
-	time.Sleep(liveSettle)
+	testwait.Eventually(f.t, "the parked issue's status rows finished", func() bool {
+		var queued bool
+		if err := f.st.Pool().QueryRow(testwait.Context(f.t), `select exists(select 1 from outbox
+			where issue = $1 and kind = 'dispatch_status')`, f.key).Scan(&queued); err != nil {
+			f.t.Fatalf("read status rows of %s: %v", f.key, err)
+		}
+		return !queued
+	})
 	if got, status := f.statusWrites(f.key), f.boardStatus(f.key); got != writes || status != "backlog" {
 		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
 	}
@@ -2521,8 +2528,8 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 // it busy in a turn of its own (busyTurn); look 1's bound ends it, and the end suspends the tester
 // once that turn ends. Once every suspension the end queued has run, the controller gives the
 // tester's claim a fresh session (freshSession), whose agent comes up ready in a new session:
-// nothing of look 1 reaches its connection at that ready, nor for lookIDQuietSends send deadlines
-// after it, and look 2's task reaches it once look 2 is due.
+// nothing of look 1 reaches its connection after that ready's effects and sends finish, and
+// look 2's task reaches it once look 2 is due.
 func (r *lookIDLive) freshSessionReady() {
 	f, tester, check := r.firstLook("task ends with its look fresh session", nil)
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
@@ -2539,9 +2546,10 @@ func (r *lookIDLive) freshSessionReady() {
 	r.note("look 1 ended by its bound; the controller then gave the tester's claim a fresh session (phaseNotRestarted %q)", notRestarted)
 	fresh := f.comeUp(claim.RoleTester, "ses_tester_fresh", "", launched, "the fresh session's start of the tester")
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(quiet)
+	f.settlement.effects(f.t, f.st, time.Now().Add(quiet), f.key)
+	f.settlement.readThrough(f.t, fresh.token)
 	r.silent("ready-silent", ended, 0, time.Time{}, tester, fresh)
-	r.note("nothing of look 1 reached the fresh session's connection at its ready, nor in the %s after it", quiet)
+	r.note("nothing of look 1 reached the fresh session's connection after its ready's effects and sends finished")
 	f.wakeComesDue(2)
 	r.nextLook(f, fresh, 2, check.OpenedAt, read.id)
 }
@@ -2593,8 +2601,8 @@ func (r *lookIDLive) lateTurnAcrossTheRerun(f *lookIDFixture, tester *lookIDAgen
 
 // pendingFromThatSession is the tester's report of look 1 from the session whose turn ran its
 // task, once that turn has ended at ended: pending, with a wake 30 minutes out, check_opened_at and
-// the look id from the task. Where watch is set it is posted only after the driver read the
-// tester's connection for lookIDQuietSends of the daemon's send deadlines past ended, so the
+// the look id from the task. Where watch is set it is posted only after the driver acknowledged
+// the tester's turn-end frames, their effects and all sends they started, so the
 // report's own retirement of the look's task cannot hide a fence that failed. A report that is its
 // part's setup (setup) and is refused at the base commit is noted, and the part goes on to what
 // its negative control names. It answers the wake.
@@ -2602,8 +2610,10 @@ func (r *lookIDLive) pendingFromThatSession(f *lookIDFixture, tester *lookIDAgen
 	r.t.Helper()
 	if watch {
 		quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-		time.Sleep(time.Until(ended.Add(quiet)))
-		r.note("the driver read the tester's connection for %s past the turn's end before the report", quiet)
+		f.settlement.readThrough(f.t, tester.token)
+		f.settlement.effects(f.t, f.st, ended.Add(quiet), f.key)
+		f.settlement.readThrough(f.t, tester.token)
+		r.note("the driver read through the tester's turn-end frames and their effects before the report")
 	}
 	wake := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
 	status, failure := tester.report(read.opened, read.id, "pending", &wake)
@@ -3506,7 +3516,7 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 // stopped the way back runs (wayBack), and the store is otherwise left as the release before
 // leaves it while the root runs: no look starts and nothing else changes. The daemon boots on it,
 // and the tester's pane connects again. The part passes when no task of a look reaches the
-// tester's connection for lookIDQuietSends of the daemon's send deadlines after the boot (silent);
+// tester's connection after the boot fact, its effects and sends finish (silent);
 // when the tester's report of look 1 from that session, pending with that id, is answered 200 and
 // recorded against look 1 (pendingFromThatSession, pendingRecorded); and when the store held that
 // id as look 1's, the current look's, once the daemon had booted (kept-id). The report is judged
@@ -3520,15 +3530,31 @@ func (r *lookIDLive) upgradeRunningRoot() {
 	read, _ := r.lateTurnAcrossTheRerun(f, tester)
 	f.awaitStartsRan("every start row of the checked issue to run before the daemon's stop")
 	stopped := time.Now()
+	var bootsBefore int
+	if err := f.st.Pool().QueryRow(testwait.Context(f.t),
+		"select count(*) from processed_events where source = 'daemon' and event_id like $1",
+		"boot:"+f.cfg.Project+":%").Scan(&bootsBefore); err != nil {
+		f.t.Fatalf("count the boots applied before restart: %v", err)
+	}
 	f.restartWith(f.wayBack)
+	testwait.Eventually(f.t, "the restarted daemon's boot fact applied", func() bool {
+		var applied int
+		if err := f.st.Pool().QueryRow(testwait.Context(f.t),
+			"select count(*) from processed_events where source = 'daemon' and event_id like $1",
+			"boot:"+f.cfg.Project+":%").Scan(&applied); err != nil {
+			f.t.Fatalf("count the boots applied after restart: %v", err)
+		}
+		return applied > bootsBefore
+	})
 	booted := time.Now()
 	r.note("with the daemon stopped, the way back ran while %s runs again, and nothing else of the store changed, as the release before leaves it while the root runs and starts no look; the daemon then booted on it, and the tester's pane connected again", f.key)
 	after, stored := f.check(), f.storedLookID(1, check.OpenedAt)
 	r.note("after the boot the check is open: %t, at look %d (open: %t), and holds as look 1's id the id the tester's task gave: %t", after.Open(), after.Looks, after.LookOpen, stored == read.id)
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(time.Until(booted.Add(quiet)))
+	f.settlement.effects(f.t, f.st, booted.Add(quiet), f.key)
+	f.settlement.readThrough(f.t, tester.token)
 	r.silent("silent", stopped, 0, time.Time{}, tester)
-	r.note("no task of a look reached the tester's connection in the %s after the boot, while %s runs again", quiet, f.key)
+	r.note("no task of a look reached the tester's connection after the boot's effects and sends finished, while %s runs again", f.key)
 	wake := r.pendingFromThatSession(f, tester, read, booted, false, false)
 	r.pendingRecorded(f, wake)
 	if !after.Open() || after.Looks != 1 || !after.LookOpen || stored != read.id {

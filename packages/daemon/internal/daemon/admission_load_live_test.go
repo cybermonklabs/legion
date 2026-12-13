@@ -334,8 +334,15 @@ func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurs
 	r.rng.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] })
 	used := map[string]bool{}
 	ctx, cancel := context.WithCancel(r.t.Context())
-	samples := r.sampleStatements(ctx, 100*time.Millisecond)
-	time.Sleep(250 * time.Millisecond)
+	defer cancel()
+	samples, latest := r.sampleStatements(ctx, 100*time.Millisecond)
+	testwait.Eventually(r.t, "a counter sample before the first burst publish", func() bool {
+		_, ok, err := latest()
+		if err != nil {
+			r.t.Fatalf("sample the live records read through the burst: %v", err)
+		}
+		return ok
+	})
 	b := loadBurst{FirstPublish: time.Now()}
 	gap := spread / time.Duration(max(1, len(order)))
 	for n, class := range order {
@@ -353,7 +360,13 @@ func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurs
 		ids[n] = e.ID
 	}
 	b.LastApplied = r.awaitProcessed("dispatch", 10*time.Minute, ids...)
-	time.Sleep(250 * time.Millisecond)
+	testwait.Eventually(r.t, "a counter sample at or after the last burst commit", func() bool {
+		sample, ok, err := latest()
+		if err != nil {
+			r.t.Fatalf("sample the live records read through the burst: %v", err)
+		}
+		return ok && !sample.At.Before(b.LastApplied)
+	})
 	cancel()
 	var err error
 	if b.Samples, err = samples(); err != nil {

@@ -106,8 +106,9 @@ const (
 // stand-ins the steps read the daemon's writes back from.
 type childAdoptionLive struct {
 	liveProof
-	rt    *fake.Runtime
-	built *built
+	rt         *fake.Runtime
+	built      *built
+	settlement proofSettlement
 	// tree is the live tree's root, T, whose design gate is approved, so a todo child that joins
 	// it starts planning once it has a slot; T holds a slot while no child of it is open and none
 	// while one is (dispatch://INFRA-3320 R9, R11). filler, X, is a second tree holding a slot
@@ -156,6 +157,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
+	r.settlement.capture(&o)
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.architect = r.registerArchitect()
 	return r
@@ -595,15 +597,13 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	if got.Generation != recorded.Generation {
 		t.Fatalf("the state shows %s at generation %d and the record at %d", c, got.Generation, recorded.Generation)
 	}
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(c); got.Slot == nil || got.Architect == nil || r.waiting(c) {
-			t.Fatalf("within %s of starting, %s lost its slot or its own architect's claim, or went back to the line: %+v", liveSettle, c, got)
-		}
-		time.Sleep(100 * time.Millisecond)
+	r.consumed("dispatch")
+	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), c, r.tree)
+	if got := r.issue(c); got.Slot == nil || got.Architect == nil || r.waiting(c) {
+		t.Fatalf("within %s of starting, %s lost its slot or its own architect's claim, or went back to the line: %+v", liveSettle, c, got)
 	}
 	r.inTree(c, r.tree)
-	r.note("read back over %s: %s kept its slot and its own architect's claim, stayed out of the line, and is still recorded in the tree of %s", liveSettle, c, r.tree)
+	r.note("read back after the reparent's effects finished: %s kept its slot and its own architect's claim, stayed out of the line, and is still recorded in the tree of %s", c, r.tree)
 	want := fmt.Sprintf("%s joined the tree of %s from the admission queue", c, r.tree)
 	testwait.Eventually(t, "the child-status notice to the architect of "+r.tree, func() bool {
 		return slices.ContainsFunc(r.architectNotices(r.tree, "child-status"), func(told listenerPublish) bool { return told.Payload == want })
@@ -748,9 +748,10 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	r.backlogAndFree(r.key(5))
 	adopted := r.runsInTree(e)
 
-	time.Sleep(time.Until(deadline.Add(childAdoptionOutboxPoll)))
-	testwait.Eventually(t, "the old linger's close of "+e+" run", func() bool { return r.outboxRows(e, 0, "kind = 'linger_close'") == 0 })
-	r.note("read back past the old deadline plus %s: no linger_close row of %s is left in the outbox — the old linger's close ran", childAdoptionOutboxPoll, e)
+	testwait.Eventually(t, "the old linger deadline passed and its close of "+e+" finished", func() bool {
+		return !time.Now().Before(deadline) && r.outboxRows(e, 0, "kind = 'linger_close'") == 0
+	})
+	r.note("read back past the old deadline: no linger_close row of %s is left in the outbox — the old linger's close ran", e)
 	got := r.issue(e)
 	if !planning(got) || got.Generation != adopted.Generation {
 		t.Fatalf("after its old linger's deadline %s is in %s at generation %d with workers %v, want planning at %d with its planner", e, got.Phase, got.Generation, got.Workers, adopted.Generation)
@@ -807,17 +808,15 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	r.publishIssue(r.filler, "backlog", "", true, false)
 	r.note("drove %s, the second slotted tree, to backlog: an issue.updated envelope", r.filler)
 	r.waitFor(r.filler+"'s slot freed", r.filler, func(got api.Issue) bool { return got.Slot == nil })
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		held("with a slot free")
-		time.Sleep(100 * time.Millisecond)
-	}
+	r.consumed("dispatch")
+	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), r.filler, h)
+	held("with a slot free")
 	state := r.state()
 	if !slices.Equal(state.Admission.Active, []string{r.tree}) {
 		t.Fatalf("admission.active is %v, want %s's slot alone", state.Admission.Active, r.tree)
 	}
-	r.note("read back over %s: admission.active %v of cap %d, admission.waiting %v, and %s holds no slot and no architect",
-		liveSettle, state.Admission.Active, state.Admission.Cap, state.Admission.Waiting, h)
+	r.note("read back after the slot-free admission work finished: admission.active %v of cap %d, admission.waiting %v, and %s holds no slot and no architect",
+		state.Admission.Active, state.Admission.Cap, state.Admission.Waiting, h)
 
 	status, failure := r.release(h)
 	if status != http.StatusOK {
@@ -1006,28 +1005,26 @@ func (r *childAdoptionLive) recordedAsAncestryHeld(key string) {
 	r.note("read back: the daemon records %s as a root of its own, its Dispatch chain %v", key, recorded.Ancestry)
 }
 
-// ancestryHeldWithASlotFree requires each of keys, over liveSettle, out of admission.waiting with
-// no slot, no architect and no launch of an architect of its own, while the cap's other slots
-// stand free: admission.active is T's slot alone.
+// ancestryHeldWithASlotFree requires each of keys, after admission's effects finish, out of
+// admission.waiting with no slot, no architect and no launch of an architect of its own, while
+// the cap's other slots stand free: admission.active is T's slot alone.
 func (r *childAdoptionLive) ancestryHeldWithASlotFree(keys ...string) {
 	t := r.t
 	t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		for _, key := range keys {
-			got := r.issue(key)
-			if r.waiting(key) || got.Slot != nil || got.Architect != nil || r.launched(r.token(key, claim.RoleArchitect)) {
-				t.Fatalf("held under %s, %s is waiting %v, slot %v, architect %v: want out of the line with no slot and no architect", r.tree, key, r.waiting(key), got.Slot, got.Architect)
-			}
+	r.consumed("dispatch")
+	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), keys...)
+	for _, key := range keys {
+		got := r.issue(key)
+		if r.waiting(key) || got.Slot != nil || got.Architect != nil || r.launched(r.token(key, claim.RoleArchitect)) {
+			t.Fatalf("held under %s, %s is waiting %v, slot %v, architect %v: want out of the line with no slot and no architect", r.tree, key, r.waiting(key), got.Slot, got.Architect)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
 	state := r.state()
 	if !slices.Equal(state.Admission.Active, []string{r.tree}) || state.Admission.Cap != childAdoptionCap {
 		t.Fatalf("admission.active is %v of cap %d, want %s's slot alone of %d, so a slot stands free", state.Admission.Active, state.Admission.Cap, r.tree, childAdoptionCap)
 	}
-	r.note("read back over %s: admission.active %v of cap %d, admission.waiting %v, and %s: no slot, no architect, no launch of one",
-		liveSettle, state.Admission.Active, state.Admission.Cap, state.Admission.Waiting, strings.Join(keys, ", "))
+	r.note("read back after the ancestry admission work finished: admission.active %v of cap %d, admission.waiting %v, and %s: no slot, no architect, no launch of one",
+		state.Admission.Active, state.Admission.Cap, state.Admission.Waiting, strings.Join(keys, ", "))
 }
 
 // takesTheFreeSlot requires key, within the bounded wait, to hold a free slot with its

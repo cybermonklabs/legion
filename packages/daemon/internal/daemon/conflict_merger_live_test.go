@@ -363,7 +363,6 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	task := r.merger.takeTask("Phase: merging")
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
-	time.Sleep(liveSettle)
 	red, other = checksRed()
 	if len(red) != 1 {
 		t.Fatalf("the architect was told the checks-red notices %+v by merging, want one: nothing repeats", red)
@@ -380,7 +379,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes by merging, want %v as at the baseline: the daemon sent nothing to a role nobody holds", r.key, refused, r.refused)
 	}
-	r.note("read back over %s: nothing more reached any role topic of %s, and none refused a publish; the merger's took the ask once and the implementer's took nothing", liveSettle, r.key)
+	r.note("read back after every queued message published: nothing more reached any role topic of %s, and none refused a publish; the merger's took the ask once and the implementer's took nothing", r.key)
 	r.noMergeForwardTo(claim.RoleImplementer)
 }
 
@@ -447,7 +446,6 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 		r.note("read back: the %s's role topic took — %s", role, told[0].Message)
 	}
 	r.published(r.key)
-	time.Sleep(liveSettle)
 	want := maps.Clone(r.heard)
 	want[claim.RoleMerger]++
 	want[claim.RoleArchitect]++
@@ -463,7 +461,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	}); len(lines) != 0 {
 		t.Fatalf("the daemon logged %q for the implementer's role, want no role message to it in merging", lines[0].Message)
 	}
-	r.note("read back over %s: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish", liveSettle)
+	r.note("read back after every queued message published: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish")
 	if got := r.issue(r.key); got.Phase != phase.Merging {
 		t.Fatalf("%s is in %s after the red settlement, want merging: a CI result moves no issue", r.key, got.Phase)
 	}

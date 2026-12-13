@@ -602,11 +602,15 @@ const contractSeam =
 // The checkout the script's own root names, whose scripts/e2e/lib holds the Go of each seam that
 // control_compat copies.
 const checkout = join(import.meta.dir, "../../..");
-// Part one's three driver files, which the control copies from the checkout into the base tree,
-// each at the path the script names it by.
-const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map((name) =>
-  assignment(name).slice(`${name}=`.length)
-);
+// Part one's driver and isolated acknowledgement files, which the control copies from the
+// checkout into the base tree, each at the path the script names it by.
+const partOneDriverFiles = [
+  "driver_file",
+  "steps_file",
+  "seed_file",
+  "settlement_file",
+  "settlement_admission_file",
+].map((name) => assignment(name).slice(`${name}=`.length));
 // The head's definition of each seam of another package that control_compat reads the base tree
 // for, by its path in the tree: phase.Verifying, workflow.Engine's PromotedScope, OpenFact and
 // StartArchitect, the test shim's serve and api.HandoffCompleteRequest's PlanRating. A tree that
@@ -617,6 +621,8 @@ const headSeams: Record<string, string> = {
   "packages/daemon/internal/workflow/engine.go":
     "package workflow\n\nfunc (e *Engine) PromotedScope() {}\n\nfunc (e *Engine) OpenFact() {}\n\nfunc (e *Engine) StartArchitect() {}\n",
   "packages/daemon/internal/daemon/shim_test.go": "package daemon\n\nfunc (s *shim) serve() {}\n",
+  "packages/daemon/internal/daemon/admission_test.go":
+    "package daemon\n\ntype overrides struct {\n\towedPasses func(*owedPassTimer)\n}\n",
   "packages/daemon/internal/api/handoff.go":
     "package api\n\ntype HandoffCompleteRequest struct {\n\tPlanRating *int\n}\n",
 };
@@ -641,6 +647,7 @@ check=base-tree root=${JSON.stringify(checkout)}
 ${assignment("driver_file")}
 ${assignment("steps_file")}
 ${assignment("seed_file")}
+${assignment("settlement_admission_file")}
 ${note}
 ${fail}
 ${fn("control_compat")}

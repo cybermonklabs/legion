@@ -122,12 +122,13 @@ type retroStepFailure struct{ at string }
 // driver plays for the claims, and the stand-ins each step reads the daemon's writes back from.
 type retroLive struct {
 	liveProof
-	rt       *fake.Runtime
-	built    *built
-	github   *stepRecordsGitHub
-	links    *linkedDispatch
-	listener *idleRigListener
-	natsURL  string
+	rt         *fake.Runtime
+	built      *built
+	github     *stepRecordsGitHub
+	links      *linkedDispatch
+	listener   *idleRigListener
+	natsURL    string
+	settlement proofSettlement
 	// tree is the test root T, whose children each step closes; r2 and r3 are the two more roots
 	// steps 12 and 13 park and close, and r4 the root whose child's retro step 23 leaves open past
 	// r4's linger. Each is seeded at admitted with its design gate approved, so the boot starts its
@@ -243,6 +244,7 @@ func newRetroLive(t *testing.T) *retroLive {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	r.settlement.capture(&o)
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.root = r.register(r.tree, r.tree, claim.RoleArchitect)
 	r.note("booted the daemon over the proof's nats-server and its own PostgreSQL, with the Envoy listener beside the stand-ins; registered and readied %s's architect as session %s", r.tree, r.root.session)
@@ -436,9 +438,9 @@ func (r *retroLive) backlogThenClosed() {
 	})
 	implementer.end()
 	mark := r.markOf(c, claim.RoleImplementer)
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	r.requireNoRetro(c, mark, "the move to backlog")
-	r.note("read back: %s moved to backlog, its implementer suspended with session %s kept, and no retro task or row over %s", c, implementer.session, liveSettle)
+	r.note("read back: %s moved to backlog, its implementer suspended with session %s kept, and no retro task or row after the move's effects finished", c, implementer.session)
 	r.person(c, "done", r.tree, false)
 	r.note("a person closed %s: an issue.updated envelope, status done", c)
 	agent, _ := r.retroTask(c, r.tree, mark)
@@ -464,12 +466,12 @@ func (r *retroLive) retroHad() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.mergeOf(c)
 	r.waitPhase(c, phase.Done)
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	r.requireNoRetro(c, mark, "its merge")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its merge, want the %d its own retro wrote", c, got, rows)
 	}
-	r.note("read back: %s's retro passed, it closed on its checks after its merge, and over %s no task, row or launch followed", c, liveSettle)
+	r.note("read back: %s's retro passed, it closed on its checks after its merge, and no task, row or launch followed its completed effects", c)
 }
 
 // never-started: a fifth child, held by a blocked_by link to an open issue, is closed by a person
@@ -479,9 +481,9 @@ func (r *retroLive) neverStarted() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	r.requireNoRetro(c, mark, "its close")
-	r.note("read back: %s closed before its first phase, and over %s no retro task, row or launch of its implementer", c, liveSettle)
+	r.note("read back: %s closed before its first phase, and no retro task, row or launch of its implementer followed its close's effects", c)
 }
 
 // parent-closed: a test parent P on the default steps is held short of its first phase by a
@@ -550,7 +552,7 @@ func (r *retroLive) closedInRetro() {
 	implementer.endTurn()
 	r.note("read back: the completion was answered 200, and from the close to that answer the runtime was asked for no suspend, release, resume or spawn of %s", implementer.token)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	if got := r.retroTasksSince(c, claim.RoleImplementer, taskMark{}, false); got != 1 {
 		r.fail("%s's implementer was given %d retro tasks, want the one it was working when the close came", c, got)
 	}
@@ -585,9 +587,9 @@ func (r *retroLive) mergedEarly() {
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)
 	mark := r.markOf(c, claim.RoleImplementer)
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	r.requireNoRetro(c, mark, "its merge")
-	r.note("read back: the retro passed, %s closed on its checks after its merge, and over %s no retro task followed the close", c, liveSettle)
+	r.note("read back: the retro passed, %s closed on its checks after its merge, and no retro task followed its close's effects", c)
 }
 
 // sent-back-then-closed (step 17): another child runs to its retro, which moves the work back; a
@@ -610,12 +612,12 @@ func (r *retroLive) sentBackThenClosed() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	r.requireNoRetro(c, mark, "its close")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its close, want the %d of its own retro", c, got, rows)
 	}
-	r.note("read back: a person closed %s, and over %s no retro task, row or launch followed: a retro row of its run began before the close", c, liveSettle)
+	r.note("read back: a person closed %s, and no retro task, row or launch followed its close's effects: a retro row of its run began before the close", c)
 }
 
 // todo-ends-retro: another child is closed: one task after the close and its retro row's start.
@@ -641,12 +643,12 @@ func (r *retroLive) todoEndsRetro() {
 	marked := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	r.requireNoRetro(c, marked, "its second close")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its second close, want the %d of its first run", c, got, rows)
 	}
-	r.note("read back: closed again before its second run's first phase, %s got no retro task, row or launch over %s", c, liveSettle)
+	r.note("read back: closed again before its second run's first phase, %s got no retro task, row or launch after its close's effects finished", c)
 }
 
 // retro-task-held-at-close (step 18): another child runs to accepting, and its implementer, idle
@@ -686,12 +688,12 @@ func (r *retroLive) retroTaskHeldAtClose() {
 	}
 	implementer.endTurn()
 	r.awaitRetroRow(c, max(before-1, 0), retroRowWant{result: "passed", rating: 4})
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	if got := r.retroTasksSince(c, claim.RoleImplementer, mark, false); got != 1 {
 		r.fail("%s's implementer was given %d retro tasks after the close, want the one it held", c, got)
 	}
 	r.requireStatusStays(c, "done", mark)
-	r.note("read back: the completion was answered 200, Dispatch's retro row of %s ended passed, rated 4, and no other retro task came over %s", c, liveSettle)
+	r.note("read back: the completion was answered 200, Dispatch's retro row of %s ended passed, rated 4, and no other retro task followed its completed effects", c)
 }
 
 // todo-drops-held-task (step 19): another child runs into implementing, and its implementer, idle
@@ -736,9 +738,9 @@ func (r *retroLive) todoDropsHeldTask() {
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.note("a person set %s back to todo under %s, blocked_by %s; read back: its retro row ended stopped; the claim's pending task now %s", c, r.tree, blocker, pending())
 	implementer.endOwnTurn()
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(c)
 	got := r.retroTasksSince(c, claim.RoleImplementer, mark, false)
-	r.note("read back: after its own turn ended, %s's implementer was given %d retro tasks over %s; its pending task %s", c, got, liveSettle, pending())
+	r.note("read back: after its own turn's end and its effects finished, %s's implementer was given %d retro tasks; its pending task %s", c, got, pending())
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
 	if got != 0 {
@@ -871,8 +873,8 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	if _, open := r.retrosAfterClose(c); open != 1 {
 		r.fail("%s holds %d open retros after a close before the todo, want 1", c, open)
 	}
+	r.settleRetroEffects(r.tree)
 	before := r.retrosEndedRows(r.tree)
-	time.Sleep(liveSettle)
 	if held := r.d.claim(token); held.State != string(supervise.StateIdle) {
 		r.fail("T's architect %s stands %s before the todo, want idle", token, held.State)
 	}
@@ -993,7 +995,7 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	r.until(root+"'s architect retired by its linger's end", retroWait*3, func() bool {
 		return r.d.claim(token).State == string(supervise.StateRetired)
 	})
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(root)
 	started, epoch := r.treeCleanup(root)
 	if _, open := r.retrosAfterClose(c); open != 1 {
 		r.fail("%s holds %d open retros after a close after %s's linger end, want 1", c, open, root)
@@ -1062,7 +1064,7 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 		r.note("read back: %s's linger ended early (its linger_close row brought due), and its implementer's claim is retired with its session kept", root)
 	}
 	mark := r.markOf(root, claim.RoleImplementer)
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(root)
 	r.requireNoRetro(root, mark, "the move to "+status)
 	r.person(root, "done", "", true)
 	r.note("a person moved %s to %s, then closed it: issue.updated envelopes", root, status)
@@ -1983,11 +1985,58 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 	return found, task
 }
 
-// requireTaskOnce holds that, after the settle, the implementer of issue was given exactly one retro
-// task after mark (requireOneRetroTask).
+// settleRetroEffects finishes the close, park or completed turn and reads through the fake
+// peers' prompt histories. An architect's automatic turn has its own frame-writing
+// acknowledgement; an intentionally open driver turn is left open.
+func (r *retroLive) settleRetroEffects(issue string) {
+	r.t.Helper()
+	r.consumed("dispatch")
+	issues := []string{issue}
+	if tree := r.issue(issue).Tree; tree != "" && tree != issue {
+		issues = append(issues, tree)
+	}
+	horizon := time.Now().Add(liveSettle)
+	testwait.Eventually(r.t, "the retro decision's effects and fake-peer frames finished", func() bool {
+		r.settlement.effects(r.t, r.st, horizon, issues...)
+		r.mu.Lock()
+		var agents []*retroAgent
+		for _, a := range r.agents {
+			if slices.Contains(issues, a.issue) {
+				agents = append(agents, a)
+			}
+		}
+		r.mu.Unlock()
+		for _, a := range agents {
+			if a.connectionEnded() {
+				continue
+			}
+			r.settlement.readThrough(r.t, a.token)
+			a.mu.Lock()
+			done := a.aloneTurns.open()
+			a.mu.Unlock()
+			if done != nil {
+				testwait.Receive(r.t, "the fake architect's automatic turn frames written", done)
+			}
+			r.settlement.readThrough(r.t, a.token)
+		}
+		r.settlement.effects(r.t, r.st, horizon, issues...)
+		for _, a := range agents {
+			a.mu.Lock()
+			open := a.aloneTurns.open() != nil
+			a.mu.Unlock()
+			if open {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// requireTaskOnce holds that, after the causal effects finish, the implementer of issue was
+// given exactly one retro task after mark (requireOneRetroTask).
 func (r *retroLive) requireTaskOnce(issue string, mark taskMark) {
 	r.t.Helper()
-	time.Sleep(liveSettle)
+	r.settleRetroEffects(issue)
 	r.requireOneRetroTask(issue, mark)
 }
 

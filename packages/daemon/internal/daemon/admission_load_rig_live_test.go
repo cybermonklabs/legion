@@ -1799,9 +1799,10 @@ type loadStatementSample struct {
 }
 
 // sampleStatements reads the live records read's counter (liveIssuesSample) every interval until
-// ctx ends, into the series statements.jsonl, and answers every reading, and the error that ended
-// the sampling where one did.
-func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) func() ([]loadStatementSample, error) {
+// ctx ends, into the series statements.jsonl. It answers the final readings and sampling error,
+// and a synchronized snapshot of the latest completed reading and any sampling error.
+func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) (func() ([]loadStatementSample, error), func() (loadStatementSample, bool, error)) {
+	var mu sync.Mutex
 	var samples []loadStatementSample
 	var failed error
 	done := make(chan struct{})
@@ -1812,11 +1813,15 @@ func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) 
 		for {
 			calls, total, err := r.liveIssuesSample(r.t.Context())
 			if err != nil {
+				mu.Lock()
 				failed = err
+				mu.Unlock()
 				return
 			}
 			sample := loadStatementSample{At: time.Now(), Calls: calls, TotalTime: float64(total) / float64(time.Millisecond)}
+			mu.Lock()
 			samples = append(samples, sample)
+			mu.Unlock()
 			r.writeSeries("statements.jsonl", sample)
 			select {
 			case <-ctx.Done():
@@ -1826,9 +1831,16 @@ func (r *loadRig) sampleStatements(ctx context.Context, interval time.Duration) 
 		}
 	}()
 	return func() ([]loadStatementSample, error) {
-		<-done
-		return samples, failed
-	}
+			<-done
+			return samples, failed
+		}, func() (loadStatementSample, bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(samples) == 0 {
+				return loadStatementSample{}, false, failed
+			}
+			return samples[len(samples)-1], true, failed
+		}
 }
 
 // loadConsumerReading is one consumer's reading from JetStream: its pending count (waiting to be

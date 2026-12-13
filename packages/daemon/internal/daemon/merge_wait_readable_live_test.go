@@ -52,6 +52,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +108,8 @@ type mergeWaitReadableLive struct {
 	liveProof
 	rt     *fake.Runtime
 	github *mergeWaitGitHub
+	reads  atomic.Pointer[workflowRuntime]
+	ends   *ladderEnds
 	// stuck is the issue whose round waits on GitHub; moving the negative control whose round
 	// waits on nothing, its reviewer having requested changes; and closed the negative control
 	// whose pull request the record does not hold open. Each is its own tree, and each carries
@@ -135,7 +138,7 @@ type mergeWaitReadableLive struct {
 func TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
+	// would share.
 	r := newMergeWaitReadableLive(t)
 	r.step("merge-wait-appears", r.mergeWaitAppears)
 	r.step("a-confirming-read-moves-the-stamp", r.aConfirmingReadMovesTheStamp)
@@ -179,6 +182,11 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	o := fakeRuntime(r.rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	r.ends = &ladderEnds{}
+	o.mergeReadsReady = func(w *workflowRuntime) {
+		w.ladderEnded = r.ends.end
+		r.reads.Store(w)
+	}
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	return r
 }
@@ -342,9 +350,24 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 // for and GitHub had already answered can stand for this step's assertion.
 func (r *mergeWaitReadableLive) aConfirmingReadMovesTheStamp() {
 	t := r.t
-	// The read the review of step 1 asked for lands behind that step's own reads, so the stamp is
-	// taken once the step's own facts have been answered for.
-	time.Sleep(liveSettle)
+	r.consumed("github")
+	// Receive an initial ladder's return and finish all initial requests before sampling.
+	// The hook is installed before the readers start, so an early return is kept too.
+	w := r.reads.Load()
+	if w == nil {
+		t.Fatal("the daemon has not handed over its merge-state reader")
+	}
+	testwait.Receive(t, "the initial stuck-head ladder returned",
+		r.ends.ended(fmt.Sprintf("%s#%d", liveRepo, r.stuckNumber), 1))
+	pull := pullRead{repo: liveRepo, number: r.stuckNumber}
+	testwait.Eventually(t, "all initial merge-state reads of the stuck head finished", func() bool {
+		w.mergeStateMu.Lock()
+		defer w.mergeStateMu.Unlock()
+		_, queued := w.mergeStateQueued[pull]
+		_, running := w.mergeStateRunning[pull]
+		_, batched := w.baseReadOf[pull]
+		return !queued && !running && !batched
+	})
 	before := r.mergeWaitOf(r.stuck)
 	beforeAnswered := r.github.answeredReads(r.stuckNumber)
 	r.note("the stamp step 1 left: stateReadAt %s, mergeState %q, waiting on %s, with %d reads of the pull request answered so far",

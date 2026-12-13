@@ -209,11 +209,12 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
-# Part one's driver is three files: the test and its harness, its steps, and its seed, setup
-# checks and requests to Dispatch, which the control copies into the base tree together, since
-# the test runs the steps and both call the seed's file.
+# Part one's driver, its steps and its seed use the isolated acknowledgement helpers. The
+# control copies those five files together without replacing the base's shared live harness.
 steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
 seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
+settlement_file=packages/daemon/internal/daemon/live_settlement_test.go
+settlement_admission_file=packages/daemon/internal/daemon/live_settlement_admission_test.go
 # Part two's driver, whose sessions…Mark constants are the news marks news_base finds the base by,
 # and the prompts those marks are written in.
 sessions_file=packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go
@@ -489,6 +490,11 @@ control_compat() {
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
+  if ! grep -q -E '^[[:space:]]*owedPasses[[:space:]]+func\(\*owedPassTimer\)' "$daemon_dir"/*.go; then
+    cp "$root/scripts/e2e/lib/live-settlement-control-admission.go.txt" "$tree/$settlement_admission_file" ||
+      fail "could not write the synchronous-admission acknowledgement adapter"
+    note "wrote $tree/$settlement_admission_file: the base's admission pass runs in the fact transaction, with no owed-pass timer"
+  fi
   local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
   local api_dir=$tree/packages/daemon/internal/api
   grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
@@ -1024,11 +1030,11 @@ if [ -n "$control" ]; then
   begin base-tree
   base_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-base.XXXXXXXX")
   git -C "$root" archive "$base_sha" | tar -x -C "$base_tree" || fail "git archive $base_sha | tar -x into $base_tree failed"
-  for file in "$driver_file" "$steps_file" "$seed_file"; do
+  for file in "$driver_file" "$steps_file" "$seed_file" "$settlement_file" "$settlement_admission_file"; do
     cp "$root/$file" "$base_tree/$file" || fail "could not copy $file into $base_tree"
   done
   build_tree=$base_tree
-  note "$base_sha extracted into $base_tree, with this checkout's $driver_file, $steps_file and $seed_file"
+  note "$base_sha extracted into $base_tree, with this checkout's $driver_file, $steps_file, $seed_file, $settlement_file and $settlement_admission_file"
   control_compat "$base_tree"
   pass
 fi

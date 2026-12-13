@@ -176,6 +176,8 @@ fi
 
 test_name=TestProductionCheckLookIDLive
 driver_file=packages/daemon/internal/daemon/production_check_look_id_live_test.go
+settlement_file=packages/daemon/internal/daemon/live_settlement_test.go
+settlement_admission_file=packages/daemon/internal/daemon/live_settlement_admission_test.go
 
 # The steps the base must fail, each as `<step>|<assertion>|<refusal>`: the assertion it must fail
 # at (the driver's `fails`, which a step of parts names `part <n> <assertion>`), and the words of
@@ -273,9 +275,16 @@ negative_control() {
   base_work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-production-check-look-id-base.XXXXXXXX")
   git -C "$root" archive "$base_sha" | tar -x -C "$base_work" ||
     fail "could not take the tree of $base_sha"
-  cp "$root/$driver_file" "$base_work/$driver_file" ||
-    fail "could not lay $driver_file over the tree of $base_sha"
-  note "the tree of $base_sha in $base_work, with this checkout's $driver_file laid over it"
+  for file in "$driver_file" "$settlement_file" "$settlement_admission_file"; do
+    cp "$root/$file" "$base_work/$file" ||
+      fail "could not lay $file over the tree of $base_sha"
+  done
+  if ! grep -q -E '^[[:space:]]*owedPasses[[:space:]]+func\(\*owedPassTimer\)' "$base_work"/packages/daemon/internal/daemon/*.go; then
+    cp "$root/scripts/e2e/lib/live-settlement-control-admission.go.txt" "$base_work/$settlement_admission_file" ||
+      fail "could not write the synchronous-admission acknowledgement adapter"
+    note "the base's synchronous admission is acknowledged through its real fact transaction"
+  fi
+  note "the tree of $base_sha in $base_work, with this checkout's $driver_file and its isolated settlement helpers laid over it"
   pass
 
   # The evidence directory may be one an earlier run used: its proof.log would answer for steps

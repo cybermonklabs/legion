@@ -1,0 +1,37 @@
+//go:build e2e
+
+// The control tree's admission pass runs inside ApplyFact's transaction, rather than on an
+// owed-pass timer. The caller has already observed the triggering response or consumed event.
+// Taking that tree's real fact turn and transaction serializer acknowledges the synchronous
+// admission pass and its queued effects without applying a new fact or running another pass.
+package daemon
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func proofAdmissionBarrier(_ *overrides) func(*testing.T, *supervisor) bool {
+	return func(t *testing.T, s *supervisor) bool {
+		t.Helper()
+		ctx := testwait.Context(t)
+		release, err := s.store.Pool().FactTurn(ctx)
+		if err != nil {
+			t.Fatalf("receive the applied fact's turn handoff: %v", err)
+		}
+		defer release()
+		err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return intake.SerializeFacts(ctx, tx)
+		})
+		if err != nil {
+			t.Fatalf("read through the synchronous admission transaction: %v", err)
+		}
+		return err == nil
+	}
+}

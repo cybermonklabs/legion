@@ -159,7 +159,13 @@ const repoRoot = join(dirname(script), "..", "..");
 const sessionsFile = scriptValue("sessions_file");
 const promptsDir = scriptValue("prompts_dir");
 // Part one's driver files, which the control copies from the checkout into the base tree.
-const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map(scriptValue);
+const partOneDriverFiles = [
+  "driver_file",
+  "steps_file",
+  "seed_file",
+  "settlement_file",
+  "settlement_admission_file",
+].map(scriptValue);
 // The Go of each seam the control copies into the base tree where the base defines none, or of
 // each function it points the copied files' calls at where the base lacks a seam of another
 // package (control_compat), at the path the script copies it from.
@@ -174,6 +180,13 @@ const controlSeamFiles = [
   "serve",
   "repository",
 ].map((seam) => join("scripts", "e2e", "lib", `approved-version-news-control-${seam}.go.txt`));
+// The old base's pass runs synchronously, so its adapter observes the fact transaction.
+const settlementAdmissionSeam = join(
+  "scripts",
+  "e2e",
+  "lib",
+  "live-settlement-control-admission.go.txt"
+);
 // This checkout's sessions_file, line by line.
 const sessionsLines = readFileSync(join(repoRoot, sessionsFile), "utf8").split("\n");
 // The news marks: the text of every sessions…Mark constant of this checkout's part two driver,
@@ -313,7 +326,7 @@ const mergedForward: History = ({ git, commit }, c0) => {
 /**
  * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
  * script and the libraries it sources, this checkout's part two driver (sessions_file), part one's
- * three driver files and the Go of each of the control's seams (controlSeamFiles), each at the
+ * driver and acknowledgement files and the Go of each control seam, each at the
  * path it has here, a placeholder of packages/envoy, which the control's base must hold, and the
  * two prompt files part two's base arm takes, with no news mark. HISTORY builds the rest on that
  * commit.
@@ -331,7 +344,12 @@ function scratchCheckout(dir: string, history: History) {
   for (const path of sourcedLibraries(script)) {
     copyFileSync(path, place(join("scripts", "e2e", relative(dirname(script), path))));
   }
-  for (const path of [sessionsFile, ...partOneDriverFiles, ...controlSeamFiles]) {
+  for (const path of [
+    sessionsFile,
+    ...partOneDriverFiles,
+    ...controlSeamFiles,
+    settlementAdmissionSeam,
+  ]) {
     copyFileSync(join(repoRoot, path), place(path));
   }
   write({

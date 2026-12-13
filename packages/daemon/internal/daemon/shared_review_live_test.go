@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const sharedReviewLiveIssue = "REVIEW-1"
@@ -413,23 +414,21 @@ func (l *liveRoots) listen(ctx context.Context, cfg config.Config, log *slog.Log
 		}
 		return token, 1, false, true, nil
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		listener, err := stream.Listen(ctx, addr, resolve, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
-		if err == nil {
-			ended := make(chan struct{})
-			go func() {
-				for range listener.Events() {
-				}
-				close(ended)
-			}()
-			return listener, ended
-		}
-		if time.Now().After(deadline) {
-			l.t.Fatalf("the worker stream at %s: %v", addr, err)
-		}
-		time.Sleep(time.Second)
+	var listener *stream.Listener
+	var err error
+	if !testwait.Holds(30*time.Second, time.Second, func() bool {
+		listener, err = stream.Listen(ctx, addr, resolve, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
+		return err == nil
+	}) {
+		l.t.Fatalf("the worker stream at %s: %v", addr, err)
 	}
+	ended := make(chan struct{})
+	go func() {
+		for range listener.Events() {
+		}
+		close(ended)
+	}()
+	return listener, ended
 }
 
 // connSequence is the number of token's live connection on listener, and 0 where it has none.

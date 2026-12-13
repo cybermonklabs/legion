@@ -293,7 +293,6 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	launch := r.awaitLaunch(r.token(claim.RoleReviewer))
 	r.note("read back: the move started the reviewer, launch %d", launch.Generation)
 
-	time.Sleep(liveSettle)
 	r.nothingAsked(r.key, conflictTestedHead)
 	r.published(r.key)
 	var red []record.Notice
@@ -317,7 +316,7 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes on the move into reviewing, want %v as before it: nothing was sent to the reviewer", r.key, refused, r.refused)
 	}
-	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
+	r.note("read back after every queued message published: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice")
 }
 
 // nothingAsked holds that the daemon asked no merge forward of issue over the whole run: it logged

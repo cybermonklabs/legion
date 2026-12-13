@@ -287,6 +287,9 @@ type overrides struct {
 	// owedPasses is a test's read of the workflow runtime's owed-pass timer, called once after
 	// openWorkflow creates it and before the runtime runs. nil, in production, reads nothing.
 	owedPasses func(*owedPassTimer)
+	// mergeReadsReady exposes the existing ladderEnded test hook before any merge reader runs.
+	// nil, in production, changes nothing.
+	mergeReadsReady func(*workflowRuntime)
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
@@ -775,6 +778,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.wakeTicked, workflow.outboxLanePass = o.wakeTicked, o.outboxLanePass
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
+		}
+		if o.mergeReadsReady != nil {
+			o.mergeReadsReady(workflow)
 		}
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks

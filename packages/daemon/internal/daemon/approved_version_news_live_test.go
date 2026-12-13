@@ -161,8 +161,9 @@ type versionNewsLive struct {
 	running string
 	named   bool
 	// trees is the run's fixture by name, and claimants each role brought to ready, by token.
-	trees     map[string]*versionNewsTree
-	claimants map[claim.Token]*versionNewsClaimant
+	trees      map[string]*versionNewsTree
+	claimants  map[claim.Token]*versionNewsClaimant
+	settlement proofSettlement
 }
 
 // versionNewsTree is one tree of the fixture: its members, the root first, the root's spec, and its
@@ -214,7 +215,7 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
+	// would share.
 	r := newVersionNewsLive(t)
 	r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.rootIssuesFixture)
 	r.run(versionNewsA2, r.a2)
@@ -326,6 +327,7 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.pullsGitHub()
+	r.settlement.capture(&o)
 	r.d = startDaemonLogging(t, cfg, o, r.log())
 	r.note("daemon booted under gates.design: %s, project %s, each tree's root on repository %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
 	// The boot's run of each seeded start is its claim's first launch, so none before it counts.
@@ -538,16 +540,13 @@ func (r *versionNewsLive) fail(format string, args ...any) {
 // last poll saw.
 func (r *versionNewsLive) await(what string, within time.Duration, ready func() (bool, string)) {
 	r.t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		ok, seen := ready()
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("waited %s for %s; last seen: %s", within, what, seen)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var seen string
+	if !testwait.Holds(within, 100*time.Millisecond, func() bool {
+		var ok bool
+		ok, seen = ready()
+		return ok
+	}) {
+		r.fail("waited %s for %s; last seen: %s", within, what, seen)
 	}
 }
 

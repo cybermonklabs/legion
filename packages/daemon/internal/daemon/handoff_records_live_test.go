@@ -638,15 +638,11 @@ func (r *handoffRecordsLive) a10Restarted() {
 	}
 }
 
-// holdPhase holds that key is still in want, for liveSettle, as the refusal left it.
+// holdPhase reads back the phase left by the synchronous refusal.
 func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(key).Phase; got != want {
-			r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if got := r.issue(key).Phase; got != want {
+		r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
 	}
 	r.note("read back: %s is still in %s", key, want)
 }

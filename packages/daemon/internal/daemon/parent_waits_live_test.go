@@ -86,11 +86,12 @@ const (
 // driver publishes carries.
 type parentWaitsLive struct {
 	liveIssueProof
-	child   string
-	childPR int
-	imp     *liveClaimant
-	arch    *liveSession
-	seq     int64
+	child      string
+	childPR    int
+	imp        *liveClaimant
+	arch       *liveSession
+	seq        int64
+	settlement proofSettlement
 }
 
 // TestParentWaitsLive drives k14's four steps against one booted daemon, in the order each step's
@@ -101,7 +102,7 @@ type parentWaitsLive struct {
 func TestParentWaitsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
+	// would share.
 	r := newParentWaitsLive(t)
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
@@ -119,7 +120,7 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
 	r.serveParentWaitsGitHub()
 	r.seed()
-	r.boot(nil)
+	r.boot(r.settlement.capture)
 	return r
 }
 
@@ -356,7 +357,7 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
 
 	// Nothing repeats either of them while the root waits, and the implementer keeps its turn.
-	time.Sleep(liveSettle)
+	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), r.key)
 	if again := r.notices.acceptedOn(topic); len(again) != 1 {
 		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
 	}
@@ -366,8 +367,8 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
 		t.Fatalf("the implementer's claim is %s after the move, want it still working the turn it began", working.State)
 	}
-	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
-		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
+	r.note("read back after admission and the queued messages finished: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
+		topic, workflow.AwaitingChildrenNoticeKind)
 }
 
 // Step 3. From the turn it kept, the implementer writes its implement record and reports its
@@ -386,15 +387,12 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 		parentWaitsHead, handoff, status, failure.Code, failure.Error)
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
-			t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
-		}
-		time.Sleep(100 * time.Millisecond)
+	r.settlement.effects(t, r.st, time.Now().Add(liveSettle), r.key)
+	if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
+		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
 	}
-	r.quoted(fmt.Sprintf("after %s", liveSettle))
-	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
+	r.quoted("after the refusal's effects finished")
+	r.note("read back after the refusal's effects finished: %s stayed in awaiting_children with no slot", r.key)
 }
 
 // Step 4. The child's pull request opens and merges, as GitHub's events say, and a person then
