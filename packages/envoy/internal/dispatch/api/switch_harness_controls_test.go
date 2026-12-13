@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -553,104 +554,207 @@ var (
 
 func TestSwitchHarnessBucketControlsHoldFailReleaseRealWritesAndDeletes(t *testing.T) {
 	t.Parallel()
-	real, denied := startAccessBucketHub(t)
-	wrapped, controls := newSwitchHarnessBusClient(t.Context(), real)
-	defer controls.Writes.Release()
-	defer controls.Deletes.Release()
-	if wrapped.Connection() != real.Connection() || wrapped.JS() != wrapped.JS() || wrapped.Connected() != real.Connected() || wrapped.ConnectsBySeed() != real.ConnectsBySeed() {
-		t.Fatal("the dependency wrapper replaced the connection or its live identity")
+	for _, opener := range []string{"Ensure", "Open"} {
+		t.Run(opener, func(t *testing.T) {
+			real, denied := startAccessBucketHub(t)
+			wrapped, controls := newSwitchHarnessBusClient(t.Context(), real)
+			defer controls.Writes.Release()
+			defer controls.Deletes.Release()
+			client := privatebucket.NewClient(wrapped)
+			connection := client.Current()
+			if connection != client.Current() {
+				t.Fatal("the privatebucket client changed connection identity without reconnecting")
+			}
+			var handle privatebucket.Handle
+			var err error
+			if opener == "Ensure" {
+				handle, err = connection.Ensure(t.Context(), 1)
+			} else {
+				if _, err := real.JS().CreateKeyValue(privatebucket.KeyValueConfig(1)); err != nil {
+					t.Fatal(err)
+				}
+				handle, err = connection.Open(t.Context())
+			}
+			if err != nil {
+				t.Fatalf("privatebucket.Current().%s: %v", opener, err)
+			}
+			observer, err := real.JS().KeyValue(privatebucket.Bucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := func(t *testing.T, key string, want []byte, revision uint64) {
+				t.Helper()
+				entry, err := observer.Get(key)
+				if want == nil {
+					if !errors.Is(err, nats.ErrKeyNotFound) {
+						t.Fatalf("actual NATS Get(%q) = %v, %v; want deleted", key, entry, err)
+					}
+					t.Logf("actual NATS Get(%q) = %v", key, err)
+					return
+				}
+				if err != nil {
+					t.Fatalf("actual NATS Get(%q): %v", key, err)
+				}
+				t.Logf("actual NATS Get(%q): value=%q revision=%d", key, entry.Value(), entry.Revision())
+				if !bytes.Equal(entry.Value(), want) || revision != 0 && entry.Revision() != revision {
+					t.Fatalf("actual NATS Get(%q): value=%q revision=%d; want value=%q revision=%d (zero accepts any)", key, entry.Value(), entry.Revision(), want, revision)
+				}
+			}
+			for _, mutation := range []struct {
+				name, key     string
+				before, after []byte
+				deleting      bool
+			}{
+				{name: "put_data", key: "CONTROL", before: []byte("before"), after: []byte("after")},
+				{name: "put_key_list", key: privatebucket.KeyListKey, before: []byte(`{"key":"key-list","keys":[]}`), after: []byte(`{"key":"key-list","keys":["CONTROL"]}`)},
+				{name: "delete_data", key: "CONTROL", before: []byte("before"), deleting: true},
+			} {
+				t.Run(mutation.name, func(t *testing.T) {
+					for _, fault := range []string{"hold_release", "fail"} {
+						t.Run(fault, func(t *testing.T) {
+							revision, err := observer.Put(mutation.key, mutation.before)
+							if err != nil {
+								t.Fatal(err)
+							}
+							read(t, mutation.key, mutation.before, revision)
+							ctx := testwait.Context(t)
+							control := controls.Writes
+							if mutation.deleting {
+								control = controls.Deletes
+							}
+							defer control.Release()
+							mutate := func(ctx context.Context, key string) error {
+								if mutation.deleting {
+									return handle.Delete(ctx, key)
+								}
+								_, err := handle.Put(ctx, key, mutation.after)
+								return err
+							}
+							forwardOtherKey := func() {
+								t.Helper()
+								if mutation.deleting {
+									if _, err := observer.PutString("UNCONTROLLED", "other key"); err != nil {
+										t.Fatal(err)
+									}
+									if err := handle.Delete(ctx, "UNCONTROLLED"); err != nil {
+										t.Fatalf("uncontrolled privatebucket.Handle.Delete: %v", err)
+									}
+									read(t, "UNCONTROLLED", nil, 0)
+								} else {
+									if _, err := handle.Put(ctx, "UNCONTROLLED", []byte("other key")); err != nil {
+										t.Fatalf("uncontrolled privatebucket.Handle.Put: %v", err)
+									}
+									read(t, "UNCONTROLLED", []byte("other key"), 0)
+								}
+							}
+							if fault == "fail" {
+								if err := control.Fail(mutation.key); err != nil {
+									t.Fatal(err)
+								}
+								err := mutate(ctx, mutation.key)
+								if err == nil {
+									t.Fatalf("privatebucket.Handle mutation ignored armed fail: error=%v; actual NATS %s", err, switchHarnessBucketObservation(observer, mutation.key))
+								}
+								if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) {
+									t.Fatalf("armed fail ended at timeout/cancellation instead of a dependency failure: %v; actual NATS %s", err, switchHarnessBucketObservation(observer, mutation.key))
+								}
+								if err := control.Wait(ctx); err != nil {
+									t.Fatalf("the failed mutation was not observed: %v", err)
+								}
+								read(t, mutation.key, mutation.before, revision)
+								forwardOtherKey()
+								control.Release()
+								if err := mutate(ctx, mutation.key); err != nil {
+									t.Fatalf("released privatebucket.Handle mutation: %v", err)
+								}
+								read(t, mutation.key, mutation.after, 0)
+								return
+							}
+							if err := control.Hold(mutation.key); err != nil {
+								t.Fatal(err)
+							}
+							returned := make(chan error, 1)
+							go func() { returned <- mutate(ctx, mutation.key) }()
+							requireSwitchHarnessHeldBucketCall(t, control, returned, observer, mutation.key)
+							read(t, mutation.key, mutation.before, revision)
+							forwardOtherKey()
+							read(t, mutation.key, mutation.before, revision)
+							control.Release()
+							if err := testwait.Receive(t, "the released privatebucket.Handle mutation", returned); err != nil {
+								t.Fatal(err)
+							}
+							read(t, mutation.key, mutation.after, 0)
+						})
+					}
+				})
+			}
+			t.Run("raw_generation_write", func(t *testing.T) {
+				if err := controls.Writes.Fail(""); err != nil {
+					t.Fatal(err)
+				}
+				defer controls.Writes.Release()
+				rawJS, err := wrapped.Connection().JetStream()
+				if err != nil {
+					t.Fatal(err)
+				}
+				rawBucket, err := rawJS.KeyValue(privatebucket.Bucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				revision, err := rawBucket.PutString("CONTROL", "raw generation")
+				if err != nil {
+					t.Fatal(err)
+				}
+				read(t, "CONTROL", []byte("raw generation"), revision)
+			})
+			t.Run("permission_refusal", func(t *testing.T) {
+				revision, err := observer.PutString("CONTROL", "before permission refusal")
+				if err != nil {
+					t.Fatal(err)
+				}
+				deniedWrapped, _ := newSwitchHarnessBusClient(t.Context(), denied)
+				deniedBucket, err := privatebucket.NewClient(deniedWrapped).Current().Open(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := deniedBucket.Put(t.Context(), "CONTROL", []byte("hub must refuse")); !privatebucket.Refused(err) {
+					t.Fatalf("the real NATS permission refusal = %v", err)
+				}
+				read(t, "CONTROL", []byte("before permission refusal"), revision)
+			})
+		})
 	}
-	kv, err := bus.EnsureKeyValue(t.Context(), wrapped.Connection(), wrapped.JS(), privatebucket.KeyValueConfig(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	observer, err := real.JS().KeyValue(privatebucket.Bucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func(want string) {
-		t.Helper()
-		entry, err := observer.Get("CONTROL")
-		if err != nil || string(entry.Value()) != want {
-			t.Fatalf("actual NATS value = %v, %v; want %q", entry, err, want)
-		}
-	}
-	if _, err := observer.PutString("CONTROL", "before"); err != nil {
-		t.Fatal(err)
-	}
-	if err := controls.Writes.Hold("CONTROL"); err != nil {
-		t.Fatal(err)
-	}
-	written := make(chan error, 1)
-	go func() { _, err := kv.Put("CONTROL", []byte("after")); written <- err }()
+}
+
+func requireSwitchHarnessHeldBucketCall(t *testing.T, control *switchHarnessBucketControl, returned <-chan error, observer nats.KeyValue, key string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
 	observed := make(chan error, 1)
-	go func() { observed <- controls.Writes.Wait(t.Context()) }()
-	if err := testwait.Receive(t, "the actual Put to reach its hold", observed); err != nil {
-		t.Fatal(err)
+	go func() { observed <- control.Wait(ctx) }()
+	select {
+	case err := <-returned:
+		t.Fatalf("privatebucket.Handle mutation completed before hold release: error=%v; actual NATS %s", err, switchHarnessBucketObservation(observer, key))
+	case err := <-observed:
+		if err != nil {
+			t.Fatalf("waiting for the privatebucket.Handle mutation to reach its hold: %v; actual NATS %s", err, switchHarnessBucketObservation(observer, key))
+		}
+	case <-ctx.Done():
+		t.Fatalf("no hold acknowledgement or mutation result: %v; actual NATS %s", ctx.Err(), switchHarnessBucketObservation(observer, key))
 	}
-	read("before")
-	if _, err := kv.Put("UNCONTROLLED", []byte("other key")); err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-returned:
+		t.Fatalf("the observed privatebucket.Handle mutation completed before hold release: error=%v; actual NATS %s", err, switchHarnessBucketObservation(observer, key))
+	default:
 	}
-	controls.Writes.Release()
-	if err := testwait.Receive(t, "the released real Put", written); err != nil {
-		t.Fatal(err)
-	}
-	read("after")
-	if err := controls.Writes.Fail("CONTROL"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := kv.Put("CONTROL", []byte("not stored")); !errors.Is(err, errSwitchHarnessBucketFault) {
-		t.Fatalf("failed Put = %v", err)
-	}
-	read("after")
-	// Raw writes still use the real connection and are not made by a fake bucket.
-	rawJS, err := wrapped.Connection().JetStream()
+}
+
+func switchHarnessBucketObservation(observer nats.KeyValue, key string) string {
+	entry, err := observer.Get(key)
 	if err != nil {
-		t.Fatal(err)
+		return fmt.Sprintf("Get(%q): %v", key, err)
 	}
-	rawBucket, err := rawJS.KeyValue(privatebucket.Bucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rawBucket.PutString("CONTROL", "raw generation"); err != nil {
-		t.Fatal(err)
-	}
-	read("raw generation")
-	controls.Writes.Release()
-	if err := controls.Deletes.Fail("CONTROL"); err != nil {
-		t.Fatal(err)
-	}
-	if err := kv.Delete("CONTROL"); !errors.Is(err, errSwitchHarnessBucketFault) {
-		t.Fatalf("failed Delete = %v", err)
-	}
-	read("raw generation")
-	controls.Deletes.Release()
-	if err := controls.Deletes.Hold("CONTROL"); err != nil {
-		t.Fatal(err)
-	}
-	deleted := make(chan error, 1)
-	go func() { deleted <- kv.Delete("CONTROL") }()
-	go func() { observed <- controls.Deletes.Wait(t.Context()) }()
-	if err := testwait.Receive(t, "the actual Delete to reach its hold", observed); err != nil {
-		t.Fatal(err)
-	}
-	read("raw generation")
-	controls.Deletes.Release()
-	if err := testwait.Receive(t, "the released real Delete", deleted); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := observer.Get("CONTROL"); !errors.Is(err, nats.ErrKeyNotFound) {
-		t.Fatalf("actual NATS read after Delete = %v", err)
-	}
-	deniedWrapped, _ := newSwitchHarnessBusClient(t.Context(), denied)
-	deniedBucket, err := deniedWrapped.JS().KeyValue(privatebucket.Bucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := deniedBucket.Put("CONTROL", []byte("hub must refuse")); err == nil {
-		t.Fatal("the wrapper replaced the actual NATS permission refusal")
-	}
+	return fmt.Sprintf("Get(%q): value=%q revision=%d", key, entry.Value(), entry.Revision())
 }
 
 func TestSwitchHarnessBucketControlsForwardOnlyTheDriversExactProjectRecord(t *testing.T) {
