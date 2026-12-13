@@ -710,7 +710,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	}
 	if status == 0 && !limited {
 		if summary.Merges, err = windowMerges(readCtx, gh, env, summary.WindowStart, summary.WindowEnd, mergeFloor); err != nil {
-			if readCtx.Err() == context.DeadlineExceeded {
+			if readCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 				return status, fmt.Errorf("the reading's time limit ended during the window's merges into main; nothing is published")
 			}
 			return status, fmt.Errorf("the window's merges into main: %w", err)
@@ -1206,7 +1206,12 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 			}
 			if s.Data.Search.IssueCount > 1000 && b.Sub(a) > 10*time.Minute {
 				mid := a.Add(b.Sub(a) / 2).Truncate(time.Second)
-				return errors.Join(walk(a, mid), walk(mid, b))
+				// A failed first half stops the inventory: its last request may have been charged
+				// with no budget read, so the second half would spend on a stale remaining.
+				if err := walk(a, mid); err != nil {
+					return err
+				}
+				return walk(mid, b)
 			}
 			for _, n := range s.Data.Search.Nodes {
 				t, err := time.Parse(time.RFC3339, n.MergedAt)

@@ -113,7 +113,9 @@ In the issue pod:
 
 - `reading-report --summary <reading.json> --keys <keys.json> --concurrent <file> --output <file>` maps the copy's markers and keys back and adds the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line, each of which must have merged into `main` in the window.
   With `--post-issue <key>` it posts the report as a comment on the consumer's issue.
-  The report of a summary that `diagnose` or `record` wrote, which names its frozen clock, begins with a line that calls it a pod qualification, names a replayed session's hash and size and its differential, and says it is no Actions proof and no consumer reading; a proof summary's report has no such line.
+  The report of a summary that `diagnose` wrote begins with a line that calls it a pod qualification and names the replayed session's hash and size, its frozen clock, and its differential against the Dispatch version or that it has none.
+  The report of a summary that `record` wrote begins with a line that calls it a pod qualification and names only its frozen clock.
+  Each such line says the reading is no Actions proof and no consumer reading; a proof summary's report has no such line.
 
 Any other version is supported only once it is bound and qualified the same way.
 

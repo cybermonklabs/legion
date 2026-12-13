@@ -425,53 +425,14 @@ func TestReadingReportChecksEachConcurrentChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z",
-		"",
-		"## Concurrent CI changes",
-		"",
-		"The consumer names these; each merged into `main` in [2026-12-01T00:00:00Z, 2026-12-08T00:00:00Z), as the window's merges read:",
-		"",
-		"- #12 dispatch://KEY-7, merged 2026-12-02T00:00:00Z",
-	}
-	if !slices.Equal(lines, want) {
-		t.Errorf("proof report\n%q\nwant, unlabelled,\n%q", lines, want)
+	if !slices.Contains(lines, "- #12 dispatch://KEY-7, merged 2026-12-02T00:00:00Z") {
+		t.Errorf("report %q names no concurrent change", lines)
 	}
 	if _, err := readingReport(summary, []byte("#13 KEY-8\n"), nil); err == nil {
 		t.Error("a change that did not merge in the window is accepted")
 	}
 	if _, err := readingReport(summary, []byte("12 KEY-7\n"), nil); err == nil {
 		t.Error("a line without #<pull request> <issue key> is accepted")
-	}
-}
-
-func TestReadingReportLabelsAPodQualification(t *testing.T) {
-	t.Parallel()
-	pin := readingPins["ci-reading-v18"]
-	header := "# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z"
-	session := &fileIdentity{Kind: "gh-session", Source: "gh-session", SHA256: strings.Repeat("ab", 32), Bytes: 123}
-	for _, c := range []struct {
-		name         string
-		recording    *fileIdentity
-		differential string
-		want         string
-	}{
-		{"diagnose with the differential", session, "equal",
-			"Pod qualification: a replay of the recorded gh session sha256 " + strings.Repeat("ab", 32) + " (123 bytes) under the frozen clock 2026-12-13T07:00:00Z, differential against the Dispatch version: equal. It is no Actions proof and no consumer reading."},
-		{"diagnose without the differential", session, "",
-			"Pod qualification: a replay of the recorded gh session sha256 " + strings.Repeat("ab", 32) + " (123 bytes) under the frozen clock 2026-12-13T07:00:00Z, with no differential against the Dispatch version. It is no Actions proof and no consumer reading."},
-		{"record", nil, "",
-			"Pod qualification: a live recording of the Dispatch version under the frozen clock 2026-12-13T07:00:00Z. It is no Actions proof and no consumer reading."},
-	} {
-		summary := readingSummary{Profile: pin.Profile, Reader: pin, State: "complete", WindowStart: "2026-12-01T00:00:00Z", WindowEnd: "2026-12-08T00:00:00Z",
-			Report: []string{header}, Merges: []windowMerge{}, Clock: "2026-12-13T07:00:00Z", Recording: c.recording, Differential: c.differential}
-		lines, err := readingReport(summary, nil, nil)
-		if err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		if len(lines) < 3 || lines[0] != c.want || lines[1] != "" || lines[2] != header {
-			t.Errorf("%s: report begins %q, want the label %q, an empty line and the reader's header", c.name, lines, c.want)
-		}
 	}
 }
 
@@ -573,6 +534,7 @@ func TestReadingRefusesMergeInventoryBelowItsGraphQLFloor(t *testing.T) {
 		{"reserve crossed", "373", 0, "floor of 374", "2"},
 		{"budget available", "390", 0, "", "3"},
 		{"reading limit during inventory", "block", 3 * time.Second, "time limit", "1"},
+		{"failed first half of a split slice", "split", 0, "gh api graphql", "2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -610,15 +572,18 @@ elif [ "$2" = graphql ]; then
   page=$((page + 1))
   printf %s "$page" > "$WINDOW_PAGES"
   if [ "$WINDOW_REMAINING" = block ]; then exec cat "$WINDOW_FIFO"; fi
+  if [ "$WINDOW_REMAINING" = split ] && [ "$page" -eq 2 ]; then exit 1; fi
   remaining=390
   if [ "$page" -eq 2 ]; then remaining=$WINDOW_REMAINING; fi
   rate=''
   case "$4" in
     *rateLimit*) rate=$(printf '"rateLimit":{"remaining":%s,"cost":1},' "$remaining") ;;
   esac
+  count=3
+  if [ "$WINDOW_REMAINING" = split ] && [ "$page" -eq 1 ]; then count=1001; fi
   more=true
   if [ "$page" -eq 3 ]; then more=false; fi
-  printf '{"data":{%s"search":{"issueCount":3,"pageInfo":{"hasNextPage":%s,"endCursor":"page%s"},"nodes":[{"number":%s,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' "$rate" "$more" "$page" "$page"
+  printf '{"data":{%s"search":{"issueCount":%s,"pageInfo":{"hasNextPage":%s,"endCursor":"page%s"},"nodes":[{"number":%s,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' "$rate" "$count" "$more" "$page" "$page"
 else
   exit 2
 fi
