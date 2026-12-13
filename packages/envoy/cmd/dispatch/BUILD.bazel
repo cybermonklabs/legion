@@ -247,6 +247,7 @@ go_test(
         "memory_shapes_test.go",
         "memory_snapshot_test.go",
         "memory_test.go",
+        "merge_bot_person_order_runtime_test.go",
         "merge_bot_retry_test.go",
         "merge_bot_runtime_control_anchors_test.go",
         "merge_bot_runtime_harness_test.go",
