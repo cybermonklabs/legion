@@ -2,7 +2,6 @@ package envoyload
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +27,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -2127,24 +2127,89 @@ func driverTestSetting(env []string, key string) []string {
 	return values
 }
 
-// Not parallel: t.Setenv gives the harness's own environment the listener's observation address,
-// which no listener may inherit.
-//
-// In a run that selects an observer other than core, each generation of the listener's observation
-// build starts with ENVOY_OBSERVATION_ADDR=127.0.0.1:0 alone, the harness's own value left out, and
-// its process reads that value; a listener build without the tag, and a run of core alone, start no
-// listener with the setting. The rig's listener is a stub, which serves no control.
+func driverTestUseRealListeners(t *testing.T, run *workloadTestRun, binary string) {
+	t.Helper()
+	ports := workloadTestPorts(t)
+	for i := range run.effective.Run.Programs {
+		program := &run.effective.Run.Programs[i]
+		if program.Program == programListener {
+			program.Generations[0].Address = fmt.Sprintf("127.0.0.1:%d", ports[i])
+		}
+	}
+	build := run.options.Build
+	run.options.Build = func(ctx context.Context, spec BuildSpec, out string) error {
+		if spec.Program != programListener {
+			return build(ctx, spec, out)
+		}
+		return os.Symlink(binary, out)
+	}
+}
+
+func driverTestLoggedControl(data []byte) (string, error) {
+	for line := range strings.Lines(string(data)) {
+		var record struct {
+			Msg  string `json:"msg"`
+			Addr string `json:"addr"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != "observation control listening" {
+			continue
+		}
+		host, port, err := net.SplitHostPort(record.Addr)
+		if err != nil {
+			return "", fmt.Errorf("the listener logged an invalid control address %q: %w", record.Addr, err)
+		}
+		ip := net.ParseIP(host)
+		number, numberErr := strconv.Atoi(port)
+		if ip == nil || !ip.IsLoopback() || numberErr != nil || number <= 0 || number > 65535 {
+			return "", fmt.Errorf("the listener logged control address %q, want loopback and a bound nonzero port", record.Addr)
+		}
+		return record.Addr, nil
+	}
+	return "", nil
+}
+
+func driverTestLiveControl(t *testing.T, ctx context.Context, run *workloadTestRun, generation DriverGeneration) string {
+	t.Helper()
+	if generation.Spool == nil {
+		t.Fatalf("%s has no process spool", generation.InstanceID)
+	}
+	return testwait.Until(t, generation.InstanceID+" to log its bound observation control address", func() (string, bool) {
+		data, err := generation.Spool.Snapshot(ctx, run.store)
+		if err != nil {
+			t.Fatalf("%s's live spool: %v", generation.InstanceID, err)
+		}
+		addr, err := driverTestLoggedControl(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if addr == "" {
+			select {
+			case <-generation.Spool.Done():
+				t.Fatalf("%s exited without logging its observation control address:\n%s", generation.InstanceID, data)
+			case <-ctx.Done():
+				t.Fatalf("%s never logged its observation control address: %v\n%s", generation.InstanceID, ctx.Err(), data)
+			default:
+			}
+		}
+		return addr, addr != ""
+	})
+}
+
+// Not parallel: t.Setenv gives the harness an observation address that no child may inherit.
 func TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress(t *testing.T) {
+	tagged := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
+	normal := listenertest.Binary(t, listenertest.Build{})
 	t.Setenv(listenerObservationAddrSetting, "127.0.0.1:9")
 	for i, row := range []struct {
 		name      string
 		observers []string
 		tags      []string
+		binary    string
 		want      []string
 	}{
-		{"an observed run of the observation build", []string{ObserverCore, driverTestObserver}, []string{observationBuildTag}, []string{"127.0.0.1:0"}},
-		{"an observed run of a normal build", []string{ObserverCore, driverTestObserver}, nil, nil},
-		{"a run of core alone of the observation build", []string{ObserverCore}, []string{observationBuildTag}, nil},
+		{"an observed run of the observation build", []string{ObserverCore, driverTestObserver}, []string{observationBuildTag}, tagged, []string{"127.0.0.1:0"}},
+		{"an observed run of a normal build", []string{ObserverCore, driverTestObserver}, nil, normal, nil},
+		{"a run of core alone of the observation build", []string{ObserverCore}, []string{observationBuildTag}, tagged, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -2152,11 +2217,16 @@ func TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress(t *
 			defer cancel()
 			runID := fmt.Sprintf("driver-observation-address-%d", i)
 			var run *workloadTestRun
-			read := map[string]string{}
+			live := map[string]string{}
 			tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
 				oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
-					for _, g := range v.Generations() {
-						read[g.InstanceID] = driverTestSpoolLine(ctx, g.Spool, run.store, "observation=")
+					if len(row.want) == 0 {
+						return nil
+					}
+					for _, generation := range v.Generations() {
+						addr := driverTestLiveControl(t, ctx, run, generation)
+						_ = listenertest.NewControl(t, addr).Events(t, 0)
+						live[generation.InstanceID] = addr
 					}
 					return nil
 				})
@@ -2164,19 +2234,37 @@ func TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress(t *
 			}}
 			run = driverTestRun(ctx, t, runID, row.observers, tc, nil)
 			run.effective.Builds[0].Tags = row.tags
-			run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
-				return testexec.WriteFile(out, []byte("#!/bin/sh\nprintf 'observation=%s\\n' \"${ENVOY_OBSERVATION_ADDR-unset}\"\nexec sleep 60\n"), 0o755)
-			}
+			driverTestUseRealListeners(t, run, row.binary)
 			envs := driverTestEnvs(run)
-			driverTestComplete(t, run.run(ctx, t, runID))
-			observed := len(row.observers) > 1
+			end := run.run(ctx, t, runID)
+			driverTestComplete(t, end)
+			completed := map[string]string{}
+			for _, output := range end.ProcessOutput {
+				if output.Program != programListener {
+					continue
+				}
+				var data []byte
+				for _, stream := range output.Streams {
+					raw, err := ReconstructStream(ctx, run.store, stream)
+					if err != nil {
+						t.Fatalf("%s's completed spool: %v", output.InstanceID, err)
+					}
+					data = append(data, raw...)
+				}
+				addr, err := driverTestLoggedControl(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				completed[output.InstanceID] = addr
+			}
 			for _, id := range []string{"listener-0", "listener-1"} {
 				env, started := envs()[id]
 				if got := driverTestSetting(env, listenerObservationAddrSetting); !started || !slices.Equal(got, row.want) {
 					t.Errorf("%s started with %s %v (started %t), want %v", id, listenerObservationAddrSetting, got, started, row.want)
 				}
-				if want := "observation=" + cmp.Or(strings.Join(row.want, ""), "unset"); observed && read[id] != want {
-					t.Errorf("%s's process read %q, want %q", id, read[id], want)
+				addr, recorded := completed[id]
+				if wantControl := len(row.want) != 0; !recorded || (addr != "") != wantControl || (wantControl && live[id] != addr) {
+					t.Errorf("%s's completed control address is %q (recorded %t), live address %q; want control %t", id, addr, recorded, live[id], wantControl)
 				}
 			}
 		})
@@ -2528,136 +2616,202 @@ func TestAListenerNATSInterpositionCarriesEachGenerationsConnection(t *testing.T
 	})
 }
 
-// In a run that selects an observer other than core, whose checks hold h-v-traffic and whose
-// listener build is the observation build, each listener generation has an operation user: its own
-// grant and program, under <nats_user>-operation with the inbox prefix _OPERATION.<instance_id>,
-// which its grant and the observer user's subscribe. The view gives a running generation's
-// operation client, with which a client connects as the generation's control connects its second
-// client (bus.NewAPIObservationClient, whose bus.Connect takes the URL's user and password where no
-// seed is given): nats-0's /connz lists that connection as the operation user, its JetStream API
-// request carries the operation inbox, which the observer taps, the generation's row of the program
-// map names the user and its inbox, and the audit files that user's advisory under the generation's
-// connection name, with no unknown client. A run of another check, a run of a normal build and a
-// run of core alone declare no such user, and the view refuses the call; a generation's inbox
-// prefix inside _OPERATION is refused by the run check.
+type driverTestNativeAuditSink struct {
+	AuditSink
+	mu         sync.Mutex
+	advisories []AuditAdvisory
+}
+
+func (s *driverTestNativeAuditSink) Receive(server, subject string, data []byte) {
+	s.AuditSink.Receive(server, subject, data)
+	advisory, err := ParseAuditAdvisory(subject, data, "", nil)
+	if err != nil || advisory.IsMarker {
+		return
+	}
+	s.mu.Lock()
+	s.advisories = append(s.advisories, advisory)
+	s.mu.Unlock()
+}
+
+func (s *driverTestNativeAuditSink) snapshot() []AuditAdvisory {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.advisories)
+}
+
+func driverTestOpenOperation(t *testing.T, ctx context.Context, client *http.Client, addr string, command listenertest.APICommand, want int) {
+	t.Helper()
+	data, err := json.Marshal(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/test/jsapi", bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("open operation client through the listener: %v", err)
+	}
+	defer response.Body.Close()
+	var answer struct {
+		Opened bool   `json:"opened"`
+		Error  string `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		t.Fatalf("decode the listener's open response (status %d): %v", response.StatusCode, err)
+	}
+	if response.StatusCode != want {
+		t.Fatalf("the listener's open answered %d: %+v, want %d", response.StatusCode, answer, want)
+	}
+	if want == http.StatusOK && (!answer.Opened || answer.Error != "") {
+		t.Fatalf("the listener's open answered %+v, want opened:true without an error", answer)
+	}
+	if want == http.StatusBadRequest && (answer.Opened || answer.Error == "") {
+		t.Fatalf("the listener's open with invalid credentials answered %+v, want a refused open with an error", answer)
+	}
+}
+
 func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *testing.T) {
 	t.Parallel()
 	t.Run("an observed h-v-traffic run of the observation build", func(t *testing.T) {
 		t.Parallel()
+		binary := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		var reads *workloadAuditReads
-		var engine func() *AuditEngine
-		var client OperationClient
-		var clientErr, unknownErr, connectErr, requestErr, tapErr, connzErr error
-		var tapped string
-		var pages []json.RawMessage
+		transport := &http.Transport{}
+		t.Cleanup(transport.CloseIdleConnections)
+		httpClient := &http.Client{Transport: transport}
+		var run *workloadTestRun
+		var engine *AuditEngine
+		var native *driverTestNativeAuditSink
+		var unknownErr error
+		clients := map[string]OperationClient{}
+		connections := map[string][]driverTestConnection{}
 		tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
-			oc.Driver.On(MomentPhaseStart, func(ctx context.Context, v *DriverView) error {
+			oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
 				_, unknownErr = v.OperationClient(ctx, "listener-9")
-				if client, clientErr = v.OperationClient(ctx, "listener-0"); clientErr != nil {
-					return nil
+				generations := v.Generations()
+				if len(generations) != 2 {
+					return fmt.Errorf("the driver has %d running generations, want both listeners", len(generations))
 				}
 				observer, err := v.ObserverConn(ctx)
 				if err != nil {
 					return err
 				}
-				api := make(chan *nats.Msg, 256)
-				sub, err := observer.ChanSubscribe("$JS.API.>", api)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = sub.Unsubscribe() }()
-				if err := observer.Flush(); err != nil {
-					return err
-				}
-				opened, err := bus.Connect([]string{client.URL}, bus.WithInboxPrefix(client.InboxPrefix))
-				if connectErr = err; err != nil {
-					return nil
-				}
-				defer opened.Close()
-				_, requestErr = opened.FirstStoredSequence(ctx)
-				tapped, tapErr = func() (string, error) {
-					wait, stop := context.WithTimeout(ctx, 5*time.Second)
-					defer stop()
-					for {
-						select {
-						case m := <-api:
-							if strings.HasPrefix(m.Reply, client.InboxPrefix+".") {
-								return m.Subject, nil
+				for _, generation := range generations {
+					addr := driverTestLiveControl(t, ctx, run, generation)
+					control := listenertest.NewControl(t, addr)
+					client, err := v.OperationClient(ctx, generation.InstanceID)
+					if err != nil {
+						return err
+					}
+					clients[generation.InstanceID] = client
+					handle := "operation-" + generation.InstanceID
+					open := listenertest.APICommand{Action: "open", Client: handle, URL: client.URL, Prefix: client.InboxPrefix, Seed: client.Seed}
+					invalid, err := url.Parse(client.URL)
+					if err != nil || invalid.User == nil {
+						return fmt.Errorf("%s has no operation URL credentials", generation.InstanceID)
+					}
+					invalid.User = url.UserPassword(invalid.User.Username(), "invalid-operation-password")
+					refused := open
+					refused.Client, refused.URL = handle+"-invalid", invalid.String()
+					driverTestOpenOperation(t, ctx, httpClient, addr, refused, http.StatusBadRequest)
+					driverTestOpenOperation(t, ctx, httpClient, addr, open, http.StatusOK)
+					api, err := observer.SubscribeSync("$JS.API.>")
+					if err != nil {
+						return err
+					}
+					defer func() { _ = api.Unsubscribe() }()
+					if err := observer.Flush(); err != nil {
+						return err
+					}
+					call := "driver-raw-stream-state-" + generation.InstanceID
+					seq := control.Seq(t)
+					result := control.API(t, listenertest.APICommand{Action: "call", Client: handle, Call: call, Method: "raw_stream_state", Timeout: "5s"})
+					if result.Error != "" {
+						return fmt.Errorf("%s's native stream state call: %s", generation.InstanceID, result.Error)
+					}
+					event, settled := control.AwaitWithin(t, ctx, seq, call+" to settle natively", func(event listenertest.Event) bool {
+						return event.Kind == listenertest.EventAPINativeCallSettled && event.Reason == call
+					})
+					if !settled || event.API == nil || event.API.Error != "" {
+						return fmt.Errorf("%s's native settled event is %+v (found %t)", generation.InstanceID, event, settled)
+					}
+					tapErr := func() error {
+						wait, stop := context.WithTimeout(ctx, 5*time.Second)
+						defer stop()
+						for {
+							message, err := api.NextMsgWithContext(wait)
+							if err != nil {
+								return err
 							}
-						case <-wait.Done():
-							return "", wait.Err()
-						}
-					}
-				}()
-				if pages, connzErr = v.Connz(ctx, "nats-0"); connzErr != nil {
-					return nil
-				}
-				var name string
-				for _, raw := range pages {
-					var page struct {
-						Connections []struct {
-							Name string `json:"name"`
-							User string `json:"authorized_user"`
-						} `json:"connections"`
-					}
-					if json.Unmarshal(raw, &page) == nil {
-						for _, c := range page.Connections {
-							if c.User == client.NATSUser {
-								name = c.Name
+							if message.Subject == "$JS.API.STREAM.INFO."+bus.Stream && strings.HasPrefix(message.Reply, client.InboxPrefix+".") {
+								return nil
 							}
 						}
+					}()
+					if tapErr != nil {
+						return fmt.Errorf("%s's native request was not tapped with reply prefix %s: %w", generation.InstanceID, client.InboxPrefix, tapErr)
 					}
+					pages, err := v.Connz(ctx, "nats-0")
+					if err != nil {
+						return err
+					}
+					connections[generation.InstanceID] = driverTestConnections(t, pages)
+					control.API(t, listenertest.APICommand{Action: "stop", Client: handle})
 				}
-				// The advisory of that request as the audit's connection to nats-0 gets it: the
-				// connection's own name, which no program of the map uses, and the operation user.
-				e := engine()
-				if e == nil {
-					return errors.New("the run made no audit engine")
-				}
-				reads.clock.Advance(time.Millisecond)
-				fake := reads.auditFakeReads
-				fake.mu.Lock()
-				fake.servers["nats-0"].total++
-				at := fake.clock.Now()
-				fake.mu.Unlock()
-				a := auditAdv{id: "driver-operation-1", server: "nats-0", account: AccountENVOY, subject: "$JS.API.STREAM.INFO." + bus.Stream, client: name, user: client.NATSUser, at: at}
-				e.Receive("nats-0", a.wireSubject(), a.payload())
 				return nil
 			})
 			return nil
 		}}
-		run := driverTestRun(ctx, t, "driver-operation-client", []string{ObserverCore, driverTestObserver}, tc, nil)
+		run = driverTestRun(ctx, t, "driver-operation-client", []string{ObserverCore, driverTestObserver}, tc, nil)
 		run.effective.Run.Checks = []string{"h-v-traffic"}
 		run.effective.Builds[0].Tags = []string{observationBuildTag}
-		reads, engine, _ = driverTestAudit(run)
+		run.effective.Run.Audit = &RunAudit{PendingLimits: &AuditPendingLimits{Msgs: 4096, Bytes: 1 << 24}}
+		driverTestUseRealListeners(t, run, binary)
+		run.options.AuditConnect = func(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, error) {
+			var ok bool
+			engine, ok = sink.(*AuditEngine)
+			if !ok {
+				return nil, errors.New("the real audit connection has no audit engine")
+			}
+			native = &driverTestNativeAuditSink{AuditSink: sink}
+			return connectPinnedAudit(cfg, native)
+		}
 		auth := driverTestCaptureAuth(run)
 		end := run.run(ctx, t, "driver-operation-client")
 		driverTestComplete(t, end)
-		if clientErr != nil || connectErr != nil || requestErr != nil || tapErr != nil || connzErr != nil {
-			t.Fatalf("the operation client %+v (%v): connect %v, request %v, tap %v, connz %v", client, clientErr, connectErr, requestErr, tapErr, connzErr)
-		}
-		given, err := url.Parse(client.URL)
-		password, _ := given.User.Password()
-		if err != nil || client.NATSUser != "listener-listener-0-operation" || client.InboxPrefix != operationInboxPrefix+".listener-0" || client.Seed != "" ||
-			given.User.Username() != client.NATSUser || password == "" || given.Host != fmt.Sprintf("127.0.0.1:%d", run.options.Servers[0].ClientPort) {
-			t.Errorf("listener-0's operation client is %s as %s with inbox %s and seed %q (%v), want its operation user at nats-0 with its own inbox",
-				given.Host, given.User.Username(), client.InboxPrefix, client.Seed, err)
-		}
 		if unknownErr == nil || !strings.Contains(unknownErr.Error(), "listener-9 is no running listener generation of the run") {
 			t.Errorf("the operation client of a generation the run has none of answered %v", unknownErr)
 		}
-		if !strings.HasPrefix(tapped, "$JS.API.") {
-			t.Errorf("the observer tapped %q with the operation inbox, want a JetStream API request", tapped)
+		if engine == nil || native == nil {
+			t.Fatal("the run opened no native audit connection")
 		}
-		connections := driverTestConnections(t, pages)
-		if !slices.ContainsFunc(connections, func(c driverTestConnection) bool { return c.user == client.NATSUser }) {
-			t.Errorf("nats-0 lists the connections %+v, none as %s", connections, client.NATSUser)
+		advisories, tally := native.snapshot(), engine.WholeRunTally()
+		if len(tally.UnknownClients) != 0 {
+			t.Errorf("the native audit has unknown clients %v", tally.UnknownClients)
 		}
 		observer := slices.IndexFunc(auth.users, func(u AuthUserSpec) bool { return u.Name == HarnessObserverUser })
 		for _, id := range []string{"listener-0", "listener-1"} {
+			client, givenClient := clients[id]
+			if !givenClient {
+				t.Fatalf("%s was not exercised through its actual listener control", id)
+			}
+			given, err := url.Parse(client.URL)
+			if err != nil || given.User == nil {
+				t.Fatalf("%s has no operation URL credentials", id)
+			}
+			password, _ := given.User.Password()
 			name, inbox := "listener-"+id+"-operation", operationInboxPrefix+"."+id
+			if client.NATSUser != name || client.InboxPrefix != inbox || client.Seed != "" || given.User.Username() != name ||
+				password == "" || given.Host != fmt.Sprintf("127.0.0.1:%d", run.options.Servers[0].ClientPort) {
+				t.Errorf("%s's operation client has host %s, user %s, inbox %s and seed %q, want its operation identity at nats-0", id, given.Host, given.User.Username(), client.InboxPrefix, client.Seed)
+			}
+			if !slices.ContainsFunc(connections[id], func(c driverTestConnection) bool { return c.user == name }) {
+				t.Errorf("nats-0 lists the connections %+v, none as %s", connections[id], name)
+			}
 			generation, operation := slices.IndexFunc(auth.users, func(u AuthUserSpec) bool { return u.Name == "listener-"+id }),
 				slices.IndexFunc(auth.users, func(u AuthUserSpec) bool { return u.Name == name })
 			if generation < 0 || operation < 0 || !strings.Contains(string(auth.envoyUsers), `"`+name+`"`) {
@@ -2676,14 +2830,42 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 			if want := map[string]any{"nats_user": name, "inbox_prefix": inbox}; !ok || !reflect.DeepEqual(row["operation_client"], want) {
 				t.Errorf("the program map's row of %s is %v (%t), want operation_client %v", id, row, ok, want)
 			}
+			connectionName := "envoy-listener " + id
+			var expected, operations int64
+			var streamState bool
+			// Startup already contributes to this bucket; its count alone cannot prove the
+			// operation user's advisories were attributed to this generation.
+			for _, advisory := range advisories {
+				if advisory.Server != "nats-0" || advisory.Account != AccountENVOY || advisory.ExcludedFromCount {
+					continue
+				}
+				if advisory.ClientName == connectionName || advisory.ClientUser == "listener-"+id {
+					expected++
+				}
+				if advisory.ClientUser != name {
+					continue
+				}
+				expected++
+				operations++
+				if advisory.ClientName == connectionName {
+					t.Errorf("%s's native operation client already has its generation's name, so the proof cannot distinguish user attribution", id)
+				}
+				if !slices.ContainsFunc(connections[id], func(c driverTestConnection) bool { return c.user == name && c.name == advisory.ClientName }) {
+					t.Errorf("%s's native advisory user/name %s/%s is absent from its live connz: %+v", id, advisory.ClientUser, advisory.ClientName, connections[id])
+				}
+				if advisory.Subject == "$JS.API.STREAM.INFO."+bus.Stream && advisory.ResponseErrorCode == 0 && advisory.ResponseStatus == 0 {
+					streamState = true
+				}
+			}
+			if operations == 0 || !streamState || tally.ByClient[connectionName] != expected {
+				t.Errorf("%s has %d native operation advisories (successful stream state %t); the audit files %d under %s, want all %d native generation and operation advisories",
+					id, operations, streamState, tally.ByClient[connectionName], connectionName, expected)
+			}
 		}
 		var audit AuditRecord
-		if err := json.Unmarshal(end.Audit, &audit); err != nil || len(audit.Steps) != 1 {
-			t.Fatalf("the audit is %s (%v), want one step", end.Audit, err)
-		}
-		if tally := audit.Steps[0].Tally; tally.ByClient["envoy-listener listener-0"] != 1 || len(tally.UnknownClients) != 0 {
-			t.Errorf("the step's tally files %v by client, with unknown clients %v; want the operation user's advisory under envoy-listener listener-0 and no unknown client",
-				tally.ByClient, tally.UnknownClients)
+		if err := json.Unmarshal(end.Audit, &audit); err != nil || len(audit.Steps) != 1 || len(audit.Drain) != 1 ||
+			audit.Drain[0].TimedOut || audit.Drain[0].Marker.ReceivedAt == nil {
+			t.Fatalf("the audit is %s (%v), want one real step drained through its native marker", end.Audit, err)
 		}
 		requireStoredRecordSchema(t, run.store, resultsObject)
 	})
