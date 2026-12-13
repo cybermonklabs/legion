@@ -117,7 +117,12 @@ type ReadPolicy struct {
 	// Elements is the read's share of its write's element budget: the read weighs the syntax tree
 	// against it before it builds the document, refuses markdown past it (a Refusal of the kind
 	// "elements" whose Message is {"at": the byte offset that passed it}), and answers the weight
-	// (ReadResult.Elements). pmdoc's write budget reads with it.
+	// (ReadResult.Elements). A strict read also counts the blocks, table rows and hard breaks its
+	// parse makes as it goes, and stops the parse where that count passes the budget; it then reads
+	// the lines up to the end of that line again without the count and answers that read's refusal
+	// of a block or typed block nested past its bound or of its weight, or else a Refusal whose
+	// Message is {"at": the byte offset where the parse stopped, "stopped": true}. pmdoc's write
+	// budget reads with it.
 	Elements *ElementBudget `json:"elements,omitempty"`
 }
 
@@ -180,6 +185,20 @@ type WriteResult struct {
 	Blocks []BlockSpan `json:"blocks"`
 }
 
+type HTMLCommentResult struct {
+	Value    string `json:"value"`
+	ScanWork uint64 `json:"scanWork"`
+}
+
+// TableCodePipeFact uses the unexpanded document's table order and cell indexes, so a caller can
+// point at the same cell its row and column edits address.
+type TableCodePipeFact struct {
+	Table  int    `json:"table"`
+	Row    int    `json:"row"`
+	Column int    `json:"column"`
+	Code   string `json:"code"`
+}
+
 // SyntaxNode is a node of the mdast tree a read's remark plugins left. From and To are its place in
 // byte offsets, both -1 where it has none. The other fields are the node's own where it has them:
 // Value is the characters of a text, a code block, a code span, raw HTML or front matter, and Data
@@ -229,6 +248,9 @@ type SyntaxFacts struct {
 	Marker     *ListMarkerFacts `json:"marker,omitempty"`
 	Directive  *DirectiveFacts  `json:"directive,omitempty"`
 	Label      *SyntaxSpan      `json:"label,omitempty"`
+	// Escapes is each character escape's backslash, recorded on the root by the tokenizer.
+	Escapes      []int              `json:"escapes,omitempty"`
+	InlineSource []InlineSourceFact `json:"inlineSource,omitempty"`
 	// CellDelimiters is where each `|` of a table row's line stands that the parser reads as a
 	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row
 	// whose line holds no such `|`. The row's own place is the node's From and To.
@@ -275,6 +297,22 @@ type ResourceFacts struct {
 type SyntaxSpan struct {
 	Start int `json:"start"`
 	End   int `json:"end"`
+}
+
+// InlineSourceFact is a tokenizer's unresolved inline construct or attempted resource, including
+// attempts that produced no syntax node. All places count UTF-8 bytes.
+type InlineSourceFact struct {
+	Type     string `json:"type"`
+	Start    int    `json:"start"`
+	End      int    `json:"end"`
+	Marker   string `json:"marker,omitempty"`
+	Open     bool   `json:"open,omitempty"`
+	Close    bool   `json:"close,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Image    bool   `json:"image,omitempty"`
+	LabelEnd *int   `json:"labelEnd,omitempty"`
+	Closed   bool   `json:"closed,omitempty"`
+	Defined  bool   `json:"defined,omitempty"`
 }
 
 // FenceFacts say whether a fenced code block's fence was closed.

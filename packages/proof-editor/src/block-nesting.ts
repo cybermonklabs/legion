@@ -92,6 +92,8 @@ interface ParseRecord {
    * it.
    */
   directives: number;
+  /** Where the first opener the bound refused starts: one its construct would have opened. */
+  refusedAt?: number;
 }
 
 const parses = new WeakMap<ParseContext, ParseRecord>();
@@ -103,6 +105,16 @@ function parseRecord(context: TokenizeContext): ParseRecord {
     parses.set(context.parser, record);
   }
   return record;
+}
+
+export function recordBlockNestingRefusal(context: TokenizeContext, at: number): void {
+  const record = parseRecord(context);
+  record.refusedAt = Math.min(record.refusedAt ?? Infinity, at);
+}
+
+/** Where the first opener the bound refused in `parser`'s parse starts, if any. */
+export function blockNestingRefusal(parser: ParseContext): number | undefined {
+  return parses.get(parser)?.refusedAt;
 }
 
 /**
@@ -205,11 +217,19 @@ function bound(
   ): State {
     const state = containerStateOf(this);
     let depth = 0;
+    let at = 0;
     const inner = start.call(
       this,
       effects,
       (code: Code) => {
+        // Only an opener the construct accepts is refused: `-x`, and a list that cannot
+        // interrupt a paragraph, read as text at every depth, as the service reads them.
+        if (depth > maxBlockNesting) {
+          recordBlockNestingRefusal(this, at);
+          return nok(code);
+        }
         if (depth > 0) {
+          state._nestDepth = depth;
           const opened = openedOnLine(this);
           if (opened !== undefined) opened._nestDepth = depth;
         }
@@ -218,12 +238,8 @@ function bound(
       nok
     );
     return (code: Code) => {
-      depth = 0;
-      if (isFresh(state)) {
-        depth = blocksAround(this) + opens;
-        if (depth > maxBlockNesting) return nok(code);
-        state._nestDepth = depth;
-      }
+      depth = isFresh(state) ? blocksAround(this) + opens : 0;
+      at = this.now().offset;
       return inner(code);
     };
   };

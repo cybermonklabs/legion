@@ -667,8 +667,8 @@ under the group to compare every entry that can land, not just the newest entry.
 Once a preceding group merges, main's tip advances to its head and that comparison base moves with it.
 
 The native workflow steps that check a merge group's history obtain their comparison independently
-of the Bazel test environment. Envoy-go-build's edited-migrations check, pmdoc differential and
-migration lint use that producer's `migration-base` output. Other readers find their own base:
+of the Bazel test environment. Envoy-go-build's edited-migrations check and migration lint use
+that producer's `migration-base` output. Other readers find their own base:
 the README guard's base step,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
@@ -700,7 +700,7 @@ admitted non-pull-request runs, without reading a changed-package list
 The no-base fact, `CI_COMPARISON_KIND=none`, says that a run has no base to compare its change with, such as a contributor's run of a checker before a push.
 A run with a base sets no `CI_COMPARISON_KIND`, and with the variable unset each checker below finds its base, or the event it reads its base from, as its own header says.
 Each of them refuses `CI_COMPARISON_KIND` of any other value, the empty value and `NONE` among them, and names the value it refuses.
-Each that takes an explicit base also refuses the fact beside it: the daemon API contract check beside a `DAEMON_API_CONTRACT_BASE` that names a base, and the edited-migrations check, the clone gate and the pmdoc differential beside a `--base`, even an empty one.
+Each that takes an explicit base also refuses the fact beside it: the daemon API contract check beside a `DAEMON_API_CONTRACT_BASE` that names a base, and the edited-migrations check and the clone gate beside a `--base`, even an empty one.
 Under the fact no checker reads an event, a merge ref or a base, or fetches.
 Each still runs what it can judge from the head alone, and says that it compared nothing with a base.
 These checkers honour the fact, and each one's header says which of its rules run with no base:
@@ -709,7 +709,6 @@ These checkers honour the fact, and each one's header says which of its rules ru
 - the edited-migrations check, `packages/envoy/internal/pgmigrate/cmd/edited-migrations/main.go`;
 - the choice of `check` or `check --exact` for the lint job's step "Dispatch reaches Envoy through public packages", `.github/scripts/dispatch-modules-mode.sh`;
 - dispatch-ui's clone gate, `packages/dispatch/web/scripts/clone-gate.ts`;
-- the pmdoc differential, `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`;
 - the moves registry test, `tools/moves/registry/registry_test.go#TestRegistryMoves`.
 
 ## The commit main pointed at before the push the bypass check read
@@ -1226,7 +1225,7 @@ A `ci_check` that needs those steps waits for the matching stable aggregate in t
 ## The stable proof names and what each one covers
 
 A job named for a runner share (`<job>-share`) reads a result for whichever tests its change selected, so no check may name one as proof of a fixed set of tests.
-Two native jobs give the OpenAPI comparison and the complete component-input tests a name that does not move.
+Three native jobs give the OpenAPI comparison, the complete component-input tests and the memory-guard kill retry tests names that do not move.
 Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a single configuration in `.github/ci/configurations.json`.
@@ -1237,18 +1236,21 @@ The optional `refuse_name_filters` and `refuse_test_env` fields declare its comm
 
 OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
+The memory-guard subject consumes `daemon-go/legs`; it selects no tests of its own.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
-The component job runs it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
-Neither posts a check run: the job's own check is the result, in the suite of its own run.
+The case-proof jobs run it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
+None posts a check run: the job's own check is the result, in the suite of its own run.
 
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `daemon-go / unit daemon-go/memory-guard-kill-retry` | every planned leg of `daemon-go/legs` passed, and `//packages/daemon/internal/runtime/sandbox:sandbox_test` reported every parent and leaf required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-daemon-go.yaml#daemon-go-legs`, with no second test run |
 
 The component proof reads assertion-bearing tests, not a substitute selector.
 Both targets must already be in the configured plan.
 It requires exact subtests, so a parent-only result cannot stand in for the two credential forms or the other-secret mounts.
+The memory-guard proof requires each parent and its `issue_pod` and `controller_pod` leaves for the same reason.
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1258,7 +1260,7 @@ The producer must execute again in the consumer's attempt.
 So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
 To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
 `ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
+All stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency when their plan or receipt gate admits them.
 
 A result has one of four states.
 `proven`: the job succeeds.
@@ -1272,11 +1274,12 @@ An OpenAPI receipt from another run or attempt is refused; configured-plan evide
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
 `absent`: the unit was not selected, or the selection omitted a required target of the proof.
-The component job is skipped when its plan is absent.
+Each case-proof job is skipped when its plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
 A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
-A failed planner, unreadable plan or repeated leg returns `refused` and fails the producer job.
+The plan CLI returns `refused` for a failed planner, an unreadable plan or a repeated leg.
+A running plan step then fails its producer job.
 
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
@@ -1297,11 +1300,12 @@ A row counts as passed when it holds at least one test and every test/project ha
 A failed attempt followed by a passing retry remains supported.
 Every declared case must be reported passed, and a required target planned but omitted from execution is refused.
 
-The component proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.
-Its command-line check closes only the filter spellings it names.
+Each case proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.
+The command-line check closes only the filter spellings it names.
 They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
 A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
 The component proof also refuses `PRODUCTION_RENDER_OUT` because that setting skips the golden comparison.
+The memory-guard proof declares `refuse_name_filters` alone.
 
 Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>/<unit>` and `evaluate --unit <caller>/<unit>` interface.
 The composite action exposes it through `unit: <caller>/<unit>`.
@@ -1314,11 +1318,25 @@ It proves test units only: each nonempty leg must contain a successful Bazel `te
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
-What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
+What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check prove none of these names.
 A new test of the component's packages is outside the proof until its name is added to the appropriate target of `.github/ci/stable-proofs.json#component-inputs`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
 The refusal names the list and its file.
+For memory-guard kill retry, a renamed or removed listed case refuses each run that selects the sandbox target.
+When `changes` fails, the memory-guard plan step and proof stay skipped while the fail-open producers run on all their legs.
+When `changes` succeeds, a plan whose `planner_failed` is not `false`, or an invalid plan, still refuses the plan step and fails the producer.
+The failure of the producer's whole matrix refuses a planned proof, even if the sandbox target's own leg passed.
+A pull request runs only the plain legs that `.github/ci/pull-request-held-back.json` does not hold back.
+A pull-request plan whose requested legs omit the sandbox target leaves the proof absent; a full plan that omits it refuses the proof.
+
+The memory-guard declaration's regression fixtures are constructed configured-plan, terminal BEP, invocation-identity and JUnit artifact files, not a record of runtime test execution.
+`python3 -B .github/scripts/memory_guard_proof_test.py` runs them against the committed declaration.
+`python3 -B .github/scripts/memory_guard_proof_test.py --write-fixtures "$TMPDIR/ci-unit-results"` writes independent `passed`, `skipped`, `failed` and `absent` fixture trees.
+Each tree holds a `plan/configured-plan.json` that requests daemon-go-legs leg 1, with its labels file, and that leg's execution evidence; the plan and the leg's `invocation.json` name head `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, run `1` and attempt `1`.
+For each tree, run `python3 .github/scripts/ci_unit_results.py evaluate --proof memory-guard-kill-retry --plan <tree>/plan/configured-plan.json --evidence <tree>/evidence --result success --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --run-id 1 --run-attempt 1`.
+The passed tree must return `proven` and exit 0.
+The other three change only one required controller-pod case's JUnit result, and each must return `refused`, exit 1 and name `.github/ci/stable-proofs.json` and the proof `memory-guard-kill-retry`.
 
 ## The two-build job builds the previous release and runs both halves against
 
@@ -1917,6 +1935,8 @@ When placement validation refuses the policy while query enumeration succeeded, 
 still publishes the valid immutable manifest with `planner_failed=true` so full merge-group and
 scheduled work can run while `ci-ok` fails; if enumeration itself fails, no valid manifest exists
 and `.github/actions/bazel-test` refuses to run without one.
+The memory-guard plan step skips failed `changes`, so it does not turn otherwise-green producers red.
+Its stable proof stays skipped because no successful plan admits it.
 `typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
 `step-models-chain` took no suite from `test`, but uses the same condition as `plugin-pack` with its own output; both jobs call the same workflow (#two-jobs-that-call-one-file).
 If a re-run of only failed jobs leaves a newly selected job skipped, `ci-ok` fails rather than passing without testing it.
@@ -2323,7 +2343,7 @@ which `merge-references` does not post.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
+generated-code checks, the pmdoc fixture check, the vet of the module as darwin
 compiles it, the check that no migration a database may have run is edited, and the build and pack
 of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
 internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check,
@@ -2349,27 +2369,12 @@ The test reads their export data with the host `go list -deps -export`, and Baze
 none into the host Go build cache, so the test compiles what the restored go-envoy cache lacks
 itself.
 
-Three of the job's Bazel targets hold pmdoc's generator:
+Two of the job's Bazel targets hold pmdoc's generator:
 `//packages/envoy/internal/dispatch/pmdoc/gen:check` runs gen.ts --check over the fixtures it
-writes, `testdata/engine-answers.json` among them,
+writes, `testdata/engine-answers.json` among them, and
 `//packages/envoy/internal/dispatch/pmdoc/gen:typecheck` typechecks every script under
 `packages/envoy/internal/dispatch/pmdoc/gen` against the proof editor's committed upstream
-declarations, and `//packages/envoy/internal/dispatch/pmdoc/gen:differential_test` runs the
-checkout's gen/differential.sh to its refusals of the no-base fact.
-The job installs Bun and the workspace for the step "Compare pmdoc's reading with the browser
-editor's" (gen/differential.sh).
-The differential reads pmdoc's Markdown corpus at the base and the head with Go and the editor,
-and compares the head's display reads with the editor's read-only engine.
-Both it and the edited-migrations check take the migration-base step's base output.
-Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head panics,
-head panics in the gate's re-read, documents newly refused by the writer, engine readings Go's
-schema refuses, display readings unlike the read-only engine's, and version readings unlike the
-editing engine's.
-Churn, engine-tree churn, and lost fixed points are reported without failing the job.
-The differential stays a step, not a Bazel target, because it builds pmdoc at a second revision
-from git with the host go.
-The job's targets reach every file it reads (pmdoc's sources and corpus, gen/, and the proof
-editor's and the contracts' sources), so a change to any of them runs the job and the step.
+declarations.
 The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`.
 The test fails when Go's rendering of a document in `testdata/corpus/*.md` changes, and its
 message asks for a `RendererVersion` increase.
@@ -2439,9 +2444,11 @@ build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-c
 step runs in legs by area, beside a job of the other steps
 ([below](#why-envoys-go-tests-run-in-legs)).
 
-No job of envoy-go installs Bun.
-pmdoc's Go tests read the browser editor's answers from testdata/engine-answers.json, which
-envoy-go-build's `//packages/envoy/internal/dispatch/pmdoc/gen:check` holds current.
+Jobs that start host Go builds of the Markdown engine install Bun through
+`.github/actions/install-llvm`, which also builds the bundle and exports the pinned cgo toolchain.
+The natslive job needs it for `callout_check_stack_test`'s real Dispatch stack.
+The skip-counter harness prepares both its checkout and its temporary control worktree with
+`packages/envoy/scripts/markdown-engine.sh`; no commit contains that worktree's bundle.
 
 ## Why envoy-go leg 5 installs Quint
 
@@ -2547,7 +2554,7 @@ envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result ou
 the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
 `if:` skipped fails nothing.
 Native fallback legs have no unit-presence condition and always run their static matrices.
-Modelled jobs read their own units' presence in `bazel_units`, with the existing fail-open term
+Modelled producers read their own units' presence in `bazel_units`, with the existing fail-open term
 where their workflow declares it.
 ci-ok.sh fails a selected
 caller that did not succeed, and `.github/scripts/runner-shutdown.sh` reads the legs' own check
@@ -2559,8 +2566,11 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
+The memory-guard case-proof consumer also waits for its producer, but reads its artifacts through the shared evaluator instead of restating its result.
+Its `if:` tests the producer's plan, not the presence of a unit it runs itself.
+`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict.
+For producers it permits only unconditional runs or the modelled unit-presence and existing fail-open conditions.
+It recognizes the evidence-only memory-guard consumer by its evaluator, proof, dependency and plan condition.
 It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
@@ -2788,8 +2798,8 @@ Postgres and no upload).
 ## Why envoy-go-alone pulls no test image
 
 envoy-go-alone runs no row that starts a container, so it has no "Pull test container images" step
-and does not set `TESTCONTAINERS_RYUK_DISABLED` (no job of envoy-go installs Bun; see "No job of
-envoy-go installs Bun" above). Its Bazel step passes no `--config` that sets a build tag, so the
+and does not set `TESTCONTAINERS_RYUK_DISABLED`.
+Its Bazel step passes no `--config` that sets a build tag, so the
 NATS rig's container half, built only under `natslive`, is not compiled, and the starters of the
 two rigs an untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have
 no caller in the rows' packages. At main the pull took 7 to 8 s of each run (jobs 140853846659 and
@@ -2890,8 +2900,8 @@ of pmdoc's own tests.
 
 Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
 TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
-Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
-browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
+Go tests read committed fixtures without Bun; the fixture check runs in envoy-go-build. The
+delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
@@ -3378,6 +3388,8 @@ Only this build downloads LLVM's 2 GB release archive.
 Bazel and `.github/actions/install-llvm` download that last layer alone, about 166 MB on amd64.
 The Envoy Docker build copies the same `/opt/llvm`; its pull also reads the Debian base it
 already shares with its runtime stage.
+The tree image check reads the Docker `COPY --from` reference too, so the Envoy image cannot copy
+an LLVM digest absent from `.github/ci-images.yaml`.
 
 ## One clang for every Markdown engine build
 

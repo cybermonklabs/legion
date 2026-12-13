@@ -51,6 +51,7 @@ go_test(
     srcs = [
         "engine_nocgo_test.go",
         "engine_test.go",
+        "inline_source_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":mdengine"],

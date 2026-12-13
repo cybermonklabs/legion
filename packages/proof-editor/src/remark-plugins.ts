@@ -39,6 +39,7 @@ import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
+import { afterElementWeight } from "./element-stop.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
 import type { RawHtml, SoftBreaks } from "./lib-headless.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
@@ -215,34 +216,35 @@ function remarkTypedBlocksPolicy(
         options.serverChecks === undefined
           ? remarkUnfitTypedBlocks(options.getSchema())
           : undefined;
-      return (tree: MdastNode, file: { toString(): string }): void => {
-        const unclosed = unclosedTypedBlock(tree, file);
-        // Go names the first refusal it meets in document order, a node before its children. It
-        // meets an unclosed typed block before anything inside it, so only the blocks before it
-        // are judged. It meets a refused footnote definition before what the definition holds and
-        // what follows it, so the other refusals are judged only over what comes before the first
-        // such definition: the typed blocks around it and the blocks before it. Then the
-        // definition is refused, or else the unclosed block, whatever either holds. Before that
-        // walk, while it parses, Go refuses a typed block's opening past the typed nesting bound
-        // wherever it stands, so where either cut drops part of the document, the strict reader
-        // first searches the whole tree for an opening its paragraph-line pass refuses for the
-        // bound (`typedNestingBoundRefusal`, whose doc gives that search's limit) and refuses that
-        // first. Where neither stands, `refuse` judges the whole tree, whose paragraph-line pass
-        // refuses such an opening where it meets it.
-        const judged =
-          unclosed === undefined
-            ? tree
-            : { ...tree, children: tree.children?.slice(0, unclosed.index) };
-        const definition = firstRefusedTypedDefinition(judged);
-        if (definition !== undefined || unclosed !== undefined) {
-          const bound = typedNestingBoundRefusal(tree, file);
-          if (bound !== undefined) throw new Error(bound);
-        }
-        refuse(definition === undefined ? judged : treeBefore(judged, definition.path), file);
-        if (definition !== undefined) throw new Error(definition.reason);
-        if (unclosed !== undefined) throw new Error(unclosed.reason);
-        drawUnfit?.(tree, file);
-      };
+      return (tree: MdastNode, file: { toString(): string }): void =>
+        afterElementWeight(() => {
+          const unclosed = unclosedTypedBlock(tree, file);
+          // Go names the first refusal it meets in document order, a node before its children. It
+          // meets an unclosed typed block before anything inside it, so only the blocks before it
+          // are judged. It meets a refused footnote definition before what the definition holds and
+          // what follows it, so the other refusals are judged only over what comes before the first
+          // such definition: the typed blocks around it and the blocks before it. Then the
+          // definition is refused, or else the unclosed block, whatever either holds. Before that
+          // walk, while it parses, Go refuses a typed block's opening past the typed nesting bound
+          // wherever it stands, so where either cut drops part of the document, the strict reader
+          // first searches the whole tree for an opening its paragraph-line pass refuses for the
+          // bound (`typedNestingBoundRefusal`, whose doc gives that search's limit) and refuses that
+          // first. Where neither stands, `refuse` judges the whole tree, whose paragraph-line pass
+          // refuses such an opening where it meets it.
+          const judged =
+            unclosed === undefined
+              ? tree
+              : { ...tree, children: tree.children?.slice(0, unclosed.index) };
+          const definition = firstRefusedTypedDefinition(judged);
+          if (definition !== undefined || unclosed !== undefined) {
+            const bound = typedNestingBoundRefusal(tree, file);
+            if (bound !== undefined) throw new Error(bound);
+          }
+          refuse(definition === undefined ? judged : treeBefore(judged, definition.path), file);
+          if (definition !== undefined) throw new Error(definition.reason);
+          if (unclosed !== undefined) throw new Error(unclosed.reason);
+          drawUnfit?.(tree, file);
+        });
     }
     case "readOnly":
       return remarkReadOnlyDirectives(options.blockSchema, options.getSchema());

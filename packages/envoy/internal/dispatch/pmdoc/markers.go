@@ -60,6 +60,10 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	if !ok {
 		return BlockMarker{}, 0
 	}
+	return blockMarkerOf(markdown, block)
+}
+
+func blockMarkerOf(markdown string, block *mdengine.SyntaxNode) (BlockMarker, int) {
 	switch block.Type {
 	case "heading":
 		if text, ok := firstPlacedChild(block); ok && markdown[block.From] == '#' && block.Depth != nil {
@@ -249,6 +253,9 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 // heading opening at the quote's start and holding text, up to where its text starts. The level is
 // not matched, only the heading-ness.
 func HeadingMarker(quote string) string {
+	if !strings.HasPrefix(quote, "#") {
+		return ""
+	}
 	block, ok := leadingSyntaxBlock(quote)
 	if !ok || block.Type != "heading" || block.From != 0 || quote[0] != '#' {
 		return ""
@@ -275,35 +282,35 @@ func UnbalancedInlineMark(quote string) (string, bool) {
 	if err != nil || reading.syntax == nil {
 		return "", false
 	}
-	var texts []string
-	walkSyntax(reading.syntax, func(node *mdengine.SyntaxNode) bool {
+	return unbalancedInlineMarkIn(quote, reading.syntax)
+}
+
+func unbalancedInlineMarkIn(quote string, syntax *mdengine.SyntaxNode) (string, bool) {
+	var texts [][2]int
+	walkSyntax(syntax, func(node *mdengine.SyntaxNode) bool {
 		if node.Type == "text" && node.From >= 0 {
-			texts = append(texts, quote[node.From:node.To])
+			texts = append(texts, [2]int{node.From, node.To})
 		}
 		return node.Type != "inlineCode"
 	})
+	var escapes []int
+	if syntax.Data != nil {
+		escapes = syntax.Data.Escapes
+	}
 	for _, delimiter := range unbalancedInlineDelimiters {
 		for _, text := range texts {
-			if unescapedIndex(text, delimiter) >= 0 {
-				return delimiter, true
+			for from := text[0]; from < text[1]; {
+				found := strings.Index(quote[from:text[1]], delimiter)
+				if found < 0 {
+					break
+				}
+				at := from + found
+				if !slices.Contains(escapes, at-1) {
+					return delimiter, true
+				}
+				from = at + 1
 			}
 		}
 	}
 	return "", false
-}
-
-// unescapedIndex is where delimiter first stands in text, written, with no backslash escaping its
-// first character, or -1.
-func unescapedIndex(text, delimiter string) int {
-	for index := 0; index < len(text); {
-		if text[index] == '\\' {
-			index += 2
-			continue
-		}
-		if strings.HasPrefix(text[index:], delimiter) {
-			return index
-		}
-		index++
-	}
-	return -1
 }

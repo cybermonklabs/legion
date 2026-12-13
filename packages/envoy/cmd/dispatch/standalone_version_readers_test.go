@@ -32,11 +32,11 @@ import (
 )
 
 // This is a per-change real-server proof, not a browser acceptance driver. Each arm runs the
-// same 23 cases. A control succeeds only on its exact lost-refusal distribution and the reader's
+// same 17 cases. A control succeeds only on its exact lost-refusal distribution and the reader's
 // corresponding wrong text or decoder error; an unrelated nonzero exit never kills a control.
 func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	// Not parallel: the LEGION_TEST_PG_DSN fallback sets storetest's process-wide input.
-	for _, name := range []string{"bun", "python3", "bash", "curl", "jq", "git", "go"} {
+	for _, name := range []string{"python3", "bash", "curl", "jq", "git", "go"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Fatalf("could not run: standalone readers require %s: %v", name, err)
 		}
@@ -82,7 +82,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	proof.keep(t, "source/"+rel, standaloneReadFile(t, filepath.Join(proof.root, rel)))
 
 	fixture := proof.fixture(t, binary, commit)
-	for _, name := range []string{"head", "census", "replay", "export", "count"} {
+	for _, name := range []string{"head", "replay", "export", "count"} {
 		t.Run(name, func(t *testing.T) {
 			arm := &standaloneReaderArm{
 				proof: proof, fixture: fixture, name: name, loadgen: loadgen,
@@ -92,13 +92,13 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 			if name != "head" {
 				arm.prepareFault(t)
 			}
-			for _, reader := range []string{"census", "replay", "export", "count"} {
+			for _, reader := range []string{"replay", "export", "count"} {
 				t.Run(reader, func(t *testing.T) { arm.checkReader(t, reader) })
 			}
 			proof.keepJSON(t, name+"/cases.json", arm.cases)
-			wantFaults := map[string]int{"head": 0, "census": 4, "replay": 3, "export": 5, "count": 3}[name]
-			if len(arm.cases) != 23 || arm.faults != wantFaults {
-				t.Errorf("arm %s recorded %d/23 cases and %d/%d reader-specific faults", name, len(arm.cases), arm.faults, wantFaults)
+			wantFaults := map[string]int{"head": 0, "replay": 3, "export": 5, "count": 3}[name]
+			if len(arm.cases) != 17 || arm.faults != wantFaults {
+				t.Errorf("arm %s recorded %d/17 cases and %d/%d reader-specific faults", name, len(arm.cases), arm.faults, wantFaults)
 			}
 			t.Logf("%s: %d original cases, %d reader-specific lost refusals", name, len(arm.cases), arm.faults)
 		})
@@ -173,8 +173,6 @@ func (arm *standaloneReaderArm) check(t *testing.T, reader, name string, observe
 
 func standaloneFaultCases(reader string) []string {
 	switch reader {
-	case "census":
-		return []string{"json-file", "json-empty", "bytes", "guard"}
 	case "replay", "count":
 		return []string{"json-file", "json-empty", "bytes"}
 	case "export":
@@ -188,18 +186,10 @@ type standaloneReaderFault struct {
 	name, path, before, after string
 }
 
-// These are the four faults, in the current source's bytes: only the attachment
+// These are the three faults, in the current source's bytes: only the attachment
 // branch is removed. A changed or ambiguous site refuses setup instead of testing another fault.
 func standaloneReaderFaults() []standaloneReaderFault {
 	return []standaloneReaderFault{
-		{"census", "scripts/dispatch/display-read-census.ts", `      if (response.ok) {
-        if (!isAttachment(response.headers)) return (await response.json()) as T;
-        await response.body?.cancel();
-        throw new StoredFileError(
-          response.status,
-          ` + "`${response.status} a stored file's bytes (Content-Disposition: attachment), not JSON`" + `
-        );
-      }`, `      if (response.ok) return (await response.json()) as T;`},
 		{"replay", "packages/envoy/loadtest/replay_fetch.go", "\t\t\tif res.attachment {\n\t\t\t\treturn nil, fmt.Errorf(\"GET %s: %w\", route, errStoredFile)\n\t\t\t}\n", ""},
 		{"export", "packages/envoy/scripts/lib/dispatch-export.sh", `      if attachment "$workdir/headers"; then
         printf "GET %s answered %s with a stored file's bytes (Content-Disposition: attachment), not JSON\n" \
@@ -245,8 +235,6 @@ func (arm *standaloneReaderArm) prepareFault(t *testing.T) {
 	// Every unchanged reader still uses the checkout itself. Only the named reader takes its
 	// isolated copy, and the running Dispatch process never reads any of these copies.
 	switch arm.name {
-	case "census":
-		standaloneSymlink(t, filepath.Join(arm.proof.root, "packages"), filepath.Join(arm.source, "packages"))
 	case "replay":
 		overlay := filepath.Join(arm.dir, "overlay.json")
 		standaloneWriteFile(t, overlay, []byte(encodeJSON(t, map[string]any{
@@ -419,13 +407,6 @@ func standaloneReadFile(t *testing.T, path string) []byte {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return data
-}
-
-func standaloneSymlink(t *testing.T, target, path string) {
-	t.Helper()
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func standaloneJSON[T any](t *testing.T, data []byte) T {

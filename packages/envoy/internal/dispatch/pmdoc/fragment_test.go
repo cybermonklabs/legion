@@ -20,7 +20,10 @@ import (
 // bytes, and together the whole balanced text.
 func balanced(t *testing.T, fragment, want string) {
 	t.Helper()
-	got, kept := balanceCutMarkdown(fragment)
+	got, kept, err := balanceCutMarkdown(fragment)
+	if err != nil {
+		t.Fatalf("balanceCutMarkdown(%q): %v", fragment, err)
+	}
 	if got != want {
 		t.Errorf("balanceCutMarkdown(%q) = %q, want %q", fragment, got, want)
 	}

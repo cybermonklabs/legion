@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// Go links exactly what the browser editor's engine (remark-gfm) links, and leaves text where the
-// engine does. Each row's expectation is the engine's reading (gen/differential.ts), an email's
-// href its mailto: URL.
+// The adapter links what the engine (remark-gfm) links, and leaves text where the engine does.
+// An email's href is its mailto: URL.
 func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ markdown, want string }{

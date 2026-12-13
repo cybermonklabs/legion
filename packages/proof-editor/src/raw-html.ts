@@ -64,13 +64,17 @@ function dropFromEnd(kept: string[], count: number): void {
  * value that holds no `--!>` - which is almost every value - would otherwise be read to its end
  * once for each comment in it, which is the same n² the pieces below exist to avoid.
  */
-function afterTheCloser(value: string, at: number): number {
+function afterTheCloser(
+  value: string,
+  at: number,
+  indexOf: (needle: string, from: number) => number
+): number {
   if (value[at] === ">") return at + 1;
   if (value[at] === "-" && value[at + 1] === ">") return at + 2;
   for (
-    let dashes = value.indexOf(DASHES, at);
+    let dashes = indexOf(DASHES, at);
     dashes >= 0;
-    dashes = value.indexOf(DASHES, dashes + 1)
+    dashes = indexOf(DASHES, dashes + 1)
   ) {
     if (value[dashes + 2] === ">") return dashes + 3;
     if (value[dashes + 2] === "!" && value[dashes + 3] === ">") return dashes + 4;
@@ -99,8 +103,16 @@ function afterTheCloser(value: string, at: number): number {
  * so far. Any commenter can write `"<!---->".repeat(m)` in one `html` node, so the scan must stay
  * linear in the value's length.
  */
-export function withoutComments(value: string): string {
-  if (!value.includes(OPENER)) return value;
+export function withoutComments(
+  value: string,
+  reached?: (from: number, end: number) => void
+): string {
+  const indexOf = (needle: string, from: number): number => {
+    const found = value.indexOf(needle, from);
+    reached?.(from, found < 0 ? value.length : found + needle.length);
+    return found;
+  };
+  if (indexOf(OPENER, 0) < 0) return value;
   const kept: string[] = [];
   /** The piece of `value` not yet kept: it begins at `from`, and the reading stands at `at`. */
   let from = 0;
@@ -136,20 +148,42 @@ export function withoutComments(value: string): string {
   for (;;) {
     const taken = straddling();
     if (taken === 0) {
-      const opener = value.indexOf(OPENER, at);
+      const opener = indexOf(OPENER, at);
       if (opener < 0) break;
       at = opener;
     }
     if (at > from) kept.push(value.slice(from, at));
     dropFromEnd(kept, taken);
     at += OPENER.length - taken;
-    const closed = afterTheCloser(value, at);
+    const closed = afterTheCloser(value, at, indexOf);
     if (closed < 0) return kept.join("");
     at = closed;
     from = at;
   }
   if (value.length > from) kept.push(value.slice(from));
   return kept.join("");
+}
+
+/** The value transform and the UTF-8 bytes its searches reach, for the server's work counter.
+ *  Counting the search ranges rather than input bytes distinguishes a linear scan from one that
+ *  starts over after each comment. */
+export function withoutCommentsMeasured(value: string): { value: string; scanWork: number } {
+  let scanWork = 0;
+  const shown = withoutComments(value, (from, end) => {
+    for (let index = from; index < end; index += 1) {
+      const code = value.charCodeAt(index);
+      if (code < 0x80) scanWork += 1;
+      else if (code < 0x800) scanWork += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && index + 1 < end) {
+        const low = value.charCodeAt(index + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          scanWork += 4;
+          index += 1;
+        } else scanWork += 3;
+      } else scanWork += 3;
+    }
+  });
+  return { value: shown, scanWork };
 }
 
 /**

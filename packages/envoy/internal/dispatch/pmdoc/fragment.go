@@ -1,58 +1,19 @@
 package pmdoc
 
 import (
-	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-// notSpaceOrParen is the browser's `[^()\s]`, the characters a link destination the cut left
-// open may hold: Go's own `\s` is the five ASCII blanks alone, so the Unicode separators
-// JavaScript's `\s` holds stand beside it.
-const notSpaceOrParen = `[^()\s\v\p{Zs}\x{2028}\x{2029}\x{feff}]`
-
-var (
-	cutOpenLinkDestination = regexp.MustCompile(`\[([^\[\]]*)\]\(` + notSpaceOrParen + `*$`)
-	cutOpenLinkText        = regexp.MustCompile(`\[([^\[\]]*)$`)
-	cutClosedLinkTail      = regexp.MustCompile(`^([^\[\]]*)\]\(` + notSpaceOrParen + `*\)`)
-)
-
-// A fragment cut out of a Markdown body: one the server cut before anybody read it, which today
-// is a search hit's ts_headline snippet (the 24 words around the match), widened back to the
-// source's own constructs (SearchSnippet). A cut can still land inside a mark, and the half it
-// leaves renders as its characters. The balancer below drops the delimiters that CommonMark would
-// have paired had the cut not happened, save where a removal would take a byte of a tag that is no
-// cut link's destination or join two runs of backticks (balanceCutMarkdown), and nothing else: a
-// run the parser would read as literal text anyway (`Use ** for bold`, `2 * 3`, `snake_case`) is
-// the author's and stays, and nothing inside a code span or a tag (cutSpans) is ever a delimiter
-// or a link's syntax. A search snippet has three fallbacks (SearchSnippet): where the balanced cut
-// marks fewer matches than the cut, it is the cut as it stands; where it would draw code at a place
-// its source draws none, or its tree would mark fewer of the headline's matches than the whole
-// hit's, it is the run of the source's top-level blocks that holds the cut, and the whole source
-// where that run would too; and a headline found nowhere in its source is read alone, as it stands
-// where its balanced text marks fewer matches, draws code where it draws none or its tree marks
-// fewer matches.
-//
-// This began as the port of the browser's own balancer, which the palette ran on a snippet
-// before the server read one. That reading is gone from the browser with the rest of its
-// markdown parsing (the server sends the snippet's tree now), so this is the one balancer left
-// and the shapes it must hold are the ones fragment_test.go pins. The browser's markdownHead
-// was never ported, since nothing on the server cuts a body's head.
 
 // SearchSnippetWords is how many words ts_headline's window holds (headlineOptions in
 // internal/dispatch/api/search.go: MaxWords=24). A source of no more words than that is one the
 // window held whole, so its snippet is the whole source; and a headline SearchSnippet cannot find
 // in its source is read as a cut only when it is that wide.
 const SearchSnippetWords = 24
-
-// searchSnippetLink is an inline link `[text](dest)` written on one line, its text holding no
-// bracket: the link balanceCutMarkdown's three patterns mend when a cut lands inside one, so a
-// snippet widened past every such link leaves the balancer no link of that shape to mend.
-var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen + `*\)`)
 
 // SearchSnippet is the Markdown to read for a search hit: headline, the text ts_headline answered
 // with the start and stop sentinels around what the query matched, set back into source, the
@@ -79,13 +40,14 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 //
 // So the headline is found in the source, and the range [from, to) it stands at is widened until
 // nothing moves: to whitespace-delimited token edges, and over every code span, every inline link
-// and every tag the text-search parser reads (headlineTags) it starts or ends strictly inside.
+// the parser places in the source (text.ReadSyntax) and every tag the text-search parser reads
+// (headlineTags) it starts or ends strictly inside.
 // ts_headline writes a tag as a space and starts and ends its window at a word, so
 // `<a href="https://x.example/a">zqai</a>` with short words before it, searched for zqai, comes
 // back from zqai on, and the token zqai stands in starts inside the tag: the cut takes the tag
 // whole and shows it as written, never from its `href=` on. A source of no more than
 // SearchSnippetWords words is the whole source, since ts_headline's window held it all and what
-// it left out is the edge words it trims. A headline that starts inside what text.CodeRanges reads
+// it left out is the edge words it trims. A headline that starts inside what text.ReadSyntax reads
 // as a fenced or indented code block is answered as the whole lines it stands on
 // (snippetLineStart, snippetLineEnd). Where they start below the block's first line and the
 // source's display read opens a fenced block on that line (displayPlaces.opensFenceOn), the line
@@ -187,8 +149,8 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 //
-// The code a cut keeps whole is the parser's (text.CodeRanges), so a source the Markdown engine
-// reads no syntax tree of answers the engine's error, and no snippet.
+// The code and links a cut keeps whole are the parser's (text.ReadSyntax), so a source the
+// Markdown engine reads no syntax tree of answers the engine's error, and no snippet.
 func SearchSnippet(headline, source, start, stop string, mode DisplayMode) (string, error) {
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, start, stop)
@@ -232,7 +194,10 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		if countWords(headline) < SearchSnippetWords {
 			return headline, nil
 		}
-		balanced, kept := balanceCutMarkdown(headline)
+		balanced, kept, err := balanceCutMarkdown(headline)
+		if err != nil {
+			return "", err
+		}
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
 			return headline, nil
 		}
@@ -247,10 +212,11 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		return source[:at] + headline + source[end:], nil
 	}
 	setBack := headlineSetBack{headline: headline, start: start, stop: stop, at: at, end: end}
-	code, err := text.CodeRanges(source)
+	syntax, err := text.ReadSyntax(source)
 	if err != nil {
 		return "", err
 	}
+	code := syntax.Code
 	// whole is the whole hit, the headline set back in source, and held where its display read
 	// draws code, as places of source, and how many matches its tree marks. readWhole reads them
 	// once: in the code-block branch where the cut starts below its block's first line, and else
@@ -291,13 +257,17 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		}
 		answer, pieces = fence+source[from:at]+headline+source[end:to], setBack.pieces(pieces, len(fence), from, to)
 	} else {
-		from, to = widenSnippet(source, at, end, code, tags)
+		from, to = widenSnippet(source, at, end, code, syntax.Links, tags)
 		snippet := source[from:at] + headline + source[end:to]
 		if from == 0 && to == len(source) {
 			return snippet, nil
 		}
 		answer, pieces = snippet, setBack.pieces(nil, 0, from, to)
-		if balanced, kept := balanceCutMarkdown(snippet); balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
+		balanced, kept, err := balanceCutMarkdown(snippet)
+		if err != nil {
+			return "", err
+		}
+		if balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
 			answer, taken = balanced, sourceRanges(takenFrom(kept, len(snippet)), pieces)
 			pieces = composedPieces(kept, pieces)
 		}
@@ -339,16 +309,11 @@ func (setBack headlineSetBack) pieces(pieces []sourcePiece, offset, from, to int
 	return appendPiece(pieces, offset, offset+to-setBack.end, setBack.end)
 }
 
-// widenSnippet widens [from, to) within source until nothing moves: to the edges of the
-// whitespace-delimited tokens it cuts, and over every code span (a range of code that is no
-// block), every inline link (searchSnippetLink) and every tag of tags, the tags the text-search
-// parser reads in source (headlineTags), that holds from or to strictly inside it. A span, a link
-// or a tag may hold whitespace of its own, and the token past its edge may start another, so the
-// steps repeat until one pass moves neither edge. So the range it answers never starts or ends
-// inside a tag of tags: in `<a href="x">zqai`, the token zqai stands in starts at `href=`, inside
-// the tag, and the range takes the tag whole.
-func widenSnippet(source string, from, to int, code []text.CodeRange, tags []headlineTag) (int, int) {
-	links := searchSnippetLink.FindAllStringIndex(source, -1)
+// widenSnippet widens [from, to) within source until nothing moves: to token edges, and over each
+// code span, inline link and text-search tag that holds either edge strictly inside it. A
+// construct can hold whitespace, and the token beyond it can start another construct, so the
+// steps repeat until neither edge moves.
+func widenSnippet(source string, from, to int, code []text.CodeRange, links []text.LinkRange, tags []headlineTag) (int, int) {
 	for {
 		moved := false
 		for from > 0 && !snippetSpace(source[from-1]) {
@@ -373,7 +338,20 @@ func widenSnippet(source string, from, to int, code []text.CodeRange, tags []hea
 			}
 		}
 		for _, link := range links {
-			widen(link[0], link[1])
+			if link.Address[0] < 0 {
+				continue
+			}
+			// A link written on one line with no bracket in its words is taken whole; a
+			// link whose words hold a bracket or a line ending stays within ts_headline's
+			// window so the balancer mends only the part the cut holds.
+			words := link.Open + 1
+			if source[link.Open] == '!' {
+				words++
+			}
+			if words <= link.Words && strings.ContainsAny(source[words:link.Words], "[]\r\n") {
+				continue
+			}
+			widen(link.Open, link.Close)
 		}
 		for _, tag := range tags {
 			widen(tag.start, tag.end)
@@ -438,114 +416,74 @@ func countWords(text string) int {
 	return words
 }
 
-// balanceCutMarkdown is fragment with every delimiter the cut left unmatched removed. Runs are
-// paired as the parser would pair them (a closer with the nearest earlier opener of the same
-// character, the run lengths consumed in order); whatever run, or part of a run, is left over on
-// either side could only have been matched across the cut, so it goes. A link cut inside its text
-// or URL at either edge keeps its words (mendCutLink), and a run of backticks that opens a code
-// span the cut took the closer of goes. The code spans and the tags of the text (cutSpans) are
-// spans the balancer does not read: no run it drops and no backtick it removes stands inside one,
-// no link it mends starts, ends or has its syntax inside one, and each span comes back byte for
-// byte but one that a mended link holds whole in its destination.
-//
-// The balancer only takes bytes out, and each removal it makes - a leftover, a link's syntax and
-// destination, a run of backticks - keeps two rules. It takes no byte of a tag the text-search
-// parser reads in the text (headlineTags), whatever code span the tag starts in, but for a tag a
-// mended link's destination holds whole, which is that destination: the pairing reads a code span
-// first (cutSpans), so a tag whose `<` stands inside one is no span to it, but ts_headline wrote
-// that tag as a space all the same and SearchSnippet set it back as the source has it. And it is
-// made only where the byte kept before it and the byte kept after it are not both backticks. Two
-// runs of backticks set side by side are one run, which closes neither code span they stood
-// between and pairs as neither did, so no removal joins two. Removals that stand side by side are
-// one removal to that rule.
-//
-// It answers the balanced text and the bytes of fragment it keeps, as pieces of the balanced text
-// (sourcePiece), in order and covering it: each removal is a range of the text it is made in, and
-// the pieces follow every one, so SearchSnippet maps each byte the balanced text draws as code
-// to the byte of the cut it is, which no alignment after the fact could tell for a byte that
-// stands more than once.
-//
-// balanceCutMarkdown knows no sentinels, and a removal can take a match out with them: the mend
-// of a link whose destination the cut left open drops the destination, and with it a match it
-// holds ("see [docs](a.md#zqai" comes back as "see docs"). SearchSnippet, which is given the
-// sentinels, answers the cut as it stands where the balanced text marks fewer matches
-// (marksFewer), for a cut set back in its source and for a headline read alone.
-func balanceCutMarkdown(fragment string) (string, []sourcePiece) {
+// balanceCutMarkdown removes the cut's unmatched inline delimiters as the parser reports them.
+// A link cut at either edge keeps its words. A code span left open at the end is removed only
+// where no prose follows its opener. Removals keep text-search tags and never join backticks.
+// It answers the balanced text and the pieces of fragment it keeps.
+func balanceCutMarkdown(fragment string) (string, []sourcePiece, error) {
 	kept := appendPiece(nil, 0, len(fragment), 0)
-	text := fragment
-	for _, link := range [...]*regexp.Regexp{cutOpenLinkDestination, cutOpenLinkText, cutClosedLinkTail} {
-		var mended [2]cutRemoval
-		text, mended = mendCutLink(text, link)
-		kept = takenOut(kept, mended[:])
+	current := fragment
+	root, err := ReadInlineSyntax(current)
+	if err != nil {
+		return "", nil, err
 	}
-
-	spans := cutSpans(text)
-	runs := cutDelimiterRuns(text, spans)
-	// Remaining unmatched length per run, consumed as pairs are made.
-	remaining := make([]int, len(runs))
-	for index := range runs {
-		remaining[index] = runs[index].end - runs[index].start
+	for _, destination := range []bool{true, false} {
+		mended, removals := mendCutLink(current, root, destination)
+		if mended == current {
+			continue
+		}
+		current, kept = mended, takenOut(kept, removals[:])
+		root, err = ReadInlineSyntax(current)
+		if err != nil {
+			return "", nil, err
+		}
 	}
-	openers := make([]int, 0, len(runs))
-	for index := range runs {
-		run := runs[index]
-		if run.canClose {
-			for o := len(openers) - 1; o >= 0 && remaining[index] > 0; o-- {
-				opener := runs[openers[o]]
-				if opener.char != run.char || remaining[openers[o]] == 0 {
-					continue
+	mended, tailRemovals, err := mendCutLinkTail(current, root)
+	if err != nil {
+		return "", nil, err
+	}
+	if mended != current {
+		current, kept = mended, takenOut(kept, tailRemovals[:])
+		root, err = ReadInlineSyntax(current)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	var removals []cutRemoval
+	var lastTick *mdengine.InlineSourceFact
+	if root.Data != nil {
+		for index := range root.Data.InlineSource {
+			fact := &root.Data.InlineSource[index]
+			switch fact.Type {
+			case "attention":
+				if fact.Open || fact.Close {
+					removals = append(removals, cutRemoval{fact.Start, fact.End})
 				}
-				// GFM pairs a tilde run only with a closer of its own length (`~~a~` is plain
-				// text); CommonMark's emphasis pairs one or two characters of a `*` or `_` run
-				// at a time.
-				take := 0
-				if run.char == '~' {
-					if remaining[openers[o]] == remaining[index] {
-						take = remaining[index]
-					}
-				} else {
-					take = min(remaining[openers[o]], remaining[index], 2)
-				}
-				if take == 0 {
-					continue
-				}
-				remaining[openers[o]] -= take
-				remaining[index] -= take
-				if remaining[openers[o]] == 0 {
-					openers = append(openers[:o], openers[o+1:]...)
+			case "codeTextUnclosed":
+				if lastTick == nil || fact.Start > lastTick.Start {
+					lastTick = fact
 				}
 			}
 		}
-		if run.canOpen && remaining[index] > 0 {
-			openers = append(openers, index)
+	}
+	spans := cutSpansOf(current, root)
+	if lastTick != nil && !proseFollows(current[lastTick.End:]) &&
+		!slices.ContainsFunc(spans, func(span cutSpan) bool { return !span.tag && span.end > lastTick.Start }) {
+		same := true
+		if lastTick.Start > 0 && current[lastTick.Start-1] == '`' {
+			same, err = spansKept(current, spans, lastTick.Start, lastTick.End)
+			if err != nil {
+				return "", nil, err
+			}
+		}
+		if same {
+			removals = append(removals, cutRemoval{lastTick.Start, lastTick.End})
 		}
 	}
-	removals := cutLeftovers(runs, remaining)
-
-	// A backtick run with no closer is a code span the cut opened when the span it opened would
-	// run to the fragment's end: the cut took its closer. The text after it is the code the cut
-	// left - a path, an identifier - with no space-separated prose in it (`\`dispatch-deploy.y`).
-	// A lone tick followed by ordinary words (`press the \` key then`) is the author's, as
-	// CommonMark reads it. This reads the text with the leftovers still in it, whose spans are the
-	// ones above: no leftover is a backtick or stands inside a span.
-	//
-	// Where a backslash escapes the run's first backtick, that backtick stays, and the byte before
-	// start is a backtick (a run is every backtick side by side). A backslash escapes nothing
-	// inside a code span, so the backtick left could close an earlier run that had no closer and
-	// read the text between as code: the rest of the run goes only where the text without it reads
-	// the same spans (spansKept).
-	start, stop, code := lastBacktickRun(text, spans)
-	if start >= 0 && !code && !proseFollows(text[stop:]) &&
-		(start == 0 || text[start-1] != '`' || spansKept(text, spans, start, stop)) {
-		// The run stands outside the spans and no leftover is a backtick, so it overlaps none.
-		at := len(removals)
-		for at > 0 && removals[at-1].start > start {
-			at--
-		}
-		removals = slices.Insert(removals, at, cutRemoval{start: start, stop: stop})
-	}
-	balanced, taken := withoutRemovals(text, outsideTags(text, removals))
-	return balanced, takenOut(kept, taken)
+	slices.SortFunc(removals, func(a, b cutRemoval) int { return a.start - b.start })
+	removals = slices.Compact(removals)
+	balanced, taken := withoutRemovals(current, outsideTags(current, removals))
+	return balanced, takenOut(kept, taken), nil
 }
 
 // marksFewer reports whether balanced, cut as balanceCutMarkdown balances it, marks fewer matches
@@ -592,81 +530,125 @@ func takenOut(pieces []sourcePiece, removals []cutRemoval) []sourcePiece {
 	return kept
 }
 
-// mendCutLink is text with the cut link that link, one of the three patterns, matches mended to
-// its words, the pattern's first group. Each pattern is anchored at an edge of text, so it
-// matches once at most. The mend drops the match outside its first group: the link's syntax, which
-// is the `[` that opens the match, the `](` after the first group and the `)` that closes a closed
-// link's tail, and the destination between. It is no mend, and text comes back as it is, where it
-// would break one of balanceCutMarkdown's two rules: where a byte it drops is a byte of a tag the
-// text-search parser reads (headlineTags) that the destination does not hold whole, or where it
-// would join two runs of backticks. Nor is it one where a span of text (cutSpans) holds a byte of
-// that syntax, which is then the span's, or crosses an edge of the match: starts before the match
-// and ends inside it, or starts inside it and ends past it. Nor is it one where a `[` or `]` of
-// that syntax stands after an odd run of backslashes (escapedByBackslashes): CommonMark reads an
-// escaped bracket as text, not as a link's syntax, so "alpha \[ and beta" is no cut link, and
-// taking its `[` out would leave the backslash to read as text. A span or a tag the match holds
-// whole with none of that syntax is fine: one the words hold stays with them, and one the
-// destination holds is the destination's, as `<a.md>` right after `](` is a link's destination
-// to CommonMark, and goes with the rest. It answers the text and the two ranges of text it takes
-// out, [the match's start, the words') and [the words' end, the match's end), which are empty
-// where it is no mend.
-func mendCutLink(text string, link *regexp.Regexp) (string, [2]cutRemoval) {
-	var unmended [2]cutRemoval
-	match := link.FindStringSubmatchIndex(text)
-	if match == nil {
-		return text, unmended
+// mendCutLink mends one link the cut left open at its end: the resource case keeps its words and
+// drops the destination, while the text case drops only the opening bracket. The parser's unresolved
+// label and resource attempts locate the syntax; text-search tags still constrain removals.
+func mendCutLink(source string, root *SyntaxNode, destination bool) (string, [2]cutRemoval) {
+	var none [2]cutRemoval
+	if root.Data == nil {
+		return source, none
 	}
-	start, words, wordsEnd, end := match[0], match[2], match[3], match[1]
-	// The mend takes out [start, words) and [wordsEnd, end), one removal where the words are empty.
+	facts := root.Data.InlineSource
+	start, words, wordsEnd := -1, -1, len(source)
+	if destination {
+		for _, label := range facts {
+			if label.Type != "labelUnresolved" || label.LabelEnd == nil {
+				continue
+			}
+			for _, attempt := range facts {
+				if attempt.Type == "resourceAttempt" && attempt.Start == label.End &&
+					!attempt.Closed && attempt.End == len(source) {
+					start, wordsEnd = label.Start, *label.LabelEnd
+					if label.Image {
+						start++
+					}
+					words = start + 1
+				}
+			}
+		}
+	} else {
+		for _, fact := range facts {
+			if fact.Type == "labelMarker" && (fact.Kind == "labelLink" || fact.Kind == "labelImage") && fact.Start > start {
+				start, words = fact.End-1, fact.End
+			}
+		}
+		for _, fact := range facts {
+			if fact.Type == "labelUnresolved" && (fact.Start >= start-1 || fact.LabelEnd != nil && *fact.LabelEnd > start) ||
+				fact.Type == "labelMarker" && fact.Start > start {
+				return source, none
+			}
+		}
+		WalkSyntax(root, func(node *SyntaxNode) bool {
+			if (node.Type == "link" || node.Type == "image" || node.Type == "footnoteReference") && node.From >= words {
+				start = -1
+			}
+			return true
+		})
+	}
+	if start < 0 {
+		return source, none
+	}
+	end := len(source)
 	if words == wordsEnd {
-		if joinsBackticks(text, start, end) {
-			return text, unmended
+		if joinsBackticks(source, start, end) {
+			return source, none
 		}
-	} else if joinsBackticks(text, start, words) || joinsBackticks(text, wordsEnd, end) {
-		return text, unmended
+	} else if joinsBackticks(source, start, words) || joinsBackticks(source, wordsEnd, end) {
+		return source, none
 	}
-	// The offsets of the link syntax the mend drops, -1 where the pattern has none, and the
-	// destination [destination, destinationEnd) between, empty where it has none.
-	syntax := [...]int{-1, -1, -1, -1}
-	destination, destinationEnd := end, end
-	if words > start {
-		syntax[0] = start // the `[`
-	}
-	if wordsEnd < end {
-		syntax[1], syntax[2] = wordsEnd, wordsEnd+1 // the `](`
-		destination = wordsEnd + 2
-		// No destination holds a `)`, so a match ending in one is a closed link's tail.
-		if text[end-1] == ')' {
-			syntax[3] = end - 1
-			destinationEnd = end - 1
-		}
-	}
-	// The brackets, syntax[0] and syntax[1], are no link's syntax where a backslash escapes one.
-	for _, at := range syntax[:2] {
-		if at >= 0 && escapedByBackslashes(text, at) {
-			return text, unmended
-		}
-	}
-	for _, tag := range headlineTags(text) {
+	for _, tag := range headlineTags(source) {
 		if (takesTag(tag, start, words) || takesTag(tag, wordsEnd, end)) &&
-			(tag.start < destination || tag.end > destinationEnd) {
-			return text, unmended
+			(!destination || tag.start < wordsEnd+2 || tag.end > end) {
+			return source, none
 		}
 	}
-	for _, span := range cutSpans(text) {
+	for _, span := range cutSpansOf(source, root) {
 		if span.end <= start || span.start >= end {
 			continue
 		}
-		if span.start < start || span.end > end {
-			return text, unmended
-		}
-		for _, at := range syntax {
-			if span.start <= at && at < span.end {
-				return text, unmended
-			}
+		if span.start < start || span.end > end || span.start <= start && start < span.end ||
+			destination && span.start <= wordsEnd && wordsEnd < span.end {
+			return source, none
 		}
 	}
-	return text[:start] + text[words:wordsEnd] + text[end:], [2]cutRemoval{{start, words}, {wordsEnd, end}}
+	return source[:start] + source[words:wordsEnd], [2]cutRemoval{{start, words}, {wordsEnd, end}}
+}
+
+// mendCutLinkTail mends a closed link's tail at the start of a cut whose opening `[` was cut off.
+// The engine decides destination, angle brackets, parentheses and title by reading "[" + source
+// inline; Go checks only the balancer's backtick, text-search tag and code-span constraints.
+func mendCutLinkTail(source string, root *SyntaxNode) (string, [2]cutRemoval, error) {
+	var none [2]cutRemoval
+	if strings.IndexByte(source, ']') < 0 {
+		return source, none, nil
+	}
+	probed, err := ReadInlineSyntax("[" + source)
+	if err != nil {
+		return "", none, err
+	}
+	wordsEnd, end := -1, -1
+	WalkSyntax(probed, func(node *SyntaxNode) bool {
+		if node.Type == "link" && node.From == 0 && node.Data != nil && node.Data.Resource != nil &&
+			node.To <= len(source)+1 && node.Data.Resource.LabelEnd > 0 && node.Data.Resource.LabelEnd+2 <= node.To {
+			wordsEnd = node.Data.Resource.LabelEnd - 1
+			end = node.To - 1
+			return false
+		}
+		return true
+	})
+	if wordsEnd < 0 {
+		return source, none, nil
+	}
+	if joinsBackticks(source, wordsEnd, end) {
+		return source, none, nil
+	}
+	for _, tag := range headlineTags(source) {
+		if takesTag(tag, wordsEnd, end) && (tag.start < wordsEnd+2 || tag.end > end-1) {
+			return source, none, nil
+		}
+	}
+	for _, span := range cutSpansOf(source, root) {
+		if span.end <= 0 || span.start >= end {
+			continue
+		}
+		if span.end > end ||
+			(span.start <= wordsEnd && wordsEnd < span.end) ||
+			(span.start <= wordsEnd+1 && wordsEnd+1 < span.end) ||
+			(span.start <= end-1 && end-1 < span.end) {
+			return source, none, nil
+		}
+	}
+	return source[:wordsEnd] + source[end:], [2]cutRemoval{{0, 0}, {wordsEnd, end}}, nil
 }
 
 // cutRemoval is a range [start, stop) of a fragment the balancer takes out.
@@ -698,24 +680,6 @@ func outsideTags(text string, removals []cutRemoval) []cutRemoval {
 		}
 	}
 	return kept
-}
-
-// cutLeftovers is the characters of every run the pairing left over, in text order. The unmatched
-// characters go from the side nearer the cut: an opener keeps its tail, a closer its head. The
-// runs are in text order and their leftovers never overlap.
-func cutLeftovers(runs []cutDelimiterRun, remaining []int) []cutRemoval {
-	var leftovers []cutRemoval
-	for index, run := range runs {
-		if remaining[index] == 0 {
-			continue
-		}
-		start, stop := run.end-remaining[index], run.end
-		if run.canOpen && !run.canClose {
-			start, stop = run.start, run.start+remaining[index]
-		}
-		leftovers = append(leftovers, cutRemoval{start: start, stop: stop})
-	}
-	return leftovers
 }
 
 // withoutRemovals is text without removals, which are in text order and disjoint, under the
@@ -766,12 +730,13 @@ func joinsBackticks(text string, start, stop int) bool {
 	return start > 0 && stop < len(text) && text[start-1] == '`' && text[stop] == '`'
 }
 
-// spansKept reports whether text without [start, stop), a range outside every span of text, reads
-// the spans of text (cutSpans), each span past the range moved back by its length.
-func spansKept(text string, spans []cutSpan, start, stop int) bool {
-	kept := cutSpans(text[:start] + text[stop:])
+func spansKept(source string, spans []cutSpan, start, stop int) (bool, error) {
+	kept, err := cutSpans(source[:start] + source[stop:])
+	if err != nil {
+		return false, err
+	}
 	if len(kept) != len(spans) {
-		return false
+		return false, nil
 	}
 	for index, span := range spans {
 		if span.start >= stop {
@@ -779,184 +744,61 @@ func spansKept(text string, spans []cutSpan, start, stop int) bool {
 			span.end -= stop - start
 		}
 		if kept[index] != span {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
-// cutDelimiterRun is one run of `*`, `_` or `~` the parser could pair: where it stands in the text,
-// and whether CommonMark's flanking rules let it open or close emphasis.
-type cutDelimiterRun struct {
-	char       byte
-	start, end int
-	canOpen    bool
-	canClose   bool
-}
-
-// cutDelimiterRuns is the runs of `*`, `_` and `~` outside the spans of text (cutSpans), each with
-// whether CommonMark's flanking rules let it open or close emphasis (the left- and right-flanking
-// rules, with `_`'s word-internal restriction). A run whose first character a backslash escapes
-// (escapedByBackslashes) reads as a run of backticks does (cutSpans): that character is literal
-// text, the run is the rest of it, and a run of one escaped character is none. The flanking rules
-// read the run as it stands after the escaped character, which is then the character before it. A
-// run that can do neither is literal text and is never a candidate.
-func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
-	var runs []cutDelimiterRun
-	// next is the first span the scan has not stepped over. A span starts with a backtick or a
-	// `<`, which no delimiter run holds, so the scan reaches each span at its first byte.
-	next := 0
-	for index := 0; index < len(text); {
-		if next < len(spans) && index == spans[next].start {
-			index = spans[next].end
-			next++
-			continue
-		}
-		char := text[index]
-		if char != '*' && char != '_' && char != '~' {
-			index++
-			continue
-		}
-		start, end := index, index
-		for end < len(text) && text[end] == char {
-			end++
-		}
-		index = end
-		if escapedByBackslashes(text, start) {
-			start++
-		}
-		if start == end {
-			continue
-		}
-		// GFM ends the strikethrough sequence at a third marker, so `~~~` is literal text rather
-		// than a delimiter of any length.
-		if char == '~' && end-start > 2 {
-			continue
-		}
-		before, after := classifyBefore(text, start), classifyAt(text, end)
-		leftFlanking := after != fragmentSpace &&
-			(after != fragmentPunctuation || before == fragmentSpace || before == fragmentPunctuation)
-		rightFlanking := before != fragmentSpace &&
-			(before != fragmentPunctuation || after == fragmentSpace || after == fragmentPunctuation)
-		canOpen, canClose := leftFlanking, rightFlanking
-		if char == '_' {
-			canOpen = leftFlanking && (!rightFlanking || before == fragmentPunctuation)
-			canClose = rightFlanking && (!leftFlanking || after == fragmentPunctuation)
-		}
-		if canOpen || canClose {
-			runs = append(runs, cutDelimiterRun{char: char, start: start, end: end, canOpen: canOpen, canClose: canClose})
-		}
-	}
-	return runs
-}
-
-// cutSpan is a span of a cut fragment the balancer does not read (cutSpans): a code span, or a tag
-// where tag is set.
 type cutSpan struct {
 	start, end int
 	tag        bool
 }
 
-// cutSpans is the spans of text the balancer does not read, its code spans and its tags, in text
-// order and disjoint, read in one scan from the left with the precedence CommonMark gives code
-// spans and HTML tags (0.31, section 6.1): the one that starts first hides what it holds.
-//
-// A code span is read as CommonMark reads one: a run of backticks opens a code span that runs to
-// the next run of its own length, past any `<`, and a run with no such closer is literal text.
-// Outside a code span a backtick after an odd number of backslashes is escaped, and literal: a run
-// that starts with one opens with the backticks after it alone, and a run of one opens none
-// (cutBacktickRuns). Inside a code span a backslash is literal and escapes nothing, so a closer
-// after one closes the span all the same.
-//
-// A tag is read with PostgreSQL's text-search grammar (headlineTagReader), not CommonMark's:
-// ts_headline wrote each tag its parser reads as a space, or left it out where it is too long
-// (headlineTagMaxBytes), and SearchSnippet set it back as the source has it, so no byte of one is a
-// delimiter, a link's syntax or a backtick. A `<` outside a code span opens the tag the parser
-// reads there, if it reads one, so `<!-->` runs to the next `-->`, where CommonMark 0.31 ends that
-// comment at its own `>`. A tag the parser reads from a `<` inside a code span is none here, and
-// what it holds past the span is text the balancer reads: in "`<!--` a <b> `-->` c" the parser
-// reads one tag from the first code span's `<!--` to the second's `-->`, and this reads the two
-// code spans and the tag <b> between them.
-func cutSpans(text string) []cutSpan {
-	ticks := cutBacktickRuns(text)
-	tags := newHeadlineTagReader(text)
-	var spans []cutSpan
-	// tick is the first run of ticks the scan has not passed.
-	tick := 0
-	for at := 0; ; {
-		next := strings.IndexAny(text[at:], "`<")
-		if next < 0 {
-			return spans
-		}
-		at += next
-		if text[at] == '<' {
-			end := tags.tagEnd(at)
-			if end < 0 {
-				// The `<` opens no tag and is text; the next `<` may open one.
-				at++
-				continue
-			}
-			spans = append(spans, cutSpan{start: at, end: end, tag: true})
-			at = end
-			continue
-		}
-		// The scan steps over every run it meets whole, and a tag ends with `>`, so the backtick
-		// it reaches starts a run.
-		for ticks[tick].start < at {
-			tick++
-		}
-		run := ticks[tick]
-		if run.closer < 0 {
-			at = run.stop
-			continue
-		}
-		at = ticks[run.closer].stop
-		spans = append(spans, cutSpan{start: run.open, end: at})
+func cutSpans(source string) ([]cutSpan, error) {
+	root, err := ReadInlineSyntax(source)
+	if err != nil {
+		return nil, err
 	}
+	return cutSpansOf(source, root), nil
 }
 
-// cutBacktickRun is one run of backticks in a cut fragment: where it starts and stops; open, where
-// the backticks that open a code span start, one past start when a backslash escapes the first
-// (escapedByBackslashes); and closer, the index of the next run as long as those opening
-// backticks, which closes the code span they open, or -1 when none follows or they are none.
-type cutBacktickRun struct {
-	start, open, stop, closer int
-}
-
-// cutBacktickRuns is every run of backticks in text, in order, each with its closer, read as
-// cutSpans reads them. A walk back over the runs, which keeps the nearest later run of each
-// length, finds each run's closer in one step.
-func cutBacktickRuns(text string) []cutBacktickRun {
-	var runs []cutBacktickRun
-	for at := 0; ; {
-		next := strings.IndexByte(text[at:], '`')
-		if next < 0 {
+// cutSpansOf is code spans as the parser reads them and text-search tags as PostgreSQL reads them.
+// Whichever starts first hides any overlapping span, as SearchSnippet's tag placement requires.
+func cutSpansOf(source string, root *SyntaxNode) []cutSpan {
+	var code []cutSpan
+	WalkSyntax(root, func(node *SyntaxNode) bool {
+		if node.Type == "inlineCode" {
+			code = append(code, cutSpan{start: node.From, end: node.To})
+			return false
+		}
+		return true
+	})
+	reader := newHeadlineTagReader(source)
+	var spans []cutSpan
+	next := 0
+	for at := 0; at < len(source); {
+		for next < len(code) && code[next].start < at {
+			next++
+		}
+		tag := strings.IndexByte(source[at:], '<')
+		if next < len(code) && (tag < 0 || code[next].start <= at+tag) {
+			spans = append(spans, code[next])
+			at = code[next].end
+			next++
+		} else if tag >= 0 {
+			at += tag
+			if end := reader.tagEnd(at); end >= 0 {
+				spans = append(spans, cutSpan{start: at, end: end, tag: true})
+				at = end
+			} else {
+				at++
+			}
+		} else {
 			break
 		}
-		start := at + next
-		at = start + 1
-		for at < len(text) && text[at] == '`' {
-			at++
-		}
-		open := start
-		if escapedByBackslashes(text, start) {
-			open++
-		}
-		runs = append(runs, cutBacktickRun{start: start, open: open, stop: at, closer: -1})
 	}
-	if len(runs) == 0 {
-		return nil
-	}
-	// later is the index of the nearest run of each length past the one the walk is at.
-	later := make(map[int]int)
-	for index := len(runs) - 1; index >= 0; index-- {
-		run := &runs[index]
-		if closer, ok := later[run.stop-run.open]; ok {
-			run.closer = closer
-		}
-		later[run.stop-run.start] = index
-	}
-	return runs
+	return spans
 }
 
 // indexFrom is where needle next stands in text at or after from, or -1 when it does not.
@@ -969,46 +811,6 @@ func indexFrom(text, needle string, from int) int {
 		return -1
 	}
 	return from + at
-}
-
-// lastBacktickRun is where the opening backticks of the last run of backticks in text outside the
-// tags of spans start and stop, or -1 when text holds none or that run opens none, and whether a
-// code span of spans holds it: the browser's /`+(?!.*`)/su, which matches the final run whole,
-// with every backtick inside a tag read as none and an escaped first backtick read as text, as
-// cutSpans reads it. It walks back through text and spans together, so it reads each once.
-func lastBacktickRun(text string, spans []cutSpan) (start, stop int, code bool) {
-	// held is the last span that starts before the backtick at stop-1.
-	held := len(spans) - 1
-	stop = len(text)
-	for {
-		stop = strings.LastIndexByte(text[:stop], '`') + 1
-		if stop == 0 {
-			return -1, 0, false
-		}
-		for held >= 0 && spans[held].start >= stop {
-			held--
-		}
-		if held < 0 || spans[held].end < stop {
-			break
-		}
-		if !spans[held].tag {
-			code = true
-			break
-		}
-		stop = spans[held].start
-	}
-	start = stop - 1
-	for start > 0 && text[start-1] == '`' {
-		start--
-	}
-	// The backslashes read as cutSpans reads them.
-	if !code && escapedByBackslashes(text, start) {
-		start++
-	}
-	if start == stop {
-		return -1, 0, false
-	}
-	return start, stop, code
 }
 
 // proseFollows reports whether text holds space-separated prose: the browser's /\s\S+\s\S/u, a
@@ -1039,57 +841,4 @@ func proseFollows(text string) bool {
 		}
 	}
 	return false
-}
-
-// fragmentGroup is the group micromark's classifyCharacter puts a character in: whitespace,
-// punctuation, or neither, which is what the flanking rules read.
-type fragmentGroup int
-
-const (
-	fragmentWord fragmentGroup = iota
-	fragmentSpace
-	fragmentPunctuation
-)
-
-// classifyBefore is the group of the code point ending at index, or whitespace at the fragment's
-// start, which is what the tokenizer classifies there. The code point is taken whole, so an
-// astral character is the character CommonMark reads rather than a trailing surrogate of it: a
-// `**` after an emoji follows punctuation (every emoji is `\p{S}`), which decides whether that
-// run can open emphasis.
-func classifyBefore(text string, index int) fragmentGroup {
-	if index <= 0 {
-		return fragmentSpace
-	}
-	char, _ := utf8.DecodeLastRuneInString(text[:index])
-	return classifyFragmentCharacter(char)
-}
-
-// classifyAt is the group of the code point standing at index, or whitespace at the fragment's
-// end, where the tokenizer classifies the absent character.
-func classifyAt(text string, index int) fragmentGroup {
-	if index >= len(text) {
-		return fragmentSpace
-	}
-	char, _ := utf8.DecodeRuneInString(text[index:])
-	return classifyFragmentCharacter(char)
-}
-
-// classifyFragmentCharacter is micromark's classifyCharacter (micromark-util-classify-character):
-// whitespace first, then punctuation, which it reads as `\p{P}|\p{S}` exactly as the directive
-// name reader does (directivePunctuation).
-func classifyFragmentCharacter(char rune) fragmentGroup {
-	switch {
-	case literalEnd(char):
-		return fragmentSpace
-	case directivePunctuation(char):
-		return fragmentPunctuation
-	default:
-		return fragmentWord
-	}
-}
-
-// directivePunctuation reports whether char is what micromark reads as punctuation: Unicode
-// punctuation or a Unicode symbol (micromark-util-character's unicodePunctuation, `\p{P}|\p{S}`).
-func directivePunctuation(char rune) bool {
-	return unicode.IsPunct(char) || unicode.IsSymbol(char)
 }

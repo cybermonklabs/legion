@@ -47,7 +47,7 @@ func TestTheDaemonsBodyCheckAndMarkdownWriteReadScratchDispatchsAnswers(t *testi
 			continue
 		}
 		var posted *dispatch.Error
-		if err := client.PostMessage(ctx, issue, tc.body); !errors.As(err, &posted) || posted.Code != refusal.Code || posted.Message != refusal.Message {
+		if err := client.PostMessage(ctx, issue, tc.body, ""); !errors.As(err, &posted) || posted.Code != refusal.Code || posted.Message != refusal.Message {
 			t.Errorf("PostMessage of %s = %v; want the refusal the check gave, %s %q", tc.name, err, refusal.Code, refusal.Message)
 		}
 	}
@@ -56,7 +56,7 @@ func TestTheDaemonsBodyCheckAndMarkdownWriteReadScratchDispatchsAnswers(t *testi
 	if refusal, err := client.CheckBody(ctx, taken); err != nil || refusal != nil {
 		t.Errorf("CheckBody of a body Dispatch takes = %+v, %v; want no refusal and no error", refusal, err)
 	}
-	if err := client.PostMessage(ctx, issue, taken); err != nil {
+	if err := client.PostMessage(ctx, issue, taken, ""); err != nil {
 		t.Errorf("PostMessage of the body the check took = %v; want it posted", err)
 	}
 

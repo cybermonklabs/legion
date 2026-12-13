@@ -12,6 +12,13 @@ export const HTML_TAG_ALONE_CLASS = "html-tag-alone-paragraph";
  *  reads the tag as HTML, both read it as HTML, one reads it as HTML and the other as text, or
  *  another reading. */
 export type TagAlone = "refuses" | "both" | "engine" | "pmdoc" | "other";
+export type ReplacementConsequence =
+  | "refusal-to-stored-paragraph"
+  | "stored-paragraph-to-refusal"
+  | "both-refuse"
+  | "both-store"
+  | "other"
+  | "uncompared";
 
 const ONE_TAG = /^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>$/;
 
@@ -60,4 +67,8 @@ export function tagAlone(
   if (any(engine.html, pmdoc.text)) return "engine";
   if (any(pmdoc.html, engine.text)) return "pmdoc";
   return "other";
+}
+
+export function holdsStandaloneBR(pmdocTree?: JSONNode, engineTree?: JSONNode): boolean {
+  return tagsAlone(pmdocTree).html.has("<br>") || tagsAlone(engineTree).html.has("<br>");
 }

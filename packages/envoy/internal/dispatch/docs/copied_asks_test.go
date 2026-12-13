@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -459,7 +460,7 @@ func TestTheCopiesOfAnAskAnswerTheEngineErrorOfAnOwedDocument(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	issue := "DOC-1"
-	t.Cleanup(pmdoc.FailQuestionBlocksForTest(mdengine.ErrCPULimit))
+	testcleanup.Add(t, pmdoc.FailQuestionBlocksForTest(mdengine.ErrCPULimit))
 	found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: new(id)}}})
 	if !errors.Is(err, mdengine.ErrCPULimit) || found != nil {
 		t.Fatalf("copiesOf = %v, %v, want no copies and the engine's ErrCPULimit", found, err)

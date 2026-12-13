@@ -80,6 +80,7 @@ import {
   stillRunningText,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http";
+import { fencedCode, paragraphMarkdown } from "@legion/envoy-client/markdown";
 import pkg from "../../package.json";
 
 /**
@@ -370,7 +371,7 @@ export function createDecisionRecorder(deps: RecordDeps): DecisionRecorder {
       charterLatencyMs: entry.charterLatencyMs ?? null,
       plugin: PLUGIN,
     };
-    const block = `\`\`\`json\n${JSON.stringify(record)}\n\`\`\``;
+    const block = fencedCode(JSON.stringify(record), "json");
     const name = `${DECISION_DOCUMENT_PREFIX}${sessionId}.md`;
     // Past the cut the session is sealing: this record is given up before it asks Dispatch for
     // anything, since what it would hold the session open for is already past.
@@ -542,9 +543,10 @@ async function document(
   // plugin version in it, so two attempts of it — two processes', or one process's own, a day
   // apart — are the same request under the same key, which Dispatch replays rather than refusing
   // as a key reused (`422 KEY_REUSED`).
-  const content =
+  const content = `${paragraphMarkdown(
     `AskGate rule decisions of session ${sessionId}. One fenced block per decision follows, ` +
-    "each holding one JSON record.\n";
+      "each holding one JSON record."
+  )}\n`;
   try {
     const created = await client.projectArtifact(
       project,

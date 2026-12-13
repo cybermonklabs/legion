@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { createElement, Fragment, type ReactElement, type ReactNode, useEffect } from "react";
@@ -33,6 +33,11 @@ import { SENTENCE_TABLE } from "./sentence-table";
  * The Contents list's entries, nested under the nearest entry above them, over a tree built
  * by hand. The issue itself is no entry: the header is the issue.
  */
+
+// These rows test the list's line projection, whose stored-text input has to be parsed first.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** One node of a hand-built tree. A requirement here is one of the issue's own spec, which the
  *  page's model marks a statement (`isStatement`), so the list counts it as the filter row

@@ -59,7 +59,6 @@ require (
 	github.com/testcontainers/testcontainers-go/modules/nats v0.41.0
 	github.com/tommie/v8go v0.45.0
 	github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
-	github.com/yuin/goldmark v1.8.6
 	go.opentelemetry.io/otel v1.47.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4

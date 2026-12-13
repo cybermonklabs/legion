@@ -287,14 +287,19 @@ export function selectionTree(range: Range, root: Node): SelectedNode[] {
               ? false
               : null;
       items.push({
-        attrs: { checked, listType: ordered ? "ordered" : "bullet", spread: false },
+        attrs: { checked, listType: ordered ? "ordered" : "bullet", spread: content.length > 1 },
         content,
         type: "list_item",
       });
     }
     if (items.length === 0) return;
+    // In a quote, a nested list owns the blank line after the item that ends in it.
+    const spread = items.slice(0, -1).some((item) => {
+      const last = item.content?.at(-1)?.type;
+      return last !== "bullet_list" && last !== "ordered_list";
+    });
     builder.push({
-      attrs: ordered ? { order, spread: false } : { spread: false },
+      attrs: ordered ? { order, spread } : { spread },
       content: items,
       type: ordered ? "ordered_list" : "bullet_list",
     });

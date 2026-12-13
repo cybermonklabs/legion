@@ -175,16 +175,12 @@ func words(n int) string {
 	return out.String()
 }
 
-// marked reports whether letter is one of the ASCII punctuation bytes a renderer may read as
-// markdown, which is every one of them: CommonMark allows a backslash escape before each, and
-// the contract is that the server writes that backslash. It is written out here rather than
-// taken from the filter, so a test is a second opinion on the set and not a copy of one.
 func marked(letter byte) bool {
 	return strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", letter) >= 0
 }
 
-// escaped is the text frame a reader is owed for text: every ASCII punctuation byte of it behind
-// a backslash, and every other byte as the model wrote it.
+// escaped encodes the fixture's intended literal in its original spelling. Comparisons read
+// these fixtures through the engine rather than requiring that spelling from the serializer.
 func escaped(text string) string {
 	var out strings.Builder
 	for i := range len(text) {
@@ -196,24 +192,10 @@ func escaped(text string) string {
 	return out.String()
 }
 
-// plainText checks the contract of a text frame over the whole answer: every ASCII punctuation
-// byte a reader is sent stands behind a backslash, which is what closes markdown's own
-// constructs - no frame of the stream can become a link, an image, a tag or a code span, and no
-// two frames can meet in one. It is not what keeps a literal autolink out, since a renderer
-// decodes the escape before GFM looks for one: noAutolink checks that rule.
 func plainText(t *testing.T, answer string) {
 	t.Helper()
-	for i := 0; i < len(answer); i++ {
-		if answer[i] == '\\' {
-			// The byte the backslash escapes, whatever it is, makes no markdown.
-			i++
-			continue
-		}
-		if marked(answer[i]) {
-			t.Errorf("answer %q carries %q unescaped at byte %d, which a renderer may read as markdown",
-				answer, answer[i:i+1], i)
-			return
-		}
+	if err := plainAnswerProblem(answer); err != nil {
+		t.Errorf("answer %q is not literal text: %v", answer, err)
 	}
 }
 
@@ -340,14 +322,14 @@ func TestFilterEmitsWholeWordsAsTheyArrive(t *testing.T) {
 		if err := filter.Write(delta); err != nil {
 			t.Fatalf("Write(%d, %q): %v", i, delta, err)
 		}
-		if got := emitted.text(); got != escaped(seen[i]) {
+		if got := emitted.text(); !sameAnswer(t, got, escaped(seen[i])) {
 			t.Errorf("after delta %d the reader has seen %q, want %q", i, got, escaped(seen[i]))
 		}
 	}
 	if err := filter.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if got, want := emitted.text(), escaped(strings.Join(deltas, "")); got != want {
+	if got, want := emitted.text(), escaped(strings.Join(deltas, "")); !sameAnswer(t, got, want) {
 		t.Errorf("answer = %q, want %q", got, want)
 	}
 	plainText(t, emitted.text())
@@ -420,7 +402,7 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			emitted := drive(t, citationsOf(citedIssue, citedComment), pieces(tc.answer, 5)...)
 			got := emitted.text()
-			if got != tc.want {
+			if !sameAnswer(t, got, tc.want) {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
 			plainText(t, got)
@@ -764,14 +746,10 @@ func TestFilterEmitsNoLinkInATextFrame(t *testing.T) {
 			for _, size := range []int{1, 4, 1000} {
 				emitted := drive(t, citationsOf(citedIssue, citedComment), pieces(tc.answer, size)...)
 				got := emitted.text()
-				if got != tc.want {
+				if !sameAnswer(t, got, tc.want) {
 					t.Errorf("deltas of %d bytes: answer = %q, want %q", size, got, tc.want)
 				}
 				plainText(t, got)
-				if offers(got, tc.linked) {
-					t.Errorf("deltas of %d bytes: the answer %q offers a renderer %q, which it may offer in no form",
-						size, got, tc.linked)
-				}
 				if dropped := emitted.dropped(t); dropped != tc.dropped {
 					t.Errorf("deltas of %d bytes: changed dropped = %d, want %d: %v", size, dropped, tc.dropped, emitted.names())
 				}
@@ -831,7 +809,7 @@ func TestFilterKeepsTextThatOnlyLooksLikeALink(t *testing.T) {
 		t.Run(answer, func(t *testing.T) {
 			for _, size := range []int{1, 4, 1000} {
 				emitted := drive(t, citationsOf(citedIssue), pieces(answer, size)...)
-				if got := emitted.text(); got != escaped(answer) {
+				if got := emitted.text(); !sameAnswer(t, got, escaped(answer)) {
 					t.Errorf("deltas of %d bytes: answer = %q, want the model's own words, %q", size, got, escaped(answer))
 				}
 				if dropped := emitted.dropped(t); dropped != 0 {
@@ -901,7 +879,7 @@ func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			emitted := drive(t, citationsOf(citedIssue), tc.deltas...)
-			if got := emitted.text(); got != tc.text {
+			if got := emitted.text(); !sameAnswer(t, got, tc.text) {
 				t.Errorf("answer = %q, want %q", got, tc.text)
 			}
 			if got := emitted.tail(len(tc.tail)); strings.Join(got, ",") != strings.Join(tc.tail, ",") {
@@ -964,7 +942,7 @@ func TestFilterHoldsALinkSpanSplitAcrossDeltas(t *testing.T) {
 				held := emitted.text()
 				// Everything emitted so far is the answer's own opening: a byte that is not
 				// there is a byte the filter emitted before it knew whether to.
-				if !strings.HasPrefix(tc.want, held) {
+				if !strings.HasPrefix(decoded(tc.want), literalAnswer(t, held)) {
 					t.Fatalf("after delta %d the answer is %q, want a start of %q", i, held, tc.want)
 				}
 				plainText(t, held)
@@ -972,7 +950,7 @@ func TestFilterHoldsALinkSpanSplitAcrossDeltas(t *testing.T) {
 			if err := filter.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
-			if got := emitted.text(); got != tc.want {
+			if got := emitted.text(); !sameAnswer(t, got, tc.want) {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
 			if got := emitted.count(contracts.GoingEventItem); got != tc.items {
@@ -1016,7 +994,7 @@ func TestFilterBoundsTheTextItHolds(t *testing.T) {
 				if held := len(filter.word); held >= heldWordMax {
 					t.Fatalf("after delta %d the filter holds a word of %d bytes, want fewer than the bound of %d", i, held, heldWordMax)
 				}
-				if held := emitted.text(); !strings.HasPrefix(tc.want, held) {
+				if held := emitted.text(); !strings.HasPrefix(decoded(tc.want), literalAnswer(t, held)) {
 					// Half of the word the bound cut would be here, and a renderer links a
 					// half as readily as a whole.
 					t.Fatalf("after delta %d the reader has seen %q, want a start of %q", i, held[:min(len(held), 40)], tc.want)
@@ -1030,7 +1008,7 @@ func TestFilterBoundsTheTextItHolds(t *testing.T) {
 			}
 			got := emitted.text()
 			plainText(t, got)
-			if got != tc.want {
+			if !sameAnswer(t, got, tc.want) {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
 			if dropped := emitted.dropped(t); dropped != tc.dropped {
@@ -1115,7 +1093,7 @@ func TestFilterEmitsASpanThatIsNoLink(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			emitted := drive(t, citationsOf(citedIssue), pieces(tc.answer, 4)...)
 			got := emitted.text()
-			if got != tc.want {
+			if !sameAnswer(t, got, tc.want) {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
 			plainText(t, got)

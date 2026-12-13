@@ -28,7 +28,7 @@ import {
   createHeadlessProof,
   type DirectiveAttributesFacts,
 } from "@legion/proof-editor/headless";
-import manifest from "../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import manifest from "../../envoy/internal/dispatch/pmdoc/schema/blocks.json" with { type: "json" };
 
 /** The block schema this build was made with. The JSON import is typed by its literal shape, which
  *  names an enum's choices as plain strings; the shape is `BlockSchema`, which the server holds
@@ -422,6 +422,16 @@ function written(content: readonly DocumentNode[]): string {
   return documentEngine.serializeMarkdown(doc).replace(/\n$/, "");
 }
 
+/** `text` as a plain-text paragraph, so punctuation is not read as Markdown. */
+export function paragraphMarkdown(text: string): string {
+  return written([
+    {
+      type: "paragraph",
+      ...(text === "" ? {} : { content: [{ type: "text", text }] }),
+    },
+  ]);
+}
+
 /** The Markdown of a picture of `address` whose caption is `caption`, as the engine writes an
  *  image. */
 export function pictureMarkdown(caption: string, address: string): string {
@@ -431,10 +441,15 @@ export function pictureMarkdown(caption: string, address: string): string {
 }
 
 /** `text` as a fenced code block, as the engine writes one: its fence longer than any run of
- *  backticks inside it, so no fence inside it ends the block. */
-export function fencedCode(text: string): string {
+ *  backticks inside it, so no fence inside it ends the block, with `language` as its info string
+ *  where given. */
+export function fencedCode(text: string, language?: string): string {
   return written([
-    { type: "code_block", ...(text === "" ? {} : { content: [{ type: "text", text }] }) },
+    {
+      type: "code_block",
+      ...(language === undefined ? {} : { attrs: { language } }),
+      ...(text === "" ? {} : { content: [{ type: "text", text }] }),
+    },
   ]);
 }
 

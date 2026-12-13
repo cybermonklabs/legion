@@ -46,7 +46,6 @@ Each field of each input is equal, uncompared, or a difference of one kind:
   - R7: a later line `</ tag` after a hard break is text, where the base refuses it or reads it otherwise;
   - R1, R2, R3, R4, R5 (the writer): the candidate's writing reads back as the tree and the base's does not, named by the tree's shape (R4 leading spaces, R3 U+0009, U+00A0, U+3000 or U+FEFF at a mark's edge, R1 punctuation or an astral symbol beside a letter, R5 touching or nested marks or a mark over a delimiter alone, R2 a `_` mark inside a word or a strikethrough beside punctuation);
   - R2: the base's read-back holds U+FFFD where the tree holds none and the candidate keeps the text;
-  - R2: the candidate's read-back is the tree less only the strong, emphasis or strikethrough ranges whose delimiter run stands right beside U+000B or U+0085, with all text kept;
   - the write's read-back check (`written`, `written_replacement`): the base refuses a text because its writing misreads it, and the candidate's writing reads back under one of the writer rules.
 - **(c)** every other difference, in text, marks, attributes, node structure, ids, source facts, refusals or bytes, in a class named by its field and the shape of the difference: the first place two trees differ (`node paragraph≠code_block`, `marks -strong`, `attrs list_item.spread`, `text`), which side refuses, or for bytes whose read-backs are equal the kinds of their differing places (`spelling, read-backs equal: literal/reference` is the engine writing a character where the base writes its reference).
 
@@ -62,28 +61,82 @@ The report prints the pending count beside the three kinds, a column of its own 
 
 ## The inputs
 
+### Coverage before extending the input collector
+
+The reference revision is `398b70c60159342a5175dc81bf6a27d3dfde8aac`.
+Every added input is answered by that revision, not by a replacement expectation.
+The table records what the collector read before this extension.
+
+| Required input class | Already collected? | Missing coverage |
+| --- | --- | --- |
+| All three `pmdoc` corpora | Yes | None |
+| Splices: Markdown, replacement and tree | Yes | None |
+| Unicode boundaries, touching edges and delimiter marks | Yes | None |
+| Touching-mark, link, two-mark and first-set inventories | Yes | None |
+| `pmdoc/gen` generated documents | Yes | Check for additional merged generators |
+| Every deleted or rewritten Go and TypeScript test | Partly | The hand-maintained source list omits changed files outside the parser, editor and reference readers; dynamically constructed inputs need execution rather than literal scanning |
+| Ordered, two-empty-paragraph and quoted two-list trees | No | Add explicit trees, including their marker attributes |
+| All 135 web-address probe trees | No | Import the three original probe inventories |
+| Attention matrix | No | Import the exact corpus when published; otherwise use the archive's watched trees and recorded writings, with formula-free projections |
+| U+0085 isolated and overlapping candidates | Partly | Existing probe generators cover these shapes; reconcile the 397 and 9 candidate identities |
+| Paragraph-end trees, controls and candidate spellings | Partly | The four trees and omit-break candidates are present; add the quoted `&#10;` trial and its controls |
+| Raw HTML with a later block-opening line | Partly | Literal scanning misses the named row's constructed paragraph and setext-heading trees |
+| Three document-edit operations | Yes | Stage 1 currently leaves their outcomes uncompared; retain controls and compare the real callers |
+| Broker `specExtract` inputs and model-visible extract | No | Read the broker's tests and compare the extract, not only the Markdown parse |
+| Typed-block cuts inside containers | No | Execute the fixed item corpora and compare final trees and cut caller outcomes |
+
 `collect-inputs.ts` writes the input sets, each line naming its source:
 
 - `corpus`: `pmdoc/testdata/corpus`, `corpus-display` and `corpus-errors`;
 - `splices`: each case of `pmdoc/testdata/splices.json`, its Markdown, replacement and engine tree;
 - `inventories`: the trees of `packages/proof-editor/tests/fixtures/inline-unicode-boundaries.json` (with each fixture's seed Markdown), `inline-writer-trees.json` and `inline-touching-edges.json`, the touching-marks probe's generated trees (`packages/proof-editor/scripts/touching-marks-probe/gen-trees.ts`), the review's link, two-mark and first-set trees, which `probe-trees.ts` rebuilds, and plan v88's web-address paragraph ends (`url-end-inputs.ts`): the four trees of dispatch://LINUX-3461/artifact/url4-json with the three quote controls of dispatch://LINUX-3461/comment/eeb17a54-aba8-4b27-800d-3efc5c08e87e as `probe:url-ends`, the spellings `main`'s writers recorded for the four as `probe:url-ends-written`, and the undecided omit-break candidate spellings of the three trailing-break trees (dispatch://LINUX-3461/comment/8c57e2ad-fe24-405e-9e0b-e6fb39e0c177) as `probe:url-ends-candidate`, each answered at the base like every other input;
-- `generated`: the documents of `pmdoc/gen`'s six corpus generators (the exhaustive one over `~ \ * _ a` and a space, up to `--exhaustive-length`, 6 by default);
+- `generated`: the documents of the base N's six `pmdoc/gen` corpus generators (the exhaustive one over `~ \ * _ a` and a space, up to `--exhaustive-length`, 6 by default). `run.sh` archives those generators at N and passes `--generator-root`, so removing the head's comparison generators cannot remove their inputs from the run;
 - `tests`: every string literal of every test file that `test-sources.txt` names, and every string and tree of the JSON tables there, each read as a Markdown text with the base's answer as its reference (`literals.ts`), from this checkout and from the base N alike (`run.sh` extracts those paths at N and passes them as `--base-root`), so a test or table the change deletes or rewrites keeps the inputs N held; an input both hold is written once.
-  Add each test file the switch deletes or rewrites to `test-sources.txt`; `sources.tsv` beside the sets holds each file's count of inputs.
+  The run also discovers every changed or deleted Go and TypeScript test path between the base and head, including renamed files' old paths and changed JSON fixtures.
+  `sources.tsv` records each file's count of collected inputs.
+  Literal scanning does not execute arbitrary test generators; the explicit inventories cover the named constructed trees and broker rune-bound inputs.
+  With the tests set selected, `run.sh` also builds the base API test binary and executes the three item-corpus generators at N: 1,152 opener cases, 66 tab/container cases and 7,000 PCG cases. These 8,218 runtime inputs keep their `item-corpus:openers`, `item-corpus:tabs` and `item-corpus:random` sources.
 - `operations`: plan v92's document-edit operation inputs (dispatch://LINUX-3461/comment/7ebe2be3-3437-4e26-8601-96f23f8b6eec), `{id, source, op: {document, edits}}`: a replacement of the task item `- [ ] a`, selected by its marker, with `- [x] ` alone (`main` refuses it); a replacement of `Body.` in `Intro.\n\nBody.` by `<br>` (`main` refuses it, the engine stores a paragraph); and an insert of `Inserted paragraph` at an anchor in a table cell (`main` puts a paragraph after the table).
   An operation is compared by its outcome, not by a reading of Markdown: `ops/docs_dump_test.go`, copied into a revision's `internal/dispatch/docs`, applies it with that package's own `parseInput` and `applyAlone` and writes its refusal (the error's Go type and the field it names) or the tree it stores and that tree's rendering, as the fields `edit:outcome` and `edit:markdown`.
-  At stage 1 the engine has no document-edit operation, so they are uncompared; at stage 2 the head's docs package answers them.
+  In both stages the head's real document service answers the operation inputs, separately from the browser engine's Markdown dump.
 
-Each source drops a repeat of its own text or tree, so a generator's two equal trees count once.
+Each source drops a repeat of its own text or tree, except the attention matrix, whose original case counts retain duplicate projections.
+
+`fixtures/url-probes.json` contains all 135 original trees and each distinct writing recorded at `747715948069bcbe398a5d0d9a731d4b77d10f36`: probe16 has 89 trees, probe17 has 10, and probe18 has 36.
+They come from `dispatch://LINUX-3425/artifact/tester-url-probes-35c10d7e-tar-gz@v1`, whose SHA-256 is `c58555ad51a7015bc1e2b72f683d2b1f9214a5a5f05907893a8a2520e60ad9c7`.
+Recorded readings are not expectations.
+
+`attention-corpus.ts` reconstructs all 62,239 rows of `dispatch://LINUX-2768/artifact/attention-matrix-corpus-ec218fbc-tgz@v1`.
+Before returning their formula-free projections it checks the exact original JSONL SHA-256, `ec218fbced765802e6abdd0771b480dd4a8dc2d6c510922d7e20cf976ac8958b`.
+Its source families retain every occurrence, so the counts reconcile with the matrix's 20,736 cases in each enumerated family and 31 named cases.
+
+`callers/judge/spec_extract_dump_test.go` calls the broker's actual `specExtract` at both revisions.
+At the head, `callers/api/outline_dump_test.go` first calls the server's actual `documentOutline` on the same Markdown, and the broker's own `checkOutline` checks that answer before the extract is cut.
+The broker is built without a JavaScript dependency; the outline producer is the separate API test binary, as the server is separate in production.
+`fact:spec_extract` compares the exact model-visible output text, without tree normalization or changes to strings that look like minted ids.
+The corpus, test strings and explicit bound inputs run through it; `fixtures/spec-extract.jsonl` adds setext and marked-heading cases, an ATX control, a no-heading control and the empty document.
+`bash scripts/engine-parity/spec-extract.test.sh --base <N> --head <H>` checks the actual callers and the refusal of a missing or out-of-range outline.
+
+`fixtures/block-cuts.jsonl` adds six typed-block controls, including a block in a quote, a list, indentation changes and an outside footnote.
+`callers/api/block_cuts_dump_test.go` compares each revision's real item cut (`itemblocks.Split`, `blockTextContent`) and document cut (`docs.VersionRenderingBlocks`, `visitTypedBlocks`, `registerBlockTree`).
+Each cut's final display tree is compared exactly; no id, whitespace, mark or structure normalization is applied. The head's cut is also compared with that block's content in its containing parse under the same display policy. Non-production item inputs compare both body and latest modes; production comments, replies and messages use body, asks use latest, and documents use their document cuts in latest mode. Priority descriptions have no block-cut caller.
+The in-place comparison uses the cut's parsed document tree, not the API's omission of a field for empty text; its node and mark comparison remains exact.
+Each document cut also retains the exact `model.ArtifactBlock` from `VersionRenderingBlocks`, including its type, token, references, attributes and byte offsets into the retained rendering.
+`cut:fields` compares the type, semantic token, references and written attributes independently of the cut's final tree.
+Offsets that move with a valid writing of the same block are reported in the evidence, not counted as changed block membership.
+`bash scripts/engine-parity/block-cuts.test.sh --base <N> --head <H>` exercises the real callers on all 8,218 item-corpus inputs and the six controls, and rejects malformed input.
+The test retains `final-callers.jsonl`, with every item cut that differs from its in-place reading, its public input and both revisions' full caller records.
+Its inventory separates unchanged main final answers from candidate final-answer changes; neither category claims exact in-place preservation.
+It also sends two different chunks and then the first again through each persistent cut process, checks exact batch/RPC answers and cache release, and checks that the head's repeated chunk avoids the engine's first-call build cost.
 
 ## Running it
 
 `run.sh` collects the inputs, builds the Go dump at each revision, runs the dumps in shards side by side and compares them.
-Run it in a builds-linux pod, never in an issue pod: the full set is about 200,000 inputs.
+Run it in a builds-linux pod, never in an issue pod; the collector prints the size of each set.
 
 ```sh
 # Stage 1: pmdoc at N against the engine of this checkout, with the negative control.
-bash scripts/engine-parity/run.sh --base <N> --stage 1 --negative-control --out <dir>
+CGO_ENABLED=1 CC=clang CXX=clang++ bash scripts/engine-parity/run.sh --base <N> --stage 1 --negative-control --out <dir>
 # Stage 2: pmdoc at N against pmdoc at H, whose functions call the engine.
 CGO_ENABLED=1 CC=clang CXX=clang++ bash scripts/engine-parity/run.sh --base <N> --head <H> --stage 2 --out <dir>
 # One set only, or inputs of your own ({id, source, md} or {id, source, tree} lines).
@@ -95,11 +148,13 @@ bash scripts/engine-parity/run.sh --base <N> --inputs <file.jsonl>
 `--counts-only` prints counts alone.
 `--engine host|headless` forces one engine; `--shards` sets how many dumps run side by side (`nproc` by default).
 
-The pod needs Go and Bun at the repository's versions, jq, git with the base commit fetched (`git fetch --depth 1 origin <N>`) and `bun install --frozen-lockfile` run; stage 2 also needs clang (21) and libc++ for the head's cgo build, and `ENGINE_PARITY_HEAD_PREBUILD`, where set, is a command run in the head's tree before its build, such as the step that makes the engine's bundle.
+The pod needs Go and Bun at the repository's versions, jq, git with the base commit fetched (`git fetch --depth 1 origin <N>`) and `bun install --frozen-lockfile` run.
+Both stages need clang (21), libc++ and the head's engine bundle for the real caller dumps.
+`ENGINE_PARITY_HEAD_PREBUILD`, where set, runs in the head's archived tree before its build.
 With `legion-remote-test.sh` (theorem-labs/agent-infra `legion/remote-test`), at a pushed commit:
 
 ```sh
-legion-remote-test.sh --ref <commit> --namespace builds-linux --cpus 7 --mem 12Gi --deadline 5400 \
+legion-remote-test.sh --ref <commit> --namespace builds-linux --cpus 7 --mem 12Gi --deadline 3300 \
   --sh 'git fetch --depth 1 origin <N> && bun install --frozen-lockfile && bash scripts/engine-parity/run.sh --base <N> --stage 1 --negative-control --out /work/parity'
 ```
 
@@ -150,9 +205,14 @@ A document version's key names the version, which never changes; a comment's, me
 Its texts are read in pages: each statement looks up a list of keys and returns their texts as JSON only while the answer stays under `ENGINE_PARITY_PAGE_BYTES` (20,000,000 by default), so a page ends after the first text that brings the answer to that bound, and a text over it is a page of its own.
 A text whose revision differs from the plan's, or that is gone, is counted as changed or gone and not read.
 Before each chunk the run reads the database's CPU (Cloud Monitoring's `cloudsql.googleapis.com/database/cpu/utilization` for `dispatch-60a4923`, or `ENGINE_PARITY_CPU_COMMAND`'s answer where set): at or above 80% it waits, at or above 85%, or where the reading fails, it reads no more and stops resumable once the chunks in flight are committed; a statement timeout does the same.
-Only a text whose hash neither a committed chunk nor a chunk in flight computes is written to the chunk's input file, since the builds, policies and caller context are the same for every class; every occurrence still adds its result to its class's counts, and the first occurrence of a text in a class to the distinct-text counts.
+Only a text whose full SHA-256 and caller context neither a committed chunk nor a chunk in flight computes is written to the chunk's input file; every occurrence still adds its result to its class's counts, and the first occurrence of a text in a class to the distinct-text counts.
+Document latest and approved versions share the document context; comments, replies and messages share item body; asks use item latest; priority descriptions have no cut caller.
 
-**Pipelines.** A pipeline is one process of each step, started once and kept across chunks: the Go dump at N, the candidate (the Go dump at H, or at stage 1 the engine dump of the head), the base engine's dump and the comparison, each answering one request a chunk (`serve.ts`: `engine-dump.ts --serve`, `compare.ts --serve`, `dump_test.go` with `ENGINE_PARITY_SERVE=1`), so no chunk pays for a process's start or an engine's build.
+**Pipelines.** A pipeline is one process of each step, started once and kept across chunks: the Go dump at N, the candidate (the Go dump at H, or at stage 1 the engine dump of the head), the base engine's dump, the two cut callers, the base broker, the head outline caller, the head broker and the comparison.
+Each answers one request a chunk (`serve.ts`), so no later chunk pays for a process's start or an engine's build.
+Script-owned files copied only into the parity test binaries replace pmdoc's display-tree and verdict caches after each chunk and the API's footnote-parse cache after each caller chunk.
+They add no product API and do not close or replace the engine instances.
+The production summary reports the peaks of the released caches in bytes; no previous chunk's text or tree is retained for reuse.
 A chunk waits in the queue for an idle pipeline; a new pipeline starts, up to `--workers`, only where the memory limit (`ENGINE_PARITY_MEMORY_BYTES`, by default the container's) holds one more at the largest pipeline memory measured (`ENGINE_PARITY_PIPELINE_BYTES` before one is measured).
 The chunks queued and running together are at most twice the pipelines the memory allows, and their measured temporary space (`ENGINE_PARITY_PEAK_RATIO` times their computed bytes, and for the next chunk its limit and the largest text) stays within the free space less the checkpoint's.
 A pipeline deletes its chunk's files, the input file first, as soon as the chunk's results are read; the coordinator keeps only the texts' hashes and sizes.
@@ -162,7 +222,7 @@ A chunk commits its results, both counts and the cursor in one rename of the che
 The files that hold texts (the database's answers and the inputs), then the dumps, go first on any exit, a signal included; a resume refuses a checkpoint whose population, builds, policies or classifier differ, and takes any worker count.
 The last chunk reconciles each class's texts read, changed and gone with its planned texts and bytes.
 
-The checkpoint under `<scratch>/state` holds the population's keys, revisions and sizes, a 128-bit prefix of each computed text's SHA-256 with its result's number and the classes it occurred in, the results (field, kind and closed label lists), the counts, the cursor and the measurements (each class's chunks, bytes, texts and CPU seconds, each step's CPU seconds and start-up CPU seconds, each computed chunk's texts, bytes and CPU seconds, the coordinator's CPU seconds and read seconds, and the peaks); it is never printed and is removed when the run completes.
+The checkpoint under `<scratch>/state` holds the population's keys, revisions and sizes, the full SHA-256 of each computed text with its caller context (document, item body, item latest or no cut caller), its result's number and the classes it occurred in, the results (field, kind and closed label lists), the counts, the cursor and the measurements (each class's chunks, bytes, texts and CPU seconds, each step's CPU seconds and start-up CPU seconds, each computed chunk's texts, bytes and CPU seconds, the coordinator's CPU seconds and read seconds, and the peaks); it is never printed and is removed when the run completes.
 `ENGINE_PARITY_DATABASE_URL`, where set, names a scratch database to read in place of production, with the same statements; it is how the read is tested (`production.test.sh`).
 
 ### What a production run prints
@@ -172,7 +232,7 @@ A failed statement prints its SQLSTATE alone.
 
 - `production: the ten largest stored document versions, bytes of Markdown, largest first:`, then on a line each the byte size (`octet_length`) of the Markdown of the ten largest versions of any document in `artifact_versions`; a row that is not a number is refused.
 - `production: <class>: <n> texts, <bytes> bytes of Markdown planned` for each class, the total, the chunk limits and the free and needed space.
-- `production: started pipeline <i>: 4 processes` when a pipeline starts, and `production: finished chunk <n> on pipeline <i>` when its files are gone.
+- `production: started pipeline <i>: 9 processes` when a pipeline starts, and `production: finished chunk <n> on pipeline <i>` when its files are gone.
 - `production: chunk <n>: <class>: <t> texts, <d> new to the class, <c> computed, <b> bytes, <s> s, peak memory <m> bytes, temporary files <w> bytes` at each commit, in chunk order.
 - At the end, for each class, the texts read, changed and gone against the planned texts and bytes, and its chunks, bytes, computed bytes and texts, pipeline seconds, CPU seconds and CPU seconds per MB computed; then each step's CPU seconds over every chunk and its processes' start-up CPU seconds; the coordinator's CPU seconds and the reads' seconds and bytes; the cost fit, a least-squares fit of each computed chunk's step CPU seconds to a cost a chunk, a cost a text and a cost a megabyte; the most pipelines at once, the most chunks in flight and the largest pipeline memory; and the peak memory and temporary bytes per byte.
   A step's CPU seconds count the work it did, a chunk read again after a stop included; the classes' and the fit's count committed chunks once.
@@ -191,7 +251,7 @@ A failed statement prints its SQLSTATE alone.
   | `refusal none→ErrBlockHTML+ErrSchema` | the refusal's kind before and after: `pmdoc`'s sentinel errors, else the Go error type of a listed package (`*pmdoc.MarkNotAllowedError`), else `panic` or `refusal`, or `none`; never a message |
   | `fact field Headings.Start` | the field of a source fact that changed, from the fact types' own field names |
   | `spelling escape/literal` | the kinds of a writing's differing places, for bytes whose read-backs are equal |
-  | `rule R3`, `rule R2 U+0085`, `rule R7` | the requirement of a kind (b) rule |
+  | `rule R3`, `rule R2 U+FFFD`, `rule R7` | the requirement of a kind (b) rule |
   | `text changed`, `value changed`, `tree changed`, `bytes changed, read-backs changed`, `encoding changed, trees equal`, `no display JSON at the base`, `writing refused at the candidate` and the other fixed labels of `closed.ts` | what their words say |
   | `other` | anything else |
 
@@ -202,6 +262,9 @@ A failed statement prints its SQLSTATE alone.
   Goldmark, `pmdoc`'s reader at N, reads such a value with the later line's indentation removed; the engine removes at most three columns, keeping the rest in the value, and with fewer than four the marker opens a block.
   It is recognized on the same two trees as the U+0085 class.
   For each class it prints the texts in the class, those where only `pmdoc`'s tree, only the engine's tree or both hold such a value, the texts the two trees read differently (a value in the class in one tree is no HTML value of the other), and of those the texts that would read the same with each later line's indentation removed on both sides.
+- The raw-HTML value class, `html-value-block-line` (`html-after-break.ts`, plan v101): the stored texts with an inline HTML value, with or without a hard break before it, whose later line opens a list or block marker after zero to three columns of indentation.
+  Tabs advance to the next multiple of four columns; a later line starting with a tab or four spaces is a control outside the class.
+  For each class it prints the same presence, changed-value and indentation-only counts as the hard-break class, in a separate table.
 - The two autolink paragraph-end classes of plan v88 (`autolink-ends.ts`, dispatch://LINUX-3461/comment/fdec7df5-2c17-47da-ba26-f59ab5c5fb2b), each recognized on the same two trees, which name the autolink's address, and then on the Markdown for that address at a line's end:
   - `autolink-hard-break-paragraph-end`: a paragraph whose last inline is a hard break written after an autolink, `<…>\` or a bare address then `\` at the paragraph's end. The tree holds the autolink and then a backslash as text, or a bare address that took the backslash in; the Markdown line that ends with the address and the backslash tells it from an escaped backslash (`<…>\\`), whose tree is the same.
   - `quote-autolink-marker-line-end`: a quote paragraph that ends after an autolink, then a line that holds only the quote marker, which leaves no trace in the tree.
@@ -210,9 +273,15 @@ A failed statement prints its SQLSTATE alone.
 - Under `distinct texts:`, the same tables again over each class's distinct texts: a text that occurs twice in a class counts once there.
 - `html-tag-alone-paragraph`, a case of "a paragraph read as HTML or as text" (`html-paragraph.ts`, plan v92): the texts in which either tree holds a paragraph whose one inline is one inline-HTML tag alone on its line, such as a replacement by `<br>`, split by how the parsers read it: `pmdoc` refuses the whole-document read as block HTML where the engine reads the tag, both read it as HTML, one reads it as HTML and the other as text, or another reading.
   Like the other stored-text classes, a stage-1 run counts it too, on the candidate's trees.
+  For each text that holds a standalone `<br>` paragraph in either tree, the run also counts the document-edit consequence of the named replacement of `Body.` in `Intro.\n\nBody.\n` by `<br>`, using `fixtures/html-replacement.jsonl` through each revision's real `parseInput` and `applyAlone`.
+  It prints `refusal-to-stored-paragraph`, `stored-paragraph-to-refusal`, `both-refuse`, `both-store`, `other` or `uncompared`. Both stages use the real document service at H for this caller comparison.
 - `table-last-row-next-line`, a case of "a paragraph read as code, a table, a list, a quote or a heading" (`table-row-line.ts`): the texts with a line right after a table's last row that would open indented code (four columns or a tab), an ordered list item not numbered 1 or an empty list item, such as `    | A11 | new |` after `| A10 | old |`.
   The line is found on the Markdown (a top-level table outside fenced code, its body up to a blank line), and each parser's tree says where it went: a table under the same header with more body rows took it as a row, as goldmark does at N; one with exactly the rows before it and then a code block or a list read it as another block, as the editor's parser does.
   For each class it prints the texts in the class and, for the first such line of each, those where `pmdoc` reads a row and the engine a block, the other way, both a row, both a block, or another reading.
+- `typed-block-content-cut`: per source class, the number of texts and typed cuts examined, cuts whose bytes alone changed, changed final trees, changed refusals, changed block membership, changed typed-block fields or semantic tokens, and head cuts that differ from their in-place content.
+  Bytes alone and in-place diagnostics are not kind (c); each changed B/H caller outcome, final tree or typed-block field is.
+  The `cut:outcome`, `cut:text_tree` and `cut:fields` labels are fixed phrases, never text, tokens or ids.
+- `trailing whitespace-only code lines`: a separate diagnostic subset of the in-place differences, where the only change is whitespace-only lines at the end of code. The original cut, the head cut and the in-place trees remain in the non-production difference artifact. In-place differences do not by themselves enter the main/head kind counts: unchanged main losses need no new permission, but do not establish exact in-place preservation. Actual caller changes remain counted separately; production prints the diagnostic text and cut counts under each source class.
 
 `bun test scripts/engine-parity/closed-vocabulary.test.ts` holds the vocabulary to this: a label any part of which a text could supply is `other`, a refusal is named by its kind and never its message, a counts-only report of fixture texts prints none of their words or ids, the U+0085 boundary class counts a text whose range only one parser keeps, the hard-break HTML class counts the named row's HTML with its `- y` line and not the same HTML with no marker on that line, each autolink class counts its spellings as this checkout's engine reads them and not its controls (a hard break inside a paragraph, an escaped backslash, a link written `[…](…)`, a heading, code, and the quote with no marker-only line), and the table-row line class counts each of its shapes after a table's last row as this checkout's engine reads them, against goldmark's extra row, and not a plain row, a line after a blank line, an item numbered 1 or a table in fenced code.
 
@@ -238,7 +307,7 @@ The state holds a position (a block, an offset, and for an approved version the 
 A row moved or added while its class is read can be missed or counted twice, and a row added past the table's size at the class's start is not read: the figure sizes the read, and the production read takes its own population and content revisions.
 
 **Distinct texts.** The MD5 of each page's texts joins its class's set, held across pages and invocations under `<scratch>/state` (each distinct MD5 with its bytes, never printed, removed at the end), so a text is distinct once in its class however the pages fall; the union of the classes' sets gives the distinct texts across classes.
-MD5 here is a sizing statistic only: the comparison still keys its texts by SHA-256 within one build, policy and classifier, and still processes and counts every occurrence of its classes.
+MD5 here is a sizing statistic only: the comparison keys its texts by full SHA-256 and caller context within one build, policy and classifier, and still processes and counts every occurrence of its classes.
 Two texts with one MD5 and different bytes would count once; at about a million texts the chance of that is below 10^-24.
 
 **What it prints.** On standard error, each class's texts, bytes, distinct texts, distinct bytes and pages as it ends, and the statements, seconds and largest page hashed; on standard output, the table:

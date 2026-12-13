@@ -5,10 +5,7 @@ go_library(
     srcs = ["dispatchblocks.go"],
     importpath = "github.com/sjawhar/envoy/dispatchblocks",
     visibility = ["//visibility:public"],
-    deps = [
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/text",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/blockaddr"],
 )
 
 go_test(

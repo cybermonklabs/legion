@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "blockaddr",
+    srcs = ["blockaddr.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/blockaddr",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "blockaddr_test",
+    srcs = ["blockaddr_test.go"],
+    embed = [":blockaddr"],
+)

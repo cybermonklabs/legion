@@ -23,7 +23,7 @@ Dispatch's document editor.
 
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
   The ten patched dependencies must give the same HTML, micromark events (kind, type and positions) and mdast tree as the unpatched packages, and leave the same tree once remark-inline-links has run.
-  Go's `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse each document whose reading the block-nesting bound changes.
+  The document service's own read, the engine's strict read with a write's element budget that `pmdoc.Parse` and `pmdoc.ParseForWrite` make, must refuse each document whose reading the block-nesting bound changes.
   `--documents <n>` is how many documents each of the mixed and inline families generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
   `--lazy <n>` is how many documents the lazy family generates (default 12,000).
@@ -31,8 +31,6 @@ Dispatch's document editor.
   `--oracle <dir>` is where the unpatched packages live (default `proof-editor-parity-oracle` under `$TMPDIR`).
   `--phase patches|all` picks how far the run goes (default `all`).
   `--phase patches` stops after the patch comparison and leaves the bound uninstalled, for a run against a mutated dependency tree.
-  `--keep` leaves the Go inputs on disk.
-  It needs `go` on the `PATH`, because it builds pmdoc's test binary to put to Go each document whose reading the bound changes.
   It needs a network to install the unpatched packages under the oracle directory, unless a tree at the same versions is already there.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.
 

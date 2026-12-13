@@ -1,6 +1,7 @@
 exports_files(
     [
         "build.sh",
+        "finalize-cyclic-bins.mjs",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],

@@ -18,7 +18,7 @@ import { type Block, itemWritesOnly, spreadByItsOwnLines } from "./quoted-list-s
 /** A decoded label's one spelling, shared by its call and definition. A `|` is a reference too,
  *  so a call in a table cell does not end the cell. */
 function labelValue(value: string): string {
-  return value.replace(/[&\\\[\]|\t\n\r ]/g, (character) => `&#${character.charCodeAt(0)};`);
+  return value.replace(/[&\\[\]|\t\n\r ]/g, (character) => `&#${character.charCodeAt(0)};`);
 }
 
 const footnoteReference: Handle & { peek?: () => string } = (node, _parent, state) =>
@@ -39,10 +39,14 @@ const footnoteDefinition: Handle = (node, parent, state, info) => {
     tracker.shift(4);
     const content = state.containerFlow(node, tracker.current());
     value += later
-      ? tracker.move(state.indentLines(content, (line) => (/^[\t ]*$/.test(line) ? line : `    ${line}`)))
-      : tracker.move(` ${state.indentLines(content, (line, index) =>
-          index === 0 || /^[\t ]*$/.test(line) ? line : `    ${line}`
-        )}`);
+      ? tracker.move(
+          state.indentLines(content, (line) => (/^[\t ]*$/.test(line) ? line : `    ${line}`))
+        )
+      : tracker.move(
+          ` ${state.indentLines(content, (line, index) =>
+            index === 0 || /^[\t ]*$/.test(line) ? line : `    ${line}`
+          )}`
+        );
   }
   exit();
   return value;

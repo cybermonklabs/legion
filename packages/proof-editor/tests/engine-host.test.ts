@@ -49,7 +49,8 @@ function blockPaths(doc: ProseMirrorNode, written = false): number[][] {
     node.forEach((child, _offset, index) => {
       if (!child.isBlock) return;
       if (!written || !insideTable || child.attrs[BLOCK_ID_ATTR]) paths.push([...path, index]);
-      if (!child.isTextblock) visit(child, [...path, index], insideTable || child.type.name === "table");
+      if (!child.isTextblock)
+        visit(child, [...path, index], insideTable || child.type.name === "table");
     });
   };
   visit(doc, [], false);
@@ -197,7 +198,10 @@ test("an attributes write uses the directive handler without adding defaults or 
     { name: "title", value: 'a"b}\nc' },
     { name: "unknown", value: "kept" },
   ];
-  const result = answered(host.call({ op: "writeAttributes", name: "ask", attributes }), "attributes");
+  const result = answered(
+    host.call({ op: "writeAttributes", name: "ask", attributes }),
+    "attributes"
+  );
   expect(result.attributes).toBe('#q1 title="a&#x22;b}&#xA;c" unknown="kept"');
   expect(
     answered(
@@ -215,11 +219,13 @@ test("a typed block's write span carries the attributes the directive handler wr
       op: "write",
       doc: {
         type: "doc",
-        content: [{
-          type: "ask",
-          attrs: { blockId: "q1", urgency: "med" },
-          content: [{ type: "paragraph", content: [{ type: "text", text: "Q?" }] }],
-        }],
+        content: [
+          {
+            type: "ask",
+            attrs: { blockId: "q1", urgency: "med" },
+            content: [{ type: "paragraph", content: [{ type: "text", text: "Q?" }] }],
+          },
+        ],
       },
     }),
     "markdown"
@@ -237,7 +243,10 @@ test("text carriage returns survive a caller's line-ending normalization", async
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
   for (const text of ["a\rb", "a\\\rb", "\r"]) {
-    const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
+    const doc = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    };
     const { markdown } = answered(host.call({ op: "write", doc }), "markdown");
     expect(markdown).not.toContain("\r");
     const read = answered(
@@ -255,13 +264,22 @@ test("typed ids and attributes keep literal ampersands and character-reference t
   await host.ready;
   for (const id of ["a&amp;b", "a &amp; b", "a&#65;b", "a&b"]) {
     const attrs = { blockId: id, kind: "note", title: 'a\\&amp;"b}\nc' };
-    const { markdown } = answered(host.call({
-      op: "write",
-      doc: {
-        type: "doc",
-        content: [{ type: "callout", attrs, content: [{ type: "paragraph", content: [{ type: "text", text: "x" }] }] }],
-      },
-    }), "markdown");
+    const { markdown } = answered(
+      host.call({
+        op: "write",
+        doc: {
+          type: "doc",
+          content: [
+            {
+              type: "callout",
+              attrs,
+              content: [{ type: "paragraph", content: [{ type: "text", text: "x" }] }],
+            },
+          ],
+        },
+      }),
+      "markdown"
+    );
     const read = answered(host.call({ op: "read", markdown, policy: strict }), "doc");
     expect(read.doc).toMatchObject({ content: [{ type: "callout", attrs }] });
     const again = answered(host.call({ op: "write", doc: read.doc as DocumentJSON }), "markdown");
@@ -279,20 +297,27 @@ test("a write places a table cell whose HTML holds line endings", async () => {
   });
   const doc = {
     type: "doc",
-    content: [{
-      type: "table",
-      content: [
-        { type: "table_header_row", content: [cell("table_header", [{ type: "text", text: "a" }])] },
-        {
-          type: "table_row",
-          content: [cell("table_cell", [
-            { type: "text", text: "x" },
-            { type: "hardbreak" },
-            { type: "html", attrs: { value: '<span a="\n- y\n">' } },
-          ])],
-        },
-      ],
-    }],
+    content: [
+      {
+        type: "table",
+        content: [
+          {
+            type: "table_header_row",
+            content: [cell("table_header", [{ type: "text", text: "a" }])],
+          },
+          {
+            type: "table_row",
+            content: [
+              cell("table_cell", [
+                { type: "text", text: "x" },
+                { type: "hardbreak" },
+                { type: "html", attrs: { value: '<span a="\n- y\n">' } },
+              ]),
+            ],
+          },
+        ],
+      },
+    ],
   } as DocumentJSON;
   const { markdown, blocks } = answered(host.call({ op: "write", doc }), "markdown");
   expect(markdown).toContain('<span a="\n- y\n">');
@@ -304,20 +329,37 @@ test("a write places a table cell whose HTML holds line endings", async () => {
 test("a write omits unidentified table descendants but keeps an identified paragraph under them", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
-  const paragraph = { type: "paragraph", attrs: { blockId: "p1" }, content: [{ type: "text", text: "b" }] };
-  const { markdown, blocks } = answered(host.call({
-    op: "write",
-    doc: {
-      type: "doc",
-      content: [{
-        type: "table",
+  const paragraph = {
+    type: "paragraph",
+    attrs: { blockId: "p1" },
+    content: [{ type: "text", text: "b" }],
+  };
+  const { markdown, blocks } = answered(
+    host.call({
+      op: "write",
+      doc: {
+        type: "doc",
         content: [
-          { type: "table_header_row", content: [{ type: "table_header", content: [{ type: "paragraph", content: [{ type: "text", text: "h" }] }] }] },
-          { type: "table_row", content: [{ type: "table_cell", content: [paragraph] }] },
+          {
+            type: "table",
+            content: [
+              {
+                type: "table_header_row",
+                content: [
+                  {
+                    type: "table_header",
+                    content: [{ type: "paragraph", content: [{ type: "text", text: "h" }] }],
+                  },
+                ],
+              },
+              { type: "table_row", content: [{ type: "table_cell", content: [paragraph] }] },
+            ],
+          },
         ],
-      }],
-    },
-  }), "markdown");
+      },
+    }),
+    "markdown"
+  );
   expect(blocks.map(({ path }) => path)).toEqual([[0], [0, 1, 0, 0]]);
   expect(cut(markdown, spanAt(blocks, [0, 1, 0, 0]))).toBe("b");
 });
@@ -327,10 +369,12 @@ test("empty paragraphs between same-kind lists drop with stable separate-list re
   await host.ready;
   const makeList = (type: string, text: string) => ({
     type,
-    content: [{
-      type: "list_item",
-      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-    }],
+    content: [
+      {
+        type: "list_item",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    ],
   });
   for (const type of ["bullet_list", "ordered_list"]) {
     for (const empties of [1, 2, 3]) {
@@ -351,19 +395,32 @@ test("empty paragraphs between same-kind lists drop with stable separate-list re
           const lead = { type: "paragraph", content: [{ type: "text", text: "lead" }] };
           doc = {
             type: "doc",
-            content: [{ type: "bullet_list", content: [{ type: container, content: [lead, ...children] }] }],
+            content: [
+              { type: "bullet_list", content: [{ type: container, content: [lead, ...children] }] },
+            ],
           };
           expected = {
             type: "doc",
-            content: [{ type: "bullet_list", content: [{ type: container, content: [lead, first, second] }] }],
+            content: [
+              {
+                type: "bullet_list",
+                content: [{ type: container, content: [lead, first, second] }],
+              },
+            ],
           };
         }
         const { markdown } = answered(host.call({ op: "write", doc }), "markdown");
         const read = answered(host.call({ op: "read", markdown, policy: strict }), "doc");
-        expect(read.doc, `${type}, ${empties} empty paragraphs in ${container}`).toMatchObject(expected);
-        const again = answered(host.call({ op: "write", doc: read.doc as DocumentJSON }), "markdown");
+        expect(read.doc, `${type}, ${empties} empty paragraphs in ${container}`).toMatchObject(
+          expected
+        );
+        const again = answered(
+          host.call({ op: "write", doc: read.doc as DocumentJSON }),
+          "markdown"
+        );
         expect(again.markdown).toBe(markdown);
-        if (container === "doc") expect(markdown).toBe(type === "bullet_list" ? "* a\n\n- b\n" : "1. a\n\n1) b\n");
+        if (container === "doc")
+          expect(markdown).toBe(type === "bullet_list" ? "* a\n\n- b\n" : "1. a\n\n1) b\n");
       }
     }
   }
@@ -382,7 +439,11 @@ test("a write's blocks stand where joining a split surrogate pair leaves them", 
       { type: "text", text: "\u00A0text", marks: [{ type: "strong" }] },
     ],
   };
-  const cell = (content: DocumentJSON, blockId: string) => ({ type: "table_cell", attrs: { blockId }, content: [content] });
+  const cell = (content: DocumentJSON, blockId: string) => ({
+    type: "table_cell",
+    attrs: { blockId },
+    content: [content],
+  });
   const doc = {
     type: "doc",
     content: [
@@ -470,4 +531,124 @@ test("a live read draws what the read-only read draws and keeps the server's att
       ).doc
   );
   expect(live).toEqual(readOnly);
+});
+
+test("stored raw HTML drops comments without trimming the retained value", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  for (const [value, retained] of [
+    [" é<!-- hidden -->b \n", " éb \n"],
+    [" x<!-- unclosed", " x"],
+    [" <b>x</b> ", " <b>x</b> "],
+  ]) {
+    const result = answered(host.call({ op: "withoutHTMLComments", value }), "value");
+    expect(result.value).toBe(retained);
+    expect(Number.isSafeInteger(result.scanWork)).toBe(true);
+    expect(result.scanWork).toBeGreaterThan(0);
+  }
+});
+
+test("table code-pipe findings use the document's table, row and column", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const cell = (type: string, text: string): DocumentJSON => ({
+    type,
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text, marks: [{ type: "inlineCode" }] }],
+      },
+    ],
+  });
+  for (const code of ["a|b", "a\\|b"]) {
+    const doc: DocumentJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "outside\\|table", marks: [{ type: "inlineCode" }] }],
+        },
+        {
+          type: "table",
+          content: [
+            { type: "table_header_row", content: [cell("table_header", "h")] },
+            { type: "table_row", content: [cell("table_cell", code)] },
+          ],
+        },
+      ],
+    };
+    expect(
+      answered(host.call({ op: "tableCodePipes", doc }), "tableCodePipes").tableCodePipes
+    ).toEqual(code === "a|b" ? [] : [{ table: 0, row: 1, column: 0, code }]);
+  }
+  answered(host.call({ op: "tableCodePipes", doc: { type: "unknown-node" } }), "error");
+});
+
+test("a strict read refuses the first opener past the block bound on a paragraph's later line", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const lines = (levels: number, line: (depth: number) => string) =>
+    Array.from({ length: levels }, (_, index) => line(index + 1)).join("\n");
+  const lists = (levels: number) => lines(levels, (depth) => `${"  ".repeat(depth - 1)}- a`);
+  const quotes = (levels: number) => lines(levels, (depth) => `${"> ".repeat(depth)}a`);
+  const callouts = (blocks: number) => {
+    const prefix = "> ".repeat(blocks - 32);
+    const opening = Array.from({ length: 32 }, () => `${prefix}:::callout{kind="note"}`);
+    const closing = Array.from({ length: 32 }, () => `${prefix}:::`);
+    return [...opening, `${prefix}a`, ...closing].join("\n");
+  };
+  for (const [name, within, past, line] of [
+    ["lists one per line", lists(50), lists(51), 51],
+    ["quotes one per line", quotes(100), quotes(101), 101],
+    ["callouts inside quotes", callouts(100), callouts(101), 32],
+  ] as const) {
+    answered(host.call({ op: "read", markdown: within, policy: strict }), "doc");
+    expect(
+      answered(host.call({ op: "read", markdown: past, policy: strict }), "refusal").refusal,
+      name
+    ).toEqual({
+      message: `line ${line}: a block opens past the block bound`,
+      line,
+      kind: "nesting",
+    });
+  }
+});
+
+test("syntax source facts after an astral character use UTF-8 byte offsets", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const { syntax } = answered(
+    host.call({
+      op: "read",
+      markdown: "😀 [a](b) ~~c",
+      policy: strict,
+      syntax: true,
+    }),
+    "doc"
+  );
+  const data = syntax?.data as { inlineSource?: unknown[] } | undefined;
+  expect(data?.inlineSource).toContainEqual({
+    type: "resourceAttempt",
+    start: 8,
+    end: 11,
+    closed: true,
+  });
+  expect(data?.inlineSource).toContainEqual({
+    type: "attention",
+    start: 12,
+    end: 14,
+    marker: "~",
+    open: true,
+    close: false,
+  });
+  const link = syntax?.children?.[0]?.children?.find((child) => child.type === "link");
+  expect(link?.from).toBe(5);
+  expect(link?.data).toEqual({
+    resource: { labelEnd: 7, destination: { start: 9, end: 10 } },
+  });
+  const escaped = answered(
+    host.call({ op: "read", markdown: "😀 \\*", policy: strict, syntax: true }),
+    "doc"
+  );
+  expect(escaped.syntax?.data).toEqual({ escapes: [5] });
 });

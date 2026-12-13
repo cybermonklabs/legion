@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // refsSampleJSON is the measured shape of production's references answers on 2026-10-27: an array
@@ -380,12 +382,20 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 		issues++
 		cites += len(cited)
 		g.Go(func() error {
-			var b strings.Builder
-			b.WriteString("# References\n\nThe documents this issue builds on:\n\n")
+			items := make([]*pmdoc.Node, 0, len(cited))
 			for _, n := range cited {
-				fmt.Fprintf(&b, "- dispatch://%s/artifact/%s%d-md\n", p.targets[n].issue, refTargetPrefix, n)
+				target := fmt.Sprintf("dispatch://%s/artifact/%s%d-md", p.targets[n].issue, refTargetPrefix, n)
+				items = append(items, &pmdoc.Node{Type: "list_item", Children: []*pmdoc.Node{paragraphNode(target)}})
 			}
-			body := map[string]any{"name": refSourceName, "content": b.String(), "actor": refWriter(0)}
+			content, err := writeDocument(
+				headingNode(1, "References"),
+				paragraphNode("The documents this issue builds on:"),
+				&pmdoc.Node{Type: "bullet_list", Children: items},
+			)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"name": refSourceName, "content": content, "actor": refWriter(0)}
 			res := a.callRetryKeyed(gctx, "POST", "/api/v1/issues/"+key+"/artifacts", who{}, body, refSourceKey(key))
 			if !res.landed() && (res.err != nil || res.status != http.StatusCreated) {
 				return fmt.Errorf("write %s on %s: %d %s %v, want 201", refSourceName, key, res.status, trunc(res.body), res.err)

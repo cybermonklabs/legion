@@ -327,6 +327,7 @@ describe("a counts-only report", () => {
   const escapedID = "comment:autolink-0006";
   const quoteID = "comment:quote-0007";
   const quoteControlID = "comment:quote-0008";
+  const replacementID = "comment:replacement-0009";
   const source = "production:comment";
   const jsonl = (name: string, values: unknown[]) => {
     const path = join(scratch, name);
@@ -366,6 +367,18 @@ describe("a counts-only report", () => {
     { id: quoteID, source, reads: { parse: { tree: quoteTree } } },
     { id: quoteControlID, source, reads: { parse: { tree: quoteTree } } },
   ];
+  const replacementTree: JSONNode = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [text("Intro.")] },
+      { type: "paragraph", content: [html("<br>")] },
+    ],
+  };
+  const replacementRecord = {
+    id: replacementID,
+    source,
+    reads: { display_latest: { tree: replacementTree } },
+  };
   const inputs = jsonl("inputs.jsonl", [
     { id, source, md: TEXT },
     { id: boundaryID, source, md: "x\u0085**!Zed** y" },
@@ -375,6 +388,7 @@ describe("a counts-only report", () => {
     { id: escapedID, source, md: "<https://x.y/a>\\\\\n" },
     { id: quoteID, source, md: "> <https://x.y/a>\n>\n" },
     { id: quoteControlID, source, md: "> <https://x.y/a>\n" },
+    { id: replacementID, source, md: "Intro.\n\n<br>\n" },
   ]);
   const reference = jsonl("base.jsonl", [
     {
@@ -395,6 +409,7 @@ describe("a counts-only report", () => {
     htmlRecord(markerID, MARKER_HTML),
     htmlRecord(plainID, PLAIN_HTML),
     ...autolinkRecords,
+    replacementRecord,
   ]);
   const candidate = jsonl("head.jsonl", [
     {
@@ -422,6 +437,7 @@ describe("a counts-only report", () => {
     htmlRecord(markerID, MARKER_HTML),
     htmlRecord(plainID, PLAIN_HTML),
     ...autolinkRecords,
+    replacementRecord,
   ]);
   const browser = jsonl("browser.jsonl", [
     { id, source, reads: { parse: { tree: paragraph(text(TEXT)) } } },
@@ -429,6 +445,13 @@ describe("a counts-only report", () => {
     htmlRecord(markerID, MARKER_HTML_KEPT),
     htmlRecord(plainID, PLAIN_HTML_KEPT),
     ...autolinkRecords,
+    replacementRecord,
+  ]);
+  const replacementReference = jsonl("replacement-reference.jsonl", [
+    { id: "html-replacement", edit: { refusal: { types: ["*docs.ErrInvalidOp"], field: "with" } } },
+  ]);
+  const replacementCandidate = jsonl("replacement-candidate.jsonl", [
+    { id: "html-replacement", edit: { tree: replacementTree, markdown: "Intro.\n\n<br>\n" } },
   ]);
 
   const run = Bun.spawnSync(
@@ -448,6 +471,10 @@ describe("a counts-only report", () => {
       "--browser",
       browser,
       "--counts-only",
+      "--replacement-reference",
+      replacementReference,
+      "--replacement-candidate",
+      replacementCandidate,
     ],
     { stdout: "pipe", stderr: "pipe" }
   );
@@ -511,5 +538,11 @@ describe("a counts-only report", () => {
           "line of the quote marker alone"
       )
     ).toBe("production:comment\t1\t0\t0\t1");
+  });
+
+  test("it counts the standalone break replacement's caller consequence", () => {
+    expect(lines).toContain("html-tag-alone-paragraph: document-edit replacement consequence");
+    expect(lines).toContain("production:comment\trefusal-to-stored-paragraph\t1");
+    expect(lines.filter((line) => line.endsWith("\trefusal-to-stored-paragraph\t2"))).toEqual([]);
   });
 });
