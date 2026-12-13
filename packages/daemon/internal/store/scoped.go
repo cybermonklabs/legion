@@ -54,8 +54,15 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	}
 }
 
-// scopedAttempt is one attempt of TransactScoped: the gate, then one transaction.
+// scopedAttempt is one attempt of TransactScoped: the gate, then one transaction. An exclusive
+// attempt's wait, which the minute line reports, runs from its request for the gate to the end of
+// its exclusive take (treelock.WithExclusiveWait): in a single daemon the gate is where it waits.
 func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
+	if scope.Kind == treelock.KindExclusive || treelock.Serial() {
+		var endWait func()
+		ctx, endWait = treelock.WithExclusiveWait(ctx)
+		defer endWait()
+	}
 	release := func() {}
 	if gate, ok := pool.(factGated); ok {
 		var err error
