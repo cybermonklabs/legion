@@ -49,8 +49,9 @@ var _ = declareRow(func(s *server) routeRow {
 			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Value: "false", Scopes: v2PersonScope},
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
+		LoneCRs: loneCRV2ProjectPatchRule,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, assigneeNotSignedInRefusal,
+			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, assigneeNotSignedInRefusal, actSessionInputRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
 	}

@@ -54,6 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		LoneCRs:  loneCRV2ResultsRule(false),
 		Refusals: checkResultRefusals(issueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 	}
 })

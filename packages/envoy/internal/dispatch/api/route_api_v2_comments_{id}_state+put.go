@@ -46,8 +46,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Reread: (*server).rereadComment,
 		// A state projects the margin record again, and an accept writes the suggestion's
 		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
+		LoneCRs: loneCRV2CommentStateRule,
 		Refusals: documentContentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
+			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal, actSessionInputRefusal,
 			editLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},

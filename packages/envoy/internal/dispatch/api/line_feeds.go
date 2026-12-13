@@ -37,7 +37,7 @@ func (e loneCRActorIDError) Error() string        { return e.api.Error() }
 func (e loneCRActorIDError) Unwrap() error        { return e.api }
 func (e loneCRActorIDError) Is(target error) bool { return target == errLoneCRActorID }
 
-func loneCRFieldRefusal(code apicode.Code, field string) *apiError {
+func newLoneCRFieldError(code apicode.Code, field string) *apiError {
 	return errorf(code, "%s holds a lone carriage return; remove the lone carriage return", field)
 }
 
@@ -55,7 +55,7 @@ func loneCRActorIDRefusal(supplied *model.Actor) error {
 	if !lonecr.HoldsALoneCR(supplied.ID) {
 		return nil
 	}
-	return loneCRActorIDError{api: loneCRFieldRefusal(apicode.ActorKind, "actor.id")}
+	return loneCRActorIDError{api: newLoneCRFieldError(apicode.ActorKind, "actor.id")}
 }
 
 func loneCRActSessionRefusal(field, value, provenSession string) error {
@@ -65,14 +65,14 @@ func loneCRActSessionRefusal(field, value, provenSession string) error {
 	if named := strings.TrimSpace(value); provenSession != "" && named != "" && named != provenSession {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.ActSessionInput, field)
+	return newLoneCRFieldError(apicode.ActSessionInput, field)
 }
 
 func loneCRFollowerRefusal(sent string) error {
 	if strings.TrimSpace(sent) == "" || !lonecr.HoldsALoneCR(sent) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.FollowerInput, "session_id")
+	return newLoneCRFieldError(apicode.FollowerInput, "session_id")
 }
 
 func loneCRLabelsRefusal(field string, values []string) error {
@@ -82,7 +82,7 @@ func loneCRLabelsRefusal(field string, values []string) error {
 	if _, err := normalizeIssueLabels(values); err != nil {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.LabelsInput, field)
+	return newLoneCRFieldError(apicode.LabelsInput, field)
 }
 
 func loneCRExternalLinkRefusal(links []model.ExternalLink) error {
@@ -98,14 +98,14 @@ func loneCRExternalLinkRefusal(links []model.ExternalLink) error {
 	if !hasLoneCR {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.InvalidURL, "external_links.url")
+	return newLoneCRFieldError(apicode.InvalidURL, "external_links.url")
 }
 
 func loneCRFixCheckRefusal(fixCheck *string) error {
 	if fixCheck == nil || !lonecr.HoldsALoneCR(*fixCheck) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.StepInput, "fix_check")
+	return newLoneCRFieldError(apicode.StepInput, "fix_check")
 }
 
 func loneCRArtifactNameRefusal(name string) error {
@@ -116,14 +116,14 @@ func loneCRArtifactNameRefusal(name string) error {
 	if newArtifactNameRefusal(trimmed) != nil {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.InvalidArtifact, "name")
+	return newLoneCRFieldError(apicode.InvalidArtifact, "name")
 }
 
 func loneCRSessionGroupNameRefusal(name string) error {
 	if strings.TrimSpace(name) == "" || !lonecr.HoldsALoneCR(name) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.SessionGroupInput, "name")
+	return newLoneCRFieldError(apicode.SessionGroupInput, "name")
 }
 
 func loneCRSessionGroupSessionsRefusal(field string, values []string) error {
@@ -139,15 +139,15 @@ func loneCRSessionGroupSessionsRefusal(field string, values []string) error {
 	if !hasLoneCR {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.SessionGroupInput, field)
+	return newLoneCRFieldError(apicode.SessionGroupInput, field)
 }
 
 func loneCRDeployRefusal(url string, configFingerprint *string) error {
 	if lonecr.HoldsALoneCR(url) {
-		return loneCRFieldRefusal(apicode.DeployInput, "url")
+		return newLoneCRFieldError(apicode.DeployInput, "url")
 	}
 	if configFingerprint != nil && validDeployFingerprint(*configFingerprint) && lonecr.HoldsALoneCR(*configFingerprint) {
-		return loneCRFieldRefusal(apicode.DeployInput, "config_fingerprint")
+		return newLoneCRFieldError(apicode.DeployInput, "config_fingerprint")
 	}
 	return nil
 }
@@ -167,7 +167,7 @@ func loneCRDeliverySettingsRefusal(input *deliverySettingsInput) error {
 			continue
 		}
 		if lonecr.HoldsALoneCR(required.value) {
-			return loneCRFieldRefusal(apicode.DeliverySettingsInput, required.name)
+			return newLoneCRFieldError(apicode.DeliverySettingsInput, required.name)
 		}
 	}
 	for _, optional := range []struct {
@@ -180,17 +180,17 @@ func loneCRDeliverySettingsRefusal(input *deliverySettingsInput) error {
 		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
 	} {
 		if optional.value != nil && lonecr.HoldsALoneCR(*optional.value) {
-			return loneCRFieldRefusal(apicode.DeliverySettingsInput, optional.name)
+			return newLoneCRFieldError(apicode.DeliverySettingsInput, optional.name)
 		}
 	}
 	if _, refusal := trimmedProductionJobNames(input.ProductionJobNames); refusal == "" && slices.ContainsFunc(input.ProductionJobNames, lonecr.HoldsALoneCR) {
-		return loneCRFieldRefusal(apicode.DeliverySettingsInput, "production_job_names")
+		return newLoneCRFieldError(apicode.DeliverySettingsInput, "production_job_names")
 	}
 	if len(input.PopulationAuthors) > 0 && slices.ContainsFunc(input.PopulationAuthors, lonecr.HoldsALoneCR) {
-		return loneCRFieldRefusal(apicode.DeliverySettingsInput, "population_authors")
+		return newLoneCRFieldError(apicode.DeliverySettingsInput, "population_authors")
 	}
 	if slices.ContainsFunc(input.ExcludedRepos, lonecr.HoldsALoneCR) {
-		return loneCRFieldRefusal(apicode.DeliverySettingsInput, "excluded_repos")
+		return newLoneCRFieldError(apicode.DeliverySettingsInput, "excluded_repos")
 	}
 	return nil
 }
@@ -202,28 +202,28 @@ func loneCRBroadcastSessionsRefusal(sessionIDs []string) error {
 	if !slices.ContainsFunc(sessionIDs, func(sessionID string) bool { return strings.TrimSpace(sessionID) != "" }) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.BroadcastInput, "session_ids")
+	return newLoneCRFieldError(apicode.BroadcastInput, "session_ids")
 }
 
 func loneCRDismissedRefusal(dismissed *[]string) error {
 	if dismissed == nil || !slices.ContainsFunc(*dismissed, lonecr.HoldsALoneCR) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.InvalidState, "dismissed")
+	return newLoneCRFieldError(apicode.InvalidState, "dismissed")
 }
 
 func loneCRPinnedItemsRefusal(pinnedItems *[]string) error {
 	if pinnedItems == nil || !slices.ContainsFunc(*pinnedItems, lonecr.HoldsALoneCR) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.InvalidState, "pinned_items")
+	return newLoneCRFieldError(apicode.InvalidState, "pinned_items")
 }
 
 func loneCRInterruptTurnIDRefusal(turnID string) error {
 	if !agentstream.ValidTurnID(turnID) || !lonecr.HoldsALoneCR(turnID) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.InterruptInput, "turn_id")
+	return newLoneCRFieldError(apicode.InterruptInput, "turn_id")
 }
 
 func loneCRDesignGateArtifactRefusal(published []issueDesignGateInput) error {
@@ -245,7 +245,7 @@ func loneCRDesignGateArtifactRefusal(published []issueDesignGateInput) error {
 	if !hasLoneCR {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.InvalidIssue, "artifact_id")
+	return newLoneCRFieldError(apicode.InvalidIssue, "artifact_id")
 }
 
 func loneCRProjectControllerSessionRefusal(session *string) error {
@@ -255,7 +255,7 @@ func loneCRProjectControllerSessionRefusal(session *string) error {
 	if !lonecr.HoldsALoneCR(*session) {
 		return nil
 	}
-	return loneCRFieldRefusal(apicode.InvalidProject, "session")
+	return newLoneCRFieldError(apicode.InvalidProject, "session")
 }
 
 func loneCRResultScreenshotsRefusal(screenshots []string, dryRun bool) error {
@@ -264,11 +264,11 @@ func loneCRResultScreenshotsRefusal(screenshots []string, dryRun bool) error {
 			continue
 		}
 		if dryRun {
-			return loneCRFieldRefusal(apicode.ResultInput, "screenshots")
+			return newLoneCRFieldError(apicode.ResultInput, "screenshots")
 		}
 		ref, ok := text.ParseRef(screenshot, text.Origins{})
 		if ok && ref.Kind == "artifact" && ref.IssueKey != "" {
-			return loneCRFieldRefusal(apicode.ResultInput, "screenshots")
+			return newLoneCRFieldError(apicode.ResultInput, "screenshots")
 		}
 	}
 	return nil
