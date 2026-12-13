@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  Dispatch reads a text that starts with U+FEFF, a byte order mark, as the browser does: it drops
+  that one mark before the first line, so `\ufeff- [x] done` is a checked task on the server too,
+  its task counts and drawing agree with the page's, and front matter behind the mark is front
+  matter. A second mark, a mark written as a character reference and a mark after the first
+  character stay text, and so does a U+FEFF that starts a piece of a text read alone, such as a
+  later block of a comment or a message: its block tree and a reply's quote of it read the
+  character, as the whole text does there. A document's first block starts past the mark the
+  document starts with. The block index of a comment or a message cuts a body that starts with the
+  mark as the release before cuts it, with the mark as the first character of its first block,
+  which a reference to that block, its card and its excerpt read as text, so servers of both
+  releases write the same blocks for one body. A first line cut from a whole text that starts
+  with the mark (an Inbox subject, a person page's title, an id-prefix candidate's line) is chosen
+  after that mark is dropped, so a text of the mark, a blank line and "Ship it" shows "Ship it".
+  Every byte position the server answers, a block's start, a typed block's range, a search
+  snippet's cut and a code range, still points into the text as it is stored. A document whose
+  rendering would start with a U+FEFF that is content is written with `&#xFEFF;` in its place, so
+  the next read keeps that character. A stored text that starts with the mark keeps it until a
+  write replaces that text.
+time: 2026-12-10T12:24:13Z
+custom:
+    Issue: pr8653
