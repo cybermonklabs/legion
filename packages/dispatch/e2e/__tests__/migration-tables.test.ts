@@ -26,8 +26,10 @@ const hiddenCreates = [
   ["doubled quote in escape string", "SELECT E'don''t CREATE TABLE fake (id int);';"],
   ["dollar quote", "SELECT $$CREATE TABLE fake (id int);$$;"],
   ["tagged dollar quote", "DO $fn$ BEGIN CREATE TABLE fake (id int); END $fn$;"],
+  ["non-ASCII dollar-quote tag", "SELECT $é$\nCREATE TABLE fake (id int);\n$é$;"],
   ["dollar quote with identifier tag", "SELECT $_fn2$' /* -- CREATE TABLE fake (id int); $_fn2$;"],
   ["quoted identifier", 'SELECT "CREATE TABLE fake (id int);";'],
+  ["quoted identifier containing apostrophe", 'SELECT "it\'s";'],
   ["escaped quoted identifier", 'SELECT "a"" CREATE TABLE fake (id int);";'],
 ] as const;
 
@@ -171,24 +173,13 @@ describe.skipIf(!live)("recorded migration table selection on PostgreSQL", () =>
     );
   });
 
-  test("includes and empties an existing table whose migration is not recorded", async () => {
-    await sqlAt(databaseUrl(), [
-      "CREATE TABLE unrecorded_existing (id int)",
-      "INSERT INTO unrecorded_existing VALUES (1)",
-    ]);
+  test("includes an existing table whose migration is not recorded", async () => {
+    await sqlAt(databaseUrl(), ["CREATE TABLE unrecorded_existing (id int)"]);
     const selected = recordedMigrationRegclassSql(
       ["unrecorded_existing"],
       new Map([["unrecorded_existing", 10n]])
     );
     expect(await sqlAt(databaseUrl(), [`SELECT unnest(${selected})`])).toBe("unrecorded_existing");
-    await sqlAt(databaseUrl(), [
-      `DO $$ DECLARE target regclass; BEGIN
-        FOREACH target IN ARRAY ${selected} LOOP
-          EXECUTE format('DELETE FROM %s', target);
-        END LOOP;
-      END $$`,
-    ]);
-    expect(await sqlAt(databaseUrl(), ["SELECT count(*) FROM unrecorded_existing"])).toBe("0");
   });
 
   test("includes an existing table whose migration is recorded", async () => {

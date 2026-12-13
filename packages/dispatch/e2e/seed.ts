@@ -108,10 +108,9 @@ const tables = [
   "project_rank_orders",
   "people",
   // The cross-project priority and its tuple log (migration 20261112024320_priority_nodes).
-  // No foreign key reaches either table, so the closure below
-  // does not find them and they are named here: a priority a row wrote would otherwise stand
-  // in the next row's rail count, and its id would already be taken, since a priority is ended
-  // by its state and its node row stays.
+  // No foreign key reaches either table, so the closure below does not find them. A priority a
+  // row wrote would otherwise stand in the next row's rail count, and its id would already be
+  // taken, since a priority is ended by its state and its node row stays.
   "priority_tuples",
   "priority_nodes",
   // The step records Legion's daemon writes of an issue, and their tuple log (the

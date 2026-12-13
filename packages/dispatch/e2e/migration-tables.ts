@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 const migrationsDirectory = fileURLToPath(
   new URL("../../envoy/internal/dispatch/store/migrations", import.meta.url)
 );
-const identifierPart = /[A-Za-z_0-9$\u0080-\uFFFF]/;
+const identifierStartChars = "A-Za-z_\\u0080-\\uFFFF";
+const identifierPartChars = `${identifierStartChars}0-9`;
+const identifierPart = new RegExp(`[${identifierPartChars}$]`);
+const unquotedIdentifier = new RegExp(`^[${identifierStartChars}][${identifierPartChars}$]*$`);
+const dollarTag = new RegExp(`^\\$(?:[${identifierStartChars}][${identifierPartChars}]*)?\\$`);
+const sqlTokens = new RegExp(`"(?:[^"]|"")*"|[${identifierPartChars}$]+|[^\\s]`, "g");
 
 function quotedEnd(sql: string, start: number, quote: string, escapes: boolean): number {
   let position = start + 1;
@@ -22,7 +27,7 @@ function quotedEnd(sql: string, start: number, quote: string, escapes: boolean):
   return sql.length;
 }
 
-export function stripSqlCommentsAndLiterals(sql: string): string {
+function stripSqlCommentsAndLiterals(sql: string): string {
   const parts: string[] = [];
   let keptFrom = 0;
   let position = 0;
@@ -62,7 +67,7 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
     ) {
       position = quotedEnd(sql, position + 1, "'", true);
     } else if (character === "$" && !identifierPart.test(sql[position - 1] ?? "")) {
-      const delimiter = /^\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/.exec(sql.slice(position))?.[0];
+      const delimiter = dollarTag.exec(sql.slice(position))?.[0];
       if (delimiter === undefined) {
         position += 1;
         continue;
@@ -82,14 +87,12 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
 
 function identifier(token: string | undefined): string | undefined {
   if (token?.startsWith('"')) return token.slice(1, -1).replaceAll('""', '"');
-  return token !== undefined && /^[A-Za-z_\u0080-\uFFFF][A-Za-z_0-9$\u0080-\uFFFF]*$/.test(token)
-    ? token.toLowerCase()
-    : undefined;
+  return token !== undefined && unquotedIdentifier.test(token) ? token.toLowerCase() : undefined;
 }
 
 export function createdTablesInSql(sql: string): Set<string> {
   const source = stripSqlCommentsAndLiterals(sql);
-  const tokens = source.match(/"(?:[^"]|"")*"|[A-Za-z_0-9$\u0080-\uFFFF]+|[^\s]/g) ?? [];
+  const tokens = source.match(sqlTokens) ?? [];
   const tables = new Set<string>();
   for (let index = 0; index < tokens.length; index += 1) {
     if (tokens[index].toLowerCase() !== "create") continue;
