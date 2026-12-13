@@ -453,6 +453,9 @@ func (m *Machine) watchAgain() {
 type waitingRelaunch struct {
 	retry func(context.Context) error
 	kind  WakeKind
+	// specReads keeps a spec-read retry distinct from other retries with no process; the
+	// outbox must not hold an ordinary start on the spec's wait (Claim.LaunchWaitsForReads).
+	specReads bool
 	// until is the moment a launch held for its claim's failed launches may run
 	// (waitOutLaunchFailures), which a retry a person or the controller asks puts the hold back
 	// at where it launched nothing (retryHeldLaunch); the zero time for every other retry.
