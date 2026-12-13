@@ -3149,6 +3149,35 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 	return read, nil
 }
 
+// Gob stores string and body contents without compression or sharing. Their total decoded
+// length cannot exceed the stored value limit. Each separate allocation can round up by
+// less than one 8 KiB heap page, including small size classes. A decoded time can additionally
+// own a Location, a one-zone array and a one-transition array, each smaller than a page.
+func memoryProofHeldRecordBounds(t testing.TB) (encoded, materialized uint64) {
+	t.Helper()
+	const page = uint64(8 << 10)
+	record := reflect.TypeFor[held.Record]()
+	require.LessOrEqual(t, uint64(record.Size()), page)
+	encoded = stores.LargestMessage
+	materialized = encoded + page
+	for _, typ := range []reflect.Type{reflect.TypeFor[delivery.Delivery](), record} {
+		for i := range typ.NumField() {
+			field := typ.Field(i).Type
+			switch {
+			case field == reflect.TypeFor[delivery.Delivery]():
+			case field == reflect.TypeFor[time.Time]():
+				materialized += 3 * page
+			case field.Kind() == reflect.String, field == reflect.TypeFor[[]byte]():
+				materialized += page
+			case field.Kind() == reflect.Int, field.Kind() == reflect.Int64:
+			default:
+				t.Fatalf("held record bound does not cover %s.%s (%s)", typ, typ.Field(i).Name, field)
+			}
+		}
+	}
+	return encoded, materialized
+}
+
 // memoryProofAdminElementBound is the longest JSON element json.Marshal writes for a held.Record
 // the held bucket accepts, as the admin listing marshals each record it lists. The bucket stores a
 // record's gob encoding, of at most stores.LargestMessage bytes, and gob writes each byte of each
@@ -3172,19 +3201,35 @@ func memoryProofAdminElementBound(t testing.TB) uint64 {
 	return 6*stores.LargestMessage + length(held.Record{}) + numbers + times
 }
 
-// memoryProofAdminMarshalPeak is what one json.Marshal of an element of at most element bytes
-// holds at once (encoding/json's Marshal, bytes.Buffer's grow and growSlice, the runtime's
-// growslice). While a string or the body is appended, the encoder's buffer, below element bytes
-// whenever it must grow, can sit beside the escaped value's own slice where it outgrew the
-// buffer's spare capacity (append grows a slice above 256 bytes by a quarter plus 192 bytes, so
-// at most 5/4 of the element) and the buffer it then grows into (twice the old capacity at most,
-// so below twice the element): 17/4 of the element. Marshal then copies the bytes into its
-// returned slice beside the final buffer, below three elements, and keeps that buffer in its pool
-// for the next call. An allocation above 32 KiB is rounded up to an 8 KiB page, one page for each
-// of the two new slices.
+// One serial listing can strand buffers in other Ps' private sync.Pool slots: Get steals
+// shared entries, not another P's private entry. Both the current and victim generations
+// can coexist through a GC. Reserve all 2*P private buffers beside the active Marshal;
+// serial Get cannot need another encoder while any shared entry is available to steal.
+// Each idle buffer retains at most twice the maximum element, rounded by one heap page.
+// This is the listing's ownership, not a bound on concurrent production JSON callers.
+// During active growth, the old buffer is below L, append's escaped-value slice is at
+// most 5/4 L, and bytes.Buffer's replacement is below 2L: 17/4 L together. The
+// subsequent returned copy beside the final buffer is smaller. Two heap pages and
+// 256 bytes cover new-slice rounding and fixed encoder state.
 func memoryProofAdminMarshalPeak(element uint64) uint64 {
 	const page = 8 << 10
-	return (17*element+3)/4 + 2*page + 256
+	active := (17*element+3)/4 + 2*page + 256
+	idle := uint64(2*memoryProofCPUs) * (2*element + page + 256)
+	return active + idle
+}
+
+func memoryProofAdminListingBound(t testing.TB) uint64 {
+	t.Helper()
+	const page = uint64(8 << 10)
+	encoded, materialized := memoryProofHeldRecordBounds(t)
+	reply := 4*((encoded+2)/3) + 4096
+	reply = (reply + page - 1) &^ (page - 1)
+	// Base64 decode allocates for padding before slicing to the true gob length, so
+	// its value can need another heap page. Gob's readMessage also copies the value
+	// before allocating the record's fields. Keep both copies beside the raw reply.
+	// The fixed reserves cover read/decode bookkeeping and the HTTP writer separately.
+	return held.StoredKeyPageMemoryBound(100000) + reply + (encoded + page) + encoded + materialized +
+		memoryProofAdminMarshalPeak(memoryProofAdminElementBound(t)) + 2*(64<<10)
 }
 
 func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[string]uint64, observed memoryProofReading) {
@@ -3195,10 +3240,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	if want := uint64(memoryProofBucketBytes) / min(storedInline, storedObject); population != want {
 		t.Errorf("maximum population=%d want floor(bucket/stored-minimum)=%d", population, want)
 	}
-	var encoded, materialized uint64
-	for _, read := range fills {
-		encoded, materialized = max(encoded, read.Encoded), max(materialized, read.Materialized)
-	}
+	encoded, materialized := memoryProofHeldRecordBounds(t)
 	indexRecords := int(population) + memoryProofChurnChanges
 	index := held.IndexMemoryUpperBound(indexRecords)
 	// The at-rest allowance covers arbitrary shard skew, not old+new storage
@@ -3206,7 +3248,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	// transient bound derives its capacity ceiling from the same live count.
 	resize := held.IndexResizeTransientUpperBound(indexRecords)
 	empty := held.DeriveIndexMemory(nil, [2]int{}, true)
-	refresh := empty.RefreshBound(encoded, materialized) - empty.UpperBound()
+	refresh := empty.RefreshBound(encoded+(8<<10), materialized+encoded) - empty.UpperBound()
 	decodeTotal := uint64(0)
 	for _, point := range []string{"github/incoming", "github/held", "slack/incoming", "slack/held", "github/pending-ci"} {
 		bytes, ok := decode[point]
@@ -3221,11 +3263,12 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	}
 	terms := []accountingTerm{
 		{"held index at conservative maximum population plus this round's 1,000 changes", "shared layout-derived upper bound; current-round changes, not lifetime writes", index},
-		{"in-place refresh, page/record decode, request children and pending replies", "shared refresh derivation (32 live readers and late replies)", refresh},
+		{"in-place refresh, page/record decode, request children and pending replies", "shared refresh derivation (32 live readers and late replies) at the stored-value maximum plus a page for padded-base64 value allocation, rounded materialized-record bound and an additional gob readMessage copy per reader", refresh},
 		{"one index resize's simultaneously live old/new arrays and allocator rounding", "shared capacity-rule-derived transient bound at maximum population plus this round's changes; arbitrary shard skew", resize},
 		{"simultaneous raw bodies and worst-shape decode/map across all production gates", "sum of isolated no-GC measured stage maxima", decodeTotal},
 		{"envoy_ci_state, 877,000 heads", "specification conservative cache bound, not a new measurement", memoryProofCIState},
 		{"envoy_ci_evidence, 877,000 heads", "UNMEASURED (waits on INFRA-8376)", 0},
+		{"production-only process state and caches outside calibration", "UNMEASURED; the warmed fill Baseline restores only excluded calibration heap, not production-only ownership", 0},
 	}
 	// Local prefetch before materialization admission is bounded by both PullMaxBytes and message
 	// count independently of the server durable's MaxAckPending ceiling.
@@ -3241,23 +3284,14 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"pending CI drain heartbeat and serial work state", "batchProgress state, per-copy slots up to pending.DrainBatch, delivery metadata and bounded contexts", pendingDrainWork})
 	pendingDrainReplies := uint64(64 << 10)
 	terms = append(terms, accountingTerm{"pending CI drain outstanding JetStream replies", "conservative 64 KiB bound for fetch control frames, publish ack, AckSync, consumer info and pending-body delete replies", pendingDrainReplies})
-	// Admin streaming walks through VisitStoredKeys (one 100,000-subject page at a time), reads
-	// one record from the leader and json.Marshals it as one array element of at most
-	// adminElement bytes (memoryProofAdminElementBound).
-	adminElement := memoryProofAdminElementBound(t)
-	adminStream := held.StoredKeyPageMemoryBound(100000) + ((encoded*4 + 2) / 3) + encoded + materialized + memoryProofAdminMarshalPeak(adminElement) + (64 << 10)
-	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one 100,000-subject VisitStoredKeys page, one leader reply, one decoded/materialized record, one json.Marshal of the longest accepted record's element (17/4 of it plus two pages) and a 64 KiB HTTP writer reserve", adminStream})
-	// Each fill's Baseline is read after the warm the held calibration takes its baseline after
-	// (WarmClient, then two Warm reads of the whole bucket): the client's JetStream metadata, its
-	// request and response maps at the one request a warm read keeps in flight, the gob and
-	// encoding/json type caches, the descriptors of WarmClient's goroutines and the metrics
-	// registry. A warm read keeps one record at a time, so none of these grows with the
-	// population. The calibration's retained bytes exclude that baseline, so it is charged here.
+	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one synchronous GET through EOF, not a production concurrency maximum: one 100,000-subject VisitStoredKeys page; maximum-sized base64 leader reply, encoded value, gob decoder copy and rounded decoded record; active Marshal plus both generations of two Ps' idle encoder buffers; separate 64 KiB read/decode and HTTP writer reserves", memoryProofAdminListingBound(t)})
+	// Retained subtracts this calibration process's warmed heap. Adding it back restores
+	// that excluded heap only; it cannot establish costs for a different production process.
 	var baselineHeap uint64
 	for _, read := range fills {
 		baselineHeap = max(baselineHeap, uint64(max(read.Baseline, 0)))
 	}
-	terms = append(terms, accountingTerm{"process heap at the warmed baseline", "largest measured fill Baseline after WarmClient and two full Warm reads: client metadata, request maps, gob and JSON type caches, goroutine descriptors, metrics registry", baselineHeap})
+	terms = append(terms, accountingTerm{"calibration process heap excluded from Retained", "largest measured fill Baseline after WarmClient and two full Warm reads; restoration of measured calibration heap only, not a production state/cache bound", baselineHeap})
 	var heap uint64
 	for _, term := range terms {
 		heap += term.Bytes
@@ -3300,9 +3334,9 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	for _, term := range terms {
 		t.Logf("%-76s %15d B  %s", term.Name, term.Bytes, term.Kind)
 	}
-	t.Logf("combined known conservative bound=%d B; 70%% of 2 GiB=%d B; exact shortfall before unmeasured evidence=%d B; test-binary peak RSS=%d B (report-only, not compiled-processor cgroup evidence)", total, memoryProofLimit, report.Shortfall, observed.RSS)
+	t.Logf("combined known conservative bound=%d B; 70%% of 2 GiB=%d B; exact shortfall before unmeasured evidence-cache and production-only state/cache terms=%d B; test-binary peak RSS=%d B (report-only, not compiled-processor cgroup evidence)", total, memoryProofLimit, report.Shortfall, observed.RSS)
 	if total > memoryProofLimit {
-		t.Errorf("conservative combined bound=%d B exceeds 70%% of 2 GiB=%d B by exactly %d B, before the unmeasured evidence-cache term", total, memoryProofLimit, total-memoryProofLimit)
+		t.Errorf("conservative combined bound=%d B exceeds 70%% of 2 GiB=%d B by exactly %d B, before the unmeasured evidence-cache and production-only state/cache terms", total, memoryProofLimit, total-memoryProofLimit)
 	}
 }
 
@@ -3555,16 +3589,30 @@ func TestAMemoryProofReportStorageDoesNotAllocateWhileFilling(t *testing.T) {
 	}
 }
 
+func TestAMemoryProofAdminMarshalPeakIncludesIdlePoolGenerations(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		element, want uint64
+	}{
+		{1024, 62976},
+		{1 << 20, 12895488},
+	} {
+		require.Equal(t, test.want, memoryProofAdminMarshalPeak(test.element), "active encoding must coexist with both generations of two Ps' idle buffers")
+	}
+}
+
 // The admin element bound covers the longest records the held bucket accepts: an inline and a
 // bodyless record whose sender's id, all '<', fills the stored value up to stores.LargestMessage.
 func TestAMemoryProofAdminElementBoundCoversTheLargestAcceptedRecords(t *testing.T) {
 	t.Parallel()
 	bound := memoryProofAdminElementBound(t)
+	encodedBound, materializedBound := memoryProofHeldRecordBounds(t)
 	for _, shape := range []struct {
 		name string
 		body []byte
 	}{
 		{"short inline", []byte(`{}`)},
+		{"maximum inline", bytes.Repeat([]byte("x"), delivery.InlineLimit)},
 		{"bodyless", bytes.Repeat([]byte("x"), delivery.InlineLimit+1)},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
@@ -3582,7 +3630,12 @@ func TestAMemoryProofAdminElementBoundCoversTheLargestAcceptedRecords(t *testing
 				sender = sender[encoded-stores.LargestMessage:]
 			}
 			require.Greater(t, encoded, stores.LargestMessage-8, "the sender's id does not fill the stored value")
-			data, err := json.Marshal(r)
+			var decoded held.Record
+			require.NoError(t, gob.NewDecoder(bytes.NewReader(memoryProofEncode(t, r))).Decode(&decoded))
+			require.Equal(t, r, decoded)
+			require.LessOrEqual(t, uint64(encoded), encodedBound, "sampled inline lengths cannot bound near-limit metadata")
+			require.LessOrEqual(t, uint64(len(decoded.Delivery.SenderID)+len(decoded.Delivery.Body))+uint64(reflect.TypeFor[held.Record]().Size()), materializedBound, "decoded metadata and body do not share the encoded value")
+			data, err := json.Marshal(decoded)
 			require.NoError(t, err)
 			require.LessOrEqual(t, uint64(len(data)), bound, "the record's JSON element is longer than the admin element bound")
 		})

@@ -119,6 +119,11 @@ Each record is flushed with a fresh 30-second write deadline; a failed or cancel
 An empty listing returns `[]`, and a read failure before the first record returns 503.
 This does not establish a full-process memory-fit claim.
 
+The memory proof charges its single synchronous listing from the held store's accepted record-size limit, not the largest sampled inline record.
+The term includes the leader reply, decoded value, gob decoder copy and materialized fields, plus active JSON encoding and idle encoder buffers across both pool generations on the proof's two CPUs.
+One listing in this workload is not a production HTTP concurrency maximum.
+Adding the warmed calibration baseline restores only that process's excluded heap; production-only state and caches remain unmeasured.
+
 `internal/intake/held/memory.go` supplies the shared layout derivation.
 It counts actual slot/heap capacities, the fixed shard directory, epochs, claims, locks, wake channels, timer and gauge registrations, allocator rounding and old storage during growth.
 Page terms include raw response bytes, name strings, sorting storage and its growth, and the retained last subject.

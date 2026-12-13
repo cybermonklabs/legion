@@ -161,9 +161,10 @@ body: |-
   During the drain, a pending copy whose take fails is released in stored order with every copy
   behind it, for a replacement processor to take at once, and a durable pull joins its
   connection-status watcher before `Fetch` returns.
-  The memory account charges the admin listing's longest accepted JSON element (six bytes for
-  each stored string byte, plus the zero record and the widest numbers and times) with the
-  buffers one `json.Marshal` holds at once, and the process heap at the warmed baseline that the
-  held calibration subtracts.
+  The memory account derives held read and decoded-record storage from the accepted value limit,
+  not sampled fills. Its single admin listing charges the longest accepted JSON element,
+  active encoding and both generations of two CPUs' idle encoder buffers.
+  The warmed baseline restores excluded calibration heap only; production-only state and caches
+  remain explicitly unmeasured beside the evidence cache and compiled-process proof.
 custom:
   Issue: pr7752

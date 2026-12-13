@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/pprof"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,6 +157,10 @@ func runHeldHelper(role string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(read)
+	case "ownership", "ownership-control":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		return json.NewEncoder(os.Stdout).Encode(measureHeldAllocationOwnership(ctx, role == "ownership-control"))
 	default:
 		return fmt.Errorf("unknown role %q", role)
 	}
@@ -420,6 +425,10 @@ func retainedSizeClassDeltas(before, after runtime.MemStats) ([]sizeClassDelta, 
 }
 
 func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, error) {
+	return measureHeldCalibrationWithOwnership(ctx, role, nil)
+}
+
+func measureHeldCalibrationWithOwnership(ctx context.Context, role string, ownership *allocationOwnershipRead) (calibrationRead, error) {
 	count, err := strconv.Atoi(os.Getenv("ENVOY_HELD_TEST_COUNT"))
 	if err != nil {
 		return calibrationRead{}, err
@@ -490,10 +499,21 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 		read.BaselineThreads = tp.Count()
 	}
 	var baselineStats runtime.MemStats
-	read.Baseline, baselineStats = postGCHeapStats()
+	if ownership == nil {
+		read.Baseline, baselineStats = postGCHeapStats()
+	} else {
+		read.Baseline, baselineStats, err = captureAllocationOwnership(&ownership.Baseline)
+		if err != nil {
+			return read, fmt.Errorf("ownership baseline: %w", err)
+		}
+	}
 	if role == "measure" {
 		read.TransientBaseline = transientPeak - read.Baseline
 		read.TransientExcess = max(int64(0), read.TransientBaseline-read.TransientBound)
+	}
+	var retainedControl []byte
+	if ownership != nil && ownership.Control {
+		retainedControl = allocationOwnershipRetainedControl()
 	}
 	store, err := held.Open(kv, clk, held.WithLogger(logger))
 	if err != nil {
@@ -560,7 +580,16 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	if err := client.Connection().Flush(); err != nil {
 		return read, err
 	}
-	retainedHeap, retainedStats := postGCHeapStats()
+	var retainedHeap int64
+	var retainedStats runtime.MemStats
+	if ownership == nil {
+		retainedHeap, retainedStats = postGCHeapStats()
+	} else {
+		retainedHeap, retainedStats, err = captureAllocationOwnership(&ownership.Retained)
+		if err != nil {
+			return read, fmt.Errorf("ownership retained: %w", err)
+		}
+	}
 	read.Retained = retainedHeap - read.Baseline
 	if tp := pprof.Lookup("threadcreate"); tp != nil {
 		read.Threads = tp.Count()
@@ -572,7 +601,201 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	runtime.KeepAlive(store)
 	runtime.KeepAlive(timer)
 	runtime.KeepAlive(registry)
+	runtime.KeepAlive(retainedControl)
+	runtime.KeepAlive(ownership)
 	return read, nil
+}
+
+const (
+	allocationOwnershipCandidates = 5
+	allocationOwnershipCapacity   = 8192
+)
+
+type allocationOwnershipSample struct {
+	Memory, AfterProfile runtime.MemStats
+	Profile              []runtime.MemProfileRecord
+	RequiredRecords      int
+	Captured, Complete   bool
+	LiveBytes            int64
+	LiveObjects          int64
+	HeapMinusProfile     int64
+}
+
+type allocationOwnershipCheckpoint struct {
+	Selected int
+	Samples  [allocationOwnershipCandidates]allocationOwnershipSample
+}
+
+type allocationOwnershipFrame struct {
+	PC             uintptr
+	Function, File string
+	Line           int
+}
+
+type allocationOwnershipSite struct {
+	ObjectBytes                      int64
+	PCs                              [32]uintptr
+	Frames                           []allocationOwnershipFrame
+	BaselineBytes, RetainedBytes     int64
+	BaselineObjects, RetainedObjects int64
+	DeltaBytes, DeltaObjects         int64
+}
+
+type allocationOwnershipRead struct {
+	Calibration                           calibrationRead
+	Control                               bool
+	ProfileRate, ProfileCapacity          int
+	Baseline, Retained                    allocationOwnershipCheckpoint
+	Sites                                 []allocationOwnershipSite
+	HeapDelta, ProfileDelta, Unattributed int64
+	Error                                 string
+}
+
+func measureHeldAllocationOwnership(ctx context.Context, control bool) *allocationOwnershipRead {
+	out := &allocationOwnershipRead{
+		Control:         control,
+		ProfileRate:     runtime.MemProfileRate,
+		ProfileCapacity: allocationOwnershipCapacity,
+	}
+	out.Baseline.Selected, out.Retained.Selected = -1, -1
+	if out.ProfileRate != 1 {
+		out.Error = "ownership requires GODEBUG=memprofilerate=1 from helper startup"
+		return out
+	}
+	for _, checkpoint := range []*allocationOwnershipCheckpoint{&out.Baseline, &out.Retained} {
+		for i := range checkpoint.Samples {
+			checkpoint.Samples[i].Profile = make([]runtime.MemProfileRecord, allocationOwnershipCapacity)
+		}
+	}
+	var err error
+	out.Calibration, err = measureHeldCalibrationWithOwnership(ctx, "measure", out)
+	err = errors.Join(err, out.finish())
+	if err != nil {
+		out.Error = err.Error()
+	}
+	runtime.KeepAlive(out)
+	return out
+}
+
+// MemProfile may lag two GC cycles. Adjacent MemStats reads bracket its capture;
+// neither the profile nor the selected heap reading is an atomic snapshot of the other.
+func captureAllocationOwnership(checkpoint *allocationOwnershipCheckpoint) (int64, runtime.MemStats, error) {
+	low := int64(-1)
+	var best runtime.MemStats
+	for i := range checkpoint.Samples {
+		sample := &checkpoint.Samples[i]
+		runtime.GC()
+		runtime.ReadMemStats(&sample.Memory)
+		n, ok := runtime.MemProfile(sample.Profile, false)
+		runtime.ReadMemStats(&sample.AfterProfile)
+		sample.RequiredRecords, sample.Captured, sample.Complete = n, true, ok
+		if !ok {
+			sample.Profile = sample.Profile[:0]
+			return low, best, fmt.Errorf("candidate %d profile needs %d records, preallocated capacity %d", i, n, allocationOwnershipCapacity)
+		}
+		sample.Profile = sample.Profile[:n]
+		if low < 0 || int64(sample.Memory.HeapAlloc) < low {
+			low = int64(sample.Memory.HeapAlloc)
+			best = sample.Memory
+			checkpoint.Selected = i
+		}
+	}
+	return low, best, nil
+}
+
+func (out *allocationOwnershipRead) finish() error {
+	var err error
+	type siteKey struct {
+		bytes int64
+		pcs   [32]uintptr
+	}
+	sites := make(map[siteKey]*allocationOwnershipSite)
+	for boundary, checkpoint := range []*allocationOwnershipCheckpoint{&out.Baseline, &out.Retained} {
+		for i := range checkpoint.Samples {
+			sample := &checkpoint.Samples[i]
+			if !sample.Captured {
+				sample.Profile = sample.Profile[:0]
+				continue
+			}
+			for _, record := range sample.Profile {
+				sample.LiveBytes += record.InUseBytes()
+				sample.LiveObjects += record.InUseObjects()
+				if i != checkpoint.Selected {
+					continue
+				}
+				if record.AllocObjects <= 0 || record.AllocBytes%record.AllocObjects != 0 {
+					err = errors.Join(err, fmt.Errorf("boundary %d candidate %d has invalid profile object sizing", boundary, i))
+					continue
+				}
+				key := siteKey{bytes: record.AllocBytes / record.AllocObjects, pcs: record.Stack0}
+				site := sites[key]
+				if site == nil {
+					site = &allocationOwnershipSite{ObjectBytes: key.bytes, PCs: key.pcs}
+					sites[key] = site
+				}
+				if boundary == 0 {
+					site.BaselineBytes += record.InUseBytes()
+					site.BaselineObjects += record.InUseObjects()
+				} else {
+					site.RetainedBytes += record.InUseBytes()
+					site.RetainedObjects += record.InUseObjects()
+				}
+			}
+			sample.HeapMinusProfile = int64(sample.Memory.HeapAlloc) - sample.LiveBytes
+		}
+	}
+	for _, site := range sites {
+		site.DeltaBytes = site.RetainedBytes - site.BaselineBytes
+		site.DeltaObjects = site.RetainedObjects - site.BaselineObjects
+		if site.DeltaBytes == 0 && site.DeltaObjects == 0 {
+			continue
+		}
+		n := 0
+		for n < len(site.PCs) && site.PCs[n] != 0 {
+			n++
+		}
+		if n == len(site.PCs) {
+			err = errors.Join(err, errors.New("differential allocation stack reaches MemProfileRecord's 32-PC limit"))
+		}
+		if n != 0 {
+			frames := runtime.CallersFrames(site.PCs[:n])
+			for {
+				frame, more := frames.Next()
+				site.Frames = append(site.Frames, allocationOwnershipFrame{
+					PC: frame.PC, Function: frame.Function, File: frame.File, Line: frame.Line,
+				})
+				if !more {
+					break
+				}
+			}
+		}
+		out.Sites = append(out.Sites, *site)
+	}
+	sort.Slice(out.Sites, func(i, j int) bool {
+		a, b := out.Sites[i], out.Sites[j]
+		if a.ObjectBytes != b.ObjectBytes {
+			return a.ObjectBytes < b.ObjectBytes
+		}
+		for k, pc := range a.PCs {
+			if pc != b.PCs[k] {
+				return pc < b.PCs[k]
+			}
+		}
+		return false
+	})
+	if out.Baseline.Selected >= 0 && out.Retained.Selected >= 0 {
+		before := &out.Baseline.Samples[out.Baseline.Selected]
+		after := &out.Retained.Samples[out.Retained.Selected]
+		out.HeapDelta = int64(after.Memory.HeapAlloc) - int64(before.Memory.HeapAlloc)
+		out.ProfileDelta = after.LiveBytes - before.LiveBytes
+		out.Unattributed = out.HeapDelta - out.ProfileDelta
+	}
+	return err
+}
+
+//go:noinline
+func allocationOwnershipRetainedControl() []byte {
+	return make([]byte, 65536)
 }
 
 // The transient comparison is independent of Store/Timer and retains no
