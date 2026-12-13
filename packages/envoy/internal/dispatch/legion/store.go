@@ -556,6 +556,32 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
+// lastMoveDelivered reports whether project's cursor last moved by a message the stream delivered:
+// of its legion_reads rows of kind events and its good reads, the newest by insertion order (id) is
+// of kind events and was written within ReadRetention. Each message that moves the cursor writes
+// such a row in the transaction that moves it (takeMessage), and each good whole read one of kind
+// read (recordRead), both under the cursor's lock, so id orders the moves. read_at does not: a
+// batch's is the daemon's clock and a read's Dispatch's. A newer good read, one that kept the
+// cursor included, answers false, and so does a batch written before ReadRetention, though
+// PruneReads keeps a project's newest row whatever its age.
+func lastMoveDelivered(ctx context.Context, db store.Queryer, project string) (bool, error) {
+	var delivered bool
+	err := db.QueryRow(ctx, `
+		select kind = $2 and recorded_at > now() - $3::interval
+		from legion_reads
+		where project = $1 and (kind = $2 or ok)
+		order by id desc
+		limit 1
+	`, project, readKindEvents, ReadRetention).Scan(&delivered)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read how the Legion cursor of %s last moved: %w", project, err)
+	}
+	return delivered, nil
+}
+
 // recordObservations appends, inside the transaction of the read that found them, a row for each
 // observation whose value differs from the newest row that project, issue and field already hold,
 // and a `null` row for each issue and field whose newest row holds a value and that the read does

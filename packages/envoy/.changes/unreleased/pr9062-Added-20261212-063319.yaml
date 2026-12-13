@@ -43,10 +43,15 @@ body: |-
   message of the durable's window, and takes them in their order, each as its delivery would: before
   a message past the cursor's next sequence goes to the read rule, when a message past the cap of 16
   has been acknowledged unapplied, and before any read other than an address/schema-only read.
-  A legacy cursor with no stream position scans retained messages for its store and run first,
-  rather than discarding its backlog. If no retained run anchor remains, a good snapshot of the
-  cursor's current run can verify the baseline; failed or ambiguous answers record no unverified
-  state. Stream failures retry without treating retained messages as absent. A good snapshot
+  A legacy cursor with no stream position scans retained messages from the stream's start, and
+  records each one that something places after its baseline: a message of its run, a message of
+  its store above its sequence whatever the run (a boot at its next sequence among them), the
+  project's first retained message where it is of the snapshot's run serving the cursor's store,
+  or, where its last move came by a delivered message that has left the stream (its newest
+  `legion_reads` row by id, of kind `events` or a good read, is of kind `events` and under a week
+  old), every retained message. A message nothing places is logged with its project, a reason and
+  its stream range, and the snapshot covers it. Stream failures retry without treating retained
+  messages as absent. A good snapshot
   authorizes replay across missing intervals, including a restored run's lower counter or a
   replaced store: the old cursor's retained suffix and the snapshot's verified prefix, including
   fetch-time arrivals, are recorded separately in stored order before snapshot observations.
@@ -85,9 +90,13 @@ body: |-
   `legion intake: decode a snapshot part; acknowledging it`,
   `legion intake: the cursor took the state messages the stream holds past it` (with the project,
   the `subject`, `from`, `through`, `taken`, `skipped`, `pastCap` and its `result`: `filled`, `gap` or
-  `unavailable`), and
+  `unavailable`),
   `legion intake: a state message for a key that is no Dispatch project is dropped`, in place of
-  the line of a project with no Legion setting. A Dispatch of an earlier release that meets a
+  the line of a project with no Legion setting, and, for a cursor with no stream position,
+  `legion intake: a scan of a cursor with no stream position` (with the project, `scan`, `by`,
+  what placed its baseline, and a read's `reasons`) and, at WARN,
+  `legion intake: retained state messages that nothing places before or after the cursor's baseline are passed`
+  (with the project, the `reason`, `from`, `through` and `messages`). A Dispatch of an earlier release that meets a
   snapshot part logs `legion intake: decode a state message; acknowledging it` for it,
   acknowledges it and keeps its cursor. A message past the cap logs `legion intake: a state message
   past its project's waiting cap is acknowledged beside the runner, and the fill takes it from the

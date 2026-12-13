@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1092,6 +1093,55 @@ func TestAMessageOfADroppedStorePastTheStreamPositionEndsWhileAStoreReadIsOwed(t
 	}
 }
 
+// TestALegacyCursorWhoseRunLeftTheStreamCatchesUpOnItsSuccessor: INFRA's cursor is a legacy one,
+// with no stream position, at 50 of the rig's run, and the stream holds none of that run's
+// messages, as after they aged past the stream's 72 hours. The daemon then restarted in the same
+// store as another run: its boot at 51 and its moves at 52 to 54 are retained. Dispatch records
+// each of those moves in order, INFRA-1 stands at its last phase, and the cursor catches up at 54
+// of the new run owing nothing.
+func TestALegacyCursorWhoseRunLeftTheStreamCatchesUpOnItsSuccessor(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 50, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.stop()
+	successor := func(seq int, event map[string]any) {
+		rig.publishMessage("INFRA", map[string]any{"project": "INFRA", "stateId": rigStateID, "run": otherRun,
+			"firstSeq": seq, "seq": seq, "at": time.Now().UTC(), "events": []map[string]any{event}})
+	}
+	successor(51, booted(51, stateSchema, 2))
+	phases := []string{`"planning"`}
+	for seq := 52; seq <= 54; seq++ {
+		phase := fmt.Sprintf("successor %d", seq)
+		successor(seq, change(seq, "INFRA-1", moved("phase", phase)))
+		phases = append(phases, strconv.Quote(phase))
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors
+		set stream_seq = null, stream_subject = null where project = 'INFRA'`); err != nil {
+		t.Fatal(err)
+	}
+	daemon.serves(daemonStateIn("INFRA", 54, inPhase("successor 54"), rigStateID, otherRun))
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	rig.start()
+	if !rig.runUntil(func() bool { return lastSeqOf(t, rig, "INFRA") == 54 && rig.acknowledgedAll() },
+		2*ReadRetryAfter, 30*time.Second) {
+		t.Fatalf("the legacy cursor never caught up on the successor run: %s", cursorOf(t, rig.database, "INFRA"))
+	}
+	rig.drained("INFRA")
+	if got := history(t, rig.database, "INFRA", "INFRA-1", "phase"); !slices.Equal(got, phases) {
+		t.Errorf("INFRA-1's phase history is %v, want %v: each successor move its own change", got, phases)
+	}
+	if got := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; got != `"successor 54"` {
+		t.Errorf("INFRA-1 stands at %s, want the successor's last phase", got)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.run == nil || *c.run != otherRun {
+		t.Errorf("INFRA's cursor is %s, want it on the successor run %s", c, otherRun)
+	}
+	requireCaughtUp(t, rig.database, 54)
+}
+
 type interceptedStoredMessages struct {
 	storedMessages
 	next func(context.Context, string, uint64) (bus.StoredMessage, error)
@@ -1232,71 +1282,6 @@ func TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry(t *testing.T) {
 	if !after.keeps(retry, good) {
 		t.Fatal("the store read's successful retry would move over retained transitions")
 	}
-}
-
-func TestALegacyCursorWithNoRetainedRunAnchorRecordsNoSnapshot(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	state := strings.Replace(daemonState("INFRA", 50, planning("INFRA")), rigRun, otherRun, 1)
-	daemon := newFakeDaemon(t, state)
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	rig.start()
-	rig.awaitStartingRead("INFRA")
-	rig.stop()
-	want := storedRows(t, rig.database, "INFRA")
-	rig.publishMoves(51, 80)
-	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors
-		set stream_seq = null, stream_subject = null, read_reasons = '{gap}' where project = 'INFRA'`); err != nil {
-		t.Fatal(err)
-	}
-	daemon.serves(strings.Replace(state, `"stateId":"`+rigStateID+`",`, "", 1))
-	rig.clock.advance(ReadRetryAfter + time.Second)
-	rig.start()
-	rig.awaitWholeReadsOf("INFRA", 2)
-	last := rig.lastStreamSeq()
-	// A message past the cap can hold the owed read before the runner makes it, and the first one
-	// past the cap during that read takes the hold of the read after it (cursor.readFor). The holder
-	// it replaced stays parked on the rig's clock until its hand-back is due, and its redelivery is
-	// acknowledged.
-	if !rig.runUntil(func() bool {
-		info, c, parked := rig.consumerInfo(), cursorOf(t, rig.database, "INFRA"), rig.parked()
-		if c.readHolder == nil || len(parked) != 1 {
-			return false
-		}
-		_, holds := parked[uint64(*c.readHolder)]
-		return holds && info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == 1
-	}, ReadRetryAfter, 30*time.Second) {
-		t.Fatalf("the failed authority did not settle with its holder alone in hand: cursor %s, parked %v, durable %+v",
-			cursorOf(t, rig.database, "INFRA"), rig.parked(), rig.consumerInfo())
-	}
-	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
-		t.Fatalf("a failed authority wrote %v, want unchanged %v", got, want)
-	}
-	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 50 ||
-		c.run == nil || *c.run != otherRun || !c.readOwed {
-		t.Fatalf("a failed authority moved the legacy baseline: %s", c)
-	}
-	letRunner := rig.holdRunner("INFRA")
-	sequence, stateID, run := int64(60), rigStateID, rigRun
-	ambiguous := &wholeRead{source: daemon.URL, stateSeq: &sequence, stateID: &stateID, stateRun: &run}
-	if err := rig.intake.replaySnapshot(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), ambiguous); err == nil {
-		t.Fatal("a different snapshot run ordered the legacy baseline without a retained anchor")
-	}
-	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
-		t.Fatalf("an ambiguous authority wrote %v, want unchanged %v", got, want)
-	}
-	letRunner()
-	daemon.serves(strings.Replace(daemonState("INFRA", 55, inPhase("verified baseline")), rigRun, otherRun, 1))
-	if !rig.runUntil(func() bool {
-		return lastSeqOf(t, rig, "INFRA") == 55 && rig.acknowledgedAll()
-	}, 2*ReadRetryAfter, 30*time.Second) {
-		t.Fatalf("the verified current run never established its baseline: %s", cursorOf(t, rig.database, "INFRA"))
-	}
-	want = append(want, `INFRA-1/phase="verified baseline"`)
-	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
-		t.Errorf("verified legacy history = %v, want %v", got, want)
-	}
-	requireCaughtUp(t, rig.database, 55)
 }
 
 func TestARestoredSnapshotPreservesBothRunsAcrossAMissingSequence(t *testing.T) {

@@ -462,6 +462,22 @@ func (m stateMessage) boots() bool {
 	return false
 }
 
+// bootsNext reports whether the message boots a daemon run at the cursor's next sequence. The
+// store counts its sequence across its runs, so such a boot continues the cursor whatever its run
+// (unfollowed takes it as the next message), and every message of the store before it is at or
+// below the cursor.
+func (m stateMessage) bootsNext(current cursor) bool {
+	if current.lastSeq == nil || m.FirstSeq != *current.lastSeq+1 {
+		return false
+	}
+	for _, event := range m.Events {
+		if event.Kind == eventBoot && event.Seq == m.FirstSeq {
+			return true
+		}
+	}
+	return false
+}
+
 // bootsAbove reports whether the message carries a boot above the position current and the parts
 // held for it stand at (standsAt), or any boot where the position holds no sequence: a daemon run
 // that started after what the cursor holds, not a boot the cursor holds already, delivered again.
