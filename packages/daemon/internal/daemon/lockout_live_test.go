@@ -466,8 +466,8 @@ func (r *lockoutLive) restartKeepsTheOlderRefused() {
 
 // baseRedialsUnknown reads, over production code that sent A3 no stop frame, what the restarted
 // daemon makes of A3's redials: it no longer knows A3's replaced boot token, so it refuses each as
-// unknown and sends nothing, and A3's shim keeps running. It always ends the step at stop-frame,
-// saying what it read, which the script's base control holds the base to.
+// unknown and sends nothing, and A3's shim keeps running. It ends the step at stop-frame only when
+// every redial was so refused and A3 still runs; else at base-redial-refused or base-older-keeps-running.
 func (r *lockoutLive) baseRedialsUnknown(a3, b3 *localPane, bHello time.Time, from int, released time.Time) {
 	time.Sleep(unknownTokenWindow)
 	windowEnd := time.Now()

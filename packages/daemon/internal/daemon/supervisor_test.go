@@ -450,6 +450,39 @@ func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) 
 	}
 }
 
+// priorTokenStore knows every boot token as one a launch of claim was minted for and has since
+// replaced: the archive's answer for an older generation's token.
+type priorTokenStore struct {
+	claim      supervise.Claim
+	generation uint64
+}
+
+func (priorTokenStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
+func (s priorTokenStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return s.claim, s.generation, true, nil
+}
+
+// Under a pane user, the hello of a generation the claim has left is answered as stale while the
+// runtime still holds the claim's hellos back, so the worker stream tells that shim to stop. The
+// stale answer accepts nothing: the stream sends the stop frame and refuses the hello.
+func TestHelloResolverAnswersAStaleTokenThePaneUserRuntimeHoldsBack(t *testing.T) {
+	t.Parallel()
+	store := priorTokenStore{claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 2}, generation: 1}
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "", quietLogger())
+	sup.members.Store(claim.Token("a-claim"), &member{})
+	sup.deps.Runtime = &paneUserHellos{Runtime: fake.NewRuntime(), held: map[claim.Token]bool{"a-claim": true}}
+	close(sup.restored)
+	resolve := sup.helloResolver(api.NewBootTokens(store), time.Second)
+
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || !known || !stale || launched != claim.Token("a-claim") || generation != 1 {
+		t.Fatalf("the hello of the claim's replaced generation under a pane user = (%q, %d, stale=%t, known=%t, %v), want (a-claim, 1, stale, known, nil)", launched, generation, stale, known, err)
+	}
+}
+
 // A registration in flight when the daemon's stop cuts its launch short — the process the launch
 // started registered while the launch still waited on the runtime — is refused, and the claim is
 // stored as the launch left it: launching at that generation with no process, no session and no
