@@ -206,7 +206,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 // taskProgressRoll opens both complete build directories. The baseline is a fixed full SHA and
 // the head is exactly the checkout the run manifest supplies. An absent variable follows
 // openBuild's skip convention; a supplied but wrong build fails, never skips. Both processes use
-// these stamped binaries, including the later side of laneDatabaseAfter's old-then-new migration.
+// these stamped binaries, including the later side of laneDatabase's old-then-new migration.
 func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {
 	t.Helper()
 	old := openBuild(t, previousBuildVariable, "--commit "+taskProgressCapturedMain)
@@ -231,7 +231,9 @@ func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {
 		}
 		t.Logf("run manifest build_dir=%s COMMIT=%s envoy-dispatch_sha256=%x", build.dir, build.commit, digest.Sum(nil))
 	}
-	roll := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, old, head.path("envoy-dispatch"))), build: old, binary: head.path("envoy-dispatch")}
+	current := head.executable()
+	database := laneDatabase(t, "task progress roll from "+old.dir+" to "+head.dir, old.executable(), current)
+	roll := &twoBuilds{dispatchPair: newPairOn(t, database), build: old, executable: current}
 	requireEarlierBuildFirst(t, roll)
 	return roll, head
 }

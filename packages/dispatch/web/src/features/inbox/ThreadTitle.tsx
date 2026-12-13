@@ -28,7 +28,7 @@ export function ThreadLine({
   children: (line: string | undefined) => ReactNode;
   thread: MyReplyRow;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(thread.deleted_at, thread.deleted_by);
   const deleted = postDeletion(thread);
   return deleted === null ? (
     <PlainText
@@ -92,7 +92,7 @@ export function ThreadTitle({
   onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
   thread: MyReplyRow;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(thread.deleted_at, thread.deleted_by);
   const openInPlace =
     onOpen === undefined
       ? undefined

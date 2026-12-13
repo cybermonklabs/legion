@@ -682,10 +682,11 @@ class RetainedStepGates(unittest.TestCase):
             self.assertTrue(self.memory_guard_plan(document, event, reached), event)
             self.assertFalse(self.memory_guard_plan(document, event, changes_input("failure")), event)
             self.assertFalse(self.memory_guard_plan(document, event, reached, cancelled=True), event)
-        # Broken copy: a step gated on !cancelled() alone reads a failed changes' missing plan.
+        # Broken copy: a step gated on !cancelled() alone reads a failed changes' missing plan. The
+        # step's name picks the memory-guard plan step: the held-merge-close plan step has the same gate.
         broken = broken_workflow("ci-job-daemon-go.yaml",
-                                 "        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}\n        uses: ./.github/actions/ci-unit-result",
-                                 "        if: ${{ !cancelled() }}\n        uses: ./.github/actions/ci-unit-result")
+                                 "        name: Read whether this run selected the memory-guard kill retry tests\n        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success' }}\n        uses: ./.github/actions/ci-unit-result",
+                                 "        name: Read whether this run selected the memory-guard kill retry tests\n        if: ${{ !cancelled() }}\n        uses: ./.github/actions/ci-unit-result")
         self.assertTrue(self.memory_guard_plan(broken, "merge_group", changes_input("failure")))
 
     def test_fail_open_text_checks_sub_job(self):
