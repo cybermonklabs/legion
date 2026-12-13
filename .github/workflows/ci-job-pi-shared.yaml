@@ -57,6 +57,11 @@ jobs:
       # alone), are a lane each, and each holds the script to the two first.
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
+      # Beside them, each host's attempt-order model rows (bun_test_models_<host>) and the Claude
+      # Code and Codex order targets of packages/claude-envoy, each a "long" test, which the
+      # configuration's --test_timeout=60,300,300,3600 bounds at 300 s, so that Bazel names a hung
+      # target before the job's 11 minutes end.
+      # why: .github/ci-notes/ci-job-pi-shared.md#the-attempt-order-targets-in-the-pi-shared-and-tooling-checks-jobs
       - name: Run the reached pi-shared targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

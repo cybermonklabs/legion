@@ -55,6 +55,8 @@ interface UnwrittenCard extends Unwritten {
 /** A person's turn waiting to be written; a `pi.sendUserMessage` turn is found by its text. */
 interface UnwrittenTurn extends Unwritten {
   readonly via: "text" | "typed";
+  /** The Dispatch attempt of the person's message the turn is (`holdsTurn`). */
+  readonly attempt: number;
   /**
    * The host moments counted when the host took it into its queue (`handBackWithdrawn`): a
    * `pi.sendUserMessage` turn's at the send, a typed input's once `pi.sendUserInput` answers that
@@ -73,6 +75,8 @@ export interface HandedTurn {
   /** `text`: sent with `pi.sendUserMessage`, in the host's queue from the send. `typed`: sent with
    *  `pi.sendUserInput`, in the queue only once the host answers that it submitted a message. */
   readonly via: "text" | "typed";
+  /** The Dispatch attempt of the person's message the turn is (`holdsTurn`). */
+  readonly attempt: number;
 }
 
 /** A replay notice not handed yet, for the session it was raised for. `recorded`: the session's
@@ -333,13 +337,22 @@ export class UnwrittenFrames {
     });
   }
 
-  /** The typed turns still waiting for this session, in handoff order, answered or not. */
-  typedTurns(sessionID: string): string[] {
-    const turns: string[] = [];
+  /** The typed turns and their attempts still waiting for this session, in handoff order,
+   *  answered or not. */
+  typedTurns(sessionID: string): { readonly messageID: string; readonly attempt: number }[] {
+    const turns: { readonly messageID: string; readonly attempt: number }[] = [];
     for (const [messageID, turn] of this.#turns) {
-      if (turn.via === "typed" && turn.sessionID === sessionID) turns.push(messageID);
+      if (turn.via === "typed" && turn.sessionID === sessionID)
+        turns.push({ messageID, attempt: turn.attempt });
     }
     return turns;
+  }
+
+  /** Whether the host holds the person's turn of attempt `attempt` of the message `messageID` it
+   *  was handed and has not written yet: a typed input in its queue, or a `pi.sendUserMessage`
+   *  turn its run has not ended. */
+  holdsTurn(messageID: string, attempt: number): boolean {
+    return this.#turns.get(messageID)?.attempt === attempt;
   }
 
   /** The host answered that typed input submitted a message. */
@@ -368,7 +381,10 @@ export class UnwrittenFrames {
 
   /** Commit a Stop withdrawal for an accepted turn never handed to the host or held here.
    *  The caller cancels its preparation before abort and calls this only after abort returns. */
-  async withdrawUnhanded(messageID: string, turn: Omit<HandedTurn, "via">): Promise<void> {
+  async withdrawUnhanded(
+    messageID: string,
+    turn: Omit<HandedTurn, "via" | "attempt">
+  ): Promise<void> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     if (turn.identity === undefined) turn.claim?.settle();
     else await this.#recordWritten({ ...turn, identity: turn.identity });

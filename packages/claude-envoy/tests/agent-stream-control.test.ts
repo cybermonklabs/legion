@@ -250,7 +250,11 @@ test("a press answered without a stop writes its stop line, naming no stop path 
 })
 
 test("a valid interrupt answers with Dispatch message ids without arming a viewer", async () => {
-  const stop = stopController(async () => ({ outcome: "stopped", withdrawn: [WITHDRAWN] }))
+  const stop = stopController(async () => ({
+    outcome: "stopped",
+    withdrawn: [WITHDRAWN, WITHDRAWN],
+    withdrawn_attempts: [1, 2],
+  }))
   const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
@@ -260,7 +264,8 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
     expect(wireAnswer(live.nats, "_INBOX.stop")).toEqual({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: [WITHDRAWN],
+      withdrawn: [WITHDRAWN, WITHDRAWN],
+      withdrawn_attempts: [1, 2],
     })
     expect(live.frames(SESSION)).toEqual([])
     await live.control(SESSION, replayRequest, "_INBOX.first")

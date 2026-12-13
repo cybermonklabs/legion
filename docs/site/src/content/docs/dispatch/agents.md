@@ -168,11 +168,17 @@ reaches the session once it is back.
 Envoy counts a message to a Claude Code session as delivered once the plugin has put it into the
 session's conversation: the row the mod added to the turn running, the prompt it submitted while
 the session was idle, or, in a Legion pane, the message the bridge handed over.
-Envoy counts a message to a Codex CLI session as delivered once Codex has queued it for the
-session, which takes it as a new turn a few seconds later, or once the plugin has put it into the
-turn running at that turn's next tool call.
+Envoy counts a message to a Codex CLI session as delivered once Codex writes its marked native
+user-input row, or an inbox message's native `hooks.additional_context` row.
+`codex queue` success alone does not count as delivery.
 A message that reaches a Codex CLI session during a turn that calls no further tool starts the
 next turn once that turn ends.
+
+The Codex plugin must verify that Codex will run its enabled, synchronous `UserPromptSubmit` admission hook before it accepts a new Send.
+Enable and trust the plugin's `UserPromptSubmit` hook in Codex's `/hooks`, including after updating the plugin.
+Trusting its older hooks does not trust the new hook.
+If Codex cannot run the hook or the plugin cannot verify it, the live view shows an error before a new Send is accepted or queued.
+A Send Codex already holds or wrote is preserved if hook readiness later fails.
 
 Your Send or Aside arrives as your own message in the session's conversation, and the agent
 answers there.
@@ -478,7 +484,8 @@ If a different row holds focus, it keeps focus.
   The uncertain result changes to "The turn has ended." when the session reports that the pressed turn ended.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
-  message in the current **Send as** mode.
+  message in the current **Send as** mode. On an Oh My Pi session too, a stop withdraws a Send
+  that had not reached the session yet, and the live view marks it **Not run**.
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored

@@ -153,6 +153,18 @@ export function sessionTakes(entries: readonly unknown[], session: string): Sess
   return { taken, byMessage };
 }
 
+/** The Dispatch messages the take entries (`MESSAGE_TAKEN_ENTRY`) among `entries` name, whichever
+ *  session each was recorded for. An entry names no attempt, but no path records a take of an
+ *  attempt a Stop withdrew, so each message named here reached the session by an attempt no Stop
+ *  withdrew (`stopWithdrawn`). */
+export function takeEntryMessages(entries: readonly unknown[]): ReadonlySet<string> {
+  const taken = new Set<string>();
+  for (const data of customEntries(entries, MESSAGE_TAKEN_ENTRY)) {
+    if (isMessageTaken(data)) taken.add(data.message_id);
+  }
+  return taken;
+}
+
 /** The Dispatch messages a request carrying `messages` holds as its new input, the messages after
  *  its last reply (`role: "assistant"`), or all of them when it has none: each one such a message
  *  names (a typed turn's tag, a card's details), and each one `takes` records a

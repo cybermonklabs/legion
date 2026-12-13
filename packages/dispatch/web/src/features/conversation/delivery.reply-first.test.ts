@@ -1,0 +1,134 @@
+import { expect, test } from "bun:test";
+
+import type { MessageDelivery } from "../../api/types";
+import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { attemptOutcome, deliveryOutcome } from "./delivery";
+
+const withdrawnAt = "2026-10-12T01:00:06Z";
+
+/** An accepted Send's attempt as Dispatch serves it, mapped as every surface maps it
+ *  (`deliveryOutcome`). */
+function row(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    accepted_as: "user_turn",
+    accepted_at: "2026-10-12T01:00:05Z",
+    attempt: 1,
+    created_at: "2026-10-12T01:00:00Z",
+    delivery: "steer",
+    envelope_id: "envelope-1",
+    error: null,
+    message_id: "message-1",
+    reply_id: null,
+    session_id: "planner",
+    state: "sent",
+    ...overrides,
+  };
+}
+
+// Dispatch stores only the first of a Send's reply and a Stop's withdrawal, but a row an older
+// writer left can hold both. The reply means the Send reached the session, so it wins.
+test("a row holding both a stored reply and a withdrawal reads answered", () => {
+  const combined = { reply_id: "reply-1", withdrawn_at: withdrawnAt };
+  const rows: Partial<MessageDelivery>[] = [
+    combined,
+    { ...combined, write_receipt: "written" },
+    { ...combined, state: "failed", write_receipt: "pending" },
+  ];
+  for (const overrides of rows) {
+    expect(attemptOutcome(deliveryOutcome(row(overrides)))).toBe("answered");
+  }
+});
+
+test("a withdrawal alone still wins over a written receipt and Dispatch's own expiry", () => {
+  const rows: Partial<MessageDelivery>[] = [
+    { withdrawn_at: withdrawnAt },
+    { withdrawn_at: withdrawnAt, write_receipt: "written" },
+    { state: "failed", withdrawn_at: withdrawnAt },
+    {
+      error: "The session ended without confirming a transcript write.",
+      state: "failed",
+      withdrawn_at: withdrawnAt,
+      write_receipt: "unconfirmed",
+      write_receipt_expired_at: withdrawnAt,
+    },
+  ];
+  for (const overrides of rows) {
+    expect(attemptOutcome(deliveryOutcome(row(overrides)))).toBe("withdrawn");
+  }
+});
+
+for (const receipt of ["pending", "legacy"] as const) {
+  test(`a stored non-expiry error reply wins over withdrawal with ${receipt} receipt metadata`, () => {
+    const failed = row({
+      error: "The host refused this input.",
+      state: "failed",
+      withdrawn_at: withdrawnAt,
+      write_receipt: receipt === "legacy" ? undefined : receipt,
+    });
+    expect(attemptOutcome(deliveryOutcome(failed))).toBe("refused");
+  });
+
+  test(`a stored non-expiry error reply is not hidden by ${receipt} acceptance`, () => {
+    const failed = row({
+      error: "The host refused this input.",
+      state: "failed",
+      write_receipt: receipt === "legacy" ? undefined : receipt,
+    });
+    expect(attemptOutcome(deliveryOutcome(failed))).toBe("refused");
+  });
+}
+
+test("a receipt-less acceptance survives a listener failure without an envelope", () => {
+  const failed = deliveryOutcome(
+    row({
+      envelope_id: null,
+      error: "The host refused this input.",
+      state: "failed",
+    })
+  );
+  expect(failed.answeredWithError).toBe(false);
+  expect(attemptOutcome(failed)).toBe("legacy-accepted");
+  expect(attemptOutcome({ ...failed, withdrawnAt })).toBe("withdrawn");
+});
+
+test("receipt-aware non-expiry failures keep precedence without a legacy error reply", () => {
+  for (const write_receipt of ["pending", "unconfirmed"] as const) {
+    const failed = deliveryOutcome(
+      row({
+        envelope_id: null,
+        error: "The host refused this input.",
+        state: "failed",
+        write_receipt,
+      })
+    );
+    expect(failed.answeredWithError).toBe(false);
+    expect(attemptOutcome(failed)).toBe("refused");
+    expect(attemptOutcome({ ...failed, withdrawnAt })).toBe("refused");
+  }
+});
+
+test("a positive native receipt still wins over an ordinary failed row", () => {
+  expect(
+    attemptOutcome(
+      deliveryOutcome(
+        row({ error: "The host refused this input.", state: "failed", write_receipt: "written" })
+      )
+    )
+  ).toBe("written");
+});
+
+test("Dispatch's expiry remains unconfirmed without a withdrawal", () => {
+  expect(
+    attemptOutcome(
+      deliveryOutcome(
+        row({
+          error: "The host refused this input.",
+          state: "failed",
+          write_receipt: "unconfirmed",
+          write_receipt_expired_at: withdrawnAt,
+        })
+      )
+    )
+  ).toBe("unconfirmed");
+});

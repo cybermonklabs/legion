@@ -95,6 +95,8 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The write-receipt deadline worker reads events as they commit, so it takes a wake of its own.
+	writeReceiptsWake := listenerHub.Wake(api.EventsChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -104,6 +106,7 @@ func (startup *startupState) configureWakes() {
 		excerpts:             excerptsWake,
 		editNotices:          editNoticesWake,
 		events:               eventsWake,
+		writeReceipts:        writeReceiptsWake,
 		factsEvents:          factsEventsWake,
 		factsState:           factsStateWake,
 		factsChanges:         factsChangesWake,
