@@ -21,8 +21,9 @@ const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"di
 
 // The fixtures are actual handler responses, recorded only by -update, as the owner and parent
 // fixtures are. Each service stops before a different build's manifest is installed.
+//
+//nolint:paralleltest // each process installs its build's process-wide manifest.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
-	// Not parallel: each process installs its build's process-wide manifest.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restoreWriter, err := pmdoc.UseManifestForTest(manifestAsOf(t, 18))
@@ -86,8 +87,9 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 
 // A different schema release must defer unactivated issue writers, in stored nodes as well as
 // the file. Install reads those real nodes, and actual document writes must keep refusing it.
+//
+//nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
-	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restore, err := pmdoc.UseManifestForTest(pmdoc.SchemaJSON())
