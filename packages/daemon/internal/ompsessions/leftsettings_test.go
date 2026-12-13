@@ -298,13 +298,17 @@ func TestEveryLeftSettingHasOneKindAndItsReason(t *testing.T) {
 }
 
 // The statements every opening holds: the application_name mark right after BEGIN, the statement
-// that stops a transaction_timeout timer another client's value started at BEGIN, and the start of
-// the last, which sets each entry of the set_config form to its reset value. Where the stop stands
-// is held by what it does: TestTheOpeningStopsALeftTransactionTimeout's delayed openings.
+// that stops a transaction_timeout timer another client's value started at BEGIN, the start of the
+// set_config statement, which sets each entry of the set_config form to its reset value, and the
+// savepoint last, after every value the opening sets, so that an error in the work sets none of them
+// back. Where the stop stands is held by what it does: TestTheOpeningStopsALeftTransactionTimeout's
+// delayed openings; what the savepoint keeps is held by TestTheClientHoldsUnderEveryLeftSetting,
+// which holds back the ROLLBACK after an error.
 const (
 	applicationNameLine  = "SET LOCAL application_name = 'legion-session-client';"
 	stopTransactionTimer = "SELECT pg_catalog.set_config(s.name, '0', true) FROM pg_catalog.pg_settings s WHERE s.name = 'transaction_timeout'"
 	resetPrefix          = "SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ("
+	savepointLine        = "SAVEPOINT work"
 )
 
 // openingHead are the entries each opening sets first by SET LOCAL, in this order: application_name,
@@ -327,8 +331,8 @@ var doBlock = regexp.MustCompile(`(?i)\bDO\b`)
 // reader copies and sends with psql -c as it stands, nil for nothing: a bind parameter, a % that a Go
 // format would read, a backslash, which psql reads as a meta-command, or a DO block; a line that is
 // not one statement, or that does not end in its one semicolon where it is not the last; a first line
-// other than begin, or a second other than the application_name mark; and a last statement other
-// than the set_config one.
+// other than begin, or a second other than the application_name mark; a last statement other than
+// the savepoint; and a statement before it other than the set_config one.
 func plainSQLFaults(text, begin string) []string {
 	var faults []string
 	if placeholder.MatchString(text) {
@@ -358,14 +362,18 @@ func plainSQLFaults(text, begin string) []string {
 	if lines[0] != begin {
 		faults = append(faults, fmt.Sprintf("its first line is %q, want %q", lines[0], begin))
 	}
-	if len(lines) < 3 {
-		return append(faults, fmt.Sprintf("it holds %d lines, want BEGIN, the application_name mark, and at least the set_config statement", len(lines)))
+	if len(lines) < 4 {
+		return append(faults, fmt.Sprintf("it holds %d lines, want BEGIN, the application_name mark, and at least the set_config statement "+
+			"and the savepoint", len(lines)))
 	}
 	if lines[1] != applicationNameLine {
 		faults = append(faults, fmt.Sprintf("its second line is %q, want %q", lines[1], applicationNameLine))
 	}
-	if last := lines[len(lines)-1]; !strings.HasPrefix(last, resetPrefix) || !strings.HasSuffix(last, ")") {
-		faults = append(faults, fmt.Sprintf("its last statement is %q, want %s…)", last, resetPrefix))
+	if last := lines[len(lines)-1]; last != savepointLine {
+		faults = append(faults, fmt.Sprintf("its last statement is %q, want %q", last, savepointLine))
+	}
+	if reset := lines[len(lines)-2]; !strings.HasPrefix(reset, resetPrefix) || !strings.HasSuffix(reset, ");") {
+		faults = append(faults, fmt.Sprintf("its statement before the savepoint is %q, want %s…);", reset, resetPrefix))
 	}
 	return faults
 }
@@ -375,8 +383,8 @@ func plainSQLFaults(text, begin string) []string {
 // SQL's locked read-only session does: plain SQL with no bind parameter, no % and no backslash, and
 // no DO block; one statement on each line, each line but the last ending in a semicolon; BEGIN
 // ISOLATION LEVEL READ COMMITTED with READ ONLY or READ WRITE first, the application_name mark second,
-// and the set_config statement last. The test reads open.go with go/parser, and the literal it reads
-// must be the constant the package compiles.
+// the set_config statement next to last and the savepoint last. The test reads open.go with
+// go/parser, and the literal it reads must be the constant the package compiles.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "open.go", nil, parser.ParseComments)
@@ -440,12 +448,14 @@ func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
 
 // openingFaults is how opening, the text of OpenRead (read) or OpenWrite, differs from what
 // LeftSettings marks as set in the opening message, nil for nothing. It reads each SET LOCAL
-// statement's name and value, and the names of the last statement's IN list, each quoted. It names
-// each entry the list marks set by SET LOCAL that the opening does not set, or sets to a value other
-// than the list's for that opening, and each entry marked set by set_config that the IN list lacks;
-// each name the opening sets that the list does not mark so; a SET LOCAL or a name of the IN list
-// that comes twice or out of the order the openings keep (openingHead, then the list's order); and
-// any other statement, but the one that stops a transaction_timeout timer.
+// statement's name and value, and the names of the set_config statement's IN list, each quoted. It
+// names each entry the list marks set by SET LOCAL that the opening does not set, or sets to a value
+// other than the list's for that opening, and each entry marked set by set_config that the IN list
+// lacks; each name the opening sets that the list does not mark so; a SET LOCAL or a name of the IN
+// list that comes twice or out of the order the openings keep (openingHead, then the list's order);
+// any other statement, but the one that stops a transaction_timeout timer, the set_config statement
+// next to last and the savepoint last; and an opening that does not end with the savepoint, after
+// which a value it set would be set back by an error in the work.
 func openingFaults(opening string, read bool) []string {
 	var faults []string
 	statements := strings.Split(opening, "\n")
@@ -455,7 +465,7 @@ func openingFaults(opening string, read bool) []string {
 	local := map[string]string{}
 	var localOrder, configOrder []string
 	config := map[string]bool{}
-	stopped := false
+	stopped, saved := false, false
 	for i := 1; i < len(statements); i++ {
 		statement := strings.TrimSuffix(statements[i], ";")
 		switch {
@@ -468,7 +478,7 @@ func openingFaults(opening string, read bool) []string {
 			localOrder = append(localOrder, name)
 		case statement == stopTransactionTimer:
 			stopped = true
-		case i == len(statements)-1 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
+		case i == len(statements)-2 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
 			for quoted := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(statement, resetPrefix), ")"), ", ") {
 				name := strings.TrimSuffix(strings.TrimPrefix(quoted, "'"), "'")
 				if quoted != "'"+name+"'" || name == "" {
@@ -481,9 +491,15 @@ func openingFaults(opening string, read bool) []string {
 				config[name] = true
 				configOrder = append(configOrder, name)
 			}
+		case i == len(statements)-1 && statement == savepointLine:
+			saved = true
 		default:
-			faults = append(faults, fmt.Sprintf("statement %d, %q, is no SET LOCAL, no stop of the transaction_timeout timer and no last set_config statement", i+1, statements[i]))
+			faults = append(faults, fmt.Sprintf("statement %d, %q, is no SET LOCAL, no stop of the transaction_timeout timer, no set_config "+
+				"statement next to last and no savepoint last", i+1, statements[i]))
 		}
+	}
+	if !saved {
+		faults = append(faults, fmt.Sprintf("the opening does not end with %s, so an error in the work would set each value it set back", savepointLine))
 	}
 	var wantLocal, wantConfig []string
 	byName := map[string]LeftSetting{}
@@ -551,11 +567,12 @@ func openingFaults(opening string, read bool) []string {
 }
 
 // Each opening sets exactly the entries LeftSettings marks as set in the opening message, each in
-// the form the list names and with the list's value for that opening, and no other name, and stops
-// a left transaction_timeout's timer (openingFaults). Two controls show the comparison names each
-// fault: a copy of OpenWrite without its SET LOCAL lock_timeout TO DEFAULT, which must be named as
-// missing, and a copy with a SET LOCAL of the first entry the list marks exempt, which must be
-// named as not marked.
+// the form the list names and with the list's value for that opening, and no other name, stops a
+// left transaction_timeout's timer, and ends with the savepoint (openingFaults). Three controls show
+// the comparison names each fault: a copy of OpenWrite without its SET LOCAL lock_timeout TO
+// DEFAULT, which must be named as missing; a copy with a SET LOCAL of the first entry the list marks
+// exempt, which must be named as not marked; and a copy without its savepoint, which must be named
+// as not ending with it.
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
 	const dropped = "SET LOCAL lock_timeout TO DEFAULT;\n"
 	exemptIndex := slices.IndexFunc(LeftSettings, func(setting LeftSetting) bool { return setting.Kind == Exempt && setting.Servers == "" })
@@ -569,6 +586,8 @@ func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
 		{"control: OpenWrite with SET LOCAL " + added + " TO DEFAULT",
 			strings.Replace(OpenWrite, applicationNameLine+"\n", applicationNameLine+"\nSET LOCAL "+added+" TO DEFAULT;\n", 1),
 			added + ": the opening sets it by SET LOCAL, and the list does not mark it set in the opening (it is exempt)"},
+		{"control: OpenWrite without its " + savepointLine, strings.TrimSuffix(OpenWrite, ";\n"+savepointLine),
+			"the opening does not end with " + savepointLine + ", so an error in the work would set each value it set back"},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			if control.opening == OpenWrite {
