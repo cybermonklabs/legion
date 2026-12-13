@@ -508,8 +508,9 @@ row_short_process() {
   expect_line "UNKNOWN: role: envoy-listener-gggggggggg-run01 (listener role retirement counts) ended with no last line after $(/bin/date -u -d "@$((t0 - 1800 + 50))" +%Y-%m-%dT%H:%M:%SZ)"
   expect_no_line "UNKNOWN: session"
   expect_verdicts UNKNOWN "NOT YET"
-  new_case "the first physical count at the process start is observed use, not an assumed zero"
+  new_case "a process's only observed physical count is at its start: role use, not an assumed zero"
   fleet --argjson s "$((t0 - 200))" '.processes[0].start = $s | .processes[0].first_delay = 0
+    | .processes[0].drop = [range($s + 60; $s + 300; 60)]
     | .processes[0].uses = [{at: $s, series: "envoy_role_lane_arrivals", labels: {family: "role"}, n: 1}]'
   reading
   expect_status 1
