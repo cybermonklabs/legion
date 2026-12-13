@@ -68,6 +68,7 @@ func init() {
 			fieldRowStandardForms,
 			fieldRowBuildDeploy,
 		)
+		registerIdentifierGitHubEntries(spec.id)
 	}
 
 	for _, ver := range []struct {
@@ -91,12 +92,14 @@ func init() {
 			{"population-authors", "population_authors[]"},
 			{"excluded-repos", "excluded_repos[]"},
 		} {
+			id := fmt.Sprintf("r14-put-api-%s-settings-delivery-%s", ver.prefix, field.slug)
 			registerIdentifierEntryBuilder(
-				fmt.Sprintf("r14-put-api-%s-settings-delivery-%s", ver.prefix, field.slug),
+				id,
 				identifierEntryKey{Method: http.MethodPut, Pattern: ver.pattern, Field: field.field, Branch: "default"},
 				fieldRowStandardForms,
 				fieldRowBuildDeliverySettings,
 			)
+			registerIdentifierGitHubEntries(id)
 		}
 	}
 

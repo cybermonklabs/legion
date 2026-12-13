@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -270,7 +271,8 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 	if h.Inputs.Mode == idRefModeComplete {
 		stack = h.ensureUpgradedFromWarning(t)
 	} else {
-		stack = h.ensureHeadStack(t)
+		// Production mode seeds delivery_settings directly, which requires the GitHub App.
+		stack = h.startGitHubEntryStack(t, "whole-set-production", h.Inputs.Head, false)
 		famWholeSetSeedDirectSQL(t, stack)
 	}
 
@@ -407,9 +409,27 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 	})
 
 	t.Run("delivery-settings", func(t *testing.T) {
+		deliveryStack := stack
+		if h.Inputs.Mode == idRefModeComplete {
+			// PUT /settings/delivery calls GitHub.CheckSource, so run this subtest on a short-lived
+			// App-enabled process on the upgraded DB and stop it before the next subtest.
+			started := time.Now()
+			deliveryStack = startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-ws-delivery", h.Inputs.Head, h.Rig, identifierStackOptions{
+				DatabaseURL: stack.DatabaseURL,
+				GitHub:      true,
+			})
+			t.Cleanup(func() {
+				elapsed := time.Since(started)
+				t.Logf("App family group whole-set/delivery-settings role=%s elapsed=%s window=10m", deliveryStack.Role, elapsed.Round(time.Millisecond))
+				if elapsed >= 10*time.Minute {
+					t.Errorf("App family group whole-set/delivery-settings outlasted its rate-reading window: %s", elapsed)
+				}
+				deliveryStack.stop(t)
+			})
+		}
 		tokens := []identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: famWholeSetLegacyPathLeft, Right: famWholeSetLegacyPathRight}}
 		t.Run("legacy-member-refused", func(t *testing.T) {
-			famWholeSetAssertRefusedNoEffect(t, stack, identifierBuiltRequest{
+			famWholeSetAssertRefusedNoEffect(t, deliveryStack, identifierBuiltRequest{
 				Method:      http.MethodPut,
 				Path:        "/api/v1/settings/delivery",
 				Body:        mustJSON(fieldRowDeliverySettingsPayload("deploy_workflow_path", famWholeSetLegacyPath)),
@@ -422,7 +442,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run("mixed-change-refused", func(t *testing.T) {
 			mixed := fieldRowDeliverySettingsPayload("deploy_workflow_path", famWholeSetLegacyPath)
 			mixed["staging_e2e_job_name"] = "valid-new-staging-e2e"
-			famWholeSetAssertRefusedNoEffect(t, stack, identifierBuiltRequest{
+			famWholeSetAssertRefusedNoEffect(t, deliveryStack, identifierBuiltRequest{
 				Method:      http.MethodPut,
 				Path:        "/api/v2/settings/delivery",
 				Body:        mustJSON(mixed),
@@ -435,7 +455,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 		t.Run("corrected-request-succeeds", func(t *testing.T) {
 			clean := fieldRowDeliverySettingsPayload("deploy_workflow_path", ".github/workflows/deploy-clean.yml")
 			clean["staging_e2e_job_name"] = "valid-new-staging-e2e"
-			ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+			ans, _, _ := deliveryStack.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodPut,
 				Path:       "/api/v2/settings/delivery",
 				Body:       mustJSON(clean),
@@ -446,7 +466,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 				t.Fatalf("corrected delivery settings status=%d, want 200", ans.status)
 			}
 			var gotPath, gotJob string
-			if err := stack.Pool.QueryRow(context.Background(),
+			if err := deliveryStack.Pool.QueryRow(context.Background(),
 				`SELECT deploy_workflow_path, COALESCE(staging_e2e_job_name, '') FROM delivery_settings`).Scan(&gotPath, &gotJob); err != nil {
 				t.Fatal(err)
 			}

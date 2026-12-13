@@ -522,10 +522,10 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	if h.Inputs.Mode == idRefModeComplete {
 		stack = h.ensureUpgradedFromWarning(t)
 	} else {
-		stack = h.ensureHeadStack(t)
+		// Production mode seeds delivery settings and deploys directly, which require the GitHub App.
+		stack = h.startGitHubEntryStack(t, "legacy-production", h.Inputs.Head, false)
 		famLegacySeedDirectSQL(t, stack)
 	}
-
 	famLegacyStateMu.Lock()
 	st := *famLegacyState
 	preDigests := map[string]string{}
