@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The Inbox opens a comment thread from `GET /api/v1/comments/{id}` and an issue-message
+  conversation from `GET /api/v1/issues/{key}/messages/{id}`, so opening one thread no longer
+  reads every comment or message of its issue or document. A row that names a reply opens that
+  reply and the replies under it. The thread draws before its issue read answers. A reply sent
+  from the Inbox, and another person's edit, delete or reply, refresh the open thread.
+  The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
+  selected thread's completed content: every visible body of the result, with no part still
+  attaching. It carries `element_timing` (`supported`, `unsupported` or `unknown`), the
+  answering read's `request_start_ms`, and, where a frame estimate came first, that estimate as
+  `estimate_ms`. A browser without Element Timing, or one that reports no such paint within a
+  second of the estimate, sends the estimate as before, with `render_source: frame_bound`.
+time: 2026-12-13T09:55:00Z
+custom:
+    Issue: LINUX-3826
