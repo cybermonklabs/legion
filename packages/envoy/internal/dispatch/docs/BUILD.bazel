@@ -205,6 +205,7 @@ go_test(
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
         "block_index_older_read_test.go",
+        "block_index_respelled_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
         "block_index_writers_test.go",

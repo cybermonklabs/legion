@@ -14,7 +14,7 @@ import (
 
 // ReadingCounts is how the plan answered the blocks whose reading in place it compared: Same and
 // Different are comparisons made, Unknown is a block it could not place or read, which keeps the
-// byte rule, and Ambiguous is a placement its parents left on more than one block that read apart.
+// byte rule, and Ambiguous is a placement that found more than one block of the row's sum.
 type ReadingCounts struct {
 	Same, Different, Unknown, Ambiguous int
 }
@@ -44,8 +44,8 @@ func newIndexedSource(number int, markdown string) *indexedSource {
 	return &indexedSource{version: number, markdown: markdown}
 }
 
-// whole is source's whole read, made now where no read was made or supplied, nil where the parser
-// refuses the markdown.
+// whole is source's whole read, made on the first call, nil where the parser refuses the
+// markdown.
 func (s *indexedSource) whole() *pmdoc.VersionRead {
 	if s.read == nil && !s.refused {
 		read, err := pmdoc.ReadVersion(s.markdown)

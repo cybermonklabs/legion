@@ -138,6 +138,8 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 		block            int
 		move             func(*pmdoc.Node) *pmdoc.Node
 		changed, unnamed bool
+		after            string
+		afterCuts        []cut
 	}{
 		{
 			name:   "a list lifted out of its item nests what it held beside",
@@ -148,6 +150,7 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 			before: "- a\n\n  b\n  c\n",
 			cuts:   []cut{{"bullet_list", "- a\n\n  b\n  c"}, {"paragraph", "a"}, {"paragraph", "b\n  c"}},
 			block:  2,
+			after:  "b\n  c\n", afterCuts: []cut{{"paragraph", "b\n  c"}},
 			move: func(tree *pmdoc.Node) *pmdoc.Node {
 				paragraph := tree.Children[0].Children[0].Children[1]
 				tree.Children = []*pmdoc.Node{paragraph}
@@ -202,6 +205,9 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 			moved := row.move(tree)
 			pmdoc.EnsureBlockIDs(tree)
 			markdown, blocks := renderedBlocks(t, tree)
+			if row.after != "" {
+				markdown, blocks = row.after, respelledVersionBlocks(t, tree, row.after, row.afterCuts)
+			}
 			var body string
 			for _, now := range blocks {
 				if now.ID == block.ID {

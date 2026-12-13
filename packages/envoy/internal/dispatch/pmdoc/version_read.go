@@ -66,7 +66,7 @@ func ReadVersion(markdown string) (*VersionRead, error) {
 // with), and the same children. A typed block's id is read from its opening line, so it counts;
 // no other block's id is written, and none counts.
 func (r *VersionRead) SameReading(i int, other *VersionRead, j int) bool {
-	return sameRead(r.nodes[i], other.nodes[j])
+	return sameBlockReading(r.nodes[i], other.nodes[j])
 }
 
 // PlacedIn is blocks, this writer's listing of rendering (RenderWithBlockOffsets), each placed in
@@ -96,7 +96,7 @@ func PlacedIn(markdown, rendering string, blocks []model.ArtifactBlock) ([]model
 	return placed, true
 }
 
-func sameRead(a, b *Node) bool {
+func sameBlockReading(a, b *Node) bool {
 	if a.Type != b.Type || a.Text != b.Text {
 		return false
 	}
@@ -106,7 +106,7 @@ func sameRead(a, b *Node) bool {
 	if !sameRawAttrMap(tokenAttrs(a.Type, a.Attrs), tokenAttrs(b.Type, b.Attrs)) || !sameWrittenMarks(sortedMarks(a.Marks), sortedMarks(b.Marks)) {
 		return false
 	}
-	return slices.EqualFunc(a.Children, b.Children, sameRead)
+	return slices.EqualFunc(a.Children, b.Children, sameBlockReading)
 }
 
 // blockPlacer lists a parse's blocks into read, each placed by the goldmark block it was
