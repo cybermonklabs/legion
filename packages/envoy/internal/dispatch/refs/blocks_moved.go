@@ -32,11 +32,8 @@ type indexedSource struct {
 	markdown string
 	read     *pmdoc.VersionRead
 	refused  bool
-	// sums is the hex sum of each block of read's slice, and children each block's children by
-	// the index of the block holding them, -1 for the top level, filled as placement asks for
-	// them.
 	sums     []string
-	children map[int][]int
+	children map[earlierPlace]earlierChildren
 }
 
 // The write's read-back belongs to its exact rendering, so a read of other bytes is not shared,
@@ -75,18 +72,35 @@ func (s *indexedSource) sum(index int) string {
 	return s.sums[index]
 }
 
-// childrenOf is the blocks of source's read that block above holds, -1 for the top level, each
-// that the bytes hold.
-func (s *indexedSource) childrenOf(above int) []int {
+type earlierPlace struct {
+	parent int
+	sum    string
+}
+
+type earlierChildren struct {
+	first, count int
+	same         bool
+}
+
+func (s *indexedSource) childrenOf(above int, sum string) earlierChildren {
 	if s.children == nil {
-		s.children = make(map[int][]int)
+		s.children = make(map[earlierPlace]earlierChildren, len(s.read.Blocks))
 		for index, block := range s.read.Blocks {
-			if block.From >= 0 {
-				s.children[block.Parent] = append(s.children[block.Parent], index)
+			if block.From < 0 {
+				continue
 			}
+			place := earlierPlace{parent: block.Parent, sum: s.sum(index)}
+			children := s.children[place]
+			if children.count == 0 {
+				children.first, children.same = index, true
+			} else if children.same && !s.read.SameReading(children.first, s.read, index) {
+				children.same = false
+			}
+			children.count++
+			s.children[place] = children
 		}
 	}
-	return s.children[above]
+	return s.children[earlierPlace{parent: above, sum: sum}]
 }
 
 type blockReading uint8
@@ -105,17 +119,18 @@ const (
 //
 // Each version is read whole, once (pmdoc.ReadVersion): the earlier one from the indexing before
 // this one in the transaction where it kept its read, else from the version's stored markdown;
-// this one from markdown. The earlier block is placed by identity: down its row's parents from the
-// top-level block that holds it, each step the one block under the step above whose slice of the
-// earlier version's markdown has the row's sum, which locates the row's own bytes. The answer
+// this one from markdown. The earlier block is placed down its row's parents from the
+// top-level block that holds it. At each step the candidates under that parent whose slices have
+// the row's sum must account for all claiming rows and read alike. Their first reading stands for
+// each of them, without assigning an order to the rows. The answer
 // comes from the two readings alone (SameReading), never from the sums. The block now is the
 // block this version's read lists at the block's own type and range.
 //
 // Each block whose reading cannot be had keeps the byte rule and is counted Unknown: a pass that
 // covers a version no pass indexed, whose block no read of the indexed version can stand for; a
 // row with no node or a broken chain of parents; a version the parser refuses; a step that finds
-// no block of the row's sum, or more than one, or whose row shares its parent and sum with another
-// row (both also counted Ambiguous); no block of the block's range now.
+// no block of the row's sum; candidates that do not account for all claiming rows or read apart
+// (both also counted Ambiguous); no block of the block's range now.
 func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, index BlockIndex, source *indexedSource,
 	nodes []model.ArtifactBlock, moved []int) ([]blockReading, error) {
 	answers := make([]blockReading, len(moved))
@@ -198,9 +213,8 @@ type rowPlace struct {
 	parent, sum string
 }
 
-// rowClaims counts the index's rows at each place. Where two rows claim one place, a step cannot
-// tell which slice is whose; that includes a row whose parent column the graph backfill left empty
-// while a top-level block holds the same bytes.
+// A backfilled row with no parent can claim a top-level block's place too, so the count must
+// account for every row before any candidate reading can stand for them.
 func rowClaims(rows map[string]storedBlock) map[rowPlace]int {
 	claims := make(map[rowPlace]int, len(rows))
 	for _, row := range rows {
@@ -209,31 +223,22 @@ func rowClaims(rows map[string]storedBlock) map[rowPlace]int {
 	return claims
 }
 
-// placeEarlier is the index in source's read of the block chain names, its top-level block first,
-// each step the one block under the step above whose slice has the row's sum (rows), -1 where a
-// step finds none; ambiguous reports a step that found more than one, or whose row shares its
-// place with another row (claims).
+// Equal candidate readings need no identity or row order; unequal ones cannot stand for one another.
 func placeEarlier(source *indexedSource, rows map[string]storedBlock, claims map[rowPlace]int, chain []string) (int, bool) {
 	above := -1
 	for _, id := range chain {
 		row := rows[id]
-		if claims[rowPlace{parent: row.parent, sum: row.sum}] > 1 {
-			return -1, true
+		children := source.childrenOf(above, row.sum)
+		if children.count != claims[rowPlace{parent: row.parent, sum: row.sum}] {
+			return -1, children.count > 0
 		}
-		found := -1
-		for _, index := range source.childrenOf(above) {
-			if source.sum(index) != row.sum {
-				continue
-			}
-			if found >= 0 {
-				return -1, true
-			}
-			found = index
-		}
-		if found < 0 {
+		if children.count == 0 {
 			return -1, false
 		}
-		above = found
+		if !children.same {
+			return -1, true
+		}
+		above = children.first
 	}
 	return above, false
 }

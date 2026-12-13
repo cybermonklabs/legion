@@ -2,12 +2,15 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -270,65 +273,75 @@ const engineRewordedDocument = "See [**RFC** \\[7231\\]](https://x.test) for det
 // reworded it. No block's reading is left unknown.
 func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testing.T) {
 	t.Parallel()
-	tx := windowFixture(t)
-	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "rolling-md")
-	tree, err := pmdoc.ParseRendering(mixedDocument)
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown, blocks := renderedBlocks(t, tree)
-	if markdown != mixedDocument {
-		t.Fatalf("this build writes %q, the test needs %q", markdown, mixedDocument)
-	}
-	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
-	if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
-		t.Fatalf("index version 1: won %t, %v", won, err)
-	}
-	reword := func(was, now string) string {
-		id := ""
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == "paragraph" && len(node.Children) == 1 && node.Children[0].Text == was {
-				node.Children[0].Text, id = now, node.ID()
+	for _, row := range []struct{ name, before, respelled string }{
+		{"mixed", mixedDocument, engineRewordedDocument},
+		{"identical rules", "first\n\n---\n\nmiddle\n\n---\n\nClosing paragraph.\n",
+			"first\n\n***\n\nmiddle\n\n***\n\nClosing paragraph, reworded.\n"},
+		{"identical lists", "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph.\n",
+			"first\n\n* x\n* y\n\nmiddle\n\n* x\n* y\n\nClosing paragraph, reworded.\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx := windowFixture(t)
+			artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "rolling-md")
+			tree, err := pmdoc.ParseRendering(row.before)
+			if err != nil {
+				t.Fatal(err)
 			}
-			return true
+			markdown, blocks := renderedBlocks(t, tree)
+			if markdown != row.before {
+				t.Fatalf("this build writes %q, the test needs %q", markdown, row.before)
+			}
+			insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
+			if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+				t.Fatalf("index version 1: won %t, %v", won, err)
+			}
+			reword := func(was, now string) string {
+				id := ""
+				pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+					if node.Type == "paragraph" && len(node.Children) == 1 && node.Children[0].Text == was {
+						node.Children[0].Text, id = now, node.ID()
+					}
+					return true
+				})
+				if id == "" {
+					t.Fatalf("no paragraph reads %q", was)
+				}
+				return id
+			}
+
+			closing := reword("Closing paragraph.", "Closing paragraph, reworded.")
+			rendering, renderingBlocks := renderedBlocks(t, tree)
+			respelled, placed := pmdoc.PlacedIn(row.respelled, rendering, renderingBlocks)
+			if !placed {
+				t.Fatalf("the engine's %q is not placed as this build's %q", row.respelled, rendering)
+			}
+			versionTwoAt := versionOneAt.Add(time.Hour)
+			if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, versionTwoAt, row.respelled, respelled); counts.Unknown != 0 || counts.Same == 0 {
+				t.Errorf("version 2, the engine's spelling, counts the readings %+v; want no unknown and some the same", counts)
+			}
+
+			first := reword("first", "first, again")
+			thisBuild, thisBuildBlocks := renderedBlocks(t, tree)
+			versionThreeAt := versionTwoAt.Add(time.Hour)
+			if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion, versionThreeAt, thisBuild, thisBuildBlocks); counts.Unknown != 0 || counts.Same == 0 {
+				t.Errorf("version 3, this build's spelling, counts the readings %+v; want no unknown and some the same", counts)
+			}
+			for _, block := range thisBuildBlocks {
+				body := thisBuild[block.From:block.To]
+				wantVersion, wantAt, wantTexts := 1, versionOneAt, []string{}
+				switch block.ID {
+				case closing:
+					wantVersion, wantAt = 2, versionTwoAt
+				case first:
+					wantVersion, wantAt, wantTexts = 3, versionThreeAt, []string{body}
+				}
+				version, changedAt, sum, texts := indexedChange(t, tx, artifact, block.ID, 3)
+				if version != wantVersion || !changedAt.Equal(wantAt) || sum != BlockTextSum(body) || !slices.Equal(texts, wantTexts) {
+					t.Errorf("%s written %q stands at version %d (%s), sum %s, texts at version 3 %q; want version %d (%s), its sum, texts %q",
+						block.Type, body, version, changedAt, sum, texts, wantVersion, wantAt, wantTexts)
+				}
+			}
 		})
-		if id == "" {
-			t.Fatalf("no paragraph reads %q", was)
-		}
-		return id
-	}
-
-	closing := reword("Closing paragraph.", "Closing paragraph, reworded.")
-	rendering, renderingBlocks := renderedBlocks(t, tree)
-	respelled, placed := pmdoc.PlacedIn(engineRewordedDocument, rendering, renderingBlocks)
-	if !placed {
-		t.Fatalf("the engine's %q is not placed as this build's %q", engineRewordedDocument, rendering)
-	}
-	versionTwoAt := versionOneAt.Add(time.Hour)
-	if counts := indexVersion(t, tx, artifact, 2, pmdoc.RendererVersion+1, versionTwoAt, engineRewordedDocument, respelled); counts.Unknown != 0 || counts.Same == 0 {
-		t.Errorf("version 2, the engine's spelling, counts the readings %+v; want no unknown and some the same", counts)
-	}
-
-	first := reword("first", "first, again")
-	thisBuild, thisBuildBlocks := renderedBlocks(t, tree)
-	versionThreeAt := versionTwoAt.Add(time.Hour)
-	if counts := indexVersion(t, tx, artifact, 3, pmdoc.RendererVersion, versionThreeAt, thisBuild, thisBuildBlocks); counts.Unknown != 0 || counts.Same == 0 {
-		t.Errorf("version 3, this build's spelling, counts the readings %+v; want no unknown and some the same", counts)
-	}
-	for _, block := range thisBuildBlocks {
-		body := thisBuild[block.From:block.To]
-		wantVersion, wantAt, wantTexts := 1, versionOneAt, []string{}
-		switch block.ID {
-		case closing:
-			wantVersion, wantAt = 2, versionTwoAt
-		case first:
-			wantVersion, wantAt, wantTexts = 3, versionThreeAt, []string{body}
-		}
-		version, changedAt, sum, texts := indexedChange(t, tx, artifact, block.ID, 3)
-		if version != wantVersion || !changedAt.Equal(wantAt) || sum != BlockTextSum(body) || !slices.Equal(texts, wantTexts) {
-			t.Errorf("%s written %q stands at version %d (%s), sum %s, texts at version 3 %q; want version %d (%s), its sum, texts %q",
-				block.Type, body, version, changedAt, sum, texts, wantVersion, wantAt, wantTexts)
-		}
 	}
 }
 
@@ -496,5 +509,44 @@ func TestASuppliedReadIsSharedOnlyForItsOwnBytes(t *testing.T) {
 		if whole := source.whole(); whole == nil || whole.Markdown != markdown {
 			t.Errorf("the version %q is read as %+v", markdown, whole)
 		}
+	}
+}
+
+// Eight times as many siblings permits 24 times the work, not the 64 times a scan per row costs.
+func TestPlacingEarlierBlocksIsLinearInTheSiblingCount(t *testing.T) {
+	// Not parallel: Growth measures CPU time on the calling thread.
+	fixture := func(size int) func() func() {
+		var markdown strings.Builder
+		for index := range size {
+			fmt.Fprintf(&markdown, "item %08d\ncontinued\n\n", index)
+		}
+		read, err := pmdoc.ReadVersion(markdown.String())
+		if err != nil || read == nil || len(read.Blocks) != size {
+			t.Fatalf("read %d siblings: %v", size, err)
+		}
+		source := newIndexedSource(1, markdown.String(), read)
+		rows := make(map[string]storedBlock, size)
+		chains := make([][]string, size)
+		for index := range size {
+			id := fmt.Sprint(index)
+			rows[id] = storedBlock{sum: source.sum(index), node: id}
+			chains[index] = []string{id}
+		}
+		claims := rowClaims(rows)
+		return func() func() {
+			earlier := &indexedSource{version: 1, markdown: source.markdown, read: read, sums: source.sums}
+			return func() {
+				for index, chain := range chains {
+					if got, ambiguous := placeEarlier(earlier, rows, claims, chain); ambiguous || got != index {
+						t.Fatalf("sibling %d placed at %d, ambiguous %t", index, got, ambiguous)
+					}
+				}
+			}
+		}
+	}
+	growth, small, large := cputest.Growth(3, 8, fixture(1_000), fixture(8_000))
+	t.Logf("placement CPU: 8 x 1,000 siblings %s; 8,000 siblings %s; growth %.2f (at most 24)", small, large, growth)
+	if growth > 24 {
+		t.Fatalf("placing eight times as many siblings costs %.2f times the work, past the linear allowance of 24", growth)
 	}
 }
