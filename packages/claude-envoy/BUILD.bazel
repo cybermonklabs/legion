@@ -155,16 +155,20 @@ bun_test(
 # files in bun_test in CI (job 150545040111) and passed in runs of the files one after another.
 # stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
 # dist/ the build gives; the other three build the plugin they run themselves. The reference rows
-# of answers-claude.test.ts and codex-real.test.ts start a NATS server under the runner's Docker
-# when LEGION_TEST_NATS_URL is unset, and that daemon is outside the sandbox's mounts, so the
-# target runs outside it. None of the five reads LEGION_E2E.
+# of answers-claude.test.ts and codex-real.test.ts relay over the NATS server LEGION_TEST_NATS_URL
+# names, which the target inherits from the run, and start one under the runner's Docker when it
+# is unset, as on the test-arm64 leg; that daemon is outside the sandbox's mounts, so the target
+# runs outside it. None of the five reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
-    env_inherit = ["LEGION_TEST_CODEX"],
+    env_inherit = [
+        "LEGION_TEST_CODEX",
+        "LEGION_TEST_NATS_URL",
+    ],
     script = "test:alone",
     tags = [
         "cpu:4",

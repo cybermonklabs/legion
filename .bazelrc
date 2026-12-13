@@ -64,8 +64,8 @@ test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # gives a deadline of at most 3600 s, so none gains time.
 test:ci --test_timeout=60,300,900,4200
 # The environment the tests read to decide whether a missing tool fails or skips the test, and
-# the databases and NATS servers a job starts for its tests. A bare --test_env passes a variable
-# only where the job sets it.
+# the databases a job starts for its tests. A bare --test_env passes a variable only where the
+# job sets it.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_TEST_OMP
@@ -74,8 +74,11 @@ test:ci --test_env=LEGION_TEST_UV
 test:ci --test_env=LEGION_TEST_PG_DSN
 test:ci --test_env=DISPATCH_TEST_DATABASE_URL
 test:ci --test_env=BROKER_TEST_DATABASE_URL
-test:ci --test_env=LEGION_TEST_NATS_URL
-test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
+# The job's core-only NATS service belongs to the Bun targets whose env_inherit names its URL.
+# Go testnats fixtures start isolated JetStream servers instead. A Docker-less run may explicitly
+# pass both --test_env=LEGION_TEST_NATS_URL and --test_env=LEGION_TEST_NATS_MONITOR_URL for its own
+# compatible, exclusive JetStream server; forwarding either globally would select it in every
+# fixture and let unrelated test binaries reset the same server.
 # Actual runner executable/shared-library bytes and service image/settings identities.
 # setup-bazel exports LEGION_RUNNER_TOOLS. ci-leg.sh's service step collects actual job services,
 # including preparation's pg-stat-statements container, into frozen test:ci entries.

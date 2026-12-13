@@ -65,6 +65,7 @@ import {
 import { z } from "zod";
 import pkg from "../package.json";
 import { REQUEST_LABEL, REREAD_MARKER, SUMMARY_LIMIT } from "../src/controller-open-records";
+import { hasJetStream } from "../test/nats-jetstream";
 
 // The operator's controller on the real, interactive Oh My Pi, as `legion controller start` runs
 // it: both plugins, the controller's environment, and `/legion-controller-start` on the command
@@ -85,7 +86,7 @@ import { REQUEST_LABEL, REREAD_MARKER, SUMMARY_LIMIT } from "../src/controller-o
 // NATS server, as in pi-envoy's real-binary tests. A run without both skips, except on GitHub
 // Actions, where it fails instead (`ompNatsGuard`): there ci.yaml's test-x86_64 leg, which runs
 // //packages/pi-legion:bun_test, installs Oh My Pi (LEGION_TEST_OMP) and starts the NATS service
-// (LEGION_TEST_NATS_URL), which .bazelrc's test:ci passes to the test, and the target's own env
+// (LEGION_TEST_NATS_URL), which the target inherits, and the target's own env
 // sets LEGION_E2E_DISPATCH_STACK=1 for the cases on a real Dispatch, whose Postgres the leg starts.
 const { skip, setup, onActions } = ompNatsGuard();
 /** The NATS server alone, for the one case below that needs no Oh My Pi binary. */
@@ -1366,28 +1367,11 @@ await connection.close();`,
   RELAY_ROW_GUARD_MS
 );
 
-/**
- * Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
- * to make a stream. CI's pi-legion job runs nats:2.10 with no JetStream, where no stream can capture
- * a relay subject and `deleteRelayCapturingStreams` deletes nothing (the relay case above runs that
- * path there); a pod's `nats-server -js` runs them.
- */
-const natsJetStream =
-  natsUrl === undefined
-    ? false
-    : await (async (): Promise<boolean> => {
-        const probe = await connect({ servers: natsUrl });
-        try {
-          await probe.jetstreamManager();
-          return true;
-        } catch (error) {
-          // nats.js answers a server with no JetStream with the code "503".
-          if (error instanceof Error && "code" in error && error.code === "503") return false;
-          throw error;
-        } finally {
-          await probe.close();
-        }
-      })();
+// Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
+// to make a stream. CI's test-x86_64 leg serves a core-only nats:2.15.1, where no stream can
+// capture a relay subject and `deleteRelayCapturingStreams` deletes nothing (the relay case above
+// runs that path there); a pod's `nats-server -js` runs them.
+const natsJetStream = natsUrl === undefined ? false : await hasJetStream(natsUrl);
 
 /**
  * A stream of the case's own on one relay subject of its own, which `deleteRelayCapturingStreams`

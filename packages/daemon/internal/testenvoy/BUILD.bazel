@@ -30,7 +30,12 @@ go_test(
         "LEGION_E2E_PG_DSN",
         "LEGION_RUN_FUZZ_ITERS",
     ],  # keep
-    tags = ["x86_64"],
+    # Its listener tests start NATS containers through the runner's Docker (testnats).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],  # keep
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",
