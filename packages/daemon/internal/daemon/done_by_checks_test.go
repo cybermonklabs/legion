@@ -1582,6 +1582,8 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	if lastLaunch(t, r.rt, architect.token).BootToken != architect.bootToken {
 		r.relaunched(architect)
 	}
+	// Once close-wait.md shows the end, its row takes the end out of the stored wait (ClearWaitShown).
+	r.heldOutbox.hold(issue, record.OutboxKindCloseWaitPublish)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{GrantID: architect.grant(), Issue: issue,
 		Defect: strconv.FormatInt(request.ID, 10), Reason: "The widgets report their merge on main: the check after the merge passes there."}, false)
 	var withdrawn api.DefectWithdrawResponse
@@ -1600,6 +1602,7 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	if ended := r.storedWait(issue).Ended; ended == nil || ended.Generation != 2 || ended.PullRequest != 0 {
 		t.Fatalf("%s's stored wait after the withdrawal names the end %+v, want change 2 ended with no pull request", issue, ended)
 	}
+	r.heldOutbox.releaseKind(issue, record.OutboxKindCloseWaitPublish)
 }
 
 // closesOnTheNewAssessment is the close after the change's end. A pass of the check after the merge,

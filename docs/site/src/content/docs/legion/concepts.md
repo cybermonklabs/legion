@@ -1093,6 +1093,8 @@ Withdrawing a reason of an active change requests that read immediately, without
 A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
 
 A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
+Recovery also requires a fresh read in the change's generation in which every check the production look runs passes.
+That set must be nonempty; a pass outside it cannot replace those passes or the bound assessment.
 Recording a result for an `after_merge` or `default_branch` Verification check with no `ci_check` requests that assessment while the change remains open.
 The daemon delivers its task to the checking role, using the production-check opening, look ID, pending wake and whole-check bound.
 The task names the carried production failures it assesses.

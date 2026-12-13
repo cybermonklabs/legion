@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -17,28 +18,33 @@ import (
 )
 
 // A close read queued before a production next change counts for that change when its read begins
-// after the change started. The executor carries the record's generation to the workflow, so passing
-// after_merge checks end the change without a pull request.
+// after the change started. After a bound production assessment passes, the executor's current
+// generation lets passing after_merge checks end the change without a pull request.
 func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
 	since := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	readAt := since.Add(time.Hour)
+	now := since.Add(2 * time.Minute)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, quietLogger())
 	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
 	issue.Phase, issue.Status = phase.Implementing, "in_progress"
 	issue.Generation, issue.NextChange, issue.NextChanges = 4, 4, 1
-	putOutboxIssue(t, pool, records, issue)
 	merge := record.Merge{Number: 70, Head: "1111111111111111111111111111111111111111",
 		SHA: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", Base: "main", Repo: "acme/widgets", MergedAt: since}
+	issue.NextChangeFollows, issue.NextChangeFollowsRepo = merge.Number, merge.Repo
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
 		if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge); err != nil {
 			return err
 		}
 		_, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: 3,
-			Kind: record.DefectKindProduction, Text: "The service failed after its merge.", ReportedAt: since, CarriedBy: 4})
+			Kind: record.DefectKindProduction, Text: "The service failed after its merge.", Head: merge.SHA, ReportedAt: since, CarriedBy: 4})
 		return err
 	}); err != nil {
 		t.Fatalf("store the merge and the production defect: %v", err)
@@ -61,6 +67,29 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
 		handlers: []intake.Handler{engine}, now: func() time.Time { return readAt }}
+	apply := func(id string, fact intake.Fact) {
+		t.Helper()
+		result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine)
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s = %+v, %v", id, result, err)
+		}
+	}
+	// A result requests the bound assessment only for a production-look check of the newest read.
+	// That read is the preceding generation's, so it cannot end the change.
+	apply("preceding-generation-read", intake.CloseChecksRead{Issue: issue.Key, Generation: 3, ReadAt: since.Add(time.Minute),
+		Answer: &record.CheckReadAnswer{Results: board.results}})
+	now = now.Add(time.Minute)
+	apply("production-recovery-result", intake.DispatchResultChanged{Key: issue.Key, Seq: 1, ResultID: "result-pass",
+		Check: "c-after", Verdict: "pass", Commit: merge.SHA})
+	assessment := readProductionCheck(t, pool, records, issue.Key)
+	current := storedIssueOf(t, ctx, pool, records, issue.Key)
+	if !assessment.Open() || !assessment.Reassesses(*current) || assessment.Generation != 4 || !assessment.OpenedAt.After(since) {
+		t.Fatalf("the recovery result opened %+v, want change 4's bound retained-merge assessment", assessment)
+	}
+	now = now.Add(time.Minute)
+	apply("production-recovery-assessed", intake.CheckReport{Issue: issue.Key, Look: assessment.Looks, OpenedAt: assessment.OpenedAt,
+		Verdict: "pass", Summary: "The service answers again at the retained merge."})
+	now = readAt.Add(time.Minute)
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: 3}, since))
 	err := runner.execute(ctx, row)
 	runner.settle(ctx, row, err)

@@ -1675,7 +1675,7 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 	}
 	if !recorded && !held.SameWrite(own) {
 		if held.Issue != "" {
-			if err := r.dispatch.PostMessage(ctx, row.Issue, held.Fence()); err != nil {
+			if err := r.dispatch.PostMessage(ctx, row.Issue, held.Fence(), ""); err != nil {
 				return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)
 			}
 		}

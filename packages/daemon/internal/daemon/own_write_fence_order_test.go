@@ -110,8 +110,8 @@ func (d *fenceOrderWriter) IssueRow(ctx context.Context, key string) (dispatch.I
 	return read, err
 }
 
-func (d *fenceOrderWriter) PostMessage(ctx context.Context, key, body string) error {
-	if err := d.Client.PostMessage(ctx, key, body); err != nil {
+func (d *fenceOrderWriter) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	if err := d.Client.PostMessage(ctx, key, body, idempotencyKey); err != nil {
 		return err
 	}
 	d.fenced.Store(true)
@@ -295,6 +295,8 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	}
 	r.consumerApply(t, *initial.echo)
 	initial.echoApplied = true
+	// This synchronous rig has no timer to pay admission's pass before the rank read.
+	settleOwedPasses(t, r.pool, r.handlers...)
 	r.ranked()
 	r.started(mnwChild, 2, claim.RoleController)
 	sequence := d.patch(mnwChild, map[string]any{"status": "needs_review"})

@@ -470,12 +470,12 @@ type retryingWriteFence struct {
 	fences []string
 }
 
-func (d *retryingWriteFence) PostMessage(ctx context.Context, key, body string) error {
+func (d *retryingWriteFence) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
 	d.fences = append(d.fences, body)
 	if d.err != nil {
 		return d.err
 	}
-	return d.Client.PostMessage(ctx, key, body)
+	return d.Client.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 // A failed fence leaves the first writer's asker and operation intact and still answers the

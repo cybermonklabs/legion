@@ -372,9 +372,9 @@ func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issu
 // so it moves the issue's sequence as Dispatch does.
 type fencingDispatch struct{ *outboxDispatch }
 
-func (d fencingDispatch) PostMessage(ctx context.Context, key, body string) error {
+func (d fencingDispatch) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
 	d.issue.LastSeq++
-	return d.outboxDispatch.PostMessage(ctx, key, body)
+	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 // An outbox hand-over due at a reading where another write's row stands — a controller's write

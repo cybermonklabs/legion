@@ -2417,7 +2417,7 @@ func (s *server) fenceOwnWrite(ctx context.Context, held record.OwnWriteAsker) e
 	if held.Issue == "" {
 		return nil
 	}
-	if err := s.dispatch.PostMessage(ctx, held.Issue, held.Fence()); err != nil {
+	if err := s.dispatch.PostMessage(ctx, held.Issue, held.Fence(), ""); err != nil {
 		return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)
 	}
 	return nil

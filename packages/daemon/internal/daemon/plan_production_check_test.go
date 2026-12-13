@@ -692,7 +692,7 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
 	r.document("verification.md", doneByChecksVerification+
-		"\n:::check{#c-observation surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA separate observation is recorded.\n:::\n"+
+		"\n:::check{#c-observation surface=\"cli\" when=\"before_merge\" run=\"go test ./internal/widgets/\"}\nA separate observation is recorded.\n:::\n"+
 		"\n:::check{#c-sibling surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA sibling production observation is recorded.\n:::\n")
 	github.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
 	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))

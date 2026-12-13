@@ -301,12 +301,12 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 						t.Fatalf("the recovered task = %+v, want the original stopped task done without a restart", task)
 					}
 					// Old rows may remain, but neither the outbox nor delivery may start them.
-					if got.HoldsStart(queued) || record.PhaseHolds(&got, queued.Phase, queued.Generation) {
+					if got.HoldsStart(queued) || record.PhaseHolds(&got, queued.Role, queued.Phase, queued.Generation) {
 						t.Fatalf("the ended change still holds its queued task %+v", queued)
 					}
 					for _, request := range superviseRowsOf(t, rig.pool, waitRoot, "start") {
 						if request.Generation == changeGeneration && request.Task != "" &&
-							(got.HoldsStart(request) || record.PhaseHolds(&got, request.Phase, request.Generation)) {
+							(got.HoldsStart(request) || record.PhaseHolds(&got, request.Role, request.Phase, request.Generation)) {
 							t.Fatalf("the ended change still holds executable or deliverable work %+v", request)
 						}
 					}

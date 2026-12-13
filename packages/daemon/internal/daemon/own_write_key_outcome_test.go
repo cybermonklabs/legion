@@ -202,7 +202,7 @@ type lostRefusalDispatch struct {
 var errLostRefusal = errors.New("the connection ended before Dispatch's answer to the status request arrived")
 
 func (d *lostRefusalDispatch) SetStatusAtKeyed(ctx context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
-	if err := d.Client.PostMessage(ctx, reading.Key, "A message committed after the status writer's reading."); err != nil {
+	if err := d.Client.PostMessage(ctx, reading.Key, "A message committed after the status writer's reading.", ""); err != nil {
 		return dispatch.Issue{}, err
 	}
 	_, err := d.Client.SetStatusAtKeyed(ctx, reading, status, key)
@@ -766,6 +766,8 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 		again.written.Status != record.DoneStatus || again.written.LastSeq <= shown.LastSeq {
 		t.Fatalf("the close made again sent %+v, answered %+v, %v; want done at %d under a new key, landed", again.write, again.written, again.err, shown.LastSeq)
 	}
+	// This synchronous rig has no timer to pay the close's admission pass.
+	settleOwedPasses(t, r.pool, r.handlers...)
 	closed := r.issue(mnwRoot)
 	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || !closed.Lingers() || r.slotted(mnwRoot) {
 		t.Fatalf("%s after the close made again stands in %s with %s, lingering %t, slotted %t; want the close taken: done, lingering, its slot freed",
