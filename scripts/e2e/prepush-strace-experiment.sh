@@ -201,6 +201,10 @@ else:
         stop("base arm failed another way", f"no failure at the original destination assertion, prepush_step_test.go:{lines[0]}")
     else:
         facts["base_push_exit"] = assertion.group(1)
+        # strace 6.8 exits 1 after the failed PTRACE_LISTEN (strace/strace#433); CI's push got -1
+        # at the rig's five-minute bound. Any other code is not this fault's.
+        if assertion.group(1) not in ("1", "-1"):
+            stop("base arm failed another way", f"the push exited {assertion.group(1)}, neither 1 nor -1")
 if base_target is not None:
     if f"ptrace(PTRACE_LISTEN,pid:{base_target},sig:0): Input/output error" not in base_output:
         stop("base arm failed another way", f"the base recorder printed no PTRACE_LISTEN EIO for the selected child {base_target}")
@@ -208,28 +212,19 @@ if base_target is not None:
     if not listen.search(base_trace.read_text()):
         stop("missing witness", f"the outer tracer shows no real PTRACE_LISTEN of {base_target} returning EIO")
 
-architect = assertion is not None and assertion.group(1) != "-1"
 result = {
     "stage": 1,
     "counts": "nothing",
     "revisions": (evidence / "revisions.env").read_text().splitlines(),
     "distinguished": not stops,
     "stop_conditions": stops,
-    "report_to_architect_before_stage_2": (
-        f"the base arm failed the destination assertion with the real EIO and exit {assertion.group(1)}, not the -1 CI printed"
-        if architect else None),
     "facts": facts,
 }
 (evidence / "stage1-result.json").write_text(json.dumps(result, indent=2) + "\n")
 for line in stops:
     print(f"STOP {line}", file=sys.stderr)
-if architect and not stops:
-    print(f"REPORT TO THE ARCHITECT BEFORE STAGE 2: {result['report_to_architect_before_stage_2']}")
 sys.exit(1 if stops else 0)
 PY
 ps_end
-ps_outcome='the arms are distinguished: mechanics, compatibility checks and baseline qualify, the base fault arm fails at the destination assertion after a real PTRACE_LISTEN EIO and the corrected one lands; Stage 1 counts nothing'
-if architect_note=$(jq -r '.report_to_architect_before_stage_2 // empty' "$evidence/stage1-result.json") && [ -n "$architect_note" ]; then
-  ps_outcome="$ps_outcome; REPORT TO THE ARCHITECT BEFORE STAGE 2: $architect_note"
-fi
+ps_outcome="the arms are distinguished: mechanics, compatibility checks and baseline qualify, the base fault arm fails at the destination assertion with exit $(jq -r .facts.base_push_exit "$evidence/stage1-result.json") after a real PTRACE_LISTEN EIO and the corrected one lands; Stage 1 counts nothing"
 run_end

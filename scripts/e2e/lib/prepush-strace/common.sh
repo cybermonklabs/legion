@@ -4,7 +4,7 @@
 # ps_lib, ps_kind, ps_timeout and ps_outcome, sources lib/run-verdict.sh and lib/print-log.sh, and
 # traps EXIT to ps_cleanup.
 
-ps_tag=refs/tags/preserve/INFRA-8089/base-strace-recorder-r2
+ps_tag=refs/tags/preserve/INFRA-8089/base-strace-recorder-r3
 ps_case=TestPushStepTrustsNoUnlistedDestination/jj_git_push/a_served_repository_the_role_lists_itself
 ps_pattern='^TestPushStepTrustsNoUnlistedDestination$/^jj_git_push$/^a_served_repository_the_role_lists_itself$'
 ps_work=''

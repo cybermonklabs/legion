@@ -15,7 +15,7 @@ Its 45-minute limit is a first-run ceiling, not a measurement.
 
 The two arms differ in the inner recorder alone.
 The corrected recorder is the checkout's `install.sh` build.
-The base recorder is the build of the `install.sh` in the worktree (`BASE_DIR`) of `BASE`, the commit `refs/tags/preserve/INFRA-8089/base-strace-recorder-r2` names: the head with only the recorder correction taken out of the recipe, a constructed arm and not an untouched `main`.
+The base recorder is the build of the `install.sh` in the worktree (`BASE_DIR`) of `BASE`, the commit `refs/tags/preserve/INFRA-8089/base-strace-recorder-r3` names: the head with only the recorder correction taken out of the recipe, a constructed arm and not an untouched `main`.
 Both arms run the same head tree, helper, overlay, launcher, supervisor, outer tracer and `LEGION_PREPUSH_STRACE` interface; [the helpers' document](./prepush-strace-helpers.md) gives the process tree, the filter, the selected query and its witness.
 
 |step|what it runs|
@@ -39,10 +39,11 @@ The stop gate ends the run non-zero and prints a `STOP <condition>: <detail>` li
 
 - `equal failure across arms` and `arms not distinguished`: the corrected fault arm failed as the base did, or the base fault arm did not fail.
 
-- `base arm failed another way`: no failure at the original destination assertion, `r.landed`'s `the push exited <exit>, want it to reach its destination` at the line of `untouched(t, without)`, found in the source and not taken as a fixed line number, or no `ptrace(PTRACE_LISTEN,pid:<child>,sig:0): Input/output error` from the base recorder.
+- `base arm failed another way`: no failure at the original destination assertion, `r.landed`'s `the push exited <exit>, want it to reach its destination` at the line of `untouched(t, without)`, found in the source and not taken as a fixed line number; an exit other than `1` or `-1` there; or no `ptrace(PTRACE_LISTEN,pid:<child>,sig:0): Input/output error` from the base recorder.
 
 A base fault arm qualifies with the witness, the real kernel `PTRACE_LISTEN` `EIO` and the consumer's own failure at that assertion; a corrected fault arm with the witness and a whole pass, which holds the destination, its refs, `noStep`, no sentinel, `leftOf` and `samePrograms`.
-Where the base arm fails at the assertion with the real `EIO` and an exit code other than the `-1` CI printed, the run says so on a `REPORT TO THE ARCHITECT BEFORE STAGE 2` line and in `stage1-result.json`: Stage 2 then waits for the architect to fix the code it requires.
+strace 6.8 exits `1` after the failed `PTRACE_LISTEN`, as [strace/strace#433](https://github.com/strace/strace/issues/433) reports; CI's push got `-1` at the rig's five-minute bound, after a hang that stays an inference.
+So the base arm's push exit counts as either, and the run records the code it observed (dispatch://INFRA-8089/comment/7b1bff32-ed9b-490b-b45a-8edba05a0e22).
 A failed gate is never retried with the same inputs: the method changes first, on a new head.
 
 `PREPUSH_STRACE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, `revisions.env` (`HEAD`, the hosted run's head, `BASE` and `BASE_DIR`), `base-to-head.diff`, both recorders with their commands, logs, standard output, `install-identity.json` and `sha256.txt`, the helpers with their build commands and SHA-256, the overlay and its one-line diff, `test-environment.env`, `frozen.sha256` and its check, and under `runs/<name>/` each command, native `go test -json` stream (`events.jsonl`), standard error, exit status and time, each launch's `launcher.log`, `supervisor.log` and `outer.trace`, and the helper's wait status, with the gate's own `stage1-result.json`.

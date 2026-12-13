@@ -28,7 +28,7 @@ It passes once all six runs are recorded and the inputs are unchanged, whatever 
 It counts nothing itself.
 `forced-go.sh` v3 classifies the downloaded evidence later, each run's native stream and exit in its replay form, as each run's `replay.env` names them: `FORCED_GO_EVENTS=runs/<run>/events.jsonl FORCED_GO_EXIT=<exit>`.
 An observation needs the outer tracer's witness that the selected `PTRACE_GETSIGINFO` returned the injected `ESRCH` before the helper's kill, in the run's `launches/*/supervisor.log` and `outer.trace`.
-A base observation counts only with the real `ptrace(PTRACE_LISTEN,…): Input/output error` and the failure at the original destination assertion; a corrected one only when the push lands and every existing assertion passes.
+A base observation counts only with the real `ptrace(PTRACE_LISTEN,…): Input/output error` and the failure at the original destination assertion with the push's exit `1` or `-1`, recorded as observed; a corrected one only when the push lands and every existing assertion passes.
 A missing witness or facility, a failure the helper made, or another failure is unknown, never a pass or a fail, and is never retried with the same inputs.
 
 `PREPUSH_STRACE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps what Stage 1's does, with `runs/base-1` to `runs/corrected-3`, and no `stage1-result.json`.
