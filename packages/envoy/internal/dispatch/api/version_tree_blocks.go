@@ -13,11 +13,9 @@ import (
 // markdown, in document order: the installed schema, not the client, decides which nodes are
 // typed blocks and which attributes hold block references. An empty text has no tree and holds
 // no typed block, so it answers an empty list. exact is whether the strict read takes markdown
-// whole (pmdoc.DisplayExact). A text it refuses part of is drawn with that part as its literal
-// characters, and a tree this process could not build or decode is no reading of the text, so
-// both answer nil, which leaves typed_blocks out: a client then never reads such a version as
-// holding fewer typed blocks than its text writes, and a reader of the tree alone is answered as
-// before.
+// whole (pmdoc.DisplayExact). The display tree may still draw blocks after a strict refusal, but
+// it cannot certify a complete block list. A refusal or a missing or undecodable tree therefore
+// leaves typed_blocks out, without changing the display tree served to a reader.
 //
 // A typed block repeating the id of a typed block before it is not listed, since the block index
 // takes the first holder of an id for its node and lists no pointer of the repeat

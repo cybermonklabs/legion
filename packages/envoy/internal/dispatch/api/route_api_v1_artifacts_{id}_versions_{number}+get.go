@@ -52,7 +52,7 @@ var _ = declareRoute(routeDecl{
 		"document, else its slug), the block id and the pinned version (0 for none) it names. A typed " +
 		"block that repeats the id of one before it is not listed. An empty document answers an empty " +
 		"list, and a version whose tree Dispatch could not build carries neither member. A version part " +
-		"of which the strict read refuses, which the tree shows as literal text, carries no typed_blocks.",
+		"of which the strict read refuses carries no typed_blocks.",
 	Handler:   (*server).getArtifactVersion,
 	Successor: successorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
 	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
