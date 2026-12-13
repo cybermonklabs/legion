@@ -1806,6 +1806,7 @@
       "command": "test",
       "flags": [],
       "required": true,
+      "dispatch_scopes": ["dispatch-two-builds", "formal-models-deep"],
       "graph_audit": { "checker": "check_image_trigger_paths" },
       "executor": {
         "workflow": ".github/workflows/ci-job-lint.yaml",
@@ -1825,6 +1826,7 @@
       "command": "test",
       "flags": [],
       "required": true,
+      "dispatch_scopes": ["dispatch-two-builds", "formal-models-deep"],
       "graph_audit": { "checker": "test_inventory", "timeout_seconds": 120 },
       "executor": {
         "workflow": ".github/workflows/ci-job-lint.yaml",
@@ -1844,6 +1846,7 @@
       "command": "test",
       "flags": [],
       "required": true,
+      "dispatch_scopes": ["dispatch-two-builds", "formal-models-deep"],
       "graph_audit": { "checker": "ci_bazel_jobs_graph", "timeout_seconds": 600 },
       "executor": {
         "workflow": ".github/workflows/ci-job-lint.yaml",
