@@ -22,7 +22,8 @@
  * query whose line shows another return gets no kill.
  *
  * Each line of its log, on standard output, starts with the realtime clock in seconds. It ends
- * when the launcher writes to FD, which it does once the outer recorder has exited, or closes it.
+ * when the launcher writes to FD, which it does once the outer recorder has exited, or closes it,
+ * after it reads the then whole outer log one last time.
  *
  * Build: gcc -std=c11 -O2 -Wall -Wextra -Werror -o supervisor supervisor.c
  */
@@ -230,6 +231,11 @@ int main(int argc, char **argv) {
     if (watch[0].revents != 0) {
       char byte;
       if (read(channel, &byte, 1) == 1) reason = "recorder ended";
+      /* The launcher writes only once the outer recorder has exited, so its log is whole now. A
+         base recorder ends within milliseconds of the selected query (its PTRACE_LISTEN fails and
+         it detaches every tracee), so the witness can be among the log's last lines, and the
+         detached child is still alive for the kill. */
+      if (state == ARMED) scan(trace, 1);
       break;
     }
     if (watched == 2 && (watch[1].revents & POLLIN) != 0) {

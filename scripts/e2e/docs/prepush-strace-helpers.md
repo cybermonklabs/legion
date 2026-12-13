@@ -52,7 +52,7 @@ In the fault mode the supervisor answers it with `-ESRCH`; in the no-fault mode 
 
 A successful answer is not the witness.
 Upstream's order is kept: the selected query fails (or runs), the outer recorder writes the query's completed line, and only then does the supervisor kill the child.
-The supervisor reads `outer.trace` after each wakeup, at least every 10 ms, and sends `SIGKILL` once the line `ptrace(PTRACE_GETSIGINFO, <pid>, ...) = -1 ESRCH (No such process)` (fault) or `... = 0` (no-fault) is there.
+The supervisor reads `outer.trace` after each wakeup, at least every 10 ms, and once more when the launcher says the outer recorder has exited, and sends `SIGKILL` once the line `ptrace(PTRACE_GETSIGINFO, <pid>, ...) = -1 ESRCH (No such process)` (fault) or `... = 0` (no-fault) is there.
 The inner recorder is single-threaded and blocked in that query while it is selected, so the first completed line after the selection that names the query is that query's own; a line with another return is a `mismatch`, and no kill follows.
 It kills through a pidfd opened while the child was stopped, so a pid used again is never the one killed.
 A witness line the outer recorder has not written is a missing witness: the supervisor never kills without one.
