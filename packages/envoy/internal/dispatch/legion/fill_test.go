@@ -1055,6 +1055,43 @@ func TestAPredecessorRunHolderBelowTheStreamPositionMakesItsHeldRead(t *testing.
 	requireCaughtUp(t, rig.database, 80)
 }
 
+// TestAMessageOfADroppedStorePastTheStreamPositionEndsWhileAStoreReadIsOwed: INFRA's cursor
+// owes a store read and marks a store as no daemon of the project, and a message of that marked
+// store arrives past the cursor's stream position. The fill that rechecks the stream before taking
+// a message past that position leaves the marked store's message to its delivery, so the stream
+// position stays where it was. The delivery must still end, unapplied, rather than ask for that
+// fill again and again on the project's runner.
+func TestAMessageOfADroppedStorePastTheStreamPositionEndsWhileAStoreReadIsOwed(t *testing.T) {
+	t.Parallel()
+	const marked = "6e2a9c41-0b7d-4f53-a8e6-3d1c5b9f7a20"
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 50, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.settled()
+	want := storedRows(t, rig.database, "INFRA")
+	info, err := rig.publisher.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors set stream_seq = $1,
+		stream_subject = $2, read_reasons = '{store}', foreign_state_ids = array[$3]
+		where project = 'INFRA'`, int64(info.State.LastSeq), infraLane, marked); err != nil {
+		t.Fatal(err)
+	}
+	rig.publishMessage("INFRA", map[string]any{"project": "INFRA", "stateId": marked, "run": otherRun,
+		"firstSeq": 71, "seq": 71, "at": time.Now().UTC(),
+		"events": []map[string]any{change(71, "INFRA-1", moved("phase", "marked store"))}})
+	if !rig.runUntil(rig.acknowledgedAll, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatal("the message of the marked store was never acknowledged")
+	}
+	rig.drained("INFRA")
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("INFRA's rows are %v, want %v: no event of the marked store applied", got, want)
+	}
+}
+
 type interceptedStoredMessages struct {
 	storedMessages
 	next func(context.Context, string, uint64) (bus.StoredMessage, error)

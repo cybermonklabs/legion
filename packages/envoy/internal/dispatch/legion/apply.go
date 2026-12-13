@@ -460,8 +460,11 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		}
 	}
 	// A deferred read does not prove whether an old-baseline delivery follows a retained message
-	// of the new baseline. Recheck the stream before taking anything past its durable position.
+	// of the new baseline. Recheck the stream before taking anything past its durable position. A
+	// message of a store the cursor drops is never taken, and the fill leaves it to this delivery,
+	// so it moves no position: rechecking for it would ask for the same fill forever.
 	if current.follows(source.Identity()) && !attempt.filled && current.streamSeq != nil && attempt.seq > *current.streamSeq &&
+		!current.drops(message, source.Identity()) &&
 		(slices.Contains(current.readReasons, ReadReasonBoot) || slices.Contains(current.readReasons, ReadReasonStore)) {
 		return outcomeFill, nil, nil
 	}
