@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -75,12 +76,12 @@ func innermostOfQuotes(doc *pmdoc.Node) (*pmdoc.Node, int) {
 }
 
 // The route holds a client's tree to what a reader reads back and to what one document may hold.
-// A tree nesting the parser's 100 blocks is written and reads back; one nesting 101 is 400
-// INVALID_MARKDOWN. A typed block with no blockId, which the decoder takes and the serializer
-// refuses, is 400 INVALID_MARKDOWN, not a server fault. Code inside 100 quotes, each of whose
-// lines the serializer writes behind every quote's marker, is written and reads back while its
-// Markdown fits the 1 MiB a document holds, and one line more is 413 REQUEST_TOO_LARGE, with
-// pmdoc.Render, which has no bound, the measure of the Markdown.
+// A tree nesting the parser's 100 blocks, or its 32 typed blocks, is written and reads back; one
+// nesting 101 blocks or 33 typed blocks is 400 INVALID_MARKDOWN. A typed block with no blockId,
+// which the decoder takes and the serializer refuses, is 400 INVALID_MARKDOWN, not a server fault.
+// Code inside 100 quotes, each of whose lines the serializer writes behind every quote's marker,
+// is written and reads back while its Markdown fits the 1 MiB a document holds, and one line more
+// is 413 REQUEST_TOO_LARGE, with pmdoc.Render, which has no bound, the measure of the Markdown.
 func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -112,6 +113,15 @@ func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.
 	refused(t, "a typed block with no blockId", map[string]any{"type": "doc", "content": []any{
 		map[string]any{"type": "requirement", "content": []any{paragraph}},
 	}}, http.StatusBadRequest, "INVALID_MARKDOWN")
+	callouts := func(depth int) map[string]any {
+		block := paragraph
+		for i := range depth {
+			block = map[string]any{"type": "callout", "attrs": map[string]any{"blockId": fmt.Sprintf("callout-%d", i)}, "content": []any{block}}
+		}
+		return map[string]any{"type": "doc", "content": []any{block}}
+	}
+	write(t, "a tree nesting 32 typed blocks", callouts(32))
+	refused(t, "a tree nesting 33 typed blocks", callouts(33), http.StatusBadRequest, "INVALID_MARKDOWN")
 
 	codeText := func(lines int) string {
 		return strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 800)+"\n", lines), "\n")
