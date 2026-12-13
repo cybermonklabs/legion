@@ -30,15 +30,18 @@ begin
     return a = b;
 end $$;
 
+-- Custom plans detoast parameter constants before the header checks can reject external keys.
 create function public.priority_members_owe(p_key text) returns void
-language plpgsql security definer set search_path = pg_catalog, public as $$
+language plpgsql security definer set search_path = pg_catalog, public
+set plan_cache_mode = force_generic_plan as $$
 begin
     insert into public.priority_member_projects_owed (issue_key)
     values (case when pg_column_toast_chunk_id(p_key) is null and octet_length(p_key) <= 1000 then p_key end);
 end $$;
 
 create function public.issues_priority_members_owe() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public as $$
+language plpgsql security definer set search_path = pg_catalog, public
+set plan_cache_mode = force_generic_plan as $$
 begin
     if tg_op = 'TRUNCATE' then
         perform public.priority_members_owe(null);

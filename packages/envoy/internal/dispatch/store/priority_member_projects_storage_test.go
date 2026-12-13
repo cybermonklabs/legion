@@ -143,6 +143,7 @@ func pmToastUpdates(t *testing.T) {
 					pmExec(t, db.Pool, `alter table priority_members disable trigger priority_members_copy; alter table priority_members disable trigger priority_members_copy_issue; alter table priority_members disable trigger priority_members_copy_priority; alter table priority_members disable trigger priority_members_owed_issue; alter table priority_members disable trigger priority_members_owed_priority`)
 				}
 				tx := pmBegin(t, db)
+				pmExec(t, tx, `set local plan_cache_mode=force_custom_plan`)
 				before := pmToastCount(t, tx, "priority_members")
 				args := []any{key}
 				if strings.Contains(row.set, "$2") {
@@ -213,6 +214,7 @@ func pmSourceToast(t *testing.T) {
 					}
 				}
 				tx := pmBegin(t, db)
+				pmExec(t, tx, `set local plan_cache_mode=force_custom_plan`)
 				before := pmToastCount(t, tx, table)
 				args := []any{key}
 				if strings.Contains(sql, "$2") {
@@ -321,7 +323,9 @@ func pmMigrationBoundaries(t *testing.T) {
 		t.Fatal("copy progress started done")
 	}
 	pmDrain(t, db)
-	pmExec(t, db.Pool, `alter table issues disable trigger issues_priority_members_project; update issues set project_key='BETA',number=9 where key='ACME-1'; alter table issues enable trigger issues_priority_members_project`)
+	pmExec(t, db.Pool, `alter table issues disable trigger issues_priority_members_project`)
+	pmExec(t, db.Pool, `update issues set project_key='BETA',number=9 where key='ACME-1'`)
+	pmExec(t, db.Pool, `alter table issues enable trigger issues_priority_members_project`)
 	pmDrain(t, db)
 	var expected []string
 	if err := db.Pool.QueryRow(t.Context(), `select priority_members_chain_projects('chain','GAMMA-1')`).Scan(&expected); err != nil {

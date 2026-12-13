@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -111,11 +112,12 @@ func pmOwedIndexWait(t *testing.T) {
 	t.Run("an_owed_insert_meets_a_real_deadlock", pmOwedInsertDeadlock)
 }
 
-func pmRelationLocks(t *testing.T, tx pgx.Tx) []string {
+// The sampler's catalog-index locks must not become part of the writer's lock set.
+func pmRelationLocks(t *testing.T, db *store.Store, pid uint32) []string {
 	t.Helper()
-	rows, err := tx.Query(t.Context(), `select distinct n.nspname||'.'||c.relname||' '||l.mode
+	rows, err := db.Pool.Query(t.Context(), `select distinct n.nspname||'.'||c.relname||' '||l.mode
 		from pg_locks l join pg_class c on c.oid=l.relation join pg_namespace n on n.oid=c.relnamespace
-		where l.pid=pg_backend_pid() and l.granted order by 1`)
+		where l.pid=$1 and l.granted order by 1`, pid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,12 +144,13 @@ func pmOwedLockSet(t *testing.T) {
 			var actual, control []string
 			for side := range 2 {
 				if side == 1 {
-					pmExec(t, db.Pool, `create or replace function public.priority_members_owe(p_key text) returns void language plpgsql security definer set search_path=pg_catalog,public as $$begin return;end $$`)
+					pmExec(t, db.Pool, `create or replace function public.priority_members_owe(p_key text) returns void language plpgsql security definer set search_path=pg_catalog,public set plan_cache_mode=force_generic_plan as $$begin return;end $$`)
 				}
 				tx := pmBegin(t, db)
+				pid := backendPID(t, t.Context(), tx)
 				pmExec(t, tx, write.sql, write.args...)
 				pmExec(t, tx, `set constraints all immediate`)
-				locks := pmRelationLocks(t, tx)
+				locks := pmRelationLocks(t, db, pid)
 				if side == 0 {
 					actual = locks
 				} else {

@@ -662,13 +662,36 @@ func pmImmediateChange(t *testing.T) {
 }
 
 func pmChangeBesideReparent(t *testing.T) {
+	t.Run("the_changed_issue_is_the_new_parent", func(t *testing.T) {
+		db := pmOpen(t)
+		change := pmBegin(t, db)
+		pmExec(t, change, `update issues set project_key='ACME',number=9 where key='BETA-1'`)
+		changePID := backendPID(t, t.Context(), change)
+		move := pmBegin(t, db)
+		movePID := backendPID(t, t.Context(), move)
+		done := pmRun(t, func() error {
+			if _, err := move.Exec(t.Context(), `update issues set parent_key='BETA-1' where key='GAMMA-2'`); err != nil {
+				return err
+			}
+			return move.Commit(t.Context())
+		})
+		pmWaitPID(t, db, movePID, changePID, done)
+		if err := change.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		pmReceive(t, done)
+		pmWant(t, db, "GAMMA-2", "ACME", "GAMMA")
+		pmDrain(t, db)
+		pmEqual(t, db)
+	})
+	// A descendant parent keeps the changed ancestor in the chain without blocking the FK check.
 	for _, moveFirst := range []bool{false, true} {
 		t.Run(fmt.Sprint("reparent_first=", moveFirst), func(t *testing.T) {
 			db := pmOpen(t)
 			change := pmBegin(t, db)
 			move := pmBegin(t, db)
 			pmExec(t, change, `update issues set project_key='ACME',number=9 where key='BETA-1'`)
-			pmExec(t, move, `update issues set parent_key='BETA-1' where key='GAMMA-2'`)
+			pmExec(t, move, `update issues set parent_key='GAMMA-1' where key='GAMMA-2'`)
 			if moveFirst {
 				if err := move.Commit(t.Context()); err != nil {
 					t.Fatal(err)
@@ -684,8 +707,17 @@ func pmChangeBesideReparent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if moveFirst {
+				pmWant(t, db, "GAMMA-2", "ACME", "BETA", "GAMMA")
+				if pmPending(t, db) == 0 {
+					t.Fatal("the project change left a stale reparented copy without debt")
+				}
+			} else {
+				pmWant(t, db, "GAMMA-2", "ACME", "GAMMA")
+			}
 			pmDrain(t, db)
 			pmEqual(t, db)
+			pmWant(t, db, "GAMMA-2", "ACME", "GAMMA")
 		})
 	}
 }

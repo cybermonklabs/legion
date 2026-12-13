@@ -55,7 +55,8 @@ begin
 end $$;
 
 create function public.priority_members_owed() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public as $$
+language plpgsql security definer set search_path = pg_catalog, public
+set plan_cache_mode = force_generic_plan as $$
 begin
     if current_setting('dispatch.priority_member_upkeep', true) = 'on' then
         return null;

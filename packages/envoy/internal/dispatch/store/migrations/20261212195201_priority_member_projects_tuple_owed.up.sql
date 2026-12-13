@@ -2,7 +2,8 @@
 set local lock_timeout = '500ms';
 
 create function public.priority_tuples_priority_members_owe() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public as $$
+language plpgsql security definer set search_path = pg_catalog, public
+set plan_cache_mode = force_generic_plan as $$
 begin
     if tg_op = 'TRUNCATE' then
         perform public.priority_members_owe(null);
