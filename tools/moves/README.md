@@ -634,14 +634,12 @@ The unit preserves the runner's `HOME`, `BAZELISK_HOME`, pinned Bazelisk launche
 It does not inherit the outer checkout's `BAZELISK_VERIFY_SHA256`.
 Bazelisk selects and, if needed, acquires the native backend through its normal path from the frozen fixture's own `.bazelversion`.
 The scenario records that backend's reported release and install identity, checks its release against the fixture pin, and records its binary SHA256 against Bazelisk's native version/platform download metadata.
-Missing programs, fixture source, receipt setup or required repository-cache/disk-cache configuration fail rather than skip, and the failure names each missing input.
+Missing programs, fixture source, receipt setup or the required repository-cache configuration fail rather than skip, and the failure names each missing input.
 An additional native Bazel rc sets `build --jobs=2`; host Go uses `GOMAXPROCS=2` and `GOFLAGS=-p=2`.
 
-Both rows pass `job: envoy-infra-go` to `.github/actions/setup-bazel/action.yml`, so they share cache keys.
-The repository cache is restore-only.
-The disk cache is restore-only except on a same-repository pull request, where the caller does not run, so neither row saves one.
+Both rows use `.github/actions/setup-bazel/action.yml`, whose `~/.bazelrc` gives the restore-only shared repository cache and no disk cache.
 Where setup-bazel starts the shared remote cache (`.github/ci-notes/ci-caches.md#the-remote-cache`), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
-`cache-policy.txt` records only the two local cache-path lines; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
+`cache-policy.txt` records only the repository-cache line; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
 
 The native test stops only its fixture's Bazel servers, never the outer unit's server.
 Go's timeout can end the test before its synchronous `t.Cleanup` expunge finishes, leaving writers alive.
@@ -709,7 +707,7 @@ Under the target's undeclared outputs, `native-clock/` holds:
 - Source identity, selected tool/module pins, actual tool build information and binary/SDK hashes, plus explicit compile/cache policy.
   `compile-policy.txt` records the actual exported `GOMAXPROCS`, `GOFLAGS`, `GOTOOLCHAIN`, `GOWORK` and `GOENV` values, not an environment dump.
   `native-bazel.txt`, `native-bazel-metadata.txt` and `native-bazel.sha256` identify the fixture-selected backend independently of the outer checkout's backend.
-  The runner's own `.bazelrc` is hashed (`runner-bazelrc.sha256`), not copied, and only its two local cache-path lines are kept (`cache-policy.txt`), so authentication configuration is not published.
+  The runner's own `.bazelrc` is hashed (`runner-bazelrc.sha256`), not copied, and only its repository-cache line is kept (`cache-policy.txt`), so authentication configuration is not published.
 
 When both units are selected, two physical standard runners run instead of one.
 The conservative ceiling is 64 ARM runner-minutes instead of 32.

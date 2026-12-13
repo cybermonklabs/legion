@@ -148,8 +148,8 @@ export CARRY_NATIVE_CLOCK_RECORDER="$scratch/wrappers/legion-carry"
 printf 'build --jobs=2\n' > "$CARRY_NATIVE_CLOCK_POLICY"
 cp "$CARRY_NATIVE_CLOCK_POLICY" "$CARRY_NATIVE_CLOCK_OUTPUTS/native.bazelrc"
 cp "$self" "$CARRY_NATIVE_CLOCK_OUTPUTS/setup.sh"
-# The runner's HOME remains intact. The scenario requires its cache configuration and publishes
-# only that file's hash and the two cache lines, never the whole file (which could hold
+# The runner's HOME remains intact. The scenario requires its repository-cache configuration and
+# publishes only that file's hash and that one line, never the whole file (which could hold
 # authentication options) or the process environment.
 export GOWORK=off GOTOOLCHAIN=local GOENV=off GOMAXPROCS=2 GOFLAGS=-p=2
 for name in GOMAXPROCS GOFLAGS GOTOOLCHAIN GOWORK GOENV; do

@@ -349,9 +349,10 @@ func TestNativeClockBuild(t *testing.T) {
 }
 
 // nativeClockCacheConfiguration reads the runner's own .bazelrc, which setup-bazel writes and the
-// native Bazel commands read through the preserved HOME. It must give both shared caches by
-// absolute path. It returns the file, for its hash, and those two lines alone: a runner's
-// .bazelrc may hold authentication options, so nothing else of it is published.
+// native Bazel commands read through the preserved HOME. It must give the shared repository cache
+// by absolute path; setup-bazel sets no disk cache, and any remote-cache lines it adds reach the
+// nested Bazel through the same file. It returns the file, for its hash, and that one line alone:
+// a runner's .bazelrc may hold authentication options, so nothing else of it is published.
 func nativeClockCacheConfiguration() ([]byte, string, error) {
 	home := os.Getenv("HOME")
 	if home == "" {
@@ -360,26 +361,18 @@ func nativeClockCacheConfiguration() ([]byte, string, error) {
 	path := filepath.Join(home, ".bazelrc")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("%s must set common --repository_cache and common --disk_cache: %w", path, err)
+		return nil, "", fmt.Errorf("%s must set common --repository_cache: %w", path, err)
 	}
-	found := map[string]string{}
 	for line := range strings.Lines(string(data)) {
 		fields := strings.Fields(line)
 		if len(fields) != 2 || fields[0] != "common" {
 			continue
 		}
-		for _, option := range []string{"--repository_cache=", "--disk_cache="} {
-			if value, ok := strings.CutPrefix(fields[1], option); ok && filepath.IsAbs(value) {
-				found[option] = fields[1]
-			}
+		if value, ok := strings.CutPrefix(fields[1], "--repository_cache="); ok && filepath.IsAbs(value) {
+			return data, "common " + fields[1] + "\n", nil
 		}
 	}
-	for _, option := range []string{"--repository_cache=", "--disk_cache="} {
-		if found[option] == "" {
-			return nil, "", fmt.Errorf("%s sets no common %s<absolute path>", path, option)
-		}
-	}
-	return data, "common " + found["--repository_cache="] + "\ncommon " + found["--disk_cache="] + "\n", nil
+	return nil, "", fmt.Errorf("%s sets no common --repository_cache=<absolute path>", path)
 }
 
 // nativeClockRequireBuilt fails unless the native build's own event stream reports each derived
