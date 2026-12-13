@@ -133,7 +133,7 @@ export interface PhaseReminder {
    * phase worker's boot, for a worker that owes work nothing else will wake it for. The daemon's
    * answer when it is due decides whether it goes out. */
   readonly armResumeReminder: () => Promise<void>;
-  /** `message_start`: a turn is running, and every armed timer is now stale. */
+  /** Message storage can happen without a run, so only actual work invalidates armed timers. */
   readonly turnStarted: () => void;
   /** An input the session's hooks classified; `settle`, `refused` and `reminded` are this
    * module's own — the first two arrive through `settle` and `settleClosed`. */
