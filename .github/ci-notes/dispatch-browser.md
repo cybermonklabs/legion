@@ -92,16 +92,16 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone           10 s        62 s    293 s                6 min      6   1,347 s, 22 min 27 s        18, 267 s short
+  alone           10 s        62 s    236 s, provisional   5 min      5   1,287 s, 21 min 27 s        18, 207 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
-The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`: its 293 s in job 150594178574 of run 48960447382, after `deep-documents` joined `chromium-alone` ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
+The alone row is chromium-alone's slower shard, with a provisional browser-step estimate of 236 s from the same-Job main calibration in [the alone job's budget](#alone-budget); its two shard bounds are 4 and 5 minutes, and the other legs' bounds stay 3 minutes, from 141 s.
 Its set-up is 10 s, the most "Set up Bazel" took over the four alone legs of run 48960447382 (chromium-bus, job 150594178567), above the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 44 to 53 s the legs of run 48960447382 took.
-Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 6 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
+Both chromium-alone shard targets take Bazel's `long` timeout, 900 s, above either browser-step bound, so the step's bound fires first; the other three alone targets keep `moderate`, 300 s, above their 3-minute bounds.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -109,7 +109,7 @@ Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sect
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 267 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18 and 15 minutes, 9 s, 207 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
@@ -134,7 +134,8 @@ The embedder job's unit is its one target, a unit of each of the two jobs whose 
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
 
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
-The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
+The alone job's unit is its five legs' targets, which hold the same data, so ci.yaml's first job lists all five legs or none: chromium-alone's two (`e2e_chromium_alone_shard_1` and `_2`, whose `--shard=<n>/2` splits that project's rows, [the alone job's budget](#alone-budget) says why), then the chromium-bus, firefox-alone and webkit-alone projects' one each.
+Each matrix value of the job, its `leg`, runs the leg its target is at in the unit's sorted labels, which the step's `leg:` map writes out, and a leg that fails or uploads no blob fails the job, the merge job's reading one and so the calling job ci-ok reads.
 
 ## The third lane, references
 
@@ -203,7 +204,7 @@ shard and alone jobs would fail downloading an artifact their run never held. Th
 
 Why those two jobs do not build the binaries themselves: they run inside the browser container
 image, which carries Playwright and its browsers rather than Go, and building five commands once
-here keeps six shard legs and four alone legs from repeating the same Go build. The suite's own
+here keeps six shard legs and five alone legs from repeating the same Go build. The suite's own
 scripts execute what this job built instead of building it
 (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
 DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
@@ -272,8 +273,8 @@ must find the artifact this job uploaded on the attempt before.
 
 ## Dashboard
 
-Its thirteen consumers in the full lane are six shard legs, four alone
-legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs. In the
+Its fourteen consumers in the full lane are six shard legs, five alone
+legs (chromium-alone's two and `chromium-bus` among them), and the visual, multiprocess and embedder jobs. In the
 pull-request lane they are the six shard legs and the embedder and ask-card jobs.
 
 The shards and alone jobs need both; the
@@ -1154,47 +1155,51 @@ webkit-alone) and "Make the downloaded binaries executable" at 1 s (job 15059417
 the table's 9, 9 and 0 s. So they count 408 + 17 + 9 + 1 = 435 s, which the paragraphs below
 add up.
 
-chromium-alone runs the wall-clock specs `clockSpecNames` names, and it alone runs
-`conversation-large.e2e.ts`, whose three rows read one issue of 3,500 comments that its
-`beforeAll` seeds once. On pull-request run 47943619221, at 0fe7764b4d70, chromium-alone's
-browser step ran 27 rows in 176 s (23:38:55Z to 23:41:51Z; 2.9 min in Playwright's report),
-46 s of it that seed. The other three legs' browser steps took 43 s (firefox-alone), 60 s
-(webkit-alone) and 20 s (chromium-bus). Run 48080947203, above, read chromium-alone at 159 s
-with `block-places` and `selection-in-view-cost` and without `conversation-large`. So
-chromium-alone's browser step has a budget of its own. The first full-lane runs that held all
-three of those specs read it at 197 s (run 48605114674) and, after a merge of main, cut it at
-its 4-minute budget after 239 s (attempt 1 of run 48695701924); the re-run of that job at the
-same head took 224 s (attempt 2, 03:16:51Z to 03:20:35Z), and its whole job 371 s. Every spec
-of the leg was slower there than at 197 s, main's own included (`conversation-large` and
-`heavy-bodies` 11 per cent each), so the reading is the leg's and not one spec's. From the
-longest reading that completed then, 224 x 1.15 = 257.6 s gave the step 5 minutes. Then
-`deep-documents` joined the leg's specs with its five rows, and on pull-request run 48960447382,
-at 3001de2a450e, the step took 293 s (job 150594178574, 10:26:57Z to 10:31:50Z), and its whole
-job 444 s. From that reading, the longest that completed: 293 x 1.15 = 336.95 s, rounded up to
-6 minutes. Bazel's timeout on the leg's target must sit above that bound too. The BEP of that
-run records `testAttemptDurationMillis` 273680 for `//packages/dispatch:e2e_chromium_alone`, an
-attempt of 273.68 s, under `testTimeoutSeconds` 300, Bazel's `moderate`: 274 x 1.15 = 315 s
-passes 300 s, so that target takes `long`, 900 s (packages/dispatch/BUILD.bazel). 900 s is above
-the step's 360 s, so the step's bound fires first and fails the step by name. The other legs keep
-141 x 1.15 = 162 s -> 3 min, which none of them came near: in that run they took 59 s
-(firefox-alone), 65 s (webkit-alone) and 44 s (chromium-bus). Their targets keep `moderate`,
-whose 300 s is above those 3 minutes. A leg that outruns its budget fails the browser step by
-name.
+chromium-alone runs the wall-clock specs `clockSpecNames` names, including `conversation-large.e2e.ts`, whose three rows share one `beforeAll` seed of 3,500 comments.
+Before sharding, its longest completed browser step took 293 s in job 150594178574 of run 48960447382: 293 x 1.15 = 336.95 s, rounded up to 6 minutes.
+That bound is not raised.
+The project now runs in two legs, `chromium-alone-shard-1` and `chromium-alone-shard-2`, through `e2e_chromium_alone_shard_1` and `e2e_chromium_alone_shard_2`.
+Each passes `--project=chromium-alone --shard=<n>/2 --workers=1`; every row stays in that project, with its zero retries.
 
-What still holds in CI: Playwright goes on to a `deep-documents` row's next step after a missed
-deadline, but the leg's 6-minute step bound bounds the whole leg. The longest completed step,
-293 s, leaves that bound 67 s, so a row that spends more than that on missed deadlines ends the
-leg at the browser step, which fails by name.
+The split is Playwright's native split, not the parallel lane's time-weighted reporter.
+The configuration's `packages/dispatch/e2e/playwright.config.ts#fullyParallel: true` applies to chromium-alone too: Playwright splits by row count, not by file, while keeping the three serial conversation rows together.
+The suite script's explicit reporter list replaces the configuration's list and does not load shard-reporter.ts.
+A local command that must reproduce a CI leg names the same reporter list; a command that keeps the configuration's shard reporter uses its time-weighted placement instead.
 
-The job's sum counts the longest leg's browser step, chromium-alone's 360 s, four bounded
-artifact attempts (120 s each), the 435 s above for the steps without a budget and the two
-Bazel steps at their maxima, 10 s and 62 s ([the Bazel steps' section](#bazel-budgets)):
-1,347 s, 22 min 27 s. The job's ceiling stays 18 minutes, since no change raises a ceiling,
-so the sum is 267 s over it. Each leg's browser step still fires first.
+Measured on the source through 1dbdae771c4a, applied as a pinned patch to 2327099149f3, with the browser image and a native 4-CPU, 14-GiB test container:
+
+  run, leg                         row seconds, two runs   wall seconds, two runs
+  20261213T142221Z, shard 1          166.0, 160.1            186.0, 176.7
+  20261213T142221Z, shard 2          197.4, 185.2            269.2, 227.6
+  20261213T150300Z, main             200.0, 201.0            255.5, 243.6
+  20261213T150300Z, shard 1          146.6, 155.9            159.8, 170.3
+  20261213T150300Z, shard 2          175.2, 179.2            217.9, 220.5
+
+The calibration run is Job legion-rt-c28zs, full run id `20261213T150300Z-2327099149f3-4258`.
+It interleaved main at 49c6a355, shard 1, shard 2, main, shard 2 and shard 1 on one machine.
+The first run's full id is `20261213T142221Z-2327099149f3-3a16`.
+Its unsharded listing held 75 rows; the two legs ran 38 and 37, with no row missing or duplicated, and their blobs merged into 74 passed rows and one existing skipped row.
+Shard 1 runs agent-workspace-budget, agent-workspace-timing and 33 block-places rows.
+Shard 2 runs the remaining six block-places rows, conversation-large, deep-documents, heavy-bodies, inbox-dismissed-timing, nested-directive, priority-page-lab and selection-in-view-cost.
+Their row counts do not balance their wall times: conversation-large's shared seed adds time outside its row durations.
+
+The bounds are provisional until GitHub measures the split at the pushed source.
+GitHub's main-equivalent browser step took 260 s, whereas the earlier main builds measurement took 173 s; using that old ratio on a different machine confounds runner speed with node variation.
+The same-Job calibration above instead scales by 260 / 243.6 = 1.067, using the faster of its two main runs conservatively.
+Shard 1's maximum gives 170.3 x 1.067 = 181.8 s; plus 15 per cent is 209.0 s, rounded up to 4 minutes.
+Shard 2's maximum gives 220.5 x 1.067 = 235.3 s; plus 15 per cent is 270.7 s, rounded up to 5 minutes.
+Both exceed the rule's two-minute floor and stay below the former six-minute bound.
+Both targets retain `long`, 900 s, above their step bounds, so a hung browser step fails by name before Bazel's timeout.
+The other legs keep 141 x 1.15 = 162 s -> 3 min and `moderate`, 300 s.
+
+The job's sum counts the longest browser-step bound, 300 s, four bounded artifact attempts (120 s each), the 435 s above for steps without a budget, and the two Bazel steps at 10 s and 62 s:
+1,287 s, 21 min 27 s.
+The job's ceiling stays 18 minutes, 207 s below that sum; no ceiling or step bound is raised.
+
 
 ## Bus leg
 
-The fourth entry of the alone job's matrix is the Playwright project
+Another entry of the alone job's matrix is the Playwright project
 `packages/dispatch/e2e/configurations.ts#busProjectNames` names, `chromium-bus`
 (`packages/dispatch/e2e/playwright.config.ts#busProjects`): the rows whose claim is a delivery
 Dispatch's outbox makes. An answer goes to each agent its text names, an agent the answer named
@@ -1215,7 +1220,7 @@ that would see the file ignores it, and the project carries `default: false`.
 Why a leg of this job and not a shard leg. A shard leg runs a lane's ten projects in one run,
 which that refusal turns down, and its four stacks would need four buses; a leg of this job
 runs one project on one stack
-(`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers=1`), which is the
+(`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project"`), which is the
 whole of what the bus project asks. Its rows read no clock. Like the three clock projects, it
 downloads the binaries and the dashboard, builds the contracts, and starts one stack's Postgres
 without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
@@ -1331,11 +1336,9 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget is 6 minutes for chromium-alone and 3 for the other legs, which
-[the alone job's budget](#alone-budget) derives: chromium-alone's 293 s in job 150594178574 of
-run 48960447382 gives its 6, and the other legs' 141 s gives their 3. The containerised
-reading taken on sha256:ba003193 moves neither: the most this step took over the nine legs
-listed there is 69 s.
+The two chromium-alone steps have provisional bounds of 4 and 5 minutes, derived from their measured walls and the same-Job main calibration in [the alone job's budget](#alone-budget).
+GitHub must measure both legs at the pushed source before those estimates become GitHub measurements.
+The other legs retain their 3-minute bounds from the measured maximum of 141 s.
 
 ## Alone blobs
 
@@ -1346,7 +1349,7 @@ the shard job's upload of this name is and for the reason it gives.
 ## What the alone job collects after a run
 
 What the run left behind: the stack's own server logs, in the job's own log and collected
-into the one directory the `${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}` artifact takes, beside the sampler's two files, which
+into the one directory the `${{ inputs.job }}-record-alone-${{ matrix.leg }}-${{ github.run_attempt }}` artifact takes, beside the sampler's two files, which
 the browser step already wrote there. No file store runs on this machine, so there is no
 store log to collect.
 
