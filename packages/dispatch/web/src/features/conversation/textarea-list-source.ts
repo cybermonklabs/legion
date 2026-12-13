@@ -600,8 +600,8 @@ function sourceReading(text: string): Reading {
   }
   // A speculative blank can take every candidate out of its item. Their negative judgements
   // survive returning to the raw tree; otherwise dropping that blank would invent new chains.
-  // Once a settled chain survives, probing the remaining suffix together exposes independent
-  // chains without settling one per whole-text read.
+  // Once a settled chain survives, its own marker-only items must not split the batch of later
+  // chains. Quote boundaries still separate ownership, even inside a chain's item.
   const held = chainLines.map((chain) => underItemWords(tree, chain.number));
   let read: readonly Block[] = tree;
   let allHeld: readonly Block[] | undefined;
@@ -629,12 +629,29 @@ function sourceReading(text: string): Reading {
       text,
       trial.map(({ probe }) => probe)
     );
+    const items = itemTree(all);
+    const batched = new Set<number>();
+    for (let index = 0; index < settled; index++) {
+      if (held[index]) batched.add(chainLines[index].at);
+    }
     let run = settled;
-    while (run < chainLines.length && afterItemWords(all, chainLines[run].number)) run++;
+    let sameProbes = true;
+    for (; run < chainLines.length; run++) {
+      const chain = chainLines[run];
+      const now = afterItemWords(all, chain.number);
+      if (!now) {
+        let parent = items.get(chain.at)?.parent;
+        while (parent !== undefined && !batched.has(parent)) parent = items.get(parent)?.parent;
+        if (parent === undefined) break;
+        sameProbes = false;
+      } else {
+        batched.add(chain.at);
+      }
+      held[run] = now;
+    }
     if (run === settled) continue;
-    held.fill(true, settled, run);
     settled = run;
-    if (run === chainLines.length) allHeld = all;
+    if (run === chainLines.length && sameProbes) allHeld = all;
   }
   const candidates = chainLines.filter((_, index) => held[index]);
   let blocks: readonly Block[] = tree;

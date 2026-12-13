@@ -38,10 +38,11 @@ function press(text: string, key: Key): void {
 }
 
 /** A line read alone, as a chain's own line is, is no whole-text read. */
-function wholeReads(text: string, key: Key): number {
+function wholeReads(text: string, key: Key | "boxBlocks"): number {
   const read = spyOn(markdown, "fromMarkdown");
   try {
-    press(text, key);
+    if (key === "boxBlocks") boxBlocks(text);
+    else press(text, key);
     return read.mock.calls.filter(([value]) => String(value).length > text.length / 2).length;
   } finally {
     read.mockRestore();
@@ -133,6 +134,49 @@ for (const key of ["Enter", "Tab"] as const) {
     });
     expect(reads[0]).toBeGreaterThan(0);
     expect(reads).toEqual([reads[0], reads[0], reads[0]]);
+  });
+}
+
+for (const [family, inner] of [
+  ["nested-marker", "    - -"],
+  ["numbered-marker", "    1. 1."],
+] as const) {
+  test(`boxBlocks and keys batch ${family} candidates inside earlier chains`, () => {
+    press(alternating(2), "Enter");
+    press(alternating(2), "Tab");
+    for (const key of ["boxBlocks", "Enter", "Tab"] as const) {
+      const reads = [3, 6, 12, 24].map((units) => {
+        const last = `Last ${crypto.randomUUID()}`;
+        const lines = Array.from({ length: units }, () => `  - - \n${inner}\n  b`);
+        const text = `- a\n${lines.join("\n")}\n- ${last}`;
+        const count = wholeReads(text, key);
+        expect(chainLines(text)).toEqual(
+          Array.from({ length: units }, (_, index) => index * 3 + 2)
+        );
+        const blocks = boxBlocks(text);
+        expect(itemReadings(blocks)).toEqual([
+          ["a", null, 1],
+          ...Array.from({ length: units }, (): ItemReading[] => [
+            ["", "a", 2],
+            ["", "", 3],
+            ["", "", 3],
+            ["", "", 4],
+          ]).flat(),
+          [last, null, 1],
+        ]);
+        const item = blocks[0]?.type === "list" ? blocks[0].children[0] : undefined;
+        expect(
+          item?.children
+            .filter((child) => child.type === "paragraph")
+            .map((paragraph) =>
+              paragraph.children.map((child) => (child.type === "text" ? child.value : "")).join("")
+            )
+        ).toEqual(["a", ...Array.from({ length: units }, () => "b")]);
+        return count;
+      });
+      expect(reads[0]).toBeGreaterThan(0);
+      expect(reads).toEqual([reads[0], reads[0], reads[0], reads[0]]);
+    }
   });
 }
 
