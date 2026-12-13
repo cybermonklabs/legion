@@ -112,6 +112,9 @@ type transactionWay struct {
 // such connection reads its backend's start once as it connects, before the watch follows it, and
 // an own read left open when pgx closes the connection ends only once a read on a replacement
 // connection finds that backend gone (TestAFatalObserverConnectionRecoversWithoutPoisoningLaterCoverage).
+// A batch's first statement can set a setting for the batch's one transaction alone, as the store's
+// TryWrite sets lock_timeout and each of the Inbox's count slices sets plan_cache_mode
+// (api.inboxCountPlanMode): that is a batch sent with no begin, no way of its own.
 var transactionWays = map[string]transactionWay{
 	"Pool.Begin":        {opener: "beginOnPool", bound: callerTransactionBound},
 	"Pool.BeginTx":      {opener: "beginTxOnPool", bound: callerTransactionBound},

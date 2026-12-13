@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -348,12 +347,19 @@ func queueAskDetailsCounted(ctx context.Context, b *pgx.Batch, who model.Actor, 
 // blocks in all, in more statements.
 var inboxCountSlice = 5
 
+// inboxCountPlanMode is the first statement of each slice's transaction: it plans the slice's count
+// with the generic plan its prepared statement keeps (set_config's is_local ends it with the
+// slice's transaction). PostgreSQL costs the generic plan of a five-ask slice above a custom one,
+// so it planned each slice afresh, about 3.3 ms a slice and 0.66 s for an Inbox of 998 asks.
+const inboxCountPlanMode = `select set_config('plan_cache_mode', 'force_generic_plan', true)`
+
 // countAskBacklinksInSlices stamps each of asks with its count (applyAskBacklinkCounts), read by
-// refs.BacklinkCounts in statements of at most size asks each, each sent on q by itself. One
-// statement over every ask of the Inbox is one transaction whose reads grow with the asks, and
-// held its snapshot for 45 s cold under load; a slice holds its snapshot for one slice's reads.
-// Each slice reads its own snapshot, so two slices' counts can be from moments a few seconds
-// apart, which a display count can be. A read at a cut counts nothing, as queueAskDetails does.
+// refs.QueueBacklinkCounts in statements of at most size asks each, each in a batch of its own
+// after inboxCountPlanMode, so each is its own transaction. One statement over every ask of the
+// Inbox is one transaction whose reads grow with the asks, and held its snapshot for 45 s cold
+// under load; a slice holds its snapshot for one slice's reads. Each slice reads its own snapshot,
+// so two slices' counts can be from moments a few seconds apart, which a display count can be. A
+// read at a cut counts nothing, as queueAskDetails does.
 func countAskBacklinksInSlices(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, size int) error {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return nil
@@ -361,11 +367,14 @@ func countAskBacklinksInSlices(ctx context.Context, q queryer, who model.Actor, 
 	askIDs := distinctAskIDs(asks)
 	counts := make(map[string]int, len(askIDs))
 	for slice := range slices.Chunk(askIDs, size) {
-		sliced, err := refs.BacklinkCounts(ctx, q, who, "ask", slice, refs.AskBacklinkExclusions)
-		if err != nil {
+		batch := &pgx.Batch{}
+		store.QueueExec(batch, "plan the Inbox's count slice generically", inboxCountPlanMode)
+		if err := refs.QueueBacklinkCounts(ctx, batch, who, "ask", slice, refs.AskBacklinkExclusions, counts); err != nil {
 			return err
 		}
-		maps.Copy(counts, sliced)
+		if err := q.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
 	}
 	applyAskBacklinkCounts(asks, counts)
 	return nil

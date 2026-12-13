@@ -193,6 +193,59 @@ func TestTheInboxCountsItsAsksInSlicesAsOneStatementCountsThem(t *testing.T) {
 	}
 }
 
+// TestTheInboxCountsEachSliceUnderAGenericPlanThatEndsWithTheSlice: each slice of the Inbox's
+// counts runs with plan_cache_mode at force_generic_plan, which the slice's own batch sets
+// (inboxCountPlanMode), and the next statement on each connection the read used runs with the
+// default. The count statement is read through a rewrite that keeps its rows only where the
+// setting holds, so a slice that ran without it counts nothing for an ask that is cited. After the
+// read every idle connection of the server's pool reads the setting.
+func TestTheInboxCountsEachSliceUnderAGenericPlanThatEndsWithTheSlice(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "PLAN")
+	cited := map[string]int{}
+	for index := range 7 {
+		id := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
+			map[string]any{"question": fmt.Sprintf("Which plan counts ask %d?", index)})).ID
+		cited[id] = 1 + index%2
+		for range 1 + index%2 {
+			world.message(t, map[string]any{"body": "It waits on dispatch://" + world.issue + "/ask/" + id + "."}, "alice")
+		}
+	}
+	world.settle(t)
+	ctx := refs.WithCountStatement(context.Background(), func(statement, toKind string, _ []string, _ bool) string {
+		if toKind != "ask" {
+			return statement
+		}
+		return `select * from (` + statement + `) counted where current_setting('plan_cache_mode') = 'force_generic_plan'`
+	})
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/inbox", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	world.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/inbox: status=%d body=%s", response.Code, response.Body.String())
+	}
+	counts := countsByAskID(decodeBody[[]askBacklinkCount](t, response))
+	for id, want := range cited {
+		requireAskBacklinkCount(t, counts, id, want)
+	}
+	idle := world.served.deps.Store.Pool.AcquireAllIdle(context.Background())
+	if len(idle) == 0 {
+		t.Fatal("the pool holds no idle connection after the Inbox read")
+	}
+	for _, conn := range idle {
+		var mode string
+		err := conn.QueryRow(context.Background(), `select current_setting('plan_cache_mode')`).Scan(&mode)
+		conn.Release()
+		if err != nil {
+			t.Fatalf("read plan_cache_mode on a pooled connection: %v", err)
+		}
+		if mode != "auto" {
+			t.Errorf("a pooled connection's plan_cache_mode is %q after the Inbox read, want auto: the slice's setting outlived its transaction", mode)
+		}
+	}
+}
+
 // TestAV2AskWriteCountsItsBacklinksAsItsCaller: a /api/v2 write of an ask answers the ask's
 // referenced_by_count as its caller counts it (writtenAskV2's read-back), as the no-op that
 // answers in the write's place and GET /api/v2/asks/{id} count it, so the route never answers

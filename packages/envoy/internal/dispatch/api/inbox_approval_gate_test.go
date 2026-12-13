@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -211,9 +212,10 @@ const backlinkCountStatementStart = "select to_id, count(*)::int from ("
 // Each surface reads the same kinds at 3 and 12 rows, including an answer row in both Replies
 // pages. Every row's gate has the expected steps and states, and exactly the issue read's bytes.
 // Count both individual statements and round trips so an N+1 read fails even inside one batch.
-// The Inbox's asks' counts are the one designed exception: each slice of inboxCountSlice asks is
-// its own statement and round trip after the batch (countAskBacklinksInSlices), so they are counted
-// apart and every other statement and round trip stays fixed.
+// The Inbox's asks' counts are the one designed exception: each slice of inboxCountSlice asks is a
+// batch of its own after the Inbox's batch, its plan setting and then its count statement
+// (countAskBacklinksInSlices), so those batches are counted apart and every other statement and
+// round trip stays fixed.
 func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -238,7 +240,8 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 
 	type sent struct {
 		trips, batched, statements []string
-		// countSlices is how many round trips sent a statement counting asks' backlinks alone.
+		// countSlices is how many batches held a plan setting and a statement counting asks'
+		// backlinks.
 		countSlices int
 	}
 	read := func() map[string]sent {
@@ -255,12 +258,26 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			rows := gateRows(t, countedGet(t, handler, target), target)
 			trips, batched := counter.takeBatched()
 			statements := slices.Clone(batched)
-			countSlices := 0
+			countSlices, batchAt := 0, 0
 			for _, trip := range trips {
 				if !strings.HasPrefix(trip, "batch of ") {
 					statements = append(statements, trip)
+					if strings.HasPrefix(trip, backlinkCountStatementStart) {
+						t.Fatalf("GET %s sent a count statement alone, want it in its slice's batch", target)
+					}
+					continue
 				}
-				if strings.HasPrefix(trip, backlinkCountStatementStart) {
+				var size int
+				if _, err := fmt.Sscanf(trip, "batch of %d statements", &size); err != nil || batchAt+size > len(batched) {
+					t.Fatalf("GET %s: cannot match %q to the batched statements %v", target, trip, batched)
+				}
+				batch := batched[batchAt : batchAt+size]
+				batchAt += size
+				if slices.ContainsFunc(batch, func(statement string) bool { return strings.HasPrefix(statement, backlinkCountStatementStart) }) &&
+					strings.HasPrefix(target, "/api/v1/inbox") {
+					if size != 2 || batch[0] != inboxCountPlanMode || !strings.HasPrefix(batch[1], backlinkCountStatementStart) {
+						t.Fatalf("GET %s sent a count slice as %q, want its plan setting and then one count statement", target, batch)
+					}
 					countSlices++
 				}
 			}
@@ -273,7 +290,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 				wantSlices = (len(rows) + inboxCountSlice - 1) / inboxCountSlice
 			}
 			if countSlices != wantSlices {
-				t.Fatalf("GET %s sent %d count statements alone for %d rows, want %d in slices of %d",
+				t.Fatalf("GET %s sent %d count slices for %d rows, want %d in slices of %d",
 					target, countSlices, len(rows), wantSlices, inboxCountSlice)
 			}
 			seen := map[string]bool{}
@@ -328,7 +345,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	twelve := read()
 	for target, small := range three {
 		large := twelve[target]
-		smallStatements, largeStatements := len(small.statements)-small.countSlices, len(large.statements)-large.countSlices
+		smallStatements, largeStatements := len(small.statements)-2*small.countSlices, len(large.statements)-2*large.countSlices
 		smallTrips, largeTrips := len(small.trips)-small.countSlices, len(large.trips)-large.countSlices
 		if smallStatements != largeStatements || smallTrips != largeTrips {
 			t.Fatalf("GET %s: besides its count slices, 3 rows took %d statements in %d round trips; 12 rows took %d statements in %d round trips, want the same",
