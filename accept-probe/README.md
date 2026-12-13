@@ -81,3 +81,28 @@ storage, linked from LINUX-3830's Dispatch comment that names this commit.
 - `run-fbe9d840/`: Job `l3830-accept-probe2`, run `20261213T190546Z-fbe9d8400372-60ce`, archive
   sha256 `4bc62f873ae812f2bff951d9257b6cd9cd336472fc2ff10bb1383ac2b908f078`, pod log
   `2c700331ba48800bc2c0c6d486a3a80610b2b8e8e353f337bdb784829dc537bd`.
+
+## Two quote shapes, and the inline-content spelling check (run `da4d27b4`, and `main`)
+
+`run-da4d27b4/` (Job `l3830-accept-probe3`, run `20261213T191734Z-da4d27b45509-8bf7`, archive sha256
+`a67314d4cbb6b4dac8fc3c48f65d9acb9e7d93e152d4fa03a9147d1784b89465`, pod log
+`253d38352797b66cd624c0d126e06693b84adefbb3bd4b362a78231a773fd27e`) is the same probe with two
+more texts: `code-quote-opened-earlier` (`    code`, `>`, `> - -`, `>`, `>   text`, from
+`shapes/shapes.json`) and `ordered-item-quote-nocode` (`1. a`, a blank line, `   > - -`, `   >`,
+`   >   text`). At M, and with micromark's pull request 273 (`M-hunk`), both read back as the tree
+they were read as: the whole-document write, the insert and both stored-text judgments accept
+them, and the headless writer and the live editor's save and reload keep their trees. Neither holds
+a spread the writers drop: in a quote the blank line after the empty item spreads nothing.
+
+The same run, and `client-main-9e78cb99/` (script `client-main-9e78cb99.sh`, Job `l3830-client-main`,
+run `20261213T192232Z-9e78cb990a2e-b0f0`, archive sha256
+`7c7e3b549ca7e641036311abea746a0cb1b524c26f6575aae1969ed3accdef0a`, pod log
+`2ce51b3eddde48954bd406a3699445c5a892436c8054100ba019b0e77274d5f6`), record what `dispatch
+artifact` does with inline content: Dispatch's round trip (`docs.ReplacementRendering` for an
+existing document, `docs.SeedRendering` for a new one) and the client's `storedUpload`
+(`stored-spelling.ts`) over its answer (`roundtrip-*.jsonl`, `client-*.jsonl`). For the 29
+blank-line and code-free forms of the shape: at `main` the round trip refuses all 29; at M it
+refuses 23, and the client refuses the 6 quote forms as a text Dispatch stores under another
+spelling; with the acceptance-only change (`A-keep`, `A1-keep`) the round trip accepts all 29 and
+the client refuses all 29, since Dispatch stores the tight spelling. `dispatch doc-edit` runs no
+such check (`docEditCommand` in `documents.ts` has none).
