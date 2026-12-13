@@ -82,7 +82,7 @@ func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
 	require.ElementsMatch(t, []string{
 		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
-		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
+		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
@@ -99,6 +99,12 @@ func TestSchemaTypes(t *testing.T) {
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
+	client := s.Types["envoy-infra:aws:TaskClient"]
+	require.ElementsMatch(t, []string{"key", "securityGroupId"}, slices.Collect(maps.Keys(client.Properties)))
+	require.ElementsMatch(t, []string{"key", "securityGroupId"}, client.Required)
+	for _, component := range []string{"envoy-infra:aws:NatsService", "envoy-infra:aws:WebhookListener"} {
+		require.Equal(t, "#/types/envoy-infra:aws:TaskClient", s.Resources[component].InputProperties["clients"].Items.Ref)
+	}
 }
 
 func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {

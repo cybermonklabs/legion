@@ -251,6 +251,26 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
+// roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
+// topic (WaitsForRole).
+var roleWaitKinds = []OutboxKind{
+	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
+	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
+}
+
+// WaitsForRole is whether a row of kind publishes a message to one role's Envoy topic: an
+// architect's notice, a controller's notice, the merger's message that its pull request left the
+// merge queue, a merge forward's message, a hook's words, the end of a phase, a review cap's
+// prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
+// other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
+// that run, a row whose message the listener refused for the message itself (messageRefused,
+// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
+// names every kind the lanes run with its answer, so a kind added to a lane fails it until
+// somebody decides which it is.
+func (k OutboxKind) WaitsForRole() bool {
+	return slices.Contains(roleWaitKinds, k)
+}
+
 // LaneKey names one lane of one issue.
 type LaneKey struct {
 	Issue string
@@ -481,7 +501,7 @@ type NoticeKind string
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the tester's pass or fail). A
+// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
@@ -1138,13 +1158,16 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 	return stated
 }
 
-// CatchUpIssue is one issue of the tree as a catch-up lists it.
+// CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
+// issue's step where it stands at step (Issue.WorkerAt), a role the deployment defines, which the
+// phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
-	Key    string      `json:"key"`
-	Parent string      `json:"parent,omitempty"`
-	Title  string      `json:"title"`
-	Phase  phase.Phase `json:"phase"`
-	Status string      `json:"status"`
+	Key      string      `json:"key"`
+	Parent   string      `json:"parent,omitempty"`
+	Title    string      `json:"title"`
+	Phase    phase.Phase `json:"phase"`
+	StepRole claim.Role  `json:"stepRole,omitempty"`
+	Status   string      `json:"status"`
 }
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
@@ -1273,14 +1296,17 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // reached, or has not moved (dispatch://INFRA-2614).
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
-// would end that wait: the idle rule keeps the pod because a suspension the operator or the
-// controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
-// that hold); or no claim records the pod, no update round is open over it and no pause's hold
-// keeps it, so no round can open, and the deployment's idle release is off or a decline of the
-// pod stands (told once per wait by the start's fence). Its Role is the first waiting role, and
-// its Reason what the controller is told, in words built from structured fields alone. It tells
-// nobody to delete the pod: the pod's disk can hold work a role did not push.
+// that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
+// refused for the pod's update round — where something holds back what would end that wait: the
+// idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
+// of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim records the
+// pod, no update round is open over it and no pause's hold keeps it, so no round can open, and the
+// deployment's idle release is off or a decline of the pod stands (told once per wait by the
+// start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
+// a decline of it or a limit of the project on its update rounds holds that round back (the last
+// two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
+// Reason what the controller is told, in words built from structured fields alone. It tells nobody
+// to delete the pod: the pod's disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -1557,24 +1583,13 @@ type SuperviseRequest struct {
 	// entry, where the derivation serves it a task (workflow.Engine.StartArchitect), and the
 	// resume of a root a person answered (workflow.Engine.ResumeAwaitedRoot). The
 	// architect's start names no phase (Phase above), so the outbox holds it to the generation
-	// and the claim's given entry alone. Three more carry the entry the role's row already names
-	// without raising it: the send of an owed entry (workflow's SendOwedEntry), the sweep's start
-	// of a root architect behind its entry (workflow's SendArchitectStart) and the held phase's
-	// retry, which marks it with ResendEntry below. It is zero for every other
-	// operation, and for every start that hands no entry's work at all. Those starts, in full, so
-	// that no other comment need list them: the promotion's architect start of a root the
-	// derivation serves no task (admit's promotion), a child's own architect's plain start
-	// (workflow's gateOpened, which a child's first phase start runs, and reviveArchitect, which
-	// each phase start of a child runs), the roles admission brings back beside a re-admitted
-	// member's phase worker (admit's startMidPhaseMembers), the boot's resume by rule
-	// (workflow's booted), the boot's one-time start of a merger the `awaiting_merge` cutover left
-	// released (workflow's cutoverMergerRepair), the phase's resume task a ready worker level with
-	// the entry its phases row names is given (workflow's readyWorkerTask), the silence repair's
-	// resume task to a silent worker level with that entry (workflow's workerSilent), a production
-	// check's look (workflow's startLook), the pod wake (workflow's wakeRow), the resume of a
-	// cancelled idle release (the daemon's outbox) and a start queued for news of the approved
-	// design alone (News below, the daemon's design_changes reconcile). Each hands its role work
-	// it was already on, or work no phase entry numbers at all.
+	// and the claim's given entry alone. A start may carry the entry its role's row already names
+	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
+	// its entry, a held phase's retry, or a level-entry resume. A level resume uses the entry as
+	// the row's fence and provenance; the delivery itself uses entry zero.
+	// Entry is zero for an operation that hands no numbered entry's work, including a plain
+	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
+	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
@@ -1587,16 +1602,10 @@ type SuperviseRequest struct {
 	// architect start, and is queued on the architect's own issue: the tree root's for its
 	// summary, and the owning architect's for the holder form of a member in accepting.
 	News bool `json:"news,omitempty"`
-	// ResendEntry marks a start that hands the role the work of the entry its phases row already
-	// names rather than a new entry, so the claim's given entry does not decline the task
-	// (supervise.Claim.GivenEntry, the queue's entry test). The held phase's retry, by any route
-	// into it, is that start (workflow.Engine.restart): it raises no entry, and a claim whose
-	// worker confirmed that entry's last task and whose turn then ended holds it as its given one
-	// with no delivery pending, so the entry test alone would drop the retry's own task and
-	// relaunch the worker with no prompt. The outbox row-id guard still holds
-	// (supervise.Claim.DeliveredRows), so a retry of the row itself gives that task no second
-	// time. The phase-entry upgrade stamped it on each owed start whose claim already held an
-	// entry (migrations/20261111225552_phase_entry.up.sql), whoever had queued that start.
+	// ResendEntry marks work of the entry the phases row already names, so the claim's given
+	// entry does not decline it. A held phase's retry and a level-entry resume set it; for the
+	// latter the outbox uses the row's entry as a fence and sends the delivery at entry zero.
+	// The outbox row-id guard prevents a retry of the same row from sending the task twice.
 	ResendEntry bool `json:"resendEntry,omitempty"`
 	// ResumeTask marks Task as the phase's resume task (workflow's Engine.ResumeTask), the one a
 	// re-admitted tree's promotion gives a mid-phase child: a claim that already holds a task for
@@ -1646,7 +1655,7 @@ type SuperviseRequest struct {
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
 	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
-	// the store's PodRecords.WaitsForItsSlot's to say.
+	// the workflow's podBackstopDue's to say, by Issue.HoldsQueued.
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -1867,6 +1876,22 @@ type StartAt struct {
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 
+// BringsBack says whether the request is a start that brings a role back and hands it nothing: a
+// start that carries no task, no news, no entry, no production check's look and no wake's mark. It
+// is the start a re-admission's promotion writes for each role of a mid-phase member that has run
+// and is not the phase's own (admit's startMidPhaseMembers): the role comes back and is told
+// nothing. Such a start serves no work of the phase it names, which is the phase the member stood
+// in when it was queued, so it is held to that phase alone (Issue.HoldsStart) and not to the role
+// of the step: at the phase step the role is the running step's, and a role that ran another step
+// of the task is never that.
+func (r SuperviseRequest) BringsBack() bool {
+	return r.Op == "start" && r.Phase != "" && r.Task == "" && !r.News && r.Entry == 0 && r.CheckLook == 0 && r.WakeKind == ""
+}
+
+// LevelResume identifies a resume of an entry the claim has already been given. Its row fences
+// the entry, while the delivery carries entry zero.
+func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }
+
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
@@ -1894,17 +1919,12 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim (ClaimOrOwn) and the one check of
-// its project, the daemon's own token: the record cannot know it at the enqueue, so ClaimOf refuses
-// a named claim of another project before any executor path acts on it. project is the project's
-// token.
+// (SuperviseClaimNamed). claim.ResolveSlot is the shared resolution and project check, which
+// refuses a named claim of another project before any executor path acts on it. The record
+// cannot know that project at enqueue. project is the project's token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim != "" {
-		if p, ok := r.Claim.Project(); !ok || p != project {
-			return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
-		}
-	}
-	return ClaimOrOwn(project, issue, r.Role, r.Claim)
+	token, _, err := claim.ResolveSlot(project, issue, r.Role, r.Claim)
+	return token, err
 }
 
 // ClaimOrOwn is the claim a row or fact of role on issue that names named stands for: named, else
@@ -2282,7 +2302,7 @@ type ConflictDelivery struct {
 // in the order the deployment gates it, empty for a deployment that gates nothing.
 //
 // The row belongs to no issue: its issue column holds Project itself, the bare key, which the
-// same split_part every reader scopes a row by answers. The daemon publishes at every boot and
+// generated project column used by the readers also holds. The daemon publishes at every boot and
 // keeps no record of what it last published, so the route is what decides whether anything
 // changed; a boot whose list matches the stored one writes no row there and appends no event.
 type GatedStepsPublish struct {
@@ -2616,9 +2636,12 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
 // its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
-// carries them back as a fact the judge of the close reads. Generation is the generation the read
-// was queued for, retained in the stored payload. The returned fact uses the issue snapshot's
-// generation when the row begins its Dispatch reads. One row stands for an issue at a time.
+// carries them back as a fact the judge of the close reads. Generation is the generation the issue
+// stood at when the row was queued. The read carries back the generation of the issue record when
+// the read begins (the daemon's closeRead), so no reader of this release reads Generation. The
+// field stays because the outbox decodes a payload strictly and refuses an unknown field, so a row
+// an older daemon queued must still decode, and an older daemon tags its read with it. One row
+// stands for an issue at a time.
 type CloseRead struct {
 	Generation uint64 `json:"generation"`
 }
@@ -3268,11 +3291,11 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // MergeForwardWorker is the worker of issue at the phase at, the role that works it there
 // (Issue.WorkerAt: the role of its first running step at at, which at step is the role the plan
 // names, or the role phase.RoleFor gives at where no step runs there), and whether step of a merge
-// forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule the workflow
-// addresses the hold and the landed by (workflow's mergeForward, heldWorker, which the start's
-// hold and the completion fence read, and mergeForwardLanded) and a row of either is validated
-// against (validateOutboxPayload): each goes to the worker of the phase it names, and to no other
-// role.
+// forward, a hold or a landed, goes to it
+// (MergeForwardReaches). It is the one rule the workflow addresses the hold and the landed by
+// (workflow's mergeForward, heldWorker, which the start's hold and the completion fence read, and
+// mergeForwardLanded) and a row of either is validated against (validateOutboxPayload): each goes
+// to the worker of the phase it names, and to no other role.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
 	worker := issue.WorkerAt(at)
 	return worker, MergeForwardReaches(step, worker)

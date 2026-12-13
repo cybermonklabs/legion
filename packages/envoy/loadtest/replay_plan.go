@@ -1018,6 +1018,9 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				}
 			}
 			body[f] = nullIfEmpty(now)
+			if f == "blocked_by" {
+				body["needs"] = body[f]
+			}
 			statusChanged = statusChanged || f == "status"
 		}
 		if len(body) == 0 {

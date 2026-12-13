@@ -38,7 +38,7 @@ The checker reads the event term (`.github/scripts/check-image-trigger-paths.sh#
 The re-run term. `github.run_attempt == '1'` is the form rule 13 of check-workflow-files.sh gives a
 merge-group job (`.github/scripts/ci_workflow_rules.py#check_rerun_guard`).
 That attempt guard applies only to `merge_group`; a scheduled re-run still builds and probes while ci-ok requires the selected caller to succeed.
-A re-run attempt of a merge-group run skips the job, as it skips every job but `ci-ok` and `pr-title`: a group is tested once (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries).
+A re-run attempt of a merge-group run skips the job, as it skips every job but `ci-ok` and `pr-title`: a group is tested once.
 
 ci-ok's class.
 `.github/scripts/ci-ok-classes.jq` reads the job into `selected_by`, by its `worker_image` output, and into `merge_group_only`, because its `if:` holds `github.event_name == 'merge_group'`.
@@ -435,7 +435,6 @@ A label run checks out a pull request's merge commit and the nightly main's head
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.
 It refuses a count of 1,000 or more, GitHub's cap for a filtered workflow-run list, even when every returned row has a different ID.
-The approval-time run reader in `.github/scripts/large-pr-lanes.sh` uses the same validator.
 The worker-image script waits on one of the listed runs that completed with success, else on the oldest that is queued or in progress, and dispatches nothing.
 A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.

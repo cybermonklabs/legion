@@ -1,0 +1,2533 @@
+{
+  "dispatch-agent-token": {
+    "type": "aws:secretsmanager/secret:Secret",
+    "inputs": {
+      "description": "The bearer agents present to Dispatch dispatch",
+      "name": "dispatch/agent-token",
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-agent-token-value": {
+    "type": "random:index/randomPassword:RandomPassword",
+    "inputs": {
+      "length": 48,
+      "special": false
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-agent-token-version": {
+    "type": "aws:secretsmanager/secretVersion:SecretVersion",
+    "inputs": {
+      "secretId": "dispatch-agent-token_id",
+      "secretString": {
+        "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
+        "value": "sha256:a4bb57ca73a0e536a2e6d870311a8f49ce3047ac41a519449fadd371b6cd46c9"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-alarms": {
+    "type": "aws:sns/topic:Topic",
+    "inputs": {
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-copy-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "dispatch-asset-copy-execution-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-copy-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-asset-copy-execution-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-assets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-copy-first-run": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-asset-copy-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[?name==`dispatch-asset-copy`].exitCode | [0]' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-asset-copy exited $exit_code; container output: aws logs tail '/ecs/dispatch-asset-copy' --log-stream-names 'dispatch-asset-copy/dispatch-asset-copy/${task_arn##*/}' 'dispatch-asset-source/dispatch-asset-source/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "triggers": [
+        "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-asset-copy-task:7"
+      ],
+      "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-asset-copy-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[?name==`dispatch-asset-copy`].exitCode | [0]' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-asset-copy exited $exit_code; container output: aws logs tail '/ecs/dispatch-asset-copy' --log-stream-names 'dispatch-asset-copy/dispatch-asset-copy/${task_arn##*/}' 'dispatch-asset-source/dispatch-asset-source/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "dispatch-database-ingress-task",
+      "dispatch-nat",
+      "dispatch-private-0-routes",
+      "dispatch-private-1-routes",
+      "dispatch-private-routes",
+      "dispatch-public-0-routes",
+      "dispatch-public-1-routes",
+      "dispatch-public-routes",
+      "dispatch-task-egress-database",
+      "dispatch-task-sg-egress"
+    ]
+  },
+  "dispatch-asset-copy-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/dispatch-asset-copy",
+      "retentionInDays": 14,
+      "tags": {
+        "service": "dispatch-assets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-copy-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"dispatch-asset-source\", \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": false, \"user\": \"0\", \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"cp -a /srv/dispatch-web/assets/. /assets\"], \"mountPoints\": [{\"sourceVolume\": \"dispatch-assets\", \"containerPath\": \"/assets\", \"readOnly\": false}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-asset-copy\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-asset-source\"}}}, {\"name\": \"dispatch-asset-copy\", \"image\": \"public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\naws s3 cp --recursive /assets \\\"s3://dispatch-assets-000000000000-us-west-2/assets\\\" --no-progress\\n\"], \"dependsOn\": [{\"containerName\": \"dispatch-asset-source\", \"condition\": \"SUCCESS\"}], \"mountPoints\": [{\"sourceVolume\": \"dispatch-assets\", \"containerPath\": \"/assets\", \"readOnly\": true}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-asset-copy\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-asset-copy\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-asset-copy-execution-role",
+      "family": "dispatch-asset-copy",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "dispatch-assets"
+      },
+      "taskRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-asset-copy-task-role",
+      "volumes": [
+        {
+          "name": "dispatch-assets"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-asset-copy-execution-policy",
+      "dispatch-asset-copy-task-write"
+    ]
+  },
+  "dispatch-asset-copy-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-asset-copy-task-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-assets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-copy-task-write": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:test::dispatch-asset-store-bucket/assets/*\"}]}",
+      "role": "dispatch-asset-copy-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-store-bucket": {
+    "type": "aws:s3/bucket:Bucket",
+    "inputs": {
+      "bucket": "dispatch-assets-000000000000-us-west-2",
+      "forceDestroy": true,
+      "tags": {
+        "service": "dispatch-assets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-store-encryption": {
+    "type": "aws:s3/bucketServerSideEncryptionConfiguration:BucketServerSideEncryptionConfiguration",
+    "inputs": {
+      "bucket": "dispatch-asset-store-bucket_id",
+      "rules": [
+        {
+          "applyServerSideEncryptionByDefault": {
+            "sseAlgorithm": "AES256"
+          }
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-store-lifecycle": {
+    "type": "aws:s3/bucketLifecycleConfiguration:BucketLifecycleConfiguration",
+    "inputs": {
+      "bucket": "dispatch-asset-store-bucket_id",
+      "rules": [
+        {
+          "expiration": {
+            "days": 30
+          },
+          "filter": {
+            "prefix": ""
+          },
+          "id": "expire-assets-after-30d",
+          "status": "Enabled"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-store-ownership-controls": {
+    "type": "aws:s3/bucketOwnershipControls:BucketOwnershipControls",
+    "inputs": {
+      "bucket": "dispatch-asset-store-bucket_id",
+      "rule": {
+        "objectOwnership": "BucketOwnerEnforced"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-store-policy": {
+    "type": "aws:s3/bucketPolicy:BucketPolicy",
+    "inputs": {
+      "bucket": "dispatch-asset-store-bucket_id",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyInsecureTransport\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::dispatch-assets-000000000000-us-west-2\", \"arn:aws:s3:::dispatch-assets-000000000000-us-west-2/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-asset-store-public-access-block": {
+    "type": "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock",
+    "inputs": {
+      "blockPublicAcls": true,
+      "blockPublicPolicy": true,
+      "bucket": "dispatch-asset-store-bucket_id",
+      "ignorePublicAcls": true,
+      "restrictPublicBuckets": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backfill-files-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "dispatch-backfill-files-execution-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backfill-files-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-backfill-files-execution-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-files"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backfill-files-execution-secrets-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": \"arn:aws:test::dispatch-database-credentials\"}]}",
+      "role": "dispatch-backfill-files-execution-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backfill-files-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/dispatch-backfill-files",
+      "retentionInDays": 14,
+      "tags": {
+        "service": "dispatch-files"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backfill-files-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"dispatch-backfill-files\", \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/usr/local/bin/envoy-dispatch\"], \"command\": [\"backfill-files\"], \"environment\": [{\"name\": \"HOME\", \"value\": \"/home/envoy\"}, {\"name\": \"DISPATCH_FILE_STORE_BUCKET\", \"value\": \"dispatch-files-000000000000-us-west-2\"}], \"secrets\": [{\"name\": \"DATABASE_URL\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:database_url::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-backfill-files\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-backfill-files\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-backfill-files-execution-role",
+      "family": "dispatch-backfill-files",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "dispatch-files"
+      },
+      "taskRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-backfill-files-task-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-backfill-files-execution-policy",
+      "dispatch-backfill-files-execution-secrets-read",
+      "dispatch-backfill-files-task-files"
+    ]
+  },
+  "dispatch-backfill-files-task-files": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:test::dispatch-files-bucket\"}, {\"Effect\": \"Allow\", \"Action\": [\"s3:GetObject\", \"s3:PutObject\"], \"Resource\": \"arn:aws:test::dispatch-files-bucket/files/*\"}]}",
+      "role": "dispatch-backfill-files-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backfill-files-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-backfill-files-task-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-files"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-bucket": {
+    "type": "aws:s3/bucket:Bucket",
+    "inputs": {
+      "bucket": "dispatch-pg-backups-000000000000-us-west-2",
+      "forceDestroy": false,
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-dump-absent": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:test::dispatch-alarms"
+      ],
+      "alarmDescription": "No non-empty Dispatch database dump was uploaded in the last UTC day; check the dispatch-backup-schedule EventBridge rule and the /ecs/dispatch-backup task logs.",
+      "comparisonOperator": "LessThanThreshold",
+      "dimensions": {
+        "Environment": "dispatch"
+      },
+      "evaluationPeriods": 1,
+      "metricName": "DumpBytes",
+      "name": "dispatch-backup-dump-absent",
+      "namespace": "Dispatch/dispatch-backup",
+      "okActions": [
+        "arn:aws:test::dispatch-alarms"
+      ],
+      "period": 86400,
+      "statistic": "Sum",
+      "tags": {
+        "service": "dispatch-backup"
+      },
+      "threshold": 1,
+      "treatMissingData": "breaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-backup-first-run"
+    ]
+  },
+  "dispatch-backup-encryption": {
+    "type": "aws:s3/bucketServerSideEncryptionConfiguration:BucketServerSideEncryptionConfiguration",
+    "inputs": {
+      "bucket": "dispatch-backup-bucket_id",
+      "rules": [
+        {
+          "applyServerSideEncryptionByDefault": {
+            "kmsMasterKeyId": "arn:aws:test::dispatch-backup-kms-key",
+            "sseAlgorithm": "aws:kms"
+          },
+          "bucketKeyEnabled": true
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "dispatch-backup-execution-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-backup-execution-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-execution-secrets-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": \"arn:aws:test::dispatch-database-credentials\"}]}",
+      "role": "dispatch-backup-execution-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-first-run": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-backup-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\nwait_stderr=$(mktemp)\nfor wait_round in $(seq 1 3); do\n  if aws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' 2\u003e\"$wait_stderr\"; then\n    break\n  fi\n  if [ \"$wait_round\" -eq 3 ] || ! grep -q 'Max attempts exceeded' \"$wait_stderr\"; then\n    cat \"$wait_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"the task is still running after $((wait_round * 10)) minutes; waiting again\" \u003e\u00262\ndone\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[?name==`dispatch-backup`].exitCode | [0]' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-backup exited $exit_code; container output: aws logs tail '/ecs/dispatch-backup' --log-stream-names 'dispatch-backup/dispatch-backup/${task_arn##*/}' 'dispatch-backup-dump/dispatch-backup-dump/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "triggers": [
+        "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-backup-task:7"
+      ],
+      "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-backup-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\nwait_stderr=$(mktemp)\nfor wait_round in $(seq 1 3); do\n  if aws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' 2\u003e\"$wait_stderr\"; then\n    break\n  fi\n  if [ \"$wait_round\" -eq 3 ] || ! grep -q 'Max attempts exceeded' \"$wait_stderr\"; then\n    cat \"$wait_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"the task is still running after $((wait_round * 10)) minutes; waiting again\" \u003e\u00262\ndone\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[?name==`dispatch-backup`].exitCode | [0]' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-backup exited $exit_code; container output: aws logs tail '/ecs/dispatch-backup' --log-stream-names 'dispatch-backup/dispatch-backup/${task_arn##*/}' 'dispatch-backup-dump/dispatch-backup-dump/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {
+      "create": "40m",
+      "update": "40m"
+    },
+    "dependsOn": [
+      "dispatch-census",
+      "dispatch-database-ingress-task",
+      "dispatch-nat",
+      "dispatch-private-0-routes",
+      "dispatch-private-1-routes",
+      "dispatch-private-routes",
+      "dispatch-public-0-routes",
+      "dispatch-public-1-routes",
+      "dispatch-public-routes",
+      "dispatch-service",
+      "dispatch-task-egress-database",
+      "dispatch-task-sg-egress"
+    ]
+  },
+  "dispatch-backup-kms-key": {
+    "type": "aws:kms/key:Key",
+    "inputs": {
+      "description": "Encryption key for Dispatch Postgres backup data",
+      "enableKeyRotation": true,
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"RootAdmin\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::000000000000:root\"}, \"Action\": \"kms:*\", \"Resource\": \"*\"}]}",
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-kms-key-alias": {
+    "type": "aws:kms/alias:Alias",
+    "inputs": {
+      "name": "alias/dispatch-pg-backups-000000000000-us-west-2",
+      "targetKeyId": "dispatch-backup-kms-key_id"
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-lifecycle": {
+    "type": "aws:s3/bucketLifecycleConfiguration:BucketLifecycleConfiguration",
+    "inputs": {
+      "bucket": "dispatch-backup-bucket_id",
+      "rules": [
+        {
+          "abortIncompleteMultipartUpload": {
+            "daysAfterInitiation": 7
+          },
+          "expiration": {
+            "days": 365
+          },
+          "filter": {
+            "prefix": ""
+          },
+          "id": "expire-noncurrent-after-90d-and-current-after-365d",
+          "noncurrentVersionExpiration": {
+            "noncurrentDays": 90
+          },
+          "status": "Enabled"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-backup-versioning"
+    ]
+  },
+  "dispatch-backup-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/dispatch-backup",
+      "retentionInDays": 30,
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-ownership-controls": {
+    "type": "aws:s3/bucketOwnershipControls:BucketOwnershipControls",
+    "inputs": {
+      "bucket": "dispatch-backup-bucket_id",
+      "rule": {
+        "objectOwnership": "BucketOwnerEnforced"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-policy": {
+    "type": "aws:s3/bucketPolicy:BucketPolicy",
+    "inputs": {
+      "bucket": "dispatch-backup-bucket_id",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyInsecureTransport\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::dispatch-pg-backups-000000000000-us-west-2\", \"arn:aws:s3:::dispatch-pg-backups-000000000000-us-west-2/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-public-access-block": {
+    "type": "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock",
+    "inputs": {
+      "blockPublicAcls": true,
+      "blockPublicPolicy": true,
+      "bucket": "dispatch-backup-bucket_id",
+      "ignorePublicAcls": true,
+      "restrictPublicBuckets": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-schedule": {
+    "type": "aws:cloudwatch/eventRule:EventRule",
+    "inputs": {
+      "description": "Nightly pg_dump of the Aurora dispatch database to the Dispatch backup bucket.",
+      "name": "dispatch-backup-schedule",
+      "scheduleExpression": "cron(0 0 * * ? *)",
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-schedule-boundary": {
+    "type": "aws:iam/policy:Policy",
+    "inputs": {
+      "description": "The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else.",
+      "path": "/dispatch/",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"ecs:RunTask\"], \"Resource\": \"arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-backup-task:*\", \"Condition\": {\"ArnEquals\": {\"ecs:cluster\": \"arn:aws:test::dispatch-cluster\"}}}, {\"Effect\": \"Allow\", \"Action\": [\"iam:PassRole\"], \"Resource\": [\"arn:aws:iam::000000000000:role/dispatch/dispatch-backup-task-role\", \"arn:aws:iam::000000000000:role/dispatch/dispatch-backup-execution-role\"]}]}",
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-schedule-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"events.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-backup-schedule-role",
+      "path": "/dispatch/",
+      "permissionsBoundary": "arn:aws:test::dispatch-backup-schedule-boundary",
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-schedule-run-task": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"ecs:RunTask\"], \"Resource\": \"arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-backup-task:*\", \"Condition\": {\"ArnEquals\": {\"ecs:cluster\": \"arn:aws:test::dispatch-cluster\"}}}, {\"Effect\": \"Allow\", \"Action\": [\"iam:PassRole\"], \"Resource\": [\"arn:aws:iam::000000000000:role/dispatch/dispatch-backup-task-role\", \"arn:aws:iam::000000000000:role/dispatch/dispatch-backup-execution-role\"]}]}",
+      "role": "dispatch-backup-schedule-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-target": {
+    "type": "aws:cloudwatch/eventTarget:EventTarget",
+    "inputs": {
+      "arn": "arn:aws:test::dispatch-cluster",
+      "ecsTarget": {
+        "launchType": "FARGATE",
+        "networkConfiguration": {
+          "assignPublicIp": false,
+          "securityGroups": [
+            "dispatch-task-sg_id"
+          ],
+          "subnets": [
+            "dispatch-private-0_id",
+            "dispatch-private-1_id"
+          ]
+        },
+        "taskCount": 1,
+        "taskDefinitionArn": "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-backup-task:7"
+      },
+      "roleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-backup-schedule-role",
+      "rule": "dispatch-backup-schedule"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-backup-schedule-run-task"
+    ]
+  },
+  "dispatch-backup-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"dispatch-backup-dump\", \"image\": \"postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2\", \"essential\": false, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\ndump_path=\\\"$DISPATCH_BACKUP_DUMP_DIR/dispatch.dump\\\"\\ntoc_path=\\\"$DISPATCH_BACKUP_DUMP_DIR/dispatch.toc\\\"\\npg_dump --format=custom --file=\\\"$dump_path\\\" \\\"$DATABASE_URL\\\"\\nbytes=\\\"$(stat -c %s \\\"$dump_path\\\")\\\"\\nif [ \\\"$bytes\\\" -eq 0 ]; then\\n  echo \\\"refusing to upload an empty dump\\\" \u003e\u00262\\n  exit 1\\nfi\\npg_restore --list \\\"$dump_path\\\" \u003e \\\"$toc_path\\\"\\nif ! grep -q ' TABLE DATA public issues ' \\\"$toc_path\\\"; then\\n  echo \\\"refusing to upload a dump with no issues table (unmigrated or wrong database?)\\\" \u003e\u00262\\n  exit 1\\nfi\\necho \\\"dumped $bytes bytes\\\"\\n\"], \"environment\": [{\"name\": \"DISPATCH_BACKUP_DUMP_DIR\", \"value\": \"/dump\"}], \"secrets\": [{\"name\": \"DATABASE_URL\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:database_url::\"}], \"mountPoints\": [{\"sourceVolume\": \"dispatch-backup-dump\", \"containerPath\": \"/dump\", \"readOnly\": false}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-backup\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-backup-dump\"}}}, {\"name\": \"dispatch-backup\", \"image\": \"public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\ndump_path=\\\"$DISPATCH_BACKUP_DUMP_DIR/dispatch.dump\\\"\\nbytes=\\\"$(stat -c %s \\\"$dump_path\\\")\\\"\\nif [ \\\"$bytes\\\" -eq 0 ]; then\\n  echo \\\"refusing to upload an empty dump\\\" \u003e\u00262\\n  exit 1\\nfi\\nkey=\\\"$DISPATCH_BACKUP_PREFIX/dispatch_$(date -u +%Y-%m-%dT%H:%M:%S).dump\\\"\\naws s3 cp \\\"$dump_path\\\" \\\"s3://$DISPATCH_BACKUP_BUCKET/$key\\\"\\naws cloudwatch put-metric-data --namespace \\\"$DISPATCH_BACKUP_METRIC_NAMESPACE\\\" --metric-name DumpBytes --unit Bytes --value \\\"$bytes\\\" --dimensions \\\"Environment=$DISPATCH_ENV\\\"\\necho \\\"uploaded s3://$DISPATCH_BACKUP_BUCKET/$key ($bytes bytes)\\\"\\n\"], \"dependsOn\": [{\"containerName\": \"dispatch-backup-dump\", \"condition\": \"SUCCESS\"}], \"environment\": [{\"name\": \"DISPATCH_BACKUP_BUCKET\", \"value\": \"dispatch-pg-backups-000000000000-us-west-2\"}, {\"name\": \"DISPATCH_BACKUP_PREFIX\", \"value\": \"dispatch\"}, {\"name\": \"DISPATCH_BACKUP_METRIC_NAMESPACE\", \"value\": \"Dispatch/dispatch-backup\"}, {\"name\": \"DISPATCH_ENV\", \"value\": \"dispatch\"}, {\"name\": \"DISPATCH_BACKUP_DUMP_DIR\", \"value\": \"/dump\"}], \"mountPoints\": [{\"sourceVolume\": \"dispatch-backup-dump\", \"containerPath\": \"/dump\", \"readOnly\": true}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-backup\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-backup\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-backup-execution-role",
+      "family": "dispatch-backup",
+      "memory": "1024",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "dispatch-backup"
+      },
+      "taskRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-backup-task-role",
+      "volumes": [
+        {
+          "name": "dispatch-backup-dump"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-backup-execution-policy",
+      "dispatch-backup-execution-secrets-read",
+      "dispatch-backup-task-write-dumps"
+    ]
+  },
+  "dispatch-backup-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-backup-task-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-task-write-dumps": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"PutDispatchDumps\", \"Effect\": \"Allow\", \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:test::dispatch-backup-bucket/dispatch/*\"}, {\"Sid\": \"UseDispatchBackupKmsKeyViaS3Only\", \"Effect\": \"Allow\", \"Action\": [\"kms:GenerateDataKey\", \"kms:Encrypt\", \"kms:Decrypt\", \"kms:DescribeKey\"], \"Resource\": \"arn:aws:test::dispatch-backup-kms-key\", \"Condition\": {\"StringEquals\": {\"kms:ViaService\": \"s3.us-west-2.amazonaws.com\"}}}, {\"Sid\": \"PublishDumpBytes\", \"Effect\": \"Allow\", \"Action\": \"cloudwatch:PutMetricData\", \"Resource\": \"*\", \"Condition\": {\"StringEquals\": {\"cloudwatch:namespace\": \"Dispatch/dispatch-backup\"}}}]}",
+      "role": "dispatch-backup-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-backup-versioning": {
+    "type": "aws:s3/bucketVersioningV2:BucketVersioningV2",
+    "inputs": {
+      "bucket": "dispatch-backup-bucket_id",
+      "versioningConfiguration": {
+        "status": "Enabled"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-bootstrap-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "dispatch-bootstrap-execution-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-bootstrap-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-bootstrap-execution-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-bootstrap-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/dispatch-bootstrap",
+      "retentionInDays": 14,
+      "tags": {
+        "service": "dispatch-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-bootstrap-secrets-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": [\"arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-dispatch-db\", \"arn:aws:test::dispatch-database-credentials\"]}]}",
+      "role": "dispatch-bootstrap-execution-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-bootstrap-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"dispatch-database-bootstrap\", \"image\": \"postgres:16.11-alpine\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\nexport PGSSLMODE=require\\nexport PGPASSWORD=\\\"$DISPATCH_MASTER_PASSWORD\\\"\\npsql --set=ON_ERROR_STOP=1 \\\\\\n  --host=\\\"$DISPATCH_DB_HOST\\\" --username=\\\"$DISPATCH_MASTER_USERNAME\\\" --dbname=postgres \\\\\\n  --set=dispatch_database=\\\"$DISPATCH_DATABASE\\\" \\\\\\n  --set=dispatch_username=\\\"$DISPATCH_DB_USERNAME\\\" \\\\\\n  --set=dispatch_password=\\\"$DISPATCH_DB_PASSWORD\\\" \u003c\u003c'SQL'\\nSELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database'\\n  AND pg_get_userbyid(datdba) \u003c\u003e :'dispatch_username') AS dispatch_owner_changed \\\\gset\\n\\\\if :dispatch_owner_changed\\nDO $$ BEGIN RAISE EXCEPTION 'Dispatch''s database is owned by another role: databaseUser cannot change once the database exists'; END $$;\\n\\\\endif\\nSELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \\\\gexec\\nSELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \\\\gexec\\nSELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \\\\gexec\\nSELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \\\\gexec\\nSELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \\\\gexec\\n\\\\connect :dispatch_database\\nCREATE EXTENSION IF NOT EXISTS vector;\\nSQL\\n\"], \"environment\": [{\"name\": \"DISPATCH_DB_HOST\", \"value\": \"dispatch-db.cluster.example\"}, {\"name\": \"DISPATCH_DATABASE\", \"value\": \"dispatch\"}, {\"name\": \"DISPATCH_MASTER_USERNAME\", \"value\": \"dispatch_admin\"}], \"secrets\": [{\"name\": \"DISPATCH_MASTER_PASSWORD\", \"valueFrom\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-dispatch-db:password::\"}, {\"name\": \"DISPATCH_DB_USERNAME\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:username::\"}, {\"name\": \"DISPATCH_DB_PASSWORD\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:password::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-bootstrap\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-database-bootstrap\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-bootstrap-execution-role",
+      "family": "dispatch-bootstrap",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "dispatch-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-bootstrap-execution-policy",
+      "dispatch-bootstrap-secrets-read"
+    ]
+  },
+  "dispatch-census": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-census-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nlog_stream=\"dispatch-census/dispatch-census/${task_arn##*/}\"\nlog_stderr=$(mktemp)\ntrap 'rm -f \"$log_stderr\"' EXIT\nevents=''\nprevious=''\nfor attempt in $(seq 1 12); do\n  if read_events=$(aws logs get-log-events --log-group-name '/ecs/dispatch-census' --log-stream-name \"$log_stream\" --start-from-head --region 'us-west-2' --query 'events[*].[message]' --output text 2\u003e\"$log_stderr\") \u0026\u0026 [ -n \"$read_events\" ]; then\n    events=$read_events\n    if [ \"$events\" = \"$previous\" ]; then\n      break\n    fi\n    previous=$events\n  fi\n  sleep 5\ndone\necho \"== dispatch-census output (aws logs get-log-events '/ecs/dispatch-census' $log_stream)\"\nif [ -n \"$events\" ]; then\n  printf '%s\\n' \"$events\"\nelse\n  echo \"\u003cno log events were delivered within 60 s; the last read said: $(cat \"$log_stderr\")\u003e\"\nfi\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-census exited $exit_code; container output: aws logs tail '/ecs/dispatch-census' --log-stream-names 'dispatch-census/dispatch-census/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "triggers": [
+        "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-census-task:7"
+      ],
+      "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-census-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nlog_stream=\"dispatch-census/dispatch-census/${task_arn##*/}\"\nlog_stderr=$(mktemp)\ntrap 'rm -f \"$log_stderr\"' EXIT\nevents=''\nprevious=''\nfor attempt in $(seq 1 12); do\n  if read_events=$(aws logs get-log-events --log-group-name '/ecs/dispatch-census' --log-stream-name \"$log_stream\" --start-from-head --region 'us-west-2' --query 'events[*].[message]' --output text 2\u003e\"$log_stderr\") \u0026\u0026 [ -n \"$read_events\" ]; then\n    events=$read_events\n    if [ \"$events\" = \"$previous\" ]; then\n      break\n    fi\n    previous=$events\n  fi\n  sleep 5\ndone\necho \"== dispatch-census output (aws logs get-log-events '/ecs/dispatch-census' $log_stream)\"\nif [ -n \"$events\" ]; then\n  printf '%s\\n' \"$events\"\nelse\n  echo \"\u003cno log events were delivered within 60 s; the last read said: $(cat \"$log_stderr\")\u003e\"\nfi\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-census exited $exit_code; container output: aws logs tail '/ecs/dispatch-census' --log-stream-names 'dispatch-census/dispatch-census/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "dispatch-database-bootstrap",
+      "dispatch-database-ingress-task",
+      "dispatch-execution-policy",
+      "dispatch-execution-secrets-read",
+      "dispatch-nat",
+      "dispatch-private-0-routes",
+      "dispatch-private-1-routes",
+      "dispatch-private-routes",
+      "dispatch-public-0-routes",
+      "dispatch-public-1-routes",
+      "dispatch-public-routes",
+      "dispatch-task-egress-database",
+      "dispatch-task-sg-egress"
+    ]
+  },
+  "dispatch-census-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/dispatch-census",
+      "retentionInDays": 14,
+      "tags": {
+        "service": "dispatch-census"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-census-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"dispatch-census\", \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/usr/local/bin/envoy-dispatch\"], \"command\": [\"census\"], \"secrets\": [{\"name\": \"DATABASE_URL\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:database_url::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-census\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-census\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-execution-role",
+      "family": "dispatch-census",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "dispatch-census"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-database-bootstrap",
+      "dispatch-execution-policy",
+      "dispatch-execution-secrets-read"
+    ]
+  },
+  "dispatch-cluster": {
+    "type": "aws:ecs/cluster:Cluster",
+    "inputs": {
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-database-bootstrap": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-bootstrap-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-database-bootstrap exited $exit_code; container output: aws logs tail '/ecs/dispatch-bootstrap' --log-stream-names 'dispatch-database-bootstrap/dispatch-database-bootstrap/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "triggers": [
+        "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-bootstrap-task:7",
+        "dispatch-db.cluster.example",
+        "arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-dispatch-db",
+        "arn:aws:test::dispatch-database-credentials",
+        "dispatch-database-credentials-value-version-id"
+      ],
+      "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::dispatch-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-bootstrap-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[dispatch-private-0_id,dispatch-private-1_id],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::dispatch-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-database-bootstrap exited $exit_code; container output: aws logs tail '/ecs/dispatch-bootstrap' --log-stream-names 'dispatch-database-bootstrap/dispatch-database-bootstrap/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "dispatch-database-ingress-task",
+      "dispatch-nat",
+      "dispatch-private-0-routes",
+      "dispatch-private-1-routes",
+      "dispatch-private-routes",
+      "dispatch-public-0-routes",
+      "dispatch-public-1-routes",
+      "dispatch-public-routes",
+      "dispatch-task-egress-database",
+      "dispatch-task-sg-egress"
+    ]
+  },
+  "dispatch-database-credentials": {
+    "type": "aws:secretsmanager/secret:Secret",
+    "inputs": {
+      "description": "Database credentials for native Dispatch; contains the service DATABASE_URL.",
+      "name": "dispatch/database-credentials",
+      "tags": {
+        "service": "dispatch-db"
+      }
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-database-credentials-value": {
+    "type": "aws:secretsmanager/secretVersion:SecretVersion",
+    "inputs": {
+      "secretId": "dispatch-database-credentials_id",
+      "secretString": {
+        "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
+        "value": "sha256:7c7cc5d08d2b5ac59f32261c8e9e0e951fec086a1a01e3bc953b866e82e32d12"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-database-ingress-task": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 5432,
+      "protocol": "tcp",
+      "securityGroupId": "dispatch-db-sg_id",
+      "sourceSecurityGroupId": "dispatch-task-sg_id",
+      "toPort": 5432,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-database-password": {
+    "type": "random:index/randomPassword:RandomPassword",
+    "inputs": {
+      "length": 40,
+      "overrideSpecial": "_-%",
+      "special": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-db": {
+    "type": "aws:rds/cluster:Cluster",
+    "inputs": {
+      "backupRetentionPeriod": 7,
+      "clusterIdentifier": "dispatch-db",
+      "copyTagsToSnapshot": true,
+      "dbSubnetGroupName": "dispatch-db",
+      "deletionProtection": true,
+      "engine": "aurora-postgresql",
+      "engineMode": "provisioned",
+      "engineVersion": "16.11",
+      "finalSnapshotIdentifier": "dispatch-db-final",
+      "manageMasterUserPassword": true,
+      "masterUsername": "dispatch_admin",
+      "serverlessv2ScalingConfiguration": {
+        "maxCapacity": 4,
+        "minCapacity": 0.5
+      },
+      "storageEncrypted": true,
+      "tags": {
+        "service": "dispatch-db"
+      },
+      "vpcSecurityGroupIds": [
+        "dispatch-db-sg_id"
+      ]
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-db-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "The database of Dispatch dispatch",
+      "tags": {
+        "service": "dispatch-db"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-db-subnets": {
+    "type": "aws:rds/subnetGroup:SubnetGroup",
+    "inputs": {
+      "description": "Managed by Pulumi",
+      "name": "dispatch-db",
+      "subnetIds": [
+        "dispatch-private-0_id",
+        "dispatch-private-1_id"
+      ],
+      "tags": {
+        "service": "dispatch-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-db-writer": {
+    "type": "aws:rds/clusterInstance:ClusterInstance",
+    "inputs": {
+      "clusterIdentifier": "dispatch-db_id",
+      "engine": "aurora-postgresql",
+      "engineVersion": "16.11",
+      "identifier": "dispatch-db-writer",
+      "instanceClass": "db.serverless",
+      "publiclyAccessible": false,
+      "tags": {
+        "service": "dispatch-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": true,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "dispatch-execution-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-execution-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-execution-secrets-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": [\"arn:aws:test::dispatch-database-credentials\", \"arn:aws:test::dispatch-signing-key\", \"arn:aws:test::dispatch-agent-token\", \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/envoy/api-token\", \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"]}]}",
+      "role": "dispatch-execution-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-files-bucket": {
+    "type": "aws:s3/bucket:Bucket",
+    "inputs": {
+      "bucket": "dispatch-files-000000000000-us-west-2",
+      "forceDestroy": false,
+      "tags": {
+        "service": "dispatch-files"
+      }
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-files-encryption": {
+    "type": "aws:s3/bucketServerSideEncryptionConfiguration:BucketServerSideEncryptionConfiguration",
+    "inputs": {
+      "bucket": "dispatch-files-bucket_id",
+      "rules": [
+        {
+          "applyServerSideEncryptionByDefault": {
+            "sseAlgorithm": "AES256"
+          }
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-files-lifecycle": {
+    "type": "aws:s3/bucketLifecycleConfiguration:BucketLifecycleConfiguration",
+    "inputs": {
+      "bucket": "dispatch-files-bucket_id",
+      "rules": [
+        {
+          "abortIncompleteMultipartUpload": {
+            "daysAfterInitiation": 1
+          },
+          "filter": {
+            "prefix": ""
+          },
+          "id": "abort-incomplete-multipart-uploads-after-1d",
+          "status": "Enabled"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-files-versioning"
+    ]
+  },
+  "dispatch-files-ownership-controls": {
+    "type": "aws:s3/bucketOwnershipControls:BucketOwnershipControls",
+    "inputs": {
+      "bucket": "dispatch-files-bucket_id",
+      "rule": {
+        "objectOwnership": "BucketOwnerEnforced"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-files-policy": {
+    "type": "aws:s3/bucketPolicy:BucketPolicy",
+    "inputs": {
+      "bucket": "dispatch-files-bucket_id",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyInsecureTransport\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::dispatch-files-000000000000-us-west-2\", \"arn:aws:s3:::dispatch-files-000000000000-us-west-2/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-files-public-access-block": {
+    "type": "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock",
+    "inputs": {
+      "blockPublicAcls": true,
+      "blockPublicPolicy": true,
+      "bucket": "dispatch-files-bucket_id",
+      "ignorePublicAcls": true,
+      "restrictPublicBuckets": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-files-versioning": {
+    "type": "aws:s3/bucketVersioningV2:BucketVersioningV2",
+    "inputs": {
+      "bucket": "dispatch-files-bucket_id",
+      "versioningConfiguration": {
+        "status": "Enabled"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-igw": {
+    "type": "aws:ec2/internetGateway:InternetGateway",
+    "inputs": {
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/dispatch",
+      "retentionInDays": 14,
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-migration-bucket": {
+    "type": "aws:s3/bucket:Bucket",
+    "inputs": {
+      "bucket": "dispatch-migration-000000000000-us-west-2",
+      "forceDestroy": false,
+      "tags": {
+        "service": "dispatch-restore"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-migration-bucket-encryption": {
+    "type": "aws:s3/bucketServerSideEncryptionConfiguration:BucketServerSideEncryptionConfiguration",
+    "inputs": {
+      "bucket": "dispatch-migration-bucket_id",
+      "rules": [
+        {
+          "applyServerSideEncryptionByDefault": {
+            "sseAlgorithm": "AES256"
+          }
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-migration-bucket-lifecycle": {
+    "type": "aws:s3/bucketLifecycleConfiguration:BucketLifecycleConfiguration",
+    "inputs": {
+      "bucket": "dispatch-migration-bucket_id",
+      "rules": [
+        {
+          "expiration": {
+            "days": 7
+          },
+          "filter": {
+            "prefix": ""
+          },
+          "id": "expire-migration-dumps-after-7d",
+          "status": "Enabled"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-migration-bucket-policy": {
+    "type": "aws:s3/bucketPolicy:BucketPolicy",
+    "inputs": {
+      "bucket": "dispatch-migration-bucket_id",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyInsecureTransport\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::dispatch-migration-000000000000-us-west-2\", \"arn:aws:s3:::dispatch-migration-000000000000-us-west-2/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-migration-bucket-public-access-block": {
+    "type": "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock",
+    "inputs": {
+      "blockPublicAcls": true,
+      "blockPublicPolicy": true,
+      "bucket": "dispatch-migration-bucket_id",
+      "ignorePublicAcls": true,
+      "restrictPublicBuckets": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-nat": {
+    "type": "aws:ec2/natGateway:NatGateway",
+    "inputs": {
+      "allocationId": "dispatch-nat-eip-allocation",
+      "subnetId": "dispatch-public-0_id",
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-igw"
+    ]
+  },
+  "dispatch-nat-eip": {
+    "type": "aws:ec2/eip:Eip",
+    "inputs": {
+      "domain": "vpc",
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-nested-pool-acquire": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:test::dispatch-alarms"
+      ],
+      "alarmDescription": "A Dispatch caller asked the shared connection pool for a second connection while holding one (`dispatch: second pooled connection requested while one is held`). That is the shape that wedged the pool on 2026-09-24: the second acquire waits for a connection only the callers queued behind the first one's lock can release. The pool guard refuses it rather than deadlocking, so this is a caller that still needs converting, not an outage in progress; read /ecs/dispatch for the stack it logs and move that read onto the transaction it is already inside.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "NestedPoolAcquire",
+      "name": "dispatch-nested-pool-acquire",
+      "namespace": "Dispatch/dispatch",
+      "okActions": [
+        "arn:aws:test::dispatch-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "dispatch"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-nested-pool-acquire-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/dispatch",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "NestedPoolAcquire",
+        "namespace": "Dispatch/dispatch",
+        "value": "1"
+      },
+      "pattern": "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-private-0": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9a",
+      "cidrBlock": "10.0.0.0/19",
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-private-0-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "dispatch-private-routes_id",
+      "subnetId": "dispatch-private-0_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-private-1": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9b",
+      "cidrBlock": "10.0.32.0/19",
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-private-1-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "dispatch-private-routes_id",
+      "subnetId": "dispatch-private-1_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-private-routes": {
+    "type": "aws:ec2/routeTable:RouteTable",
+    "inputs": {
+      "routes": [
+        {
+          "cidrBlock": "0.0.0.0/0",
+          "natGatewayId": "dispatch-nat_id"
+        }
+      ],
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-public-0": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9a",
+      "cidrBlock": "10.0.128.0/20",
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-public-0-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "dispatch-public-routes_id",
+      "subnetId": "dispatch-public-0_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-public-1": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9b",
+      "cidrBlock": "10.0.144.0/20",
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-public-1-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "dispatch-public-routes_id",
+      "subnetId": "dispatch-public-1_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-public-routes": {
+    "type": "aws:ec2/routeTable:RouteTable",
+    "inputs": {
+      "routes": [
+        {
+          "cidrBlock": "0.0.0.0/0",
+          "gatewayId": "dispatch-igw_id"
+        }
+      ],
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-restore-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "dispatch-restore-execution-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-restore-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-restore-execution-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-restore"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-restore-execution-secrets-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": \"arn:aws:test::dispatch-database-credentials\"}]}",
+      "role": "dispatch-restore-execution-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-restore-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/dispatch-restore",
+      "retentionInDays": 14,
+      "tags": {
+        "service": "dispatch-restore"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-restore-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"dispatch-restore\", \"image\": \"postgres:16.11-alpine\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\": \\\"${RESTORE_S3_URI:?RESTORE_S3_URI must be set by the operator}\\\"\\napk add --no-cache aws-cli\\ndump_path=/tmp/dispatch.restore\\naws s3 cp \\\"$RESTORE_S3_URI\\\" \\\"$dump_path\\\"\\nset -euo pipefail\\nlive_connections=\\\"$(psql \\\"$DATABASE_URL\\\" --no-align --tuples-only --set=ON_ERROR_STOP=1 --command=\\\"\\nSELECT count(*)\\nFROM pg_stat_activity\\nWHERE datname = current_database()\\n  AND pid \u003c\u003e pg_backend_pid()\\n  AND (backend_type = 'client backend' OR (backend_type IS NULL AND usename IS NOT NULL))\\n  AND usename IS DISTINCT FROM 'rdsadmin'\\n\\\")\\\"\\nif [ \\\"$live_connections\\\" != 0 ]; then\\n  echo \\\"refusing: Dispatch database has $live_connections live client connection(s)\\\" \u003e\u00262\\n  exit 1\\nfi\\ntoc_path=/tmp/dispatch.toc\\nlist_path=/tmp/dispatch.list\\npg_restore --list \\\"$dump_path\\\" \u003e \\\"$toc_path\\\"\\nif ! grep -q ' TABLE DATA public issues ' \\\"$toc_path\\\"; then\\n  echo \\\"refusing restore: the dump has no issues table (unmigrated or wrong database?)\\\" \u003e\u00262\\n  exit 1\\nfi\\ngrep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - vector|COMMENT - EXTENSION vector)( |$)' \\\"$toc_path\\\" \u003e \\\"$list_path\\\"\\npg_restore --no-owner --single-transaction --use-list=\\\"$list_path\\\" --file=- \\\"$dump_path\\\" \\\\\\n  | psql \\\"$DATABASE_URL\\\" --quiet --set=ON_ERROR_STOP=1 \\\\\\n      --command='BEGIN' --command='DROP OWNED BY CURRENT_USER' --file=-\\necho \\\"restored the dump's $(grep -c ' TABLE DATA ' \\\"$list_path\\\") tables\\\"\\n\"], \"secrets\": [{\"name\": \"DATABASE_URL\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:database_url::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-restore\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-restore\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-restore-execution-role",
+      "family": "dispatch-restore",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "dispatch-restore"
+      },
+      "taskRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-restore-task-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-restore-execution-policy",
+      "dispatch-restore-execution-secrets-read",
+      "dispatch-restore-task-read-migration"
+    ]
+  },
+  "dispatch-restore-task-read-migration": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"s3:GetObject\"], \"Resource\": \"arn:aws:test::dispatch-migration-bucket/*\"}]}",
+      "role": "dispatch-restore-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-restore-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-restore-task-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch-restore"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-roll-on-new-login": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "true",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "update": "set -euo pipefail\n# credentials version dispatch-database-credentials-value-version-id\naws ecs update-service --cluster arn:aws:test::dispatch-cluster --region us-west-2 --service dispatch-service --force-new-deployment --query 'service.desiredCount' --output text\necho \"started a new deployment of Dispatch, whose tasks read the new login\"\n"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-database-bootstrap"
+    ]
+  },
+  "dispatch-service": {
+    "type": "aws:ecs/service:Service",
+    "inputs": {
+      "cluster": "arn:aws:test::dispatch-cluster",
+      "deploymentMaximumPercent": 100,
+      "deploymentMinimumHealthyPercent": 0,
+      "desiredCount": 1,
+      "enableExecuteCommand": true,
+      "launchType": "FARGATE",
+      "networkConfiguration": {
+        "assignPublicIp": false,
+        "securityGroups": [
+          "dispatch-task-sg_id"
+        ],
+        "subnets": [
+          "dispatch-private-0_id",
+          "dispatch-private-1_id"
+        ]
+      },
+      "tags": {
+        "service": "dispatch"
+      },
+      "taskDefinition": "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-task:7",
+      "waitForSteadyState": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": [
+      "desiredCount"
+    ],
+    "replaceOnChanges": null,
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "dispatch-asset-copy-first-run",
+      "dispatch-census",
+      "dispatch-database-bootstrap",
+      "dispatch-database-ingress-task",
+      "dispatch-nat",
+      "dispatch-private-0-routes",
+      "dispatch-private-1-routes",
+      "dispatch-private-routes",
+      "dispatch-public-0-routes",
+      "dispatch-public-1-routes",
+      "dispatch-public-routes",
+      "dispatch-task-egress-database",
+      "dispatch-task-sg-egress",
+      "dispatch-tsnet-efs-ingress",
+      "dispatch-tsnet-efs-mt-0",
+      "dispatch-tsnet-efs-mt-1",
+      "dispatch-tsnet-nfs-egress"
+    ]
+  },
+  "dispatch-signing-key": {
+    "type": "aws:secretsmanager/secret:Secret",
+    "inputs": {
+      "description": "The key Dispatch dispatch signs its cookies with",
+      "name": "dispatch/signing-key",
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-signing-key-value": {
+    "type": "random:index/randomPassword:RandomPassword",
+    "inputs": {
+      "length": 64,
+      "special": false
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-signing-key-version": {
+    "type": "aws:secretsmanager/secretVersion:SecretVersion",
+    "inputs": {
+      "secretId": "dispatch-signing-key_id",
+      "secretString": {
+        "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
+        "value": "sha256:a4bb57ca73a0e536a2e6d870311a8f49ce3047ac41a519449fadd371b6cd46c9"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-start-if-stopped": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "set -euo pipefail\ndesired=\"$(aws ecs describe-services --cluster arn:aws:test::dispatch-cluster --region us-west-2 --services dispatch-service --query 'services[0].desiredCount' --output text)\"\ncase \"$desired\" in\n  ''|*[!0-9]*) echo \"cannot read the desired count of dispatch-service: $desired\" \u003e\u00262; exit 1 ;;\nesac\nif [ \"$desired\" != 0 ]; then\n  echo \"Dispatch runs $desired task(s): nothing to start\"\n  exit 0\nfi\nfor family in dispatch-restore dispatch-backup; do\n  running=\"$(aws ecs list-tasks --cluster arn:aws:test::dispatch-cluster --region us-west-2 --family \"$family\" --query 'length(taskArns)' --output text)\"\n  if [ \"$running\" != 0 ]; then\n    echo \"refusing to start Dispatch: $running $family task(s) still run; start it after they end\" \u003e\u00262\n    exit 1\n  fi\ndone\naws ecs update-service --cluster arn:aws:test::dispatch-cluster --region us-west-2 --service dispatch-service --desired-count 1 --force-new-deployment \\\n  --query 'service.desiredCount' --output text\necho \"Dispatch was stopped: started it with a new deployment of the applied task definition\"\n",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "triggers": [
+        "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-task:7"
+      ],
+      "update": "set -euo pipefail\ndesired=\"$(aws ecs describe-services --cluster arn:aws:test::dispatch-cluster --region us-west-2 --services dispatch-service --query 'services[0].desiredCount' --output text)\"\ncase \"$desired\" in\n  ''|*[!0-9]*) echo \"cannot read the desired count of dispatch-service: $desired\" \u003e\u00262; exit 1 ;;\nesac\nif [ \"$desired\" != 0 ]; then\n  echo \"Dispatch runs $desired task(s): nothing to start\"\n  exit 0\nfi\nfor family in dispatch-restore dispatch-backup; do\n  running=\"$(aws ecs list-tasks --cluster arn:aws:test::dispatch-cluster --region us-west-2 --family \"$family\" --query 'length(taskArns)' --output text)\"\n  if [ \"$running\" != 0 ]; then\n    echo \"refusing to start Dispatch: $running $family task(s) still run; start it after they end\" \u003e\u00262\n    exit 1\n  fi\ndone\naws ecs update-service --cluster arn:aws:test::dispatch-cluster --region us-west-2 --service dispatch-service --desired-count 1 --force-new-deployment \\\n  --query 'service.desiredCount' --output text\necho \"Dispatch was stopped: started it with a new deployment of the applied task definition\"\n"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-stream-subject-dropped": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:test::dispatch-alarms"
+      ],
+      "alarmDescription": "A Dispatch start dropped another deployment's `ENVOY_NOTIFICATIONS` subject because it overlaps one of its own (`envoy nats stream subject replaced by an overlapping one`) — that deployment receives nothing on the dropped subject until it starts again; read /ecs/dispatch for the dropped and kept subjects, then reconcile the subject lists across the deployments.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "StreamSubjectsDropped",
+      "name": "dispatch-stream-subject-dropped",
+      "namespace": "Dispatch/dispatch",
+      "okActions": [
+        "arn:aws:test::dispatch-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "dispatch"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-stream-subject-dropped-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/dispatch",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "StreamSubjectsDropped",
+        "namespace": "Dispatch/dispatch",
+        "value": "1"
+      },
+      "pattern": "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"dispatch\", \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu; mkdir -p /home/envoy/.config/legion; printf '%s\\\\n' \\\"$DISPATCH_LEGION_ENVOY_CONFIG\\\" \u003e /home/envoy/.config/legion/envoy.json; exec /usr/local/bin/envoy-dispatch\"], \"portMappings\": [{\"containerPort\": 8766, \"protocol\": \"tcp\"}], \"environment\": [{\"name\": \"HOME\", \"value\": \"/home/envoy\"}, {\"name\": \"DISPATCH_LISTEN_HOST\", \"value\": \"0.0.0.0\"}, {\"name\": \"DISPATCH_PORT\", \"value\": \"8766\"}, {\"name\": \"DISPATCH_IDENTITY\", \"value\": \"cookie\"}, {\"name\": \"DISPATCH_FILE_STORE_BUCKET\", \"value\": \"dispatch-files-000000000000-us-west-2\"}, {\"name\": \"DISPATCH_LEGION_ENVOY_CONFIG\", \"value\": \"{\\\"dispatch\\\": {\\\"enabled\\\": true, \\\"serverUrl\\\": \\\"https://dispatch.example.test\\\"}, \\\"envoy\\\": {\\\"enabled\\\": true, \\\"natsUrls\\\": [\\\"nats://example-nats.internal.example:4222\\\"]}}\"}, {\"name\": \"ENVOY_URL\", \"value\": \"http://example-listener.internal.example:9020\"}, {\"name\": \"ENVOY_ALLOW_REMOTE_NATS\", \"value\": \"1\"}], \"mountPoints\": [], \"secrets\": [{\"name\": \"DATABASE_URL\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:database_url::\"}, {\"name\": \"DISPATCH_SIGNING_KEY\", \"valueFrom\": \"arn:aws:test::dispatch-signing-key\"}, {\"name\": \"DISPATCH_AGENT_TOKEN\", \"valueFrom\": \"arn:aws:test::dispatch-agent-token\"}, {\"name\": \"ENVOY_TOKEN\", \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/envoy/api-token\"}], \"healthCheck\": {\"command\": [\"CMD-SHELL\", \"curl -sf http://$(hostname -i | cut -d' ' -f1):8766/healthz || exit 1\"], \"interval\": 30, \"timeout\": 5, \"retries\": 3, \"startPeriod\": 30}, \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch\"}}}, {\"name\": \"tailscale-sidecar\", \"image\": \"example.registry/tailscale@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-c\"], \"command\": [\"set -eu; mkdir -p /tmp/ts; echo '{\\\"TCP\\\":{\\\"443\\\":{\\\"HTTPS\\\":true}},\\\"Web\\\":{\\\"${TS_CERT_DOMAIN}:443\\\":{\\\"Handlers\\\":{\\\"/\\\":{\\\"Proxy\\\":\\\"http://127.0.0.1:8766\\\"}}}}}' \u003e /tmp/ts/serve.json; export TS_AUTHKEY=\\\"${TS_OAUTH_SECRET}?ephemeral=false\u0026preauthorized=true\\\"; unset TS_OAUTH_SECRET; exec /usr/local/bin/containerboot\"], \"environment\": [{\"name\": \"TS_HOSTNAME\", \"value\": \"dispatch\"}, {\"name\": \"TS_USERSPACE\", \"value\": \"true\"}, {\"name\": \"TS_STATE_DIR\", \"value\": \"/var/lib/tailscale\"}, {\"name\": \"TS_SERVE_CONFIG\", \"value\": \"/tmp/ts/serve.json\"}, {\"name\": \"TS_EXTRA_ARGS\", \"value\": \"--advertise-tags=tag:example\"}, {\"name\": \"TS_AUTH_ONCE\", \"value\": \"true\"}], \"secrets\": [{\"name\": \"TS_OAUTH_SECRET\", \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"}], \"mountPoints\": [{\"sourceVolume\": \"tsnet-state\", \"containerPath\": \"/var/lib/tailscale\", \"readOnly\": false}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"tailscale-sidecar\"}}}]",
+      "cpu": "1024",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-execution-role",
+      "family": "dispatch",
+      "memory": "4096",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "dispatch"
+      },
+      "taskRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-task-role",
+      "volumes": [
+        {
+          "efsVolumeConfiguration": {
+            "authorizationConfig": {
+              "accessPointId": "dispatch-tsnet-efs-ap_id",
+              "iam": "DISABLED"
+            },
+            "fileSystemId": "dispatch-tsnet-efs_id",
+            "transitEncryption": "ENABLED"
+          },
+          "name": "tsnet-state"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "dispatch-execution-policy",
+      "dispatch-execution-secrets-read",
+      "dispatch-task-asset-read",
+      "dispatch-task-bedrock-embed-access",
+      "dispatch-task-ecs-exec-session",
+      "dispatch-task-files-access",
+      "dispatch-task-tsnet-efs-write"
+    ]
+  },
+  "dispatch-task-asset-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:test::dispatch-asset-store-bucket\"}, {\"Effect\": \"Allow\", \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:test::dispatch-asset-store-bucket/assets/*\"}]}",
+      "role": "dispatch-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-bedrock-embed-access": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"bedrock:InvokeModel\", \"Resource\": [\"arn:aws:bedrock:us-west-2:000000000000:inference-profile/us.cohere.embed-v4:0\", \"arn:aws:bedrock:us-east-1::foundation-model/cohere.embed-v4:0\", \"arn:aws:bedrock:us-east-2::foundation-model/cohere.embed-v4:0\", \"arn:aws:bedrock:us-west-2::foundation-model/cohere.embed-v4:0\"]}]}",
+      "role": "dispatch-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-ecs-exec-session": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"ssmmessages:CreateControlChannel\", \"ssmmessages:CreateDataChannel\", \"ssmmessages:OpenControlChannel\", \"ssmmessages:OpenDataChannel\"], \"Resource\": \"*\"}]}",
+      "role": "dispatch-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-egress-database": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 5432,
+      "protocol": "tcp",
+      "securityGroupId": "dispatch-task-sg_id",
+      "sourceSecurityGroupId": "dispatch-db-sg_id",
+      "toPort": 5432,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-files-access": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:test::dispatch-files-bucket\"}, {\"Effect\": \"Allow\", \"Action\": [\"s3:GetObject\", \"s3:PutObject\"], \"Resource\": \"arn:aws:test::dispatch-files-bucket/files/*\"}]}",
+      "role": "dispatch-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "dispatch-task-role",
+      "path": "/dispatch/",
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "The Fargate tasks of Dispatch dispatch",
+      "tags": {
+        "service": "dispatch"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-sg-egress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "cidrBlocks": [
+        "0.0.0.0/0"
+      ],
+      "fromPort": 0,
+      "protocol": "-1",
+      "securityGroupId": "dispatch-task-sg_id",
+      "toPort": 0,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-task-tsnet-efs-write": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"elasticfilesystem:ClientMount\", \"elasticfilesystem:ClientWrite\", \"elasticfilesystem:ClientRootAccess\"], \"Resource\": [\"arn:aws:test::dispatch-tsnet-efs\"]}]}",
+      "role": "dispatch-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-tsnet-efs": {
+    "type": "aws:efs/fileSystem:FileSystem",
+    "inputs": {
+      "encrypted": true,
+      "performanceMode": "generalPurpose",
+      "tags": {
+        "service": "dispatch-tsnet"
+      },
+      "throughputMode": "elastic"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-tsnet-efs-ap": {
+    "type": "aws:efs/accessPoint:AccessPoint",
+    "inputs": {
+      "fileSystemId": "dispatch-tsnet-efs_id",
+      "posixUser": {
+        "gid": 0,
+        "uid": 0
+      },
+      "rootDirectory": {
+        "creationInfo": {
+          "ownerGid": 0,
+          "ownerUid": 0,
+          "permissions": "700"
+        },
+        "path": "/tsnet-state"
+      },
+      "tags": {
+        "service": "dispatch-tsnet-ap"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-tsnet-efs-ingress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "dispatch-tsnet-efs-sg_id",
+      "sourceSecurityGroupId": "dispatch-task-sg_id",
+      "toPort": 2049,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-tsnet-efs-mt-0": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "dispatch-tsnet-efs_id",
+      "securityGroups": [
+        "dispatch-tsnet-efs-sg_id"
+      ],
+      "subnetId": "dispatch-private-0_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-tsnet-efs-mt-1": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "dispatch-tsnet-efs_id",
+      "securityGroups": [
+        "dispatch-tsnet-efs-sg_id"
+      ],
+      "subnetId": "dispatch-private-1_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-tsnet-efs-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "EFS mount targets for dispatch tsnet state",
+      "tags": {
+        "service": "dispatch-tsnet-efs"
+      },
+      "vpcId": "dispatch-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-tsnet-nfs-egress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "dispatch-task-sg_id",
+      "sourceSecurityGroupId": "dispatch-tsnet-efs-sg_id",
+      "toPort": 2049,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "dispatch-vpc": {
+    "type": "aws:ec2/vpc:Vpc",
+    "inputs": {
+      "cidrBlock": "10.0.0.0/16",
+      "enableDnsHostnames": true,
+      "enableDnsSupport": true,
+      "tags": {
+        "service": "dispatch"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  }
+}

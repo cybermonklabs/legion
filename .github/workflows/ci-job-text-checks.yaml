@@ -5,14 +5,12 @@ name: CI job text-checks
 # whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
 # presence in `bazel_units`, and the caller's fail-open term, a `changes` whose result is not
 # success, which admits the sub-job; `.github/actions/bazel-test` then runs the configured plan's
-# labels, or fails when `changes` wrote no plan
-# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
+# labels, or fails when `changes` wrote no plan.
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # This job runs static source and credential checks: a file copied from one tree to another,
 # the imports a package may have, the Dispatch API's static source checks - its source guards
@@ -125,7 +123,7 @@ jobs:
       # holds the objects of each package that did not change, and the load compiles the rest.
       # Before setup-bazel, whose export-go-env runs `go env`, and before the module download
       # below, since go makes the module files it writes read-only and tar cannot replace them.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

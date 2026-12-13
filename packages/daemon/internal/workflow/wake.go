@@ -123,13 +123,15 @@ type Pods interface {
 	// cutover's repair reads it to pass over a merger something will still wake
 	// (cutoverMergerRepair).
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (bool, error)
-	// WaitsForItsSlot is whether issue owes a worker a start of its current phase and generation
-	// that waits for its admission slot while no slot of the issue stands
-	// (record.SuperviseRequest.NeedsSlot, which the outbox holds back until the slot comes): such
-	// an issue waits in the admission line, and the slot's start is what brings its worker back,
-	// so its backstop wakes no one (podBackstopDue). An older such start brings no one back, since
+	// SlotWaitingStarts is every start issue owes a worker that waits for its admission slot while
+	// no slot of the issue stands (record.SuperviseRequest.NeedsSlot, which the outbox holds back
+	// until the slot comes), each with the role, phase and run it was queued for, judged by
+	// nothing. Which of them is the issue's current work is record.Issue.HoldsQueued's to say, on
+	// the start's run, which podBackstopDue asks of each: an issue that owes one waits in the
+	// admission line, and the slot's start is what brings its worker back, so its backstop wakes no
+	// one. An older such start, or one of a step the task has left, brings no one back, since
 	// admission finishes it without acting, so it silences no backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	SlotWaitingStarts(ctx context.Context, tx pgx.Tx, issue string) ([]store.WaitingStart, error)
 	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
 	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
@@ -560,13 +562,10 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // issue's pull request). Nor does a settlement that applies and whose only change is runs of
 // checks it names skipped, each new to the head or a newer run of its name, beside newer runs of
 // checks that keep the word success (settledView.changesOnlySkippedRuns,
-// dispatch://INFRA-6293 R6): every review, each reply to a review thread among them, starts a
-// Large PR lanes run whose jobs skip on all but a trusted approval of a large pull request, and
-// every title or body edit runs pr-title again, a newer run that stays success, beside the
-// skipped run of the Large PR label job; checks tells no role of such a settlement (tellChecks),
-// and a wake whose task named it would be that CI message by another road, bringing a pod back
-// for a settlement that says nothing new of the head's CI: its skipped checks ran nothing, and
-// each other check it ran again stayed success. A newer settlement in which no run changed still
+// dispatch://INFRA-6293 R6): checks tells no role of such a settlement (tellChecks), and a wake
+// whose task named it would be that CI message by another road, bringing a pod back for a
+// settlement that says nothing new of the head's CI: its skipped checks ran nothing, and each
+// other check it ran again stayed success. A newer settlement in which no run changed still
 // wakes, and so does one whose only change is newer runs that keep their word, with no skipped
 // run among them. So does one in which a check told failed or cancelled, or by any word but
 // success, has a newer run, whatever skipped runs stand beside it: a re-run that fails again
@@ -867,14 +866,27 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 // row itself (internal/daemon's fireDueBackstops), so this is the rule for a tick whose read of
 // the mark was older than this transaction.
 //
-// A backstop of an issue that waits for its admission slot fires and wakes no one
-// (Pods.WaitsForItsSlot). The issue gave its slot back to wait on another, or had its work come
-// back, and owes its worker a start that the outbox holds until the slot comes; the idle rule
-// releases its pod meanwhile. A wake would tell that worker to take up its phase while the
-// admission cap says the issue may not run, and its pod would go idle, be released and be woken
-// again, each idle period and backstop, for the whole wait. The slot's start brings the worker
-// back, with its task. An issue the daemon records as waiting on another issue owes no such start
-// while that mark stands, so its backstop is read by the bound above first.
+// A backstop of an issue that waits for its admission slot fires and wakes no one. The issue gave
+// its slot back to wait on another, or had its work come back, and owes its worker a start that the
+// outbox holds until the slot comes (Pods.SlotWaitingStarts); the idle rule releases its pod
+// meanwhile. A wake would tell that worker to take up its phase while the admission cap says the
+// issue may not run, and its pod would go idle, be released and be woken again, each idle period
+// and backstop, for the whole wait. The slot's start brings the worker back, with its task. An
+// issue the daemon records as waiting on another issue owes no such start while that mark stands,
+// so its backstop is read by the bound above first.
+//
+// Only a start of the issue's current work counts: one of its run (generation) that the issue
+// holds by the rule's one statement (record.Issue.HoldsQueued), so of its phase and, at the phase
+// step, of the role of the step its task stands at. Every role a deployment defines runs as the one
+// phase step, so a task moved from one such role's step to another's in one run leaves the first
+// role's start at the same phase and run. Any other start stays in the outbox until admission
+// finishes it without acting (admit's finishFencedStarts, which asks the same question of the same
+// rows), which a pause defers and a dead lane's lease delays, so it brings no worker back; a
+// backstop it silenced would leave the released worker with nothing to wake it once that row goes.
+// The run and HoldsQueued are the whole judgement here although finishFencedStarts also finishes a
+// row whose issue left the workflow or whose tree lingers, and one a retired claim's stop outlived:
+// the wake refuses the first two itself (wakeReleased reads pods.InWorkflowNotLingering), and a
+// retired claim is never the released claim the backstop wakes.
 //
 // The backstop of an architect is an owner's: the release of its pod armed it while its
 // acceptance waits (internal/daemon's armBackstops), and its fire tells the owner its acceptance
@@ -906,11 +918,13 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
+	starts, err := e.cfg.Pods.SlotWaitingStarts(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if waits {
+	if slices.ContainsFunc(starts, func(s store.WaitingStart) bool {
+		return s.Generation == issue.Generation && issue.HoldsQueued(s.Role, s.Phase)
+	}) {
 		e.logOnCommit(ctx, "wake: the backstop of an issue that waits for its admission slot wakes no one; the slot's start brings the role back",
 			"issue", fact.Issue, "role", fact.Role)
 		return intake.Result{}, nil
@@ -969,6 +983,13 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // brings. The start is read after the release mark's lock (PauseOfWake), as the delivery wake
 // reads it (store.Store.TakeDeliveryWake): a cancel that held the mark has committed its start
 // before this read begins.
+//
+// A marked merger phase start is not an unconditional resume: it can finish without acting once
+// its entry is left, so it must not make this wake disappear. This wake still queues its normal
+// start. Before that start mutates the claim, the outbox waits for any marked start of the same
+// claim and generation to run, and while its marked first launch is still owed, including one
+// restored at boot (outbox.waitForMarkedMergerStart). The wake stays queued with no phase fence, so
+// it can still resume the role if the marked start finishes without acting.
 //
 // A claim of another project's issue, which the operator's spawn makes under this daemon's token
 // and a project's pause stops as released, finds no record here, even where the database it shares

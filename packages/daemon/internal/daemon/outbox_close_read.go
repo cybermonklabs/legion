@@ -26,9 +26,11 @@ import (
 // again, so the read below is made at the merge's final head and the close judged on it can
 // count it. That step is not part of the read's time.
 //
-// The read keeps the generation of that issue snapshot, not the generation the row was queued for.
-// Its time is the moment the row begins its first Dispatch call, so a read in flight across
-// an entry into verifying is not taken as one after it. The read is:
+// The read's time is the moment the row begins its first Dispatch call, so a read in flight across
+// an entry into verifying is not taken as one after it. The fact carries the generation the issue
+// stood at when the read began, from the record read just before readAt. A row queued before a next
+// change started therefore carries the change's generation where its read begins after the start.
+// The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
 //     only where a before_merge check has subjects and none is at that head: another attributed

@@ -8,8 +8,9 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 // `e2e/run-server.sh` gives the server Rewrite and Define's model group, read before the script
 // removes every inherited `DISPATCH_*` variable: a caller's own `DISPATCH_REWRITE_DEFINE_MODEL_*`
-// group where the caller sets one, else the stand-in model's where `FAKE_MODEL_PORT` names it. A
-// stand-in server binary prints what it got.
+// group where the caller sets one, else the stand-in model's where `FAKE_MODEL_PORT` names it, and
+// with the stand-in's a 30-second bound on a Define (`DISPATCH_TEST_DEFINE_BOUND`) unless the
+// caller sets its own. A stand-in server binary prints what it got.
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 // Resolved, since the script makes a relative key file absolute against bash's own $PWD, which a
 // child given no PWD takes from getcwd().
@@ -22,6 +23,7 @@ const printed = [
   "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE",
   "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE",
   "DISPATCH_TEST_MODEL_URL",
+  "DISPATCH_TEST_DEFINE_BOUND",
 ];
 beforeAll(() => {
   const lines = printed.map((name) => `echo "${name}=\${${name}-unset}"`);
@@ -61,8 +63,9 @@ async function serverGroup(env: Record<string, string>): Promise<Record<string, 
 }
 
 test("run-server.sh gives the server the stand-in's group where FAKE_MODEL_PORT names it, and no group where nothing does", async () => {
-  const [standIn, none] = await Promise.all([
+  const [standIn, ownBound, none] = await Promise.all([
     serverGroup({ FAKE_MODEL_PORT: "9030" }),
+    serverGroup({ FAKE_MODEL_PORT: "9030", DISPATCH_TEST_DEFINE_BOUND: "3s" }),
     serverGroup({}),
   ]);
   expect(standIn).toEqual({
@@ -72,7 +75,9 @@ test("run-server.sh gives the server the stand-in's group where FAKE_MODEL_PORT 
     DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE: "unset",
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: "1000000",
     DISPATCH_TEST_MODEL_URL: "http://127.0.0.1:9030",
+    DISPATCH_TEST_DEFINE_BOUND: "30s",
   });
+  expect(ownBound).toMatchObject({ DISPATCH_TEST_DEFINE_BOUND: "3s" });
   expect(Object.values(none)).toEqual(printed.map(() => "unset"));
 });
 
@@ -98,6 +103,8 @@ test("run-server.sh passes a caller's own group to the server in place of the st
     DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE: join(directory, "keys/gateway"),
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: "100000",
     DISPATCH_TEST_MODEL_URL: "unset",
+    // A model of the caller's can take longer than the stand-in, so its server keeps its own bound.
+    DISPATCH_TEST_DEFINE_BOUND: "unset",
   });
   // A setting of the group without its kind is no group of the caller's: the sweep removes it, and
   // the server gets the stand-in's group, which sets no endpoint.

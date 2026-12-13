@@ -87,14 +87,18 @@ type searchParameters struct {
 	ownKeys        []string
 	stopWordsOnly  bool
 	reading        *searchReading
-	// engine is Postgres's reading of the text (readSearchEngine), which searchAnswer reads before
-	// the search runs and the bm25 read takes rather than reading it again; nil where no request
-	// read it (the package's tests), and the read reads it then.
+	// engine is Postgres's reading of the text (readSearchEngine), read by searchAnswer or runSearch
+	// and reused by the BM25 read.
 	engine   *searchEngine
 	versions *store.TextVersions
-	who      model.Actor
-	viewer   model.Viewer
-	logKey   string
+	// missingIndexes is the set of search indexes a search of the present reads that are not built
+	// (server.searchIndexesMissing), which its statements read around (searchParameters.statements);
+	// its zero value, every index built, is the search of a server whose indexes are built and of
+	// a search at a past time, which reads none of them.
+	missingIndexes store.SearchIndexSet
+	who            model.Actor
+	viewer         model.Viewer
+	logKey         string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
