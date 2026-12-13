@@ -15,10 +15,11 @@ package record
 //   - "open": a table with no trigger, whose rows each write keeps by a row-level rule of its own.
 //
 // An outbox row of a state kind (state_change, state_admission, state_boot) is a row of no tree,
-// which every transaction may write: the trigger function passes it. So is the project's own
-// controller notice of a kill of one of the controller's programs (kind controller_notice, its
-// issue the project's key, its payload's kind memory-guard-kill), which no fact folds into
-// another; every fold of controller notices reads them under the exclusive barrier
+// which every transaction may write: the trigger function passes it. So does the insert of the
+// project's own controller notice of a kill of one of the controller's programs (kind
+// controller_notice, its issue the project's key, its payload's kind memory-guard-kill), which no
+// fact folds into another, though not an update or a delete of it; every fold of controller
+// notices reads them under the exclusive barrier
 // (ControllerNoticePending).
 type FenceClass struct {
 	Kind    string

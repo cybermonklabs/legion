@@ -20,9 +20,31 @@ import (
 // ErrConditionFailed ends the attempt of a fact with no tree (NoTree) whose own read, in its
 // transaction, finds the condition it runs with no tree on false: a base push finds an open
 // recorded pull request based on its branch, and a synchronize, close or dequeue finds its pull
-// request recorded. The attempt has written nothing. The runner runs the fact again exclusive,
-// with the fallback "condition" (Next).
+// request recorded. It also ends the shared attempt of an approval whose read under its tree's key
+// finds the issue in reviewing, which its read before the take did not (ForApproval). The attempt
+// has written nothing. The runner runs the fact again exclusive, with the fallback "condition"
+// (Next).
 var ErrConditionFailed = errors.New("tree lock: the condition a fact with no tree runs on is false, so it runs again exclusive")
+
+// SlotOwed is the reason an approval begins exclusive: it owes its issue's slot, which admission
+// restores in the same fact, an admission grant (ForApproval, Verification v34). The census line of
+// such a fact names it as the reason it began exclusive; it is no fallback.
+const SlotOwed Fallback = "slot_owed"
+
+// ErrSlotOwed ends, before it takes anything, the first attempt of an approval whose read before
+// the take finds the issue in reviewing (ForApproval): the runner begins the fact again under the
+// exclusive barrier with the start reason SlotOwed, and counts no fallback (StartOf).
+var ErrSlotOwed = errors.New("tree lock: the approval owes its issue's slot, an admission grant, so it begins exclusive")
+
+// StartOf is the reason the first attempt of a write that err ended begins the write exclusive,
+// and whether it does: SlotOwed for ErrSlotOwed, which an approval answers before it takes
+// anything. Any other error is a fallback, which Next names.
+func StartOf(err error) (Fallback, bool) {
+	if errors.Is(err, ErrSlotOwed) {
+		return SlotOwed, true
+	}
+	return "", false
+}
 
 // ForBase is the scope of a base push of branch in repo (intake.BasePush): the barrier shared and
 // no tree key, under which the push's read of the open pull requests based on branch passes
