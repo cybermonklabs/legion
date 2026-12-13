@@ -10,6 +10,9 @@ the fakes, then `e2e/run-server.sh`, then the plain-HTTP proxy) unless `PLAYWRIG
 It keeps the stacks' logs unless the run showed that it passed.
 A run of one stack writes none, since that stack's servers write to the run's own stderr.
 
+The table layout fixtures separate editor readiness from their layout assertions:
+a page's `load` event can precede its lazy editor chunks, so those assertions do not spend their budget on application startup.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot.
 Playwright loads `e2e/playwright.config.ts` before it runs any hook, and that config imports the package, so a run that has not built it is already dead when the hook is reached.

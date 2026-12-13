@@ -200,7 +200,14 @@ export function frameOf(table: Locator): Locator {
 /** Opens `/issues/<key>/spec` and returns the editor's tables once all `count` tables are drawn. */
 export async function openSpecTables(page: Page, key: string, count = 2): Promise<Locator> {
   await page.goto(`/issues/${key}/spec`);
-  const tables = documentEditor(page).locator("table");
+  // The load event can leave the app shell on screen while its editor chunks load.
+  const editor = documentEditor(page);
+  await editor.waitFor();
+  await expect(page.getByRole("article", { name: "Document", exact: true })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+  const tables = editor.locator("table");
   await expect(tables).toHaveCount(count);
   return tables;
 }
