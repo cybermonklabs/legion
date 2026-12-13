@@ -18,7 +18,7 @@ import {
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
-import { ApiGateRefusal, sendApiCall } from "./dispatch-commands/api";
+import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
@@ -587,10 +587,10 @@ export async function runDispatchCli(
   // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
   // keeps no session's state, and runs the call as the contract's command does (`sendApiCall`,
   // dispatch-commands/api.ts) once the check every call has passed. No session runs it, so there
-  // is no session ledger: only the refusals made before a credential is resolved, its usage
-  // errors and AskGate's refusal of a write (with AskGate's mark), go to the ledger of the session
-  // the environment names, if any, under its tool; a failure of the credential, the broker's
-  // refusal of a trade among them, or of the request records nothing.
+  // is no session ledger: only the refusals made before a credential is resolved and its usage
+  // errors go to the ledger of the session the environment names, if any, under its tool; a
+  // failure of the credential, the broker's refusal of a trade among them, or of the request
+  // records nothing.
   if (parsed.tool === "dispatch_api" && ledgerHost() === undefined) {
     const { problems, args } = await checkDispatchCall({
       tool: parsed.tool,
@@ -613,16 +613,12 @@ export async function runDispatchCli(
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
         userAgent: io.userAgent,
       });
-      const result = await sendApiCall(args, env, client);
+      const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (result.body === undefined) print(result.text);
       else writeBody(result.body);
       return OK;
     } catch (error) {
-      if (error instanceof ToolInputError) return refuse(error.message, USAGE, parsed.tool);
-      if (error instanceof ApiGateRefusal) {
-        return refuse(error.message, REFUSED, parsed.tool, error.askgate);
-      }
       print(messageFor(error));
       return REFUSED;
     }
@@ -969,13 +965,7 @@ export async function runDispatchCli(
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
     } else {
-      // `dispatch api`'s refusal of a write in a session AskGate gates carries AskGate's mark, as
-      // the CLI's own refusal of a gated write does, so pi-envoy counts it.
-      entry = {
-        tool,
-        error: text,
-        ...(error instanceof ApiGateRefusal ? { askgate: error.askgate } : {}),
-      };
+      entry = { tool, error: text };
       // An argument the executor refuses (a ref naming another owner, a picture that is not
       // there, an id that matches no ask) is the same usage error as one the parse refuses, and
       // exits 2 alike. `--dry-run` runs the call's own check (checkDispatchCall): the owner,

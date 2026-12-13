@@ -665,6 +665,10 @@ func projectRows() []planRow {
 				return err
 			})
 		}),
+		one("internal/store Store.LongClaimIssues 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.LongClaimIssues(ctx, "legion", 63)
+			return err
+		}),
 	}
 }
 

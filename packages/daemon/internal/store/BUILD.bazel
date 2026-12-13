@@ -13,6 +13,7 @@ go_library(
         "controller_notices.go",
         "design_news_told.go",
         "fleet_alerts.go",
+        "gateway_class.go",
         "idle.go",
         "issue_pod_disks.go",
         "issue_release.go",
