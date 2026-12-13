@@ -283,6 +283,9 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         env, env_inherit = given.env, given.env_inherit
         kwargs["env"] = env
         kwargs["env_inherit"] = env_inherit
+    if "GOPROXY" not in env_inherit:
+        env = {"GOPROXY": "off"} | env
+        kwargs["env"] = env
     if not services:
         if tools:
             _go_test_with_tools(name, data, tags, tools, cacheable, kwargs)
