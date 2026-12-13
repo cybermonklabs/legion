@@ -642,6 +642,12 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if issue.Phase != phase.Reviewing {
 		return nil
 	}
+	bootRounds, _ := ctx.Value(bootRoundsKey{}).(*[]bootRound)
+	if bootRounds != nil && slices.ContainsFunc(*bootRounds, func(pending bootRound) bool {
+		return pending.scope.issue.Key == issue.Key && pending.scope.walk.Task == s.walk.Task
+	}) {
+		return nil
+	}
 	reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return err
@@ -650,7 +656,12 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	if err != nil {
 		return err
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(issue, reviewer, e.withPull(pulls, prior)), by)
+	before := e.reviewRound(issue, reviewer, e.withPull(pulls, prior))
+	if bootRounds != nil {
+		*bootRounds = append(*bootRounds, bootRound{scope: s, before: before, by: by})
+		return nil
+	}
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
 }
 

@@ -313,6 +313,68 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	})
 }
 
+func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		own       bool
+		draft     bool
+		state     string
+		wantOwn   string
+		wantPhase phase.Phase
+	}{
+		{"excluded linked draft requests changes", false, true, "changes_requested", "", phase.Reviewing},
+		{"excluded linked draft approves", false, true, "approved", "", phase.Reviewing},
+		{"included ready link", false, false, "changes_requested", "changes_requested", phase.Implementing},
+		{"task own linked draft", true, true, "changes_requested", "changes_requested", phase.Implementing},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, _, apply, root := reviewingWithLink(t)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim})
+			sharedAt := linkedAt.Add(time.Minute)
+			mustSpend(t, "the linked pull request reaches the shared head", apply("shared-head", intake.PullRequestSynchronized{
+				Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy", Before: reviewLinkedHead,
+				HeadSHA: headOne, UpdatedAt: sharedAt}))
+			review := reviewerReview(deployLink.Repo, deployLink.Number, headOne, row.state, 3)
+			if row.own {
+				mustSpend(t, "the task's own pull request is also linked", apply("own-also-linked",
+					linkEvent(t, pool, root.Key, "", 3, deployLink, intake.PullRequestLink{Repo: root.Repo, Number: 42})))
+				review.Repo, review.Number = root.Repo, 42
+			}
+			review.SubmittedAt = sharedAt.Add(time.Minute)
+			if row.draft {
+				mustSpend(t, "the origin becomes draft after the review was submitted", apply("origin-draft", intake.PullRequestDraft{
+					Repo: review.Repo, Number: review.Number, HeadSHA: headOne, Draft: true,
+					UpdatedAt: review.SubmittedAt.Add(time.Minute)}))
+			}
+			origin := storedPullRequest(t, pool, review.Repo, review.Number)
+			if origin == nil || origin.HeadSHA != headOne || origin.Draft != row.draft {
+				t.Fatalf("before the delayed review the origin is %+v, want head %s and draft %t", origin, headOne, row.draft)
+			}
+			if row.own && !origin.Linked {
+				t.Fatal("the task's own draft is not linked")
+			}
+			stillOpen(t, pool, root.Key, phase.Reviewing, "before the delayed review")
+			if d := reviewerRow(t, pool).Decision; d != nil {
+				t.Fatalf("before the delayed review the own decision is %+v, want none", d)
+			}
+
+			mustSpend(t, "the delayed review", apply("delayed-review", review))
+			decisionOf(t, pool, deployLink.Repo, deployLink.Number, row.state, headOne, "the delayed review")
+			d := reviewerRow(t, pool).Decision
+			if row.wantOwn == "" {
+				if d != nil {
+					t.Errorf("the excluded draft changed the own decision to %+v, want none", d)
+				}
+			} else if d == nil || d.State != row.wantOwn || d.Head != headOne {
+				t.Errorf("after the delayed review the own decision is %+v, want %s at %s", d, row.wantOwn, headOne)
+			}
+			stillOpen(t, pool, root.Key, row.wantPhase, "the delayed review")
+		})
+	}
+}
+
 // Each merge of the issue's set, a linked one of a second repository included, opens its own
 // production check, which names its pull request's repository, its number and its merge commit,
 // and a later check replaces no earlier one. In one row the linked merge follows the task's own,

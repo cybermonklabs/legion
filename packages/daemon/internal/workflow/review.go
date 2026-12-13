@@ -1172,13 +1172,13 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 
 // decideEach writes decision, a deciding review of pr, as the decision of each pull request of
 // pulls it is of, and says whether that is the issue's own, whose decision the caller writes on the
-// reviewer's row. It is of pr, and of each other pull request of the round whose head is the head
-// the decision names: a head two open pull requests share is one review of each (dispatch://
-// INFRA-5910 decision 7). Each pull request gets a decision of its own, so a told mark written on
-// one later is no other's.
+// reviewer's row. A head shared by round members is one review of each (dispatch://INFRA-5910
+// decision 7); an excluded draft must not decide the round through another member's shared head.
+// Each pull request gets a decision of its own, so a told mark written on one later is no other's.
 func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, decision record.ReviewDecision) (bool, error) {
+	inRound := !pr.Draft || e.roundsOwn(pulls.own, pr)
 	shares := func(other record.PullRequest) bool {
-		return e.samePullRequest(other, pr) || decision.Head != "" && other.HeadSHA == decision.Head
+		return e.samePullRequest(other, pr) || inRound && decision.Head != "" && other.HeadSHA == decision.Head
 	}
 	ownDecided := pulls.own != nil && shares(*pulls.own)
 	for at := range pulls.others {

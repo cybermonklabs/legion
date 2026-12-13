@@ -139,11 +139,15 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 
 	t.Run("case 2: a ready link without approval still holds the round", func(t *testing.T) {
 		t.Parallel()
-		pool, _, apply, root := setup(t, false)
+		pool, engine, apply, root := setup(t, false)
+		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
+		draftOf(t, pool, deployLink.Number, false)
+		draftOf(t, pool, second.Number, true)
 		approveOwn(t, apply)
-		stillOpen(t, pool, root.Key, phase.Reviewing, "P approved but L1 is ready with no approval")
+		stillOpen(t, pool, root.Key, phase.Reviewing, "P approved but ready L1 has no approval while L2 is a draft")
 		complete(t, apply)
-		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 is ready with no approval")
+		stillOpen(t, pool, root.Key, phase.Reviewing, "ready L1 has no approval while L2 is a draft")
 	})
 
 	t.Run("case 3: ready_for_review brings L1 back into the round", func(t *testing.T) {
@@ -199,6 +203,60 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		accepted(t, pool, "L1's event and L2's draft link read with no L2 event")
 		draftOf(t, pool, second.Number, true)
 		finish(t, pool, apply, root)
+	})
+
+	t.Run("case 6: the boot settles one complete linked snapshot", func(t *testing.T) {
+		t.Parallel()
+		for _, first := range []string{"L1", "L2"} {
+			t.Run(first+" first", func(t *testing.T) {
+				t.Parallel()
+				pool, engine, apply, root := setup(t, false)
+				publish := roundScopePublisher(t, pool, engine, root.Key)
+				publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
+				approveLinked(t, apply)
+				approveOwn(t, apply)
+				complete(t, apply)
+				draftOf(t, pool, deployLink.Number, false)
+				draftOf(t, pool, second.Number, true)
+				stillOpen(t, pool, root.Key, phase.Reviewing, "ready L1 has one required review request open")
+
+				a := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+				a.HeadSHA, a.Draft, a.UpdatedAt = reviewLinkedHead, true, linkedAt.Add(2*time.Minute)
+				b := linkRead(root.Key, second.Repo, second.Number, record.PullRequestOpen, "fix/later")
+				b.HeadSHA, b.UpdatedAt = secondHead, a.UpdatedAt
+				reads := []intake.PullRequestLinkReadDone{a, b}
+				if first == "L2" {
+					reads[0], reads[1] = reads[1], reads[0]
+				}
+				boot := intake.DaemonBooted{Boot: 1, Links: &intake.BootLinks{
+					Issues: map[string]intake.IssueLinks{root.Key: {Seq: issueRecord(t, pool, root.Key).LastDispatchSeq,
+						Links: []intake.PullRequestLink{deployLink, second}}},
+					Reads: reads}}
+				engine.AwaitBoot("api", "boot-swapped-drafts")
+				rebooted(t, pool)
+				mustSpend(t, "the boot's swapped draft flags", apply("boot-swapped-drafts", boot))
+				draftOf(t, pool, deployLink.Number, true)
+				draftOf(t, pool, second.Number, false)
+				decisionOf(t, pool, second.Repo, second.Number, "", "", "the complete boot snapshot")
+				stillOpen(t, pool, root.Key, phase.Reviewing, "the complete boot snapshot has ready L2 without approval")
+
+				for at := range boot.Links.Reads {
+					boot.Links.Reads[at].Draft = true
+					boot.Links.Reads[at].UpdatedAt = linkedAt.Add(3 * time.Minute)
+				}
+				boot.Boot++
+				rebooted(t, pool)
+				mustSpend(t, "a later complete all-draft snapshot", apply("boot-all-drafts", boot))
+				draftOf(t, pool, deployLink.Number, true)
+				draftOf(t, pool, second.Number, true)
+				accepted(t, pool, "the complete all-draft boot snapshot")
+
+				mustSpend(t, "a genuinely later ready_for_review", apply("ready-after-boot", intake.PullRequestDraft{
+					Repo: second.Repo, Number: second.Number, HeadSHA: secondHead, Draft: false, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
+				draftOf(t, pool, second.Number, false)
+				accepted(t, pool, "ready_for_review after the round was approved")
+			})
+		}
 	})
 }
 
