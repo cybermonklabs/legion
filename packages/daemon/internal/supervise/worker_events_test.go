@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestEverySentPromptQueuesItsReason(t *testing.T) {
@@ -326,12 +327,25 @@ func factsOf(events []WorkerEvent, send string) []string {
 	return facts
 }
 
-// delivered is the contract's reading of a send: its result is sent and no refusal names it,
-// whatever order the lane holds them in.
+// delivered is the contract's reading of a send: its result is sent or a prompt_confirmed names
+// it, and no prompt_refused and no result of another outcome does, whatever order the lane holds
+// them in.
 func delivered(events []WorkerEvent, send string) bool {
 	facts := factsOf(events, send)
-	return slices.Contains(facts, "prompt_result:sent") &&
-		!slices.ContainsFunc(facts, func(f string) bool { return strings.HasPrefix(f, "prompt_refused:") })
+	took := slices.Contains(facts, "prompt_result:sent") || slices.Contains(facts, "prompt_confirmed:")
+	return took && !slices.ContainsFunc(facts, func(f string) bool {
+		return strings.HasPrefix(f, "prompt_refused:") ||
+			(strings.HasPrefix(f, "prompt_result:") && f != "prompt_result:sent" && f != "prompt_result:timeout")
+	})
+}
+
+// unknown is the contract's reading of a send nothing says ran or did not: its prompt, at most a
+// timeout result, and nothing else naming it.
+func unknown(events []WorkerEvent, send string) bool {
+	facts := factsOf(events, send)
+	return len(facts) > 0 && !slices.ContainsFunc(facts, func(f string) bool {
+		return !strings.HasPrefix(f, "prompt:") && f != "prompt_result:timeout"
+	})
 }
 
 // sendRefusal is a late refusal of the recorded send p, arriving live on the connection numbered seq.
@@ -551,7 +565,9 @@ func TestAReplayedRefusalOfAnEarlierSendLeavesTheReSendDelivered(t *testing.T) {
 	if !delivered(got, resend.ID) {
 		t.Fatalf("facts of the re-send = %v, want it read as delivered: the replayed refusal answered the earlier send", factsOf(got, resend.ID))
 	}
-	if facts := factsOf(got, first.SendID); !slices.Contains(facts, "prompt_refused:agent_busy") || delivered(got, first.SendID) {
+	// The restart left this machine no record of the earlier send, so its refusal is that send's
+	// result (recordPromptRefused).
+	if facts := factsOf(got, first.SendID); !slices.Contains(facts, "prompt_result:refused") || delivered(got, first.SendID) {
 		t.Fatalf("facts of the earlier send = %v, want its refusal recorded", facts)
 	}
 }
@@ -726,6 +742,138 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 	}
 	if facts := factsOf(got, earlier); !slices.Contains(facts, "prompt_refused:agent_busy") || facts[len(facts)-1] != "prompt_result:sent" || delivered(got, earlier) {
 		t.Fatalf("facts of the earlier send %s = %v, want its refusal and its stalled sent result last, read as not delivered", earlier, facts)
+	}
+}
+
+// Acceptance's case: a send whose wait ran out, whose frame the worker then ran. Its result reads
+// timeout, and the result of the turn the daemon never matched to a prompt confirms the task, so
+// the lane records prompt_confirmed under that send and it reads as delivered.
+func TestASendWhoseWaitRanOutAndWasTakenReadsDelivered(t *testing.T) {
+	h := newBareHarness(t)
+	events := workerFacts(h)
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.conn.FailPrompt(fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer))
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
+	sent := h.wantPrompts(1)[0]
+	h.m.Wait()
+	if got := events(); !unknown(got, sent.SendID) || delivered(got, sent.SendID) {
+		t.Fatalf("facts of the send after its wait ran out = %v, want it read as unknown", factsOf(got, sent.SendID))
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+	h.m.Wait()
+	got := events()
+	if p := h.pending(); p.ConfirmedAt.IsZero() && !p.Ran {
+		t.Fatalf("pending after the result = %+v, want the machine to have taken the delivery as run: this test proves nothing", p)
+	}
+	want := []string{"prompt:implementer start", "prompt_result:timeout", "prompt_confirmed:"}
+	if facts := factsOf(got, sent.SendID); !slices.Equal(facts, want) {
+		t.Fatalf("facts of the send = %v, want %v", facts, want)
+	}
+	if !delivered(got, sent.SendID) || unknown(got, sent.SendID) {
+		t.Fatalf("the send the worker ran reads delivered %t unknown %t, want true and false", delivered(got, sent.SendID), unknown(got, sent.SendID))
+	}
+}
+
+// A send whose wait ran out and which nothing confirms reads as unknown: the frame was written, so
+// the worker may run it yet, and the lane says neither that it ran nor that it did not.
+func TestASendWhoseWaitRanOutAndIsNeverConfirmedReadsUnknown(t *testing.T) {
+	h := newBareHarness(t)
+	events := workerFacts(h)
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.conn.FailPrompt(fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, runtime.ErrNoAnswer))
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
+	sent := h.wantPrompts(1)[0]
+	h.m.Wait()
+	h.conn.FailPrompt(nil)
+	h.observe(runtime.Alive)
+	later := h.wantPrompts(2)[1]
+	h.m.Wait()
+	got := events()
+	if want := []string{"prompt:implementer start", "prompt_result:timeout"}; !slices.Equal(factsOf(got, sent.SendID), want) {
+		t.Fatalf("facts of the send whose wait ran out = %v, want %v", factsOf(got, sent.SendID), want)
+	}
+	if !unknown(got, sent.SendID) || delivered(got, sent.SendID) {
+		t.Fatalf("the send reads unknown %t delivered %t, want true and false", unknown(got, sent.SendID), delivered(got, sent.SendID))
+	}
+	if later.SendID == sent.SendID || !delivered(got, later.SendID) {
+		t.Fatalf("facts of the send after it (%s) = %v, want its own sent result", later.SendID, factsOf(got, later.SendID))
+	}
+}
+
+// A refusal of a send this machine never made, an earlier daemon's whose prompt that daemon
+// recorded on this lane, is that send's result, `refused`: this machine never saw the worker
+// accept it, so it cannot say the worker took it first.
+func TestARefusalOfASendThisDaemonNeverMadeIsItsResult(t *testing.T) {
+	h := newBareHarness(t)
+	events := workerFacts(h)
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	sent := h.wantPrompts(1)[0]
+	h.m.Wait()
+	earlier := fake.Prompt{DeliveryID: sent.DeliveryID, SendID: sent.DeliveryID + runtime.SendSeparator + "ANEARLIERDAEMONSSEND"}
+	replayed := sendRefusal(h, earlier, runtime.OutcomeUnrecognised, h.conn.Sequence())
+	replayed.Replayed = true
+	h.must(replayed)
+	h.m.Wait()
+	got := events()
+	if want := []string{"prompt_result:refused"}; !slices.Equal(factsOf(got, earlier.SendID), want) {
+		t.Fatalf("facts of the earlier daemon's send = %v, want %v", factsOf(got, earlier.SendID), want)
+	}
+	if delivered(got, earlier.SendID) || !delivered(got, sent.SendID) {
+		t.Fatalf("delivered: the earlier daemon's send %t, this machine's %t; want false and true",
+			delivered(got, earlier.SendID), delivered(got, sent.SendID))
+	}
+}
+
+// A refusal whose write the store refuses is recorded by the next refusal of that send: the send
+// is marked refused only once its write lands.
+func TestARefusalWhoseWriteFailsIsRecordedByTheNextOne(t *testing.T) {
+	h := newBareHarness(t)
+	var mu sync.Mutex
+	var events []WorkerEvent
+	failing := true
+	h.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if event.Kind == WorkerEventPromptRefused && failing {
+			failing = false
+			return errors.New("the store is down")
+		}
+		events = append(events, event)
+		return nil
+	}
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	sent := h.wantPrompts(1)[0]
+	h.m.Wait()
+	h.must(sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()))
+	h.must(sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence()))
+	h.m.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if facts := factsOf(events, sent.SendID); !slices.Contains(facts, "prompt_refused:agent_busy") {
+		t.Fatalf("facts of the send = %v, want the refusal the second one recorded", facts)
 	}
 }
 

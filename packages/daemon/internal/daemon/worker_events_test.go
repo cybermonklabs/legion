@@ -53,6 +53,10 @@ func TestWorkerEventsGolden(t *testing.T) {
 	prompt.Kind, prompt.Delivery, prompt.Send, prompt.Reason = "prompt", "delivery-1", "delivery-1.send-1", "implementing phase task"
 	result := identity
 	result.Kind, result.Delivery, result.Send, result.Outcome = "prompt_result", "delivery-1", "delivery-1.send-1", "sent"
+	timedOut := identity
+	timedOut.Kind, timedOut.Delivery, timedOut.Send, timedOut.Outcome = "prompt_result", "delivery-2", "delivery-2.send-1", "timeout"
+	confirmed := identity
+	confirmed.Kind, confirmed.Delivery, confirmed.Send = "prompt_confirmed", "delivery-2", "delivery-2.send-1"
 	refused := identity
 	refused.Kind, refused.Delivery, refused.Send, refused.Reason = "prompt_refused", "delivery-1", "delivery-1.send-1", "agent_busy"
 	release := identity
@@ -60,7 +64,7 @@ func TestWorkerEventsGolden(t *testing.T) {
 	end := identity
 	end.Kind = "end"
 	payload := record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: at,
-		Events: []record.WorkerEventItem{launch, prompt, result, refused, release, end, resume}}
+		Events: []record.WorkerEventItem{launch, prompt, result, refused, timedOut, confirmed, release, end, resume}}
 	row, err := record.NewOutboxRow("LEGION", payload, at)
 	if err != nil {
 		t.Fatal(err)

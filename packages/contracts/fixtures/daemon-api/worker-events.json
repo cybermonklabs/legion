@@ -40,6 +40,23 @@
       "reason": "agent_busy"
     },
     {
+      "kind": "prompt_result",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "delivery": "delivery-2",
+      "send": "delivery-2.send-1",
+      "outcome": "timeout"
+    },
+    {
+      "kind": "prompt_confirmed",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "delivery": "delivery-2",
+      "send": "delivery-2.send-1"
+    },
+    {
       "kind": "release",
       "issue": "LEGION-1",
       "role": "implementer",

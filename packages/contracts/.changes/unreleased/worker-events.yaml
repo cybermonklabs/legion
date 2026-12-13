@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   Define the Legion worker-event subject and payload for launches, prompts, prompt results,
-  prompts refused after their acceptance, releases and ends. A prompt's three kinds name its
-  delivery and its send, the stream request id of that send, by which a reader pairs them.
+  prompts confirmed after their wait ran out, prompts refused after their acceptance, releases and
+  ends. A prompt's kinds name its delivery and its send, the stream request id of that send, by
+  which a reader pairs them.
 custom:
   Issue: worker-events

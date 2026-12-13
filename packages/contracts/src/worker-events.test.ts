@@ -203,3 +203,27 @@ test("each fact of a send names its delivery and its send, and a late refusal na
     }
   }
 });
+
+test("a confirmation of a send whose wait ran out names its delivery and its send", () => {
+  const confirmed = {
+    kind: "prompt_confirmed",
+    issue: "LEGION-1",
+    role: "implementer",
+    session: "s1",
+    delivery: "d1",
+    send: "d1.a",
+  };
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [confirmed],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(true);
+  for (const missing of ["delivery", "send"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({ ...message, events: [{ ...confirmed, [missing]: "" }] })
+        .success
+    ).toBe(false);
+  }
+});

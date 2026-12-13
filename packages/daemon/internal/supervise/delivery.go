@@ -2555,7 +2555,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			cancel()
 			if recordsPrompt {
 				m.mu.Lock()
-				m.sendAnswered(prompted.ID, err == nil)
+				m.sendAnswered(prompted.ID, err == nil, promptTimedOut(err))
 				m.mu.Unlock()
 				m.recordPromptResult(working, workerEvent, err)
 			}

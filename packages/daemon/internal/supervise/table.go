@@ -3222,9 +3222,12 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if p := m.claim.Pending; p.ConfirmedAt.IsZero() {
 		// No turn was ever matched to this prompt — each one the claim saw was taken for another's
-		// — and yet Oh My Pi ran one for it: the agent did read the task.
+		// — and yet Oh My Pi ran one for it: the agent did read the task. The worker lane records
+		// which send it ran, where the daemon's record of that send ends in its wait running out
+		// (recordPromptConfirmed).
 		m.log.Info("supervise: the task's prompt ran a turn the daemon never matched to it; confirming it from the result",
 			"delivery", r.DeliveryID)
+		m.recordPromptConfirmed(ctx, r.DeliveryID)
 		if !acknowledged {
 			ran = p.Carried
 		}

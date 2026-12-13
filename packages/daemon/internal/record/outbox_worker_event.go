@@ -54,6 +54,12 @@ func (e WorkerEventItem) MarshalJSON() ([]byte, error) {
 			Send     string `json:"send"`
 			Outcome  string `json:"outcome"`
 		}{id, e.Delivery, e.Send, e.Outcome})
+	case supervise.WorkerEventPromptConfirmed:
+		return json.Marshal(struct {
+			identity
+			Delivery string `json:"delivery"`
+			Send     string `json:"send"`
+		}{id, e.Delivery, e.Send})
 	case supervise.WorkerEventRelease:
 		return json.Marshal(struct {
 			identity
@@ -86,6 +92,10 @@ func (e WorkerEvent) validate() error {
 		case supervise.WorkerEventPromptResult:
 			if event.Delivery == "" || event.Send == "" || event.Outcome == "" {
 				return errors.New("worker prompt result requires its delivery, its send and its outcome")
+			}
+		case supervise.WorkerEventPromptConfirmed:
+			if event.Delivery == "" || event.Send == "" {
+				return errors.New("worker prompt confirmation requires its delivery and its send")
 			}
 		case supervise.WorkerEventRelease, supervise.WorkerEventEnd:
 		default:

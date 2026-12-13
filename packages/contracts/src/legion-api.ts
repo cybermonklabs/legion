@@ -2311,6 +2311,7 @@ export const legionWorkerMessage = z.object({
           }),
         z.object({ kind: z.literal("prompt"), ...workerIdentity, delivery: nonEmptyString, send: nonEmptyString, reason: nonEmptyString }),
         z.object({ kind: z.literal("prompt_result"), ...workerIdentity, delivery: nonEmptyString, send: nonEmptyString, outcome: nonEmptyString }),
+        z.object({ kind: z.literal("prompt_confirmed"), ...workerIdentity, delivery: nonEmptyString, send: nonEmptyString }),
         z.object({ kind: z.literal("prompt_refused"), ...workerIdentity, delivery: nonEmptyString, send: nonEmptyString, reason: nonEmptyString }),
         z.object({ kind: z.literal("release"), ...workerIdentity, pod: z.string() }),
         z.object({ kind: z.literal("end"), ...workerIdentity }),
