@@ -684,14 +684,16 @@ const (
 		` OR (session_id IS NOT NULL AND name ILIKE '%' || $3 || '%'))`
 	actorRowCaseAsks     = `(SELECT id FROM asks WHERE issue_key IN ` + actorRowCaseIssues + ` OR artifact_id IN ` + actorRowCaseArtifacts + `)`
 	actorRowCaseComments = `(SELECT id FROM comments WHERE issue_key IN ` + actorRowCaseIssues + ` OR artifact_id IN ` + actorRowCaseArtifacts + `)`
-	actorRowCaseMessages = `(SELECT id FROM messages WHERE issue_key IN ` + actorRowCaseIssues + ` OR target ILIKE '%' || $3 || '%' OR id::text = ANY($4))`
+	actorRowCaseMessages = `(SELECT id FROM messages WHERE issue_key IN ` + actorRowCaseIssues + ` OR target ILIKE '%' || $3 || '%' OR id::text = ANY($4)` +
+		` OR in_reply_to::text = ANY($4))`
 	actorRowCaseResults  = `(SELECT id FROM check_results WHERE issue_key IN ` + actorRowCaseIssues + `)`
 	actorRowCaseWorkflow = `(SELECT id FROM workflow_nodes WHERE id LIKE '%' || $2 || '%' OR attributes::text LIKE '%' || $2 || '%')`
 )
 
 // actorRowOwnedBy is, for each table a source reads, the rows that belong to one case: $2 is the
 // case's project key, $3 its tag, which the names and ids of the global rows it writes carry, and
-// $4 the values its seeds created, which name the direct messages it wrote to another session.
+// $4 the values its seeds created, which name the direct messages it wrote to another session, the
+// replies to them, the definitions it made and the events that name any of them.
 var actorRowOwnedBy = map[string]string{
 	"issues":             `project_key = $2`,
 	"projects":           `key = $2 OR key = 'AP' || substr($2, 3)`,
@@ -700,7 +702,9 @@ var actorRowOwnedBy = map[string]string{
 	"artifact_deletions": `artifact_id IN ` + actorRowCaseArtifacts,
 	"artifact_reviews":   `artifact_id IN ` + actorRowCaseArtifacts,
 	"events": `issue_key IN ` + actorRowCaseIssues + ` OR project_key = $2 OR project_key = 'AP' || substr($2, 3) OR artifact_id IN ` +
-		actorRowCaseArtifacts + ` OR payload::text ILIKE '%' || $3 || '%'`,
+		actorRowCaseArtifacts + ` OR payload::text ILIKE '%' || $3 || '%'` +
+		` OR EXISTS (SELECT 1 FROM unnest($4::text[]) seed WHERE length(seed) >= 32 AND strpos(payload::text, seed) > 0)`,
+	"definitions":                `id::text = ANY($4)`,
 	"issue_role_holders":         `issue_key IN ` + actorRowCaseIssues,
 	"issue_role_session_holders": `issue_key IN ` + actorRowCaseIssues,
 	"asks":                       `id IN ` + actorRowCaseAsks,
