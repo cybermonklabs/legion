@@ -357,6 +357,7 @@ var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDE
 type layoutLaunchCapture struct {
 	Name              string                `json:"name"`
 	Claim             claim.Token           `json:"claim"`
+	Role              claim.Role            `json:"role,omitempty"`
 	Generation        uint64                `json:"generation"`
 	Session           string                `json:"session"`
 	ConfiguredImage   string                `json:"configuredImage"`

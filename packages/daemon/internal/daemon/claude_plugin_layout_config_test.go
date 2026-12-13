@@ -13,13 +13,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The untagged writer lets the real configuration loader check both proof boots without a cluster.
-
-// layoutCaptureFile is one boot's configuration: the run's own services, credentials, model
-// environment and cluster, with only Image changing between boots. Every path is absolute.
 type layoutCaptureFile struct {
 	Dir, Project, StateDir, DSN                     string
 	Bind, AdvertiseHost                             string
@@ -31,9 +28,11 @@ type layoutCaptureFile struct {
 	PodEnv, ProviderKeys                            map[string]string
 }
 
-// writeLayoutCaptureConfig writes f's legion.yaml under f.Dir and answers its path.
 func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.Dir, "checker.md"), []byte(layoutCheckerPrompt), 0o600); err != nil {
+		t.Fatalf("write the configured checker's prompt: %v", err)
+	}
 	// Quote the opaque script: yaml.v3's literal form drops its initial newline even at indent 2.
 	setupScript := &yaml.Node{
 		Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: layoutCaptureSetup,
@@ -44,14 +43,17 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
 		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_file": f.DispatchFile,
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
-		"projects": map[string]any{f.Project: map[string]any{}}, "admission_cap": 10,
+		"projects": map[string]any{f.Project: map[string]any{"default_steps": []string{"implementer", "checker"}}}, "admission_cap": 10,
 		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key": "implement-test-key"},
 			"review":    map[string]string{"app_id": "2", "private_key": "review-test-key"},
 		},
-		"worker_backends": map[string]string{string(claim.RoleImplementer): string(runtime.BackendClaude)},
-		"provider_keys":   f.ProviderKeys,
+		"roles": map[string]any{"checker": map[string]string{"type": "testing", "prompt_file": "checker.md"}},
+		"worker_backends": map[string]string{
+			string(claim.RoleImplementer): string(runtime.BackendClaude), string(deploymentChecker): string(runtime.BackendClaude),
+		},
+		"provider_keys": f.ProviderKeys,
 		"runtime": map[string]any{"kubernetes": map[string]any{
 			"namespace": roleProfileNamespace, "image": f.Image, "storage_class": "standard", "kubeconfig": f.Kubeconfig, "context": f.Context,
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []any{"/bin/sh", "-ceu", setupScript},
@@ -122,8 +124,21 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 			if !slices.Equal(k.Setup, []string{"/bin/sh", "-ceu", layoutCaptureSetup}) {
 				t.Error("the capture's setup argv and complete wrapper did not round-trip byte-for-byte")
 			}
-			if backend := cfg.WorkerBackends[claim.RoleImplementer]; backend != runtime.BackendClaude {
-				t.Errorf("the implementer's backend is %q, want %q", backend, runtime.BackendClaude)
+			for _, role := range []claim.Role{claim.RoleImplementer, deploymentChecker} {
+				if backend := cfg.WorkerBackends[role]; backend != runtime.BackendClaude {
+					t.Errorf("%s's backend is %q, want %q", role, backend, runtime.BackendClaude)
+				}
+			}
+			checker, defined := cfg.RoleOf(deploymentChecker)
+			if !defined || checker.Type != planmodel.TypeTesting || checker.PromptFile != filepath.Join(dir, "checker.md") {
+				t.Fatalf("the capture's configured checker is %+v, defined=%v", checker, defined)
+			}
+			if _, err := config.ReadRolePrompt(checker); err != nil {
+				t.Fatalf("read the configured checker's prompt: %v", err)
+			}
+			steps := cfg.Projects[f.Project].RunsByDefault()
+			if !slices.Equal(steps, []planmodel.Step{{Role: "implementer"}, {Role: "checker"}}) {
+				t.Errorf("the capture's default steps are %v, want implementer checker", steps)
 			}
 			if !maps.Equal(k.Pod.Env, f.PodEnv) {
 				t.Errorf("the capture's Claude model environment is %v, want %v", k.Pod.Env, f.PodEnv)
@@ -133,13 +148,53 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 			}
 		})
 	}
+	for _, row := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"undeclared checker", func(file map[string]any) { delete(file, "roles") }},
+		{"unknown checker type", func(file map[string]any) {
+			file["roles"].(map[string]any)["checker"].(map[string]any)["type"] = "absent"
+		}},
+		{"unsupported checker backend", func(file map[string]any) {
+			file["worker_backends"].(map[string]any)["checker"] = "absent"
+		}},
+		{"unknown task step", func(file map[string]any) {
+			file["projects"].(map[string]any)[f.Project].(map[string]any)["default_steps"] = []string{"implementer", "absent"}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := writeLayoutCaptureConfig(t, f)
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file map[string]any
+			if err := yaml.Unmarshal(body, &file); err != nil {
+				t.Fatal(err)
+			}
+			row.change(file)
+			body, err = yaml.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.Load(path, func(string) string { return "" }); err == nil {
+				t.Fatal("the loader accepted a capture whose checker step cannot run")
+			}
+		})
+	}
 }
+
+const layoutCheckerPrompt = "You are the configured checker. Read the task and end your turn with WAITING on the capture driver. Call no tool.\n"
+const layoutCaptureRoot = "/legion/scratch/claude-plugin-layout"
 
 // A generation-local explicit debug file keeps startup and resumed-session logging together
 // without changing the session or its configuration. Only the generation's first exec owns the
 // captured argv, metadata and debug log; later execs keep separate evidence.
 const layoutCaptureSetup = `
-# Only a Claude launch is told CLAUDE_CONFIG_DIR; any other role's start is left unchanged.
 [ -n "${CLAUDE_CONFIG_DIR:-}" ] || exit 0
 bin="$XDG_STATE_HOME/legion-claude-code/g$LEGION_GENERATION/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
 test -x "$bin"
@@ -149,7 +204,7 @@ cat >"$bin" <<'WRAPPER'
 #!/bin/sh
 set -eu
 umask 077
-root=` + layoutPodCaptureRoot + `
+root=` + layoutCaptureRoot + `/$LEGION_ROLE
 capture="$root/g$LEGION_GENERATION"
 mkdir -p "$root"
 if ! mkdir "$capture" 2>/dev/null; then
@@ -162,7 +217,7 @@ const fs = require('fs');
 const path = require('path');
 const [capture, realClaude] = process.argv.slice(2);
 const env = {};
-for (const name of ['LEGION_GENERATION', 'LEGION_CLAUDE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'XDG_STATE_HOME',
+for (const name of ['LEGION_ROLE', 'LEGION_GENERATION', 'LEGION_CLAUDE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'XDG_STATE_HOME',
   'LEGION_STALL_RESUME_MS', 'LEGION_STALL_REMINDER_MS', 'LEGION_STALL_WAITING_MS',
   'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'DISABLE_AUTOUPDATER', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']) {
   if (process.env[name] !== undefined) env[name] = process.env[name];
