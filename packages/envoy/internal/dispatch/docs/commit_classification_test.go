@@ -3515,10 +3515,11 @@ func warmWriteRows() []warmWriteRow {
 // TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState holds that a warm write's publish
 // takes the write's own rendering exactly where the room's state is the fork's, so the version a
 // warm agent edit makes renders once where its splice declines, and renders from the room's state
-// everywhere else. Each row counts the renders (countRenders) across the write and four resident
-// reads after it (Blocks, TextWithBlocks, TextWithTokenAndBlocks, BlockPath), as
-// TestAResidentRoomRendersOncePerVersion does, holds the two reads that answer markdown as the
-// replay's, and compares each delivered class with the replay at its position (checkDeliveries).
+// everywhere else. Each row counts the renders (countRenders) across the write, the landing of
+// the room's appends after it, and four resident reads after that (Blocks, TextWithBlocks,
+// TextWithTokenAndBlocks, BlockPath), as TestAResidentRoomRendersOncePerVersion does, holds the
+// two reads that answer markdown as the replay's, and compares each delivered class with the
+// replay at its position (checkDeliveries).
 // The rows where the publish takes its rendering make at most one render for each operation of the
 // write: an agent edit of a one-paragraph document; one of the 100 KiB prose fixture's footnote
 // definition, which a splice guard declines; a write of two operations; and an agent edit in a room
@@ -3562,6 +3563,12 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 			}
 			counted := len(renders())
 			write(t)
+			// The room's worker can still be storing a browser update of the write's window when
+			// the write returns. A resident read while that append commits finds the room's cursor
+			// short of the head and reads the store (roomHoldsHead), so the reads wait for the
+			// room's appends to land. The renders are still being recorded, so whatever that
+			// worker renders meanwhile, its shadow's measure included, counts against the row.
+			waitForLandedAppends(t, room.service, room.artifactID)
 			reads := readResident(t, room, ids[0])
 			rendered := renders()[counted:]
 			if hasReused {
