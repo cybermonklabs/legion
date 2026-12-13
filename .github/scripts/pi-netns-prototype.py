@@ -49,7 +49,7 @@ from pi_netns_systemd import (SERVICES, configuration_comparison, file_evidence,
                               native_unit, service_projection)
 
 HERE = Path(__file__).resolve().parent
-SOURCE_STAGE = "namespace-mechanics"
+SOURCE_STAGE = "native"
 FAILURE_SOURCES = {__file__: "pi-netns-prototype.py",
                    require.__code__.co_filename: "pi_netns_protocol.py",
                    native_unit.__code__.co_filename: "pi_netns_systemd.py"}
