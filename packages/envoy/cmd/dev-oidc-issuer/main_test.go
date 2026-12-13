@@ -17,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+
 	cipheridentity "github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -889,5 +892,109 @@ func TestRunRefusesAnActionsTokenItCannotServe(t *testing.T) {
 		if code != exitUsageError || !strings.Contains(stderr.String(), tc.says) {
 			t.Errorf("--actions-token %s: exit %d, stderr %q; want %d saying %q", tc.value, code, stderr.String(), exitUsageError, tc.says)
 		}
+	}
+}
+
+func TestTheMintControlSignsExplicitClaimsWithThePublishedKey(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(testStart)
+	issuerURL := startRun(t, fake)
+	keys, err := oidc.NewKeys(t.Context(), issuerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := keys.Key(t.Context(), "", string(jose.RS256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	post := func(t *testing.T, body []byte, want int) []byte {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, issuerURL+"/_dev/mint", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != want {
+			t.Fatalf("mint control = %d: %s; want %d", response.StatusCode, answer, want)
+		}
+		return answer
+	}
+	for _, row := range []struct {
+		name     string
+		controls map[string]any
+		issuer   string
+		audience string
+		issued   int64
+		expires  int64
+	}{
+		{"defaults", nil, issuerURL, testAudience, testStart.Unix(), testStart.Add(tokenLifetime).Unix()},
+		{"issuer", map[string]any{"issuer": "https://other-issuer.example"}, "https://other-issuer.example", testAudience, testStart.Unix(), testStart.Add(tokenLifetime).Unix()},
+		{"audience", map[string]any{"audience": "another-audience"}, issuerURL, "another-audience", testStart.Unix(), testStart.Add(tokenLifetime).Unix()},
+		{"iat", map[string]any{"iat": testStart.Add(-2 * time.Hour).Unix()}, issuerURL, testAudience, testStart.Add(-2 * time.Hour).Unix(), testStart.Add(tokenLifetime).Unix()},
+		{"exp", map[string]any{"exp": testStart.Add(-time.Hour).Unix()}, issuerURL, testAudience, testStart.Unix(), testStart.Add(-time.Hour).Unix()},
+		{"all controls", map[string]any{"issuer": "https://other-issuer.example", "audience": "another-audience", "iat": int64(0), "exp": int64(1)}, "https://other-issuer.example", "another-audience", 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := map[string]any{"subject": testAccount, "audience": testAudience, "pod_uid": "mint-control-pod"}
+			for field, value := range row.controls {
+				input[field] = value
+			}
+			body, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer struct {
+				Token string `json:"token"`
+			}
+			if err := json.Unmarshal(post(t, body, http.StatusOK), &answer); err != nil {
+				t.Fatal(err)
+			}
+			signed, err := jwt.ParseSigned(answer.Token, []jose.SignatureAlgorithm{jose.RS256})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var claims jwt.Claims
+			var pod struct {
+				Kubernetes struct {
+					Pod struct {
+						UID string `json:"uid"`
+					} `json:"pod"`
+				} `json:"kubernetes.io"`
+			}
+			if err := signed.Claims(public, &claims, &pod); err != nil {
+				t.Fatalf("mint control's JWT was not signed by its published key: %v", err)
+			}
+			if claims.Subject != testAccount || claims.Issuer != row.issuer || len(claims.Audience) != 1 || claims.Audience[0] != row.audience || claims.IssuedAt == nil || claims.IssuedAt.Time().Unix() != row.issued || claims.Expiry == nil || claims.Expiry.Time().Unix() != row.expires || pod.Kubernetes.Pod.UID != "mint-control-pod" {
+				t.Fatalf("mint control signed %+v, pod %q; want subject %q, issuer %q, audience %q, iat %d, exp %d, pod %q", claims, pod.Kubernetes.Pod.UID, testAccount, row.issuer, row.audience, row.issued, row.expires, "mint-control-pod")
+			}
+		})
+	}
+	for _, row := range []struct {
+		name string
+		body string
+	}{
+		{"missing subject", `{"audience":"another-audience"}`},
+		{"missing audience", `{"subject":"system:serviceaccount:example-ns:example-worker"}`},
+		{"malformed JSON", `{"subject":`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var answer map[string]any
+			body := post(t, []byte(row.body), http.StatusBadRequest)
+			if json.Unmarshal(body, &answer) == nil && answer["token"] != nil {
+				t.Fatalf("invalid mint input returned a token")
+			}
+		})
 	}
 }

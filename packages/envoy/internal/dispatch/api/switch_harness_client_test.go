@@ -2,6 +2,8 @@
 
 package api
 
+//ci:builds packages/envoy ./cmd/dev-oidc-issuer cmdtest.BuildCommand ./cmd/dev-oidc-issuer in ../../..
+
 import (
 	"bytes"
 	"context"
@@ -17,18 +19,22 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -37,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -521,54 +528,124 @@ func TestSwitchHarnessRetainsSigningTrustAndEveryHeldAddressAcrossRestart(t *tes
 
 func TestSwitchHarnessMintsVerifiableTokensThroughThePersistentExternalIssuerAfterRestart(t *testing.T) {
 	t.Parallel()
-	listener := harnessListen(t, 0)
-	issuerURL := "http://" + listener.Addr().String()
-	issuer := newSwitchHarnessIssuer(t, t.TempDir(), issuerURL)
-	minted := make(chan struct{ Subject, Audience string }, 2)
-	mux := http.NewServeMux()
-	mux.Handle("/", issuer.handler())
-	mux.HandleFunc("POST /_dev/mint", func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Subject, Audience string }
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			t.Error(err)
-			http.Error(w, "invalid mint request", 400)
-			return
-		}
-		token, _, err := issuer.mint(input.Subject, input.Audience)
-		if err != nil {
-			t.Error(err)
-			http.Error(w, "cannot sign token", 500)
-			return
-		}
-		minted <- input
-		WriteJSON(w, 200, map[string]string{"token": token})
-	})
-	harnessServe(t, listener, mux)
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "switchharness-dev-oidc-issuer", Dir: "../../..", Target: "./cmd/dev-oidc-issuer", Flags: []string{"-p", "1"}})
+	process, _ := harnessOwnedProcess(t, "persistent dev-oidc-issuer", exec.Command(binary))
+	process.WaitForOutput(t, "issuer listening url=")
+	_, reported, found := strings.Cut(process.Output.String(), "issuer listening url=")
+	fields := strings.Fields(reported)
+	if !found || len(fields) == 0 {
+		t.Fatalf("issuer did not report its bound URL: %s", process.Output.String())
+	}
+	issuerURL := fields[0]
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	testcleanup.Add(t, transport.CloseIdleConnections)
+	client := switchHarnessHTTPClient{t: t, http: &http.Client{Transport: transport, Timeout: 10 * time.Second}}
+	var baseline struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(client.request(http.MethodPost, issuerURL+"/_dev/mint", "", map[string]string{
+		"subject": switchHarnessAccessSubject, "audience": serviceTokenAudience,
+	}, http.StatusOK), &baseline); err != nil {
+		t.Fatal(err)
+	}
 	verifier, err := oidc.New(t.Context(), issuerURL, serviceTokenAudience)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var previous string
+	if claims, err := verifier.Verify(t.Context(), baseline.Token); err != nil || claims.Subject != switchHarnessAccessSubject {
+		t.Fatalf("persistent issuer's initial token does not verify: %+v, %v", claims, err)
+	}
+	previous := baseline.Token
 	for _, boot := range []string{"first boot", "restart"} {
 		t.Run(boot, func(t *testing.T) {
+			old := previous
 			rig := &switchHarnessRig{IssuerURL: issuerURL}
-			token, expires, err := rig.mintServiceToken(t.Context(), switchHarnessAccessSubject, serviceTokenAudience)
-			if err != nil || !expires.After(time.Now()) {
-				t.Fatalf("mint from persistent external issuer: %s, %v", expires, err)
+			listener := harnessListen(t, 0)
+			harnessServe(t, listener, http.HandlerFunc(rig.mint))
+			client := switchHarnessHTTPClient{t: t, minter: "http://" + listener.Addr().String(), http: client.http}
+			keys, err := oidc.NewKeys(t.Context(), issuerURL)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if input := testwait.Receive(t, "the external issuer's actual mint request", minted); input.Subject != switchHarnessAccessSubject || input.Audience != serviceTokenAudience {
-				t.Fatalf("external mint received %+v", input)
+			public, err := keys.Key(t.Context(), "", string(jose.RS256))
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, raw := range []string{previous, token} {
-				if raw == "" {
-					continue
+			verifier := oidc.NewWithKeys(issuerURL, serviceTokenAudience, keys)
+			mint := func(t *testing.T, body map[string]any) (string, jwt.Claims) {
+				t.Helper()
+				client.t = t
+				var answer struct {
+					Token     string     `json:"token"`
+					ExpiresAt *time.Time `json:"expires_at"`
 				}
-				claims, err := verifier.Verify(t.Context(), raw)
+				if err := json.Unmarshal(client.request(http.MethodPost, client.minter+"/v1/tokens", "", body, http.StatusOK), &answer); err != nil {
+					t.Fatal(err)
+				}
+				signed, err := jwt.ParseSigned(answer.Token, []jose.SignatureAlgorithm{jose.RS256})
+				if err != nil {
+					t.Fatalf("HTTP minter did not return a signed JWT: %v", err)
+				}
+				var claims jwt.Claims
+				if err := signed.Claims(public, &claims); err != nil {
+					t.Fatalf("HTTP token was not signed by the persistent external issuer: %v", err)
+				}
+				if claims.Subject != switchHarnessAccessSubject || claims.Expiry == nil || claims.IssuedAt == nil || answer.ExpiresAt == nil || !answer.ExpiresAt.Equal(claims.Expiry.Time()) {
+					t.Fatalf("HTTP token's subject, times or expiry metadata differ: %+v, expires_at=%v", claims, answer.ExpiresAt)
+				}
+				return answer.Token, claims
+			}
+			t.Run("subject over HTTP", func(t *testing.T) {
+				before := time.Now().UTC().Truncate(time.Second)
+				token, signed := mint(t, map[string]any{"subject": switchHarnessAccessSubject})
+				if signed.IssuedAt.Time().Before(before) || signed.IssuedAt.Time().After(time.Now()) || signed.Expiry.Time().Sub(signed.IssuedAt.Time()) != time.Hour {
+					t.Fatalf("default HTTP token does not retain its issue time and one-hour lifetime: %+v", signed)
+				}
+				if claims, err := verifier.Verify(t.Context(), token); err != nil || claims.Subject != switchHarnessAccessSubject {
+					t.Fatalf("HTTP subject token does not verify: %+v, %v", claims, err)
+				}
+				previous = token
+			})
+			for _, control := range []struct {
+				field   string
+				value   any
+				refusal error
+			}{
+				{"issuer", "https://other-issuer.example", oidc.ErrIssuer},
+				{"audience", "another-audience", oidc.ErrAudience},
+				{"iat", time.Now().Add(-2 * time.Hour).Unix(), nil},
+				{"exp", time.Now().Add(-time.Hour).Unix(), oidc.ErrExpired},
+			} {
+				t.Run("explicit "+control.field+" over HTTP", func(t *testing.T) {
+					token, signed := mint(t, map[string]any{"subject": switchHarnessAccessSubject, control.field: control.value})
+					var got any
+					switch control.field {
+					case "issuer":
+						got = signed.Issuer
+					case "audience":
+						if len(signed.Audience) != 1 {
+							t.Fatalf("HTTP token audiences = %v, want one", signed.Audience)
+						}
+						got = signed.Audience[0]
+					case "iat":
+						got = signed.IssuedAt.Time().Unix()
+					case "exp":
+						got = signed.Expiry.Time().Unix()
+					}
+					if got != control.value {
+						t.Fatalf("HTTP token signed %s=%v, want %v", control.field, got, control.value)
+					}
+					if _, err := verifier.Verify(t.Context(), token); !errors.Is(err, control.refusal) {
+						t.Fatalf("verify HTTP token with explicit %s = %v, want %v", control.field, err, control.refusal)
+					}
+				})
+			}
+			t.Run("old tokens retain issuer trust", func(t *testing.T) {
+				claims, err := verifier.Verify(t.Context(), old)
 				if err != nil || claims.Subject != switchHarnessAccessSubject {
 					t.Fatalf("issuer trust changed across rig restart: %+v, %v", claims, err)
 				}
-			}
-			previous = token
+			})
 		})
 	}
 }
