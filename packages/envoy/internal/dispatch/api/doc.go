@@ -431,8 +431,9 @@
 // insert. It keeps derived mention targets and their default mode, but resolves no current role,
 // creates no pending attempt, fallback or recovery obligation, and enqueues no immediate send.
 // Nested artifact/index/settlement events share that transaction's historical publication policy.
-// Local event feeds and Inbox derivation remain enabled. Resolution still uses the ordinary
-// resolve operation and clock; no historical edit, deletion or suggestion metadata is accepted.
+// Local event feeds and Inbox derivation remain enabled. Source resolution state, actor and time
+// are imported atomically, including NULL metadata. Later explicit resolution keeps the ordinary
+// operation and clock. Historical edit, deletion and suggestion metadata is not accepted.
 //
 // POST /api/v1/messages/_test/import stores one mapped issue message as a historical record of its
 // creation. Its strict body names issue, message {source_id, id, author, created_at, source_body,
