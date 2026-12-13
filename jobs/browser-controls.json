@@ -280,13 +280,13 @@
   {
     "label": "control-same-line-quote-empty-item",
     "entry": "e2e/container-boundaries.e2e.ts::newline refuses an unreadable empty item after indented code: Q-code-same-line$",
-    "dist": "dist-new-item-marker",
+    "dist": "dist-pre-same-line-quote",
     "expect": 1
   },
   {
     "label": "control-same-line-quote-paragraph",
     "entry": "e2e/container-boundaries.e2e.ts::newline preserves a same-line quoted empty item after a paragraph: P-para-quote$",
-    "dist": "dist-new-item-marker",
+    "dist": "dist-pre-same-line-quote",
     "expect": 1
   },
   {
@@ -359,6 +359,66 @@
     "label": "control-kept-task-bare-box",
     "entry": "e2e/tester-r17-probe.e2e.ts::round27: the newline key gives a bare task box its space before typed words$",
     "dist": "dist-kept-task-state",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-d-def-item",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: D-def-item$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-d-def-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: D-def-quote$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-d-def-top-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: D-def-top-quote$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-d-def-in-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: D-def-in-quote$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-d-def-in-item",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: D-def-in-item$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-q-nospace-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: Q-nospace-start$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-q-nospace-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: Q-nospace-end$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-q-nospace-num",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: Q-nospace-num$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-q-nospace-in-item",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: Q-nospace-in-item$",
+    "dist": "dist-pre-reader-operation",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-operation-q-nospace-tab",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: Q-nospace-tab$",
+    "dist": "dist-pre-reader-operation",
     "expect": 1
   }
 ]

@@ -4,11 +4,12 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. twelve control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
-   an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
-   pre-v90, v87-rule and pre-indented-code use other helper modules; overbroad-indented-code
-   refuses without its read-back. Restore the modules after each build, then build the checkout's
-   own client and dispatch-e2e server;
+2. fourteen control clients: nopaste and nodrop omit their respective input paths; blank and r14
+   use an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
+   pre-v90, v87-rule, pre-indented-code, pre-same-line-quote and pre-reader-operation use other
+   helper modules;
+   overbroad-indented-code refuses without its read-back. Restore the modules after each build,
+   then build the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
@@ -71,6 +72,8 @@ CONTROL_CLIENTS = [
     # newline key where a later paragraph becomes the new item's first.
     ('v87-rule', 'helpers', '163b964a324cea0e8d973e6c631b14ab6877e8ea'),
     ('pre-indented-code', 'helpers', '8c7ffe1002e448c3f0050447a8c52f8da7c16fad'),
+    ('pre-same-line-quote', 'helpers', '807dc7b5de8a8a2c993a08cbf612975b9200be82'),
+    ('pre-reader-operation', 'helpers', '85c61a7c9833495eb41e67d04e479c1321df1c30'),
     ('overbroad-indented-code', 'replace', (
         'packages/dispatch/web/src/features/conversation/textarea-list-newline.ts',
         '    if (afterCode) {\n'

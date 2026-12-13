@@ -79,7 +79,7 @@ Each step must exit 0; the first that does not ends the run.
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 
 1. `install-head`, `contracts`.
-2. Twelve control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Fourteen control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -91,6 +91,8 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    - `pre-v90`: all non-test `textarea-list-*.ts` helper modules from `18d74b3b32fbbb185761de95f6cf22b45928caa1`, before the newline key refused where typed words would change a later block.
    - `v87-rule`: all non-test `textarea-list-*.ts` helper modules from `163b964a324cea0e8d973e6c631b14ab6877e8ea` (branch `legion/LINUX-2760.v87-control`), the head with spec v87's rule, under which typed words join no paragraph.
    - `pre-indented-code`: all non-test `textarea-list-*.ts` helper modules from `8c7ffe1002e448c3f0050447a8c52f8da7c16fad`, without the newline key's empty-item read-back after indented code.
+   - `pre-same-line-quote`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, before the same-line quote kept its preceding block.
+   - `pre-reader-operation`: all non-test `textarea-list-*.ts` helper modules from `85c61a7c9833495eb41e67d04e479c1321df1c30`, before the newline key read the whole candidate for an empty marker after a definition and kept the space after each quote.
    - `overbroad-indented-code`: the tested helper with that read-back replaced by an unconditional refusal after indented code, even where the empty item reads as an item.
 
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
@@ -110,8 +112,9 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    The pre-v90 client must fail the three refusal rows `B-blank-split-code`, `E-end-code-moves` and `P-lift-para` (`control-pre-v90-*`), which it fails by moving, and Enter at the start of task words (`control-pre-v90-task-start`), which it fails by copying the tab into the new empty task.
    The v87-rule client must fail `X-para-control` (`control-v87-rule-para`), which it fails by refusing the move whose later paragraph becomes the new item's first.
    The pre-indented-code client must fail `K-code-bullet` by splitting where the empty marker reads as a word; the overbroad-indented-code client must fail `E-code-after-list` by refusing where the empty item reads as an ordered item.
-   The new-item-marker client must also fail `Q-code-same-line`, where the quote opens on the same line as the marker after indented code; the tested client's earlier-line quote control must still move.
-   That client must also fail `P-para-quote`, where the split needs the existing blank-line rule after a paragraph; the earlier-line paragraph/quote control must still move.
+   The pre-same-line-quote client, the application head right before the same-line quote fix, must fail `Q-code-same-line`, where the quote opens on the same line as the marker after indented code, and `P-para-quote`, where the split needs the existing blank-line rule after a paragraph.
+   The tested client's earlier-line code and paragraph controls must still move.
+   The pre-reader-operation client must fail each of the ten `D-def-*` and `Q-nospace-*` rows (`control-reader-operation-*`), where it leaves an empty item that reads as words or outside its quote; the tested client must pass them and keep the exact `D-def-blank` and `Q-space-start` moves.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.

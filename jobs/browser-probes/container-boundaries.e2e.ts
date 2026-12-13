@@ -314,6 +314,55 @@ test("newline preserves a same-line quoted empty item after a paragraph: P-para-
   await expect(field).toHaveValue(before);
 });
 
+for (const [id, before, at, items] of [
+  ["D-def-item", "[r]: /u\n- b", 10, [["", 1], ["b", 1]]],
+  ["D-def-quote", "[r]: /u\n- > - b", 14, [["", 1], ["", 2], ["b", 2]]],
+  ["D-def-top-quote", "[r]: /u\n> - b", 12, [["", 1], ["b", 1]]],
+  ["D-def-in-quote", "> [r]: /u\n> - b", 14, [["", 1], ["b", 1]]],
+  ["D-def-in-item", "- [r]: /u\n  - b", 14, [["", 1], ["", 2], ["b", 2]]],
+  ["Q-nospace-start", ">- > - b", 7, [["", 1], ["", 2], ["b", 2]]],
+  ["Q-nospace-end", ">- > - b", 8, [["", 1], ["b", 2], ["", 2]]],
+  ["Q-nospace-num", ">1. > 1. b", 9, [["", 1], ["", 2], ["b", 2]]],
+  ["Q-nospace-in-item", "- >- > - b", 9, [["", 1], ["", 2], ["", 3], ["b", 3]]],
+  ["Q-nospace-tab", ">-\t> - b", 7, [["", 1], ["", 2], ["b", 2]]],
+] as const) {
+  // SLOW(>=2s): Checks the reader's item holders in the real textarea and its native undo.
+  test(`newline keeps empty items and quote holders: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    const actual = await field.inputValue();
+    expect(gfmItems(actual).map(([words, , depth]) => [words, depth])).toEqual(items);
+    const placed = id === "Q-nospace-end" ? actual.length : actual.lastIndexOf("b");
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    if (id.startsWith("D-def-")) expect(actual).toContain("[r]: /u");
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+for (const [id, before, at, after, placed] of [
+  ["D-def-blank", "[r]: /u\n\n- b", 11, "[r]: /u\n\n- \n- b", 14],
+  ["Q-space-start", "> - > - b", 8, "> - > - \n>   > - b", 17],
+] as const) {
+  // SLOW(>=2s): Keeps the adjacent readable shapes' exact move and native undo.
+  test(`newline keeps already readable empty markers: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
 test("Tab refuses an unreadable empty item after indented code: K-tab-code", async ({ page }) => {
   // SLOW(>=2s): Checks R2's unchanged value, focus and caret in the real textarea.
   const world = await seedWritingBoxes();
@@ -422,6 +471,8 @@ for (const [id, before, at, after, placed, typed, paragraphs] of [
     expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
+    // Native Undo restores the text, not a portable caret, before this second keypress.
+    await caret(field, at);
     await field.press("Enter");
     await expect(field).toHaveValue(after);
     await page.keyboard.type("Zed");
