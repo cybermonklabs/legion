@@ -2735,12 +2735,19 @@ async function pressOverList(queryClient: QueryClient): Promise<() => Promise<vo
   };
 }
 
-/** Whether the loss at step `at` of `order` is the reader's (`focusEmptyList`): the own Send's
- *  record stays armed from the press until the first read after its write is adopted or the write
- *  is refused, so every loss is theirs but one at a live read once the write has answered with the
+/** Whether the loss at step `at` of `order` is the reader's (`focusEmptyList`), after an own
+ *  `send`. A Reply keeps its row, so every loss after one comes from another write, such as
+ *  another tab's Dismiss of its thread, or from its refusal. An Answer's record stays armed from
+ *  the press until the first read after its write is adopted or the write is refused, so every
+ *  loss after an Answer is theirs but one at a live read once the write has answered with the
  *  server dropping nothing (`land`), at the refusal, and at another session's withdrawal of Y
  *  (`components/focus-place.ts`'s doc has the rule). */
-function readerLoss(order: readonly (OwnSendStep | OwnSendRowStep)[], at: number): boolean {
+function readerLoss(
+  send: "Answer" | "Reply",
+  order: readonly (OwnSendStep | OwnSendRowStep)[],
+  at: number
+): boolean {
+  if (send === "Reply") return false;
   const step = order[at];
   if (step === "refuse" || step === "Y withdrawn") return false;
   return step !== "read" || !order.slice(0, at).includes("land");
@@ -2754,11 +2761,11 @@ function readerLoss(order: readonly (OwnSendStep | OwnSendRowStep)[], at: number
  *  of theirs moves it (`pressOverList`, `OwnSendAfter.atPress`), and on the body, nothing moved or
  *  scrolled at that step, from a loss none of the reader's (`readerLoss`). A loss is the step that
  *  leaves X, the only row, no row and no column or view stop, after which a loss of the reader's
- *  has the focus on the list's own stop, or, beside Y, the step that last took the row the column
- *  or view showed away from the focus in it (`paneLostAt`); where the rules allow either outcome
- *  (`"either"`), X stays listed with the focus on its row, or X leaves at that step with no column
- *  or view stop left, a loss none of the reader's (`components/focus-place.ts`'s doc has the
- *  rule). */
+ *  has the focus on the list's own stop; beside Y, the step that last took the row the column or
+ *  view showed away from the focus in it (`paneLostAt`); and the step that took X's row away from
+ *  the focus on that row (`rowLostAt`). Where the rules allow either outcome (`"either"`), X stays
+ *  listed with the focus on its row, or X leaves at that step with no column or view stop left, a
+ *  loss none of the reader's (`components/focus-place.ts`'s doc has the rule). */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
@@ -2805,6 +2812,9 @@ async function ownSendThrough(
      *  on to it. A pick, Escape or Back puts the focus on a row itself and takes none; a pick of Y
      *  clears it. */
     let paneLostAt: number | undefined;
+    /** The step that took X's row away from the focus on that row, until a pick of Y puts the
+     *  focus on Y's row. */
+    let rowLostAt: number | undefined;
     for (const [at, step] of order.entries()) {
       const after = order.slice(0, at + 1).join(", ");
       const back = expected[at]?.back;
@@ -2821,6 +2831,7 @@ async function ownSendThrough(
        *  shows, and the row it shows then. */
       const inPane = screen.queryByTestId("inbox-pane")?.contains(document.activeElement) === true;
       const shownBefore = paneShows();
+      const onRowX = document.activeElement?.getAttribute("data-inbox-row") === sent;
       if (step === "pick Y") {
         await user.click(shortRow("ask-b"));
         await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -2912,24 +2923,31 @@ async function ownSendThrough(
       if (alone && lostAt === undefined && screen.queryByTestId("inbox-pane") === null) {
         lostAt = at;
       }
-      if (step === "pick Y") paneLostAt = undefined;
-      else if (
-        size === "two rows" &&
-        inPane &&
-        !["pick X", "Escape", "Back"].includes(step) &&
-        paneShows() !== shownBefore
-      ) {
-        paneLostAt = at;
+      if (step === "pick Y") {
+        paneLostAt = undefined;
+        rowLostAt = undefined;
+      } else {
+        if (
+          size === "two rows" &&
+          inPane &&
+          !["pick X", "Escape", "Back"].includes(step) &&
+          paneShows() !== shownBefore
+        ) {
+          paneLostAt = at;
+        }
+        if (onRowX && !rowIds().includes(sent)) rowLostAt = at;
       }
       const byReader =
-        (lostAt === undefined || readerLoss(order, lostAt)) &&
-        (paneLostAt === undefined || readerLoss(order, paneLostAt));
+        (lostAt === undefined || readerLoss(send, order, lostAt)) &&
+        (paneLostAt === undefined || readerLoss(send, order, paneLostAt)) &&
+        (rowLostAt === undefined || readerLoss(send, order, rowLostAt));
       const atPress = expected[at]?.atPress === true;
       // The focus is where the reader's own press between the rows put it, from that press until
       // they move it, else on the body from a loss none of the reader's on, and in either nothing
       // moves it or scrolls.
       const onBody = !atPress && !byReader;
-      const quiet = atPress || ((lostAt === at || paneLostAt === at) && !byReader);
+      const quiet =
+        atPress || ((lostAt === at || paneLostAt === at || rowLostAt === at) && !byReader);
       expect({
         after,
         focusLost: focusLost(),
@@ -3001,10 +3019,11 @@ test.each(viewOwnSendOrders)(
 );
 
 // An own Answer, or an own Reply on an ask's thread, from X's column, X the only row or beside Y:
-// the reader back on X's row, a live read takes that row while the write is out and the column's
-// stop takes the focus, then the write is refused and X's column goes, a loss none of the
-// reader's, so the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc
-// has the rule).
+// the reader back on X's row, a live read takes that row while the write is out, then the write is
+// refused and X's column goes. The Answer's write takes its row, so at the read the column's stop
+// takes the focus; a Reply keeps its row, so the read is another write's and the focus stays on the
+// body from it on. The refusal is a loss none of the reader's either way, so the focus stays on
+// the body and nothing scrolls (`components/focus-place.ts`'s doc has the rule).
 test.each(
   (["Answer", "Reply"] as const).flatMap((send) =>
     OWN_SEND_SIZES.map((size) => [send, size] as const)
@@ -3020,6 +3039,65 @@ test.each(
       ["pick X", "read", "refuse"],
       [
         { atPress: false, back: "taken", listed: true },
+        { atPress: false, listed: false },
+        { atPress: false, listed: false },
+      ]
+    );
+  }
+);
+
+// An own Reply on an ask's thread from X's column or reading view, the focus kept on its Send, X the
+// only row or beside Y, when another tab dismisses the thread: a Reply keeps its thread, so the read
+// that leaves X out is that Dismiss's, whether it comes while the write is out or after its
+// read-back. Once X's column or view goes, the focus stays on the body and nothing scrolls
+// (`components/focus-place.ts`'s doc has the rule).
+test.each(
+  (["column", "view"] as const).flatMap((layout) =>
+    OWN_SEND_SIZES.flatMap((size) =>
+      [
+        {
+          after: [
+            { atPress: false, listed: false },
+            { atPress: false, listed: false },
+          ],
+          order: ["read", "land"] as const,
+        },
+        {
+          after: [
+            { atPress: false, listed: true },
+            { atPress: false, listed: false },
+          ],
+          order: ["land", "read"] as const,
+        },
+      ].map(({ after, order }) => [layout, size, order.join(", "), order, after] as const)
+    )
+  )
+)(
+  "an own Reply from the reading %s with %s listed, its thread dismissed elsewhere, leaves the focus on the body through %s",
+  async (layout, size, _title, order, after) => {
+    await ownSendThrough(layout, size, "Reply", "at once", order, after);
+  }
+);
+
+// An own Answer, or an own Reply on an ask's thread, from X's column, the focus kept on its Send, X
+// the only row or beside Y: a live read takes X while the write is out, then the write is refused
+// and X's column goes. A refused write takes nothing, so its press, which stays live through the
+// refusal, is no cause of that loss: the focus stays on the body and nothing scrolls
+// (`components/focus-place.ts`'s doc has the rule).
+test.each(
+  (["Answer", "Reply"] as const).flatMap((send) =>
+    OWN_SEND_SIZES.map((size) => [send, size] as const)
+  )
+)(
+  "an own %s from the reading column with %s listed, its row taken by a live read with the focus kept on its Send, leaves the focus on the body as its refusal takes the column",
+  async (send, size) => {
+    await ownSendThrough(
+      "column",
+      size,
+      send,
+      "at once",
+      ["read", "refuse"],
+      [
         { atPress: false, listed: false },
         { atPress: false, listed: false },
       ]
@@ -3192,16 +3270,19 @@ function heldThreadSend() {
   };
 }
 
-// A thread's own composer Send from the column follows a live read while the column shows its row,
-// as an ask's Send does. The reader picked another row and came back to the thread's row by a pick,
-// so the focus is in that row as a read that leaves the thread out - the reader dismissed it in
-// another tab meanwhile - takes it away: the focus goes to the column's own stop, and the write's
-// answer leaves it off the body.
-test("a thread's own Send from the reading column hands the focus of its row to the column's stop when a live read takes the row", async () => {
+// A thread's own composer Send from the column, its write still out: the reader picked another row
+// and came back to the thread's row by a pick, so the focus is on that row as a read that leaves
+// the thread out - the reader dismissed it in another tab meanwhile - takes it away. A reply keeps
+// its thread, so that read is the Dismiss's, not the Send's: the focus stays on the page's body
+// and nothing scrolls, and the write's answer moves nothing either (`components/focus-place.ts`'s
+// doc has the rule).
+test("a thread's own Send from the reading column, its row taken from the reader's focus by a live read while the write is out, leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const own = heldThreadSend();
+  const scrolls: WatchedScroll[] = [];
   const { queryClient, unmount } = renderInbox();
+  let stopWatching = () => {};
   try {
     await own.sendFromColumn(user);
 
@@ -3211,6 +3292,7 @@ test("a thread's own Send from the reading column hands the focus of its row to 
     await afterFrameAndTasks();
     expect(selectedIds()).toEqual(["reply:comment-1"]);
     expect(shortRow("reply:comment-1")).toHaveFocus();
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
 
     own.leaveThreadOut();
     await act(async () => {
@@ -3219,15 +3301,60 @@ test("a thread's own Send from the reading column hands the focus of its row to 
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     await afterFrameAndTasks();
     expect(rowIds()).toEqual(["ask-b"]);
-    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
 
     await act(own.land);
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     await afterFrameAndTasks();
     expect(rowIds()).toEqual(["ask-b"]);
-    expect(focusLost()).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
   } finally {
     unmount();
+    stopWatching();
+    narrow();
+    own.restore();
+  }
+});
+
+// A thread's own composer Send from the column, its Send still holding the focus while the write is
+// out, when the reader dismisses the thread in another tab: a reply keeps its thread, so the read
+// that leaves the thread out is no doing of this Send's. Once the write answers and the column moves
+// on to the next row, the focus stays on the page's body and nothing scrolls
+// (`components/focus-place.ts`'s doc has the rule).
+test("a thread's own Send from the reading column, its thread dismissed elsewhere while the write is out, leaves the focus on the body as the column moves on", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const own = heldThreadSend();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const { queryClient, unmount } = renderInbox();
+  try {
+    await own.sendFromColumn(user);
+    const send = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+      name: /^(Send|Sending…)$/,
+    });
+    expect(send).toHaveFocus();
+
+    own.leaveThreadOut();
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(send).toHaveFocus();
+
+    await act(own.land);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(send.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    unmount();
+    stopWatching();
     narrow();
     own.restore();
   }
@@ -6648,6 +6775,89 @@ test("a Reply in the drawer keeps its row until the response, then lets the focu
     getInbox.mockRestore();
   }
 });
+
+// A Reply sent from its card in the drawer, its Reply button keeping the focus, when another tab
+// dismisses the thread: the row stays while the write is out and goes with the read after the reply
+// lands. A reply keeps its thread, so that loss is the Dismiss's: beside another row or with none
+// left, the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc has the
+// rule).
+test.each(OWN_SEND_SIZES)(
+  "a Reply from its card in the drawer with %s listed, its thread dismissed elsewhere, leaves the focus on the body as its row goes",
+  async (size) => {
+    const user = userEvent.setup();
+    const next = inboxIssue("ask-b", "CORE-2", "Second question?");
+    const settled = issueAsk({
+      answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+      id: "ask-done",
+      issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+      issue_key: "CORE-3",
+      question: "Which approach?",
+      state: "answered",
+    });
+    const thread = replyRow("ask-done", {
+      issue: { key: "CORE-3", title: "Bob's issue" },
+      kind: "ask",
+      ref: "/issues/CORE-3/asks/ask-done",
+      subject: "Which approach?",
+    });
+    const others = size === "two rows" ? [next] : [];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(others);
+    const getAsk = mockAskReads([next, settled]);
+    const getIssue = mockIssueReads();
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer([thread]));
+    const landing = Promise.withResolvers<Comment>();
+    const createComment = answerIssueComments().mockReturnValue(landing.promise);
+    const moves = watchMoves();
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
+    try {
+      const listed = ["reply:ask-done", ...others.map((ask) => ask.id)];
+      await waitFor(() => expect(rowIds()).toEqual(listed));
+      const row = shortRow("reply:ask-done");
+      await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+      await user.paste("Thanks, shipping it.");
+      const send = within(row).getByRole<HTMLButtonElement>("button", { name: "Reply" });
+      await user.click(send);
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      expect(send).toHaveFocus();
+
+      listMyReplies.mockResolvedValue(threadsAnswer([]));
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(rowIds()).toEqual(listed);
+      expect(heldNotDisabled(send, "Replying…")).toBe(true);
+      expect(send).toHaveFocus();
+
+      const before = {
+        focused: moves.focused.length,
+        scrolled: moves.scrolled.length,
+        scrollY: window.scrollY,
+      };
+      await act(async () => {
+        landing.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
+        await landing.promise;
+      });
+      await waitFor(() => expect(rowIds()).toEqual(listed.slice(1)));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      expect({
+        focused: moves.focused.length - before.focused,
+        focusLost: focusLost(),
+        scrolled: moves.scrolled.length - before.scrolled,
+        scrollY: window.scrollY,
+      }).toEqual({ focused: 0, focusLost: true, scrolled: 0, scrollY: before.scrollY });
+    } finally {
+      unmount();
+      moves.restore();
+      createComment.mockRestore();
+      listMyReplies.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 // The bar's Snooze deep in the list, with the pointer come to rest on a row below the marked rows
 // while the write is out. The rows move into Later once it lands, and the rows after them move up

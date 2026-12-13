@@ -29,10 +29,13 @@ import type { FilterChip } from "../../components/filter-chips";
 import {
   armAtRowMarks,
   armHandOff,
+  causedByReader,
   firstFocusableIn,
   focusLost,
   focusOwnStop,
   pressMadeIn,
+  type WritePress,
+  writePressArmed,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -1835,7 +1838,7 @@ function InboxBody({
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
     dismissWrite.pending.has(id) ||
-    ownSend.landed(id);
+    (ownSend.landed(id) && ownSend.tookRow(id));
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
@@ -2055,14 +2058,14 @@ function InboxBody({
    *  reads it, since it can go with the element) and the question the column shows, as the
    *  document's `focusin` below notes them, forgotten where the focus leaves the column
    *  (`followFocus`, `forgetPaneReturn`, `move`). The column's own hand-off (below `paneScroller`)
-   *  is the one writer of `ownLeave`, its decision at the commit that takes the element away, and
+   *  is the one writer of `leave`, its decisions at the commit that takes the element away, and
    *  makes the note anew without it once the column shows another question with the element still
    *  in the page (`components/focus-place.ts`'s doc has the rule). */
   const paneFocus = useRef<{
     element: Element;
     pane: Element;
     question: string | undefined;
-    ownLeave?: boolean;
+    leave?: { readonly own: boolean; readonly sendPress: WritePress };
   } | null>(null);
   /** The list row that held the reader's focus when the Inbox last looked, or null where none
    *  did: what the row hand-off below reads once a commit has taken that row away (below
@@ -2345,7 +2348,7 @@ function InboxBody({
     return lost ? stop : null;
   };
   // The column's own hand-off (`paneFocus`): at the commit that takes the noted element away it
-  // decides whether the question's own Send took it (`ownSend.leaving`), and there, or at the
+  // decides whether the question's own Send took it (`ownSend.tookRow`), and there, or at the
   // commit that draws the next question's column where that one draws none, it moves the lost
   // focus to the column's stop for that Send, or for a press or a key of the reader's armed in the
   // column once it shows another question (`pressMadeIn`), and with no column stop drawn to the
@@ -2363,20 +2366,32 @@ function InboxBody({
       }
       return;
     }
-    noted.ownLeave ??= question !== undefined && ownSend.leaving(question);
+    noted.leave ??= {
+      own: question !== undefined && ownSend.tookRow(question),
+      sendPress: ownSend.sendPress(question),
+    };
     const stop = lostFocusStop();
     if (stop === undefined) return;
     paneFocus.current = null;
-    const ownLeave = noted.ownLeave;
+    const ownLeave = noted.leave.own;
+    // The question's own Send keeps its press live through its answer. Where that Send did not
+    // take the row, the loss is another write's, so that press counts as no act of the reader's.
+    const readerPress = !writePressArmed(noted.leave.sendPress);
     if (stop === null) {
       const readerWrite = ownLeave || (question !== undefined && leftByReader(question));
-      focusEmptyList(listScroller.current, noted.element, readerWrite);
-    } else if ((paneSelection.id !== question && pressMadeIn(noted.pane)) || ownLeave) {
+      focusEmptyList(
+        listScroller.current,
+        readerWrite || (readerPress && causedByReader(noted.element))
+      );
+    } else if (
+      (paneSelection.id !== question && readerPress && pressMadeIn(noted.pane)) ||
+      ownLeave
+    ) {
       stop.focus({ preventScroll: true });
     }
   });
   // The hand-off of a list row that held the reader's focus (`rowFocus`) once a commit has taken
-  // it away: where the row's own Send let it follow the read (`ownSend.leaving` at that commit, or
+  // it away: where the row's own Send took it out (`ownSend.tookRow` at that commit, or
   // `rowGone` kept from a commit that drew no column to the next), it moves the focus with no
   // scroll to the column's stop, from which the column's own hand-off above decides again as the
   // column goes, or below 1280 px to where the row stood among the rows (`landWhereRowStood`).
@@ -2394,7 +2409,7 @@ function InboxBody({
     const leaves =
       noted?.isConnected === false &&
       id !== undefined &&
-      (rowGone.current === noted || ownSend.leaving(id));
+      (rowGone.current === noted || ownSend.tookRow(id));
     rowGone.current = null;
     const list = listScroller.current;
     if (leaves && mode === "columns") {
@@ -2409,7 +2424,10 @@ function InboxBody({
     }
     if (noted?.isConnected === false && paneScroller() === null) {
       const readerWrite = leaves || (id !== undefined && leftByReader(id));
-      focusEmptyList(list, noted, readerWrite);
+      focusEmptyList(
+        list,
+        readerWrite || (!writePressArmed(ownSend.sendPress(id)) && causedByReader(noted))
+      );
     }
     rowFocus.current = rowAround(document.activeElement);
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;

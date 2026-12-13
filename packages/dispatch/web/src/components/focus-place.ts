@@ -1785,6 +1785,13 @@ export function pressArmed(): boolean {
   return armed !== null;
 }
 
+/** Whether `press`, the press a write began under (`pressOfWrite`), is the press armed now
+ *  (`armHandOff`): the holds over that write keep it live through what answers it
+ *  (`holdHandOff`), and any later press of the reader's ends it. */
+export function writePressArmed(press: WritePress): boolean {
+  return armed !== null && pressOf(press) === armed;
+}
+
 /** Whether the reader's press on a control the armed press (`armHandOff`) holds outside its own
  *  control, or a move of the focus onto such a control, took the focus from inside `place`, and
  *  the focus has stayed since where such presses put it (`ArmedPress`'s `takenFrom`): false with

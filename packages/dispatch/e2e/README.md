@@ -1133,6 +1133,10 @@ that an epic group's Merge hands the focus to the Epic actions of the heading li
 their place, whose heading line the merge takes away with the focused Epic actions, and
 `inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
 in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+`inbox-reply-focus`'s two rows, whose Send the column's switch takes away, read the same fixup when another tab dismisses the comment thread of the reader's own Inbox Reply.
+In the first the Reply's POST commits and its response is held: the live removal of the row leaves the held Send focused in the retained column, and once the response lands, the Inbox reads back and selects the next thread, the focus is on the body and no offset has moved.
+The second lets the Reply land and read back first, with its row kept, its Send focused and the reply stored, and only then dismisses the thread, with the same reading of focus and offsets.
+Run them with `bun run e2e -- e2e/inbox-reply-focus.e2e.ts --project=chromium --project=webkit --workers=1 --retries=0`.
 A form's going with the focus in it is read by `spec-form`'s two rows of a kept answer that
 Dispatch accepts, whose record takes the answer form's place: the row that leaves the focus on
 the body once the reader left the form and came back, and the row that hands it to `main` as

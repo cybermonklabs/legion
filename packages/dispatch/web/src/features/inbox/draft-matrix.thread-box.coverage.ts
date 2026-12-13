@@ -447,7 +447,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "InboxBody | - | form | if ((paneSelection.id !== question && pressMadeIn(noted.pane)) || ownLeave)",
+    "InboxBody | - | form | if ((paneSelection.id !== question && readerPress && pressMadeIn(noted.pane)) || ownLeave)",
     { reason: REASONS[13] }
   ),
   // The row hand-off reads the layout to choose where a focused row its own Send took away hands
