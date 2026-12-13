@@ -74,6 +74,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `internal/dispatch/text/plain` is its leaf of byte and UTF-16 cuts, PostgreSQL-storable text and component ids: it imports the standard library alone.
   The model, the store's GitHub-read record and the architecture-note reader take those rules from `plain`, so the standalone check and connection-sizing commands link no Markdown engine.
 
+- `internal/dispatch/refs` owns the block index's changed-version policy.
+  It compares a block's reading in place through `pmdoc.ReadVersion`, which owns Markdown parsing and source ranges.
+  A different spelling of the same reading does not move a block's changed version; an unknown or ambiguous placement keeps the byte rule.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
 - Dispatch delivers a comment's role mention to its holder and retries undelivered mentions (`internal/dispatch/api/comment_delivery.go`).
