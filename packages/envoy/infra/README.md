@@ -146,9 +146,8 @@ clustered hub's routes after its route authorization's rollout (`envoy-infra rou
 
 ## Install
 
-Each release is the GitHub release tagged `envoy-infra-v<version>`. For linux and darwin, each on
-amd64 and arm64, it holds an archive of the plugin and one of the command, with `SHA256SUMS` and
-a build provenance attestation for every archive.
+Each release is the GitHub release tagged `envoy-infra-v<version>`.
+For linux and darwin, each on amd64 and arm64, it holds archives of the plugin, the command and the corrected AWS provider, with `SHA256SUMS` and a build provenance attestation for every archive.
 
 ### The plugin
 
@@ -200,6 +199,36 @@ TypeScript program imports `@sjawhar/envoy-infra`, which `package add` adds to `
 program imports `github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/host`, `.../envoyinfra/aws` and
 `.../envoyinfra/gcp`. A Python program imports `sjawhar_envoy_infra`, the generated
 `sjawhar-envoy-infra` package.
+
+### The AWS provider for `aws:NatsService`
+
+`aws:NatsService` needs the corrected AWS provider built by [`aws-provider/build.sh`](aws-provider/build.sh).
+The component sends an empty custom-health configuration so ECS can report task health to Cloud Map without a deprecated failure threshold.
+An unpatched AWS 7.50.0 provider drops that empty object; a preview of an existing service then plans to replace it.
+
+Verify the AWS archive from the Envoy-infra release you selected, then install it:
+
+```sh
+envoy_version=<version>
+aws_version=7.50.0-infra8591.1
+archive=pulumi-resource-aws-v$aws_version-<os>-<arch>.tar.gz
+server=https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v$envoy_version
+gh release download "envoy-infra-v$envoy_version" --repo cybermonklabs/legion --pattern "$archive"
+gh attestation verify "$archive" --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+pulumi plugin install resource aws "$aws_version" --server "$server" \
+  --checksum "$(sha256sum "$archive" | cut -d' ' -f1)"
+```
+
+The AWS plugin version and the Envoy-infra release version are different.
+Use the selected Envoy-infra version literally in `server`, not Pulumi's `${VERSION}` placeholder, which would substitute the AWS plugin version.
+The release also supplies the patched provider's corresponding source, license notices and build records.
+
+Set both the version and the download URL on the consumer's existing explicit AWS provider registration, as the [Python examples](#python-example) show.
+Pass that provider in the component's `providers` option.
+Installing an archive or changing the Envoy-infra SDK pin alone does not select an AWS provider for the component.
+Keep the provider's name and configuration when upgrading an existing stack; change its plugin selection before upgrading the component, and require a preview with no service replacement.
 
 ### The command
 
@@ -4103,6 +4132,9 @@ before it registers anything:
 envoy-infra:aws:NatsService needs a "aws" provider in its providers option
 ```
 
+For `aws:NatsService`, select the [corrected AWS provider](#the-aws-provider-for-awsnatsservice) on that registration with its version and `pluginDownloadURL`.
+The component neither replaces the consumer's provider nor selects a binary for it.
+
 A component's children are registered by the plugin, not by your program. `protect` on the
 component reaches each of them, since a child inherits it, and so does a resource transform:
 `transforms` in the component's options, or one your program registers with
@@ -4181,9 +4213,15 @@ import sjawhar_envoy_infra as envoy_infra
 
 region = pulumi.Config("aws").require("region")
 
-# Configure this provider as your default aws provider is configured. The listener makes its API
-# token with the random provider.
-aws_provider = aws.Provider("envoy-aws", region=region)
+envoy_infra_version = "<version>"
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="7.50.0-infra8591.1",
+        plugin_download_url=f"https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v{envoy_infra_version}",
+    ),
+)
 random_provider = random.Provider("envoy-random")
 components = pulumi.ResourceOptions(providers=[aws_provider, random_provider])
 
@@ -4243,8 +4281,15 @@ import sjawhar_envoy_infra as envoy_infra
 config = pulumi.Config()
 region = pulumi.Config("aws").require("region")
 
-# Configure this provider as your default aws provider is configured.
-aws_provider = aws.Provider("envoy-aws", region=region)
+envoy_infra_version = "<version>"
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="7.50.0-infra8591.1",
+        plugin_download_url=f"https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v{envoy_infra_version}",
+    ),
+)
 components = pulumi.ResourceOptions(providers=[aws_provider])
 
 arn = f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/"

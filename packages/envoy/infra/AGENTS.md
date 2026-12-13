@@ -16,6 +16,10 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 
 - `downloadURL` in `provider/provider.go` and the archive names `release-envoy-infra.yaml` publishes must agree: changing either breaks every install.
 
+- `aws-provider/` builds the corrected AWS plugin released beside the Envoy-infra archives.
+  The consumer selects its version and download URL on its own explicit AWS provider; neither the component SDK pin nor a child resource's version replaces that provider.
+  Keep the build pins, patch, source archive, notices and release target list together when changing it.
+
 - Change the watchdog's create and delete texts, the hub's cloud-config text and the permission sets in `core/permissions.go` only with their goldens in `testdata/`:
   a change reruns create on every host, or replaces every VM hub and rewrites every clustered hub's `auth.conf`.
 
