@@ -426,8 +426,8 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        # chromium-alone: 293 x 1.15 = 337 s -> 6 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
+        # chromium-alone: 367 x 1.15 = 422 s -> 8 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 8 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.builds.outputs.connections }}
@@ -440,7 +440,7 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 8 || 3 }}
         shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.builds.outputs.connections }}
