@@ -41,31 +41,25 @@
 # hold them, from one bazel query with --output=streamed_jsonproto, through jq.
 #
 # Then it checks what the graph must hold for bazel-diff, which picks each run's tests, to reach a
-# test when a file it reads but names in no rule of its own changes:
+# Bun or Go test when a lock file it reads but names in no rule of its own changes:
 # - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
 #   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
 #   that installs (a test whose srcs is the runner of bazel/bun/defs.bzl and that is not tagged
 #   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
 #   them);
-# - pin inputs: .bazelversion and .bazelrc are inputs of every test target, and .bun-version of
-#   every Bun test target;
-# - bazel-diff's own answers: each fixture under bazel/testdata/f1 is bazel-diff's answer for one
-#   scratch change (go-sum.txt for an empty line after packages/daemon/go.sum's last,
-#   module-bazel-lock.txt the same after MODULE.bazel.lock's, go-work-go-line.txt for go.work's go
-#   line one patch release up), as bazel/affected.sh printed it from the commit the fixture names.
-#   Each starts with "# changed: <path>", the file the change edits, which git must still track,
-#   and each "# expect: <label>" line is a test the answer must name: the tests that read that file
-#   at the commit it was captured at (for go.work's go line, which picks the Go SDK, every go_test
-#   too). Every other line is a label the tool printed. The expectation is the capture's, not the
-#   head's: a test added later is in no answer captured before it, and the fixture is evidence of
-#   the tool's answer, which a change to these files captures again;
-# - no directory REPO.bazel's ignore_directories names holds a file git tracks: Bazel reads no file
-#   there, so no target holds it and a change to it starts no test, whatever reads it. An entry is
-#   a glob over directories, where ** matches any number of them;
-# - each tree aggregate is complete: bazel/tree-aggregates.sh --check passes, after NESTED's rows
-#   hold bazel/tree_aggregates.py's nested(), which says whether a package is in a Go module of
-#   its own below a directory, over a scratch tree.
-# The graph checks run in one python3 program that asks Bazel through bazel/bazel_patterns.py:
+# - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
+#   packages/daemon/go.sum's last) and module-bazel-lock.txt (the same after MODULE.bazel.lock's)
+#   are bazel-diff's answers for those scratch changes, as bazel/affected.sh printed them from the
+#   commit each names. Each starts with "# changed: <path>", the file the change edits, which git
+#   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
+#   that read that file at the commit it was captured at. Every other line is a label the tool
+#   printed. The expectation is the capture's, not the head's: a test added later is in no answer
+#   captured before it, and the fixture is evidence of the tool's answer, which a change to these
+#   files captures again.
+# The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
+# tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
+# .github/scripts/graph-checks.sh runs both, this one under its 120 s ceiling.
+# The lock checks run in one python3 program that asks Bazel through bazel/bazel_patterns.py:
 # one query for each list of files (rdeps of every file at once, intersected), and one more for
 # each file only where a target misses one, to name it.
 #
@@ -300,8 +294,8 @@ else
   echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
 fi
 
-# The lock inputs, the pin inputs, bazel-diff's answers and the ignored directories (the header
-# says each): one problem a line on stdout, and a failing exit where there is any.
+# The lock inputs and bazel-diff's answers for the lock files (the header says each): one problem
+# a line on stdout, and a failing exit where there is any.
 read -r -d '' GRAPH_INPUTS <<'PY' || true
 import json
 import os
@@ -395,81 +389,23 @@ def f1(name):
         problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
 
 
-def ignored_directories():
-    entries = re.findall(r'^\s*"([^"]+)",', Path("REPO.bazel").read_text(), re.M)
-    if not entries:
-        problems.append("REPO.bazel: no ignore_directories entry read, so this checks nothing")
-    for entry in entries:
-        pattern = re.compile(re.escape(entry).replace(r"\*\*/", "(?:[^/]+/)*").replace(r"\*", "[^/]*") + "/")
-        under = [path for path in sorted(tracked) if pattern.match(path)]
-        for path in under[:5]:
-            problems.append(f"REPO.bazel: ignore_directories names {entry}, and git tracks {path} there, so no "
-                            "target holds it and a change to it starts no test: take the entry out, and keep "
-                            "Gazelle off a Go module there with a gazelle:exclude directive in //:BUILD.bazel")
-        if len(under) > 5:
-            problems.append(f"REPO.bazel: and {len(under) - 5} more files git tracks under {entry}")
-
-
 bun = ask(BUN_TARGETS)
 if bun == []:
     problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
 elif bun is not None:
     held_by(workspace_inputs(), INSTALLING, "every Bun test target that installs")
-    held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
-held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
-for name in ("go-sum.txt", "module-bazel-lock.txt", "go-work-go-line.txt"):
+for name in ("go-sum.txt", "module-bazel-lock.txt"):
     f1(name)
-ignored_directories()
 for problem in problems:
     print(problem)
 sys.exit(1 if problems else 0)
 PY
 if graph_problems=$(BAZEL="$bazel" PYTHONDONTWRITEBYTECODE=1 python3 -c "$GRAPH_INPUTS" 2>&1); then
-  echo "every Bun test target that installs holds the lock inputs, every test target .bazelversion and .bazelrc, every Bun test target .bun-version; bazel-diff's answers name the tests they expect, and no ignored directory holds a tracked file"
+  echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
 else
   while IFS= read -r problem; do
     echo "::error::$problem"
   done <<< "$graph_problems"
   failed=1
-fi
-
-# bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
-# go.mod (the module whose directory the aggregate is for), d/n holds one (a module of its own
-# below d), and d/a/b holds none: each row is a package and its answer.
-read -r -d '' NESTED <<'PY' || true
-import sys
-import tempfile
-from pathlib import Path
-
-sys.path[:0] = ["bazel"]
-from tree_aggregates import nested  # noqa: E402
-
-ROWS = [
-    ("d", False, "the directory itself, whose go.mod is its own module's"),
-    ("d/a/b", False, "a package with no go.mod between it and the directory"),
-    ("d/n", True, "a package that holds a go.mod of its own"),
-    ("d/n/p", True, "a package below a go.mod under the directory"),
-]
-failed = False
-with tempfile.TemporaryDirectory() as root:
-    for directory in ("d/a/b", "d/n/p"):
-        Path(root, directory).mkdir(parents=True)
-    for module in ("d", "d/n"):
-        Path(root, module, "go.mod").write_text("module example.com/m\n")
-    for package, want, what in ROWS:
-        got = nested(f"{root}/d", f"{root}/{package}")
-        if got != want:
-            print(f"::error::bazel/tree_aggregates.py: nested(d, {package}) is {got}, not {want}: {what}")
-            failed = True
-sys.exit(1 if failed else 0)
-PY
-aggregates=0
-PYTHONDONTWRITEBYTECODE=1 python3 -c "$NESTED" || aggregates=1
-BAZEL="$bazel" bazel/tree-aggregates.sh --check || aggregates=1
-if [ "$aggregates" -ne 0 ]; then
-  echo "::error::a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh, which writes what they lack"
-  failed=1
-else
-  echo "every tree aggregate lists the packages under its directory"
 fi
 exit "$failed"

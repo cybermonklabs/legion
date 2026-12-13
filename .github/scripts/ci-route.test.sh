@@ -8,7 +8,8 @@
 # start are exactly the route's jobs, and that a refusal fails the script and starts no work job.
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
-# negative controls. The verdict step of ci-ok is run over fixtures of its needs, too.
+# negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, and every job
+# of ci.yaml is in ci-ok's needs or exempt by name, with why.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -294,6 +295,35 @@ class Shape(unittest.TestCase):
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
+
+    # The jobs of ci.yaml that ci-ok does not need, each with why. The old catalog harness's
+    # every-job-has-a-class, whose lasting duty is this: a job either decides the verdict or says
+    # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
+    VERDICT_EXEMPT = {
+        "ci-ok": "the verdict itself",
+        "private-names": "its own check run is the required check (.github/ci-notes/private-names.md)",
+    }
+
+    def verdict_faults(self, document):
+        jobs = document["jobs"]
+        needs = jobs["ci-ok"].get("needs") or []
+        needs = [needs] if isinstance(needs, str) else needs
+        faults = [f"{name} is neither in ci-ok's needs nor exempt" for name in jobs
+                  if name not in needs and name not in self.VERDICT_EXEMPT]
+        faults += [f"{name} is exempt and in ci-ok's needs" for name in needs if name in self.VERDICT_EXEMPT]
+        faults += [f"{name} is exempt and no job of ci.yaml" for name in self.VERDICT_EXEMPT if name not in jobs]
+        return faults
+
+    def test_every_job_is_in_ci_ok_needs_or_exempt(self):
+        self.assertEqual(self.verdict_faults(load(CI_TEXT)), [])
+        # A job added to ci.yaml outside ci-ok's needs is named.
+        added = load(CI_TEXT)
+        added["jobs"]["extra"] = {"runs-on": "ubuntu-24.04-arm", "steps": [{"run": "true"}]}
+        self.assertEqual(self.verdict_faults(added), ["extra is neither in ci-ok's needs nor exempt"])
+        # A job taken out of ci-ok's needs is named.
+        dropped = mutate(("needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]",
+                          "needs: [targets, pr-title, test-arm64, test-x86_64, envoy-go-legs, envoy-go-race-docs]"))
+        self.assertEqual(self.verdict_faults(dropped), ["test-browser is neither in ci-ok's needs nor exempt"])
 
 
 class Verdict(unittest.TestCase):
