@@ -70,9 +70,16 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 // answer or a refusal.
 func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
+	return grantedClientWith(t, fake, nil, allow...)
+}
+
+// grantedClientWith is grantedClient with client options applied after its usual clock and seed
+// environment. Omitted options keep the same grants, authentication, waits and cleanup.
+func grantedClientWith(t *testing.T, fake *clocktest.Fake, options []ConnectOption, allow ...string) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, allow...)...)
-	client, err := Connect([]string{grant.URL}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))...)
+	client, err := Connect([]string{grant.URL}, answered(t, append([]ConnectOption{WithClock(fake), WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}

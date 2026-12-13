@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // SessionConsumerNamePrefix begins the physical name of every session consumer the fresh mode
@@ -83,7 +85,7 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 	// (consumernames.SessionNaming), the ones an operator's reader judges a key, a record and a
 	// consumer by (consumernames.CheckFamily, consumernames.OwnsFamily).
 	naming := consumernames.SessionNaming()
-	fresh.names = consumernames.New(consumernames.Config{
+	cfg := consumernames.Config{
 		Store:  fresh.store,
 		Server: sessionNamesServer{s},
 		Prefix: naming.Prefix,
@@ -102,8 +104,8 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		},
 		Metadata: naming.Metadata,
 		CheckKey: naming.CheckKey,
-		// Each create is a consumer request with no deadline of its own, which request bounds by
-		// storedMessageWait: the bound a create's candidate is kept named for once retired.
+		// Names bounds each create from its reservation by storedMessageWait, also the lifetime
+		// bound a retirement uses to keep an in-flight candidate named.
 		CreateBound: storedMessageWait,
 		// The candidate as the server answers it, against the whole configuration a session
 		// consumer's create gives (freshConfig, ConsumerAdoptable): one that differs in a setting no
@@ -112,7 +114,14 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		Adopt: func(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo) error {
 			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil))
 		},
-	})
+	}
+	if clk := s.client.ownClock(); clk != clock.Real() {
+		cfg.Now = clk.Now
+		cfg.CreateTimeout = func(ctx context.Context, left time.Duration) (context.Context, context.CancelFunc) {
+			return clock.WithShownTimeout(clk, ctx, left)
+		}
+	}
+	fresh.names = consumernames.New(cfg)
 	return fresh
 }
 
