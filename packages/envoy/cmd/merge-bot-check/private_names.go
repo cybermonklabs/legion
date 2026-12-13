@@ -183,16 +183,17 @@ func privateNamesBaseAt(base privateNamesBase, pass time.Time) (string, error) {
 	if base.Error != "" || base.Events == nil || base.BaseRefName == "" {
 		return "", fmt.Errorf("base timeline is unreadable: %s", base.Error)
 	}
+	pass = pass.Truncate(time.Second)
 	var first time.Time
 	old := ""
 	for _, event := range base.Events {
 		if event.CreatedAt.IsZero() {
 			return "", fmt.Errorf("base-change event has no time")
 		}
-		if event.CreatedAt.Equal(pass) {
+		if event.CreatedAt.Truncate(time.Second).Equal(pass) {
 			return "", fmt.Errorf("base changed at the pass")
 		}
-		if !event.CreatedAt.After(pass) || (!first.IsZero() && !event.CreatedAt.Before(first)) {
+		if !event.CreatedAt.Truncate(time.Second).After(pass) || (!first.IsZero() && !event.CreatedAt.Before(first)) {
 			continue
 		}
 		first = event.CreatedAt
@@ -224,12 +225,15 @@ func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time)
 		if run.Name != mergebot.PrivateNamesCheck || run.HeadSHA != head {
 			return false, fmt.Errorf("check run %d does not match private-names at the judged head", run.ID)
 		}
-		if run.StartedAt != nil && run.StartedAt.After(pass) {
+		if run.StartedAt != nil && run.StartedAt.Truncate(time.Second).After(pass.Truncate(time.Second)) {
 			continue
 		}
 		if deciding == nil || run.ID > deciding.ID {
 			deciding = run
 		}
+	}
+	if deciding != nil && deciding.StartedAt != nil && deciding.StartedAt.Truncate(time.Second).Equal(pass.Truncate(time.Second)) {
+		return false, fmt.Errorf("check run %d started in the pass's second", deciding.ID)
 	}
 	if deciding == nil || deciding.StartedAt == nil || deciding.Status != "completed" || cievidence.Conclusion(deciding.Conclusion).Class() != cievidence.ClassPass {
 		return false, nil
@@ -237,7 +241,7 @@ func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time)
 	if deciding.CompletedAt == nil || deciding.CompletedAt.IsZero() {
 		return false, fmt.Errorf("successful check run %d has no completion time", deciding.ID)
 	}
-	return deciding.CompletedAt.Before(pass.Add(-5 * time.Minute)), nil
+	return !deciding.CompletedAt.Add(time.Second).After(pass.Add(-5 * time.Minute)), nil
 }
 
 func checkPrivateNames(r *privateNamesRecord, _ options) result {
