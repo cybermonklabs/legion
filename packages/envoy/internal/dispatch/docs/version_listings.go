@@ -154,15 +154,11 @@ func (s *Service) indexRecordedVersions(ctx context.Context, artifactID string) 
 	}
 }
 
-// advanceBlockIndex moves artifactID's block index one version on, and reports whether no version
-// below the latest stored one was left. The version it takes is the one after the version the
-// index holds, or after the version it last carried the index's rows through. A version whose
-// write recorded its listing is indexed with it; for one with none, the index's rows are carried
-// through it (refs.CarryRows) and where they stand there is recorded for the next version's
-// comparison (recordCarriedRows), which then gives every row not carried that version. A document
-// the index holds no version of has none of either: its first indexing, the latest version's,
-// compares nothing. A version that holds no markdown carries no row. The write phase first deletes
-// every listing of a version the index already holds, which no pass reads again.
+// advanceBlockIndex moves artifactID's block index one version on, in a transaction of its own,
+// and reports whether no version below the latest stored one was left (nextOwedVersion,
+// advanceIndexTo). A document the index holds no version of has none to take: its first indexing,
+// the latest version's, compares nothing. The write phase first deletes every listing of a version
+// the index already holds, which no pass reads again.
 func (s *Service) advanceBlockIndex(ctx context.Context, artifactID string) (bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -187,94 +183,134 @@ func (s *Service) advanceBlockIndex(ctx context.Context, artifactID string) (boo
 	`, artifactID); err != nil {
 		return false, err
 	}
-	finished := func() (bool, error) {
+	next, latest, err := nextOwedVersion(queued, tx, artifactID)
+	if err != nil {
+		return false, err
+	}
+	if next == 0 || next >= latest {
 		if err := ledger.runQueue(queued, nil); err != nil {
 			return false, err
 		}
 		return true, tx.Commit(ctx)
 	}
+	published, err := s.advanceIndexTo(queued, tx, owner, artifactID, next, true)
+	if err != nil {
+		return false, err
+	}
+	if !ledger.sealed {
+		if err := ledger.runQueue(queued, nil); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	if published.ID != 0 {
+		s.events.Publish(published)
+	}
+	return false, nil
+}
+
+// nextOwedVersion is the version artifactID's block index takes next, read in tx: the one after
+// the version the index holds, or after the version the reconciliation last carried the index's
+// rows through, whichever is later; 0 where the index holds no version. latest is the document's
+// latest version that holds markdown.
+func nextOwedVersion(ctx context.Context, tx pgx.Tx, artifactID string) (next, latest int, err error) {
 	var indexed, carriedThrough *int
-	var latest int
-	if err := tx.QueryRow(queued, `
+	if err := tx.QueryRow(ctx, `
 		select (select max(version) from document_indexed_versions where artifact_id = $1),
 		       (select max(version) from document_version_listings where artifact_id = $1 and carried),
 		       coalesce((select max(number) from artifact_versions where artifact_id = $1 and markdown is not null), 0)
 	`, artifactID).Scan(&indexed, &carriedThrough, &latest); err != nil {
-		return false, fmt.Errorf("read how far the block index of %s stands: %w", artifactID, err)
+		return 0, 0, fmt.Errorf("read how far the block index of %s stands: %w", artifactID, err)
 	}
 	if indexed == nil {
-		return finished()
+		return 0, latest, nil
 	}
-	next := *indexed + 1
+	next = *indexed + 1
 	if carriedThrough != nil && *carriedThrough >= next {
 		next = *carriedThrough + 1
 	}
-	if next >= latest {
-		return finished()
-	}
+	return next, latest, nil
+}
+
+// advanceIndexTo moves artifactID's block index onto version, the version nextOwedVersion names,
+// in tx, which holds the document owner's lock. A version whose write recorded its listing is
+// indexed with it, and where reOwe says the version is not the latest, the document is owed again
+// so the versions after it are taken too. For a version with no listing, the index's rows are
+// carried through it (refs.CarryRows) and where they stand there is recorded for the next version's
+// comparison (recordCarriedRows), which then gives every row not carried that version; a version
+// that holds no markdown carries no row. It answers the publication event an indexing appended.
+func (s *Service) advanceIndexTo(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, reOwe bool) (model.Event, error) {
 	var markdown *string
 	var versionAt time.Time
 	var encoded []byte
-	err = tx.QueryRow(queued, `
+	err := tx.QueryRow(ctx, `
 		select v.markdown, v.created_at, l.blocks
 		from artifact_versions v
 		left join document_version_listings l on l.artifact_id = v.artifact_id and l.version = v.number and not l.carried
 		where v.artifact_id = $1 and v.number = $2
-	`, artifactID, next).Scan(&markdown, &versionAt, &encoded)
+	`, artifactID, version).Scan(&markdown, &versionAt, &encoded)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, fmt.Errorf("read version %d of %s: %w", next, artifactID, err)
+		return model.Event{}, fmt.Errorf("read version %d of %s: %w", version, artifactID, err)
 	}
 	if markdown != nil && encoded != nil {
 		blocks, err := listingBlocks(encoded)
 		if err != nil {
-			return false, fmt.Errorf("decode the block listing of %s version %d: %w", artifactID, next, err)
+			return model.Event{}, fmt.Errorf("decode the block listing of %s version %d: %w", artifactID, version, err)
 		}
-		published, err := s.indexStoredVersion(queued, tx, owner, artifactID, next, versionAt, *markdown, blocks, nil)
+		published, err := s.indexStoredVersion(ctx, tx, owner, artifactID, version, versionAt, *markdown, blocks, nil)
 		if err != nil {
-			return false, err
+			return model.Event{}, err
 		}
-		// The pass left the document's blocks standing at this version, which is not its latest:
-		// owe the document again, so the versions after it and then the latest are indexed.
-		if err := queueDocumentIndexOwed(queued, tx, artifactID, s.markingRule); err != nil {
-			return false, err
+		if reOwe {
+			if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
+				return model.Event{}, err
+			}
 		}
-		if err := writeExec(queued, tx, fmt.Sprintf("delete the block listings of %s through version %d", artifactID, next), deleteListingsThrough, artifactID, next); err != nil {
-			return false, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return false, err
-		}
-		if published.ID != 0 {
-			s.events.Publish(published)
-		}
-		return false, nil
+		return published, writeExec(ctx, tx, fmt.Sprintf("delete the block listings of %s through version %d", artifactID, version), deleteListingsThrough, artifactID, version)
 	}
-	index, err := heldBlockIndex(queued, tx, artifactID)
+	index, err := heldBlockIndex(ctx, tx, artifactID)
 	if err != nil {
-		return false, err
+		return model.Event{}, err
 	}
-	earlier, err := carriedRows(queued, tx, artifactID, next-1)
+	earlier, err := carriedRows(ctx, tx, artifactID, version-1)
 	if err != nil {
-		return false, err
+		return model.Event{}, err
 	}
 	stored := ""
 	if markdown != nil {
 		stored = *markdown
 	}
-	carried, err := refs.CarryRows(queued, tx, index, artifactID, next, stored, earlier)
+	carried, err := refs.CarryRows(ctx, tx, index, artifactID, version, stored, earlier)
 	if err != nil {
-		return false, err
+		return model.Event{}, err
 	}
-	if err := recordCarriedRows(queued, tx, artifactID, carried); err != nil {
-		return false, err
+	if err := recordCarriedRows(ctx, tx, artifactID, carried); err != nil {
+		return model.Event{}, err
 	}
-	if err := writeExec(queued, tx, fmt.Sprintf("delete the block listings of %s below version %d", artifactID, next), `
+	return model.Event{}, writeExec(ctx, tx, fmt.Sprintf("delete the block listings of %s below version %d", artifactID, version), `
 		delete from document_version_listings where artifact_id = $1 and version < $2
-	`, artifactID, next); err != nil {
-		return false, err
+	`, artifactID, version)
+}
+
+// advanceToLatest moves artifactID's block index through every version up to its latest that the
+// index does not hold, in tx (advanceIndexTo), and hands each publication event to the ledger's
+// event sink. A background pass that writes the document's next version in its own transaction
+// (the decisions step's restore) calls it first, so that write compares its blocks with the version
+// before it rather than leaving them owed.
+func (s *Service) advanceToLatest(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string) error {
+	for {
+		next, latest, err := nextOwedVersion(ctx, tx, artifactID)
+		if err != nil || next == 0 || next > latest {
+			return err
+		}
+		published, err := s.advanceIndexTo(ctx, tx, owner, artifactID, next, next < latest)
+		if err != nil {
+			return err
+		}
+		if published.ID != 0 {
+			eventSink(ctx)(published)
+		}
 	}
-	if err := ledger.runQueue(queued, nil); err != nil {
-		return false, err
-	}
-	return false, tx.Commit(ctx)
 }

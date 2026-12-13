@@ -316,11 +316,13 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 // stored state reads; version 2 cites CORE-2 in a paragraph of its own words and holds a list too
 // long to index in its own request, so the block index owes it.
 //
-// With no settlement pending, the owed-document pass on that read writes nothing and answers
-// neither indexed nor live ahead, so its caller remembers nothing and the document stays owed; a
-// later tick of the block index, whose read is version 2's, then indexes version 2's state with no
-// new version written. With a settlement pending, the read is live ahead, as a document ahead of
-// its version is, and nothing is written. The window pass writes the windows version 2's own read
+// Where version 2's write recorded no listing of its blocks, as a build before the listings writes
+// it (dropListings): with no settlement pending, the owed-document pass on that read writes nothing
+// and answers neither indexed nor live ahead, so its caller remembers nothing and the document
+// stays owed; a later tick of the block index, whose read is version 2's, then indexes version 2's
+// state with no new version written. With a settlement pending, the read is live ahead, as a
+// document ahead of its version is, and nothing is written. Where the upload recorded its listing,
+// as this build's does, the pass indexes version 2 from that listing whatever its read. The window pass writes the windows version 2's own read
 // writes, from the version's stored rendering. A control case of each pass captures the load after
 // the upload instead, so its first read is version 2's own state: the owed-document pass indexes it
 // in that pass, under the same assertions.
@@ -343,6 +345,10 @@ func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersio
 			t.Parallel()
 			windowAfterARead(t, older.text, false)
 		})
+		t.Run("indexOwedDocument with the listing the upload recorded/"+older.name, func(t *testing.T) {
+			t.Parallel()
+			indexFromTheRecordedListingAfterAnOlderRead(t, older.text)
+		})
 	}
 	t.Run("indexOwedDocument/control, first read is version 2", func(t *testing.T) {
 		t.Parallel()
@@ -359,6 +365,7 @@ func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersio
 func indexAfterAnOlderRead(t *testing.T, olderText string) {
 	ctx := context.Background()
 	c := newOlderRead(t, "older-read-index", olderText, false)
+	c.dropListings(t)
 	before := indexHeldOf(t, c.database, c.document)
 	indexed, liveAhead, err := c.reader.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil)
 	if err != nil {
@@ -394,6 +401,7 @@ func indexAfterAnOlderRead(t *testing.T, olderText string) {
 func leaveLiveAheadAfterAnOlderRead(t *testing.T, olderText string) {
 	ctx := context.Background()
 	c := newOlderRead(t, "older-read-pending", olderText, false)
+	c.dropListings(t)
 	document := owedDocument{id: c.document, version: 2}
 	if err := c.database.Pool.QueryRow(ctx,
 		`insert into doc_settlements_pending (artifact_id) values ($1) returning marked_at`, c.document).Scan(&document.markedAt); err != nil {
@@ -412,6 +420,38 @@ func leaveLiveAheadAfterAnOlderRead(t *testing.T, olderText string) {
 	}
 	c.assertHeldAsBefore(t, before, "the pass on a read of version 1")
 	c.assertStillOwed(t, "the pass on a read of version 1")
+}
+
+// indexFromTheRecordedListingAfterAnOlderRead is the owed-document pass whose first read is version
+// 1's, with a settlement pending, over the listing version 2's upload recorded: the listing names
+// version 2's own blocks, so the pass indexes version 2 from it in that pass and reads nothing of
+// version 1.
+func indexFromTheRecordedListingAfterAnOlderRead(t *testing.T, olderText string) {
+	ctx := context.Background()
+	c := newOlderRead(t, "older-read-listed", olderText, false)
+	document := owedDocument{id: c.document, version: 2}
+	if err := c.database.Pool.QueryRow(ctx,
+		`insert into doc_settlements_pending (artifact_id) values ($1) returning marked_at`, c.document).Scan(&document.markedAt); err != nil {
+		t.Fatalf("mark the document's settlement pending: %v", err)
+	}
+	indexed, liveAhead, err := c.reader.indexOwedDocument(ctx, document, nil)
+	if err != nil {
+		t.Fatalf("index the owed document: %v", err)
+	}
+	if !indexed || liveAhead {
+		t.Fatalf("the pass over version 2's recorded listing answered indexed=%v liveAhead=%v, want indexed alone", indexed, liveAhead)
+	}
+	c.assertIndexesVersion2(t)
+}
+
+// dropListings deletes the block listings recorded for the document, as an upload of a build
+// before the listings leaves none.
+func (c olderRead) dropListings(t *testing.T) {
+	t.Helper()
+	tag, err := c.database.Pool.Exec(context.Background(), `delete from document_version_listings where artifact_id = $1`, c.document)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("drop version 2's listing: %d rows (%v), want the one its upload recorded", tag.RowsAffected(), err)
+	}
 }
 
 // indexFromTheListedVersionsRead is the control of indexAfterAnOlderRead: the first read is

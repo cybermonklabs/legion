@@ -169,6 +169,9 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 // indexDeferredVersion, and so does one whose block index does not hold the version before it,
 // a version the write left to the reconciliation: indexed here, its blocks would be compared with
 // a version several writes back, and the reconciliation indexes the versions between in order.
+// Where the reconciliation, or the background pass writing this version (advanceToLatest),
+// carried the index's rows through the version before it, the write indexes its blocks against
+// those rows (planBlockIndex reads them) and drops the carried record, which it has used.
 func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if rendered.tree == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
@@ -185,12 +188,25 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	if !through {
+	if through {
+		return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
+	}
+	carried, err := carriedRows(ctx, tx, artifactID, version-1)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	if carried == nil {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: its block index does not hold the version before it",
 			"artifact", artifactID, "version", version)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
+	changes, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, stated, writeExec(ctx, tx, fmt.Sprintf("delete the block listings of %s below version %d", artifactID, version), `
+		delete from document_version_listings where artifact_id = $1 and version < $2
+	`, artifactID, version)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
