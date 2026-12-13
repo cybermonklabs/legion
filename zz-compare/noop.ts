@@ -1015,11 +1015,12 @@ export function movedQuoteLinesAt(
 /** Spec v86 R2's byte rule for an empty item's marker on a line the key moves to a new place,
  *  from the same independent move as the read-back (`plainMoveFor`): that marker gets one space
  *  after it, a tab replaced too, while a line the key leaves where it was keeps every byte. For
- *  each such marker, on a line of one marker or of more: the item it opens (`item`, its index
- *  among the plain move's list items in document order, the last that starts on that line), its
- *  line in the plain move's text, the model's bytes there, and how many lines that text has.
- *  Where the move splits a line of two markers (`shift`), the empty item's marker is on the last
- *  line the split gives, after the outer marker left alone. */
+ *  each such marker, on a line of one marker or of more: the item GFM starts at that very marker
+ *  (`item`, its index among the plain move's list items in document order; -1 where GFM starts
+ *  none there, as where it reads the marker as words of the item before it on the line, or as a
+ *  heading underline), its line in the plain move's text, the model's bytes there, and how many
+ *  lines that text has. Where the move splits a line of two markers (`shift`), the empty item's
+ *  marker is on the last line the split gives, after the outer marker left alone. */
 export function movedEmptyMarkersAt(
   text: string,
   parse: (text: string) => MdNode,
@@ -1041,8 +1042,14 @@ export function movedEmptyMarkersAt(
   });
   if (found.length === 0) return [];
   const plain = result.map((each) => each.text).join("\n");
-  const starts = listItemsOf(plain, parse(plain)).map((item) => item.startLine);
-  return found.map(({ line, text: written }) => ({ item: starts.lastIndexOf(line), line, lines: result.length, text: written }));
+  const starts = lineStarts(plain);
+  const items = listItemsOf(plain, parse(plain));
+  return found.map(({ line, text: written }) => {
+    // The empty marker ends the line, one space after it.
+    const token = /((?:[-+*]|\d{1,9}[.)])) $/.exec(written)?.[1] ?? "";
+    const markerAt = starts[line] + written.length - 1 - token.length;
+    return { item: items.findIndex((each) => each.markerAt === markerAt), line, lines: result.length, text: written };
+  });
 }
 
 /** Spec v86 R2's structural blanks on every line the key moves to a new place, from the same

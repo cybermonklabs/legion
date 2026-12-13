@@ -230,6 +230,31 @@
     "expect": 1
   },
   {
+    "label": "control-parser-empty-ordered-in-item",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: J-begin-in-item$",
+    "dist": "dist-parser-items",
+    "expect": 1
+  },
+  {
+    "label": "control-parser-empty-ordered-top",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: J-begin-top$",
+    "dist": "dist-parser-items",
+    "expect": 1
+  },
+  {
+    "label": "control-parser-empty-ordered-after-blank",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: K-code-top-blank$",
+    "dist": "dist-parser-items",
+    "expect": 1
+  },
+  {
+    "label": "control-parser-fence-still-splits",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: K-fence-bullet$",
+    "dist": "dist-parser-items",
+    "expect": 0,
+    "titles": ["newline preserves list items after code: K-fence-bullet"]
+  },
+  {
     "label": "control-pre-v90-task-start",
     "entry": "e2e/container-boundaries.e2e.ts::newline writes a new empty task as its box and one space: T-task-start$",
     "dist": "dist-pre-v90",

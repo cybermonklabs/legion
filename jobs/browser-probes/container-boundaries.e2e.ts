@@ -214,6 +214,32 @@ test("newline lifts an empty last task and keeps its separator: T-lift-tab", asy
   await expect(field).toHaveValue(before);
 });
 
+for (const [id, before, at, after, placed, items] of [
+  ["J-begin-in-item", "- a\n\n      code\n  1) b", 21, "- a\n\n      code\n  1) \n  2) b", 27, [["a", 1], ["", 2], ["b", 2]]],
+  ["J-begin-top", "    code\n1) b", 12, "    code\n1) \n2) b", 16, [["", 1], ["b", 1]]],
+  ["J-begin-control", "- a\n\n      code\n  1) b c", 23, "- a\n\n      code\n  1) b \n  2) c", 29, [["a", 1], ["b", 2], ["c", 2]]],
+  ["K-code-bullet", "- a\n\n      code\n  - b", 20, "- a\n\n      code\n  - \n  - b", 25, [["a", 1], ["", 2], ["b", 2]]],
+  ["K-code-top-blank", "    code\n\n1) b", 13, "    code\n\n1) \n2) b", 17, [["", 1], ["b", 1]]],
+  ["K-fence-bullet", "- a\n\n  ```\n  code\n  ```\n  - b", 28, "- a\n\n  ```\n  code\n  ```\n  - \n  - b", 33, [["a", 1], ["", 2], ["b", 2]]],
+] as const) {
+  // SLOW(>=2s): Splits the real textarea and reads back its empty item, sibling and native undo.
+  test(`newline preserves list items after code: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    const actual = await field.inputValue();
+    expect(gfmItems(actual).map(([words, , depth]) => [words, depth])).toEqual(items);
+    expect(blockValues(actual)).toEqual(blockValues(before));
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
 for (const [id, before, at] of [
   ["X-heading", "- a\n\n  ===", 3],
   ["X-code", "- a\n\n      code", 3],

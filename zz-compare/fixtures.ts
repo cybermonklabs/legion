@@ -4682,6 +4682,10 @@ for (const [key, item] of [["Tab", 1], ["Shift-Tab", 2], ["Enter", 2]] as const)
     [plain, moved.map(({ line, text }) => [line, text]), ...[" ", "", "\t"].map((padding) => classOf({ beforeKey: chainPlan.spec.text, box: padded(padding), editor: plain, key, movedEmptyMarkers: moved }))],
     [key === "Tab" ? "- z\n  - - " : "- z\n-\n- ", key === "Tab" ? [[1, "  - - "]] : [[2, "- "]], "same", "differs", "differs"]
   );
+  // The moved marker's item is the one GFM starts at that very marker: under Tab GFM reads the
+  // inner `-` of `  - - ` as the outer item's words, so none (-1), and the box's line is checked
+  // by its index; after the split, the empty item of the last line.
+  want(`Model4 c-chain ${key}: the moved empty marker's item, by its own marker offset`, moved.map(({ item }) => item), key === "Tab" ? [-1] : [2]);
 }
 const reviewC8 = (box: string) =>
   classOf({ beforeKey: "- Alpha\n- [ ] ", box, document: "- Alpha\n\n  - [ ] ", editor: "- Alpha\n\n  - ", key: "Tab", scope: "selection" });
