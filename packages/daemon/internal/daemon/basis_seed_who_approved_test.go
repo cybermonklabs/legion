@@ -47,7 +47,7 @@ func basisRead(review dispatch.Review, latest int) dispatch.Approval {
 // ancestor's document, of generation, for the registration at registered.
 func testPendingBasisSeed(version int, generation uint64, registered time.Time) record.PendingBasisSeed {
 	return record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: basisSeedRootDoc, BasisArtifactID: basisSeedDoc, BasisVersion: version,
-		Ask: "ask-100", Generation: generation, RegisteredAt: registered}
+		Ask: "ask-100", Generation: generation, RegisteredAt: registered, Ancestor: basisSeedAncestor}
 }
 
 // basisSeedRow is one row of the seed's tests: the step waits on version waits, the seed reads

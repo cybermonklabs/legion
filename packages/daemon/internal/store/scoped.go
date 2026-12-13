@@ -110,6 +110,7 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context, 
 		if release != nil {
 			pg.OnCommitReleasing(ctx, release)
 			treelock.HeldOf(ctx).MarkRunner()
+			treelock.HeldOf(ctx).MarkFenced()
 		}
 		if err := treelock.Take(ctx, tx, scope); err != nil {
 			return fmt.Errorf("%s: %w", what, err)

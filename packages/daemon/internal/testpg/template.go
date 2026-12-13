@@ -101,14 +101,9 @@ func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
 		defer treelock.HeldOf(ctx).End()
 	}
 	treelock.HeldOf(ctx).MarkRunner()
-	if err := treelock.Take(ctx, tx, treelock.Exclusive()); err != nil {
-		return err
-	}
-	// A test's exclusive holder writes the fixtures of any project (a CAPTURE tree through a
-	// LEGION pool), so it clears the exclusive fence the take set, which would refuse those rows
-	// (LGT04). A test of the fence takes its barrier through the store's runner instead.
-	_, err := tx.Exec(ctx, "select set_config('legion.fence', '', true)")
-	return err
+	// A test's transaction is not the runner's own (treelock.Held.MarkFenced), so its exclusive
+	// take sets no cross-project fence: its fixtures may write trees of any project.
+	return treelock.Take(ctx, tx, treelock.Exclusive())
 }
 
 // Held is ctx carrying a held record of Project, for a test that calls a function taking the

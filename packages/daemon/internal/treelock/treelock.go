@@ -229,6 +229,7 @@ type Held struct {
 	project string
 	iso     pgx.TxIsoLevel
 	runner  bool
+	fenced  bool
 	taken   *hold
 	ended   bool
 }
@@ -249,6 +250,12 @@ func HeldOf(ctx context.Context) *Held {
 // ensures refuse otherwise (ErrNotRunner). Production calls it only in the runner; a test calls it
 // for a transaction it began itself in the runner's place (testpg.Held, testpg.TakeExclusive).
 func (h *Held) MarkRunner() { h.runner = true }
+
+// MarkFenced notes that the runner's own attempt (store.TransactScoped) opened the record's
+// transaction, whose exclusive take keeps the cross-project fence legion_take_exclusive sets. A
+// test's transaction that stands for the runner (MarkRunner alone) writes fixtures of any project,
+// so its exclusive take clears that fence.
+func (h *Held) MarkFenced() { h.fenced = true }
 
 // Project is the project whose barrier the record's transaction takes.
 func (h *Held) Project() string { return h.project }
@@ -353,6 +360,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		endExclusiveWait(waiting)
 		if err != nil {
 			return fmt.Errorf("take exclusive barrier: %w", err)
+		}
+		if !h.fenced {
+			if _, err := tx.Exec(ctx, "select set_config('legion.fence', '', true)"); err != nil {
+				return fmt.Errorf("clear the exclusive fence of a test's transaction: %w", err)
+			}
 		}
 		projects = scope.Projects
 	} else {
