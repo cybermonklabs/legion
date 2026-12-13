@@ -431,11 +431,16 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
 }
 
 /** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
- *  by `AgentName`; a role address stays text. */
-export function targetPart(target: string | null): AgentPart {
+ *  by `AgentName`, with the comment's stored mention title as its fallback; a role stays text. */
+export function targetPart(
+  target: string | null,
+  storedTitles?: ReadonlyMap<string, string>
+): AgentPart {
   if (target === null) return "agent";
   const sessionId = sessionOfAddress(target);
-  return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
+  return sessionId === undefined
+    ? target
+    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
 }
 
 /**

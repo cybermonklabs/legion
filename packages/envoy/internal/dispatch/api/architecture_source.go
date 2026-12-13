@@ -131,7 +131,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -266,7 +266,7 @@ func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request
 // does not have.
 func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -319,7 +319,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	key := r.PathValue("key")
-	owner, name, err := s.sourcePathRepo(r)
+	owner, name, err := sourcePathRepo(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -416,26 +416,9 @@ func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo strin
 	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
 }
 
-// sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository,
-// and names the repository by its new name where a rename pair renames it away
-// (renamedOwnerName). So a save stores no old name, its access check reads the repository by
-// the name GitHub answers for, and a removal or a sync under the old name reaches the source the
-// boot's pass moved to the new name.
-func (s *server) sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	owner, name, err = parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
-	if err != nil {
-		return "", "", err
-	}
-	owner, name = s.renamedOwnerName(owner, name)
-	return owner, name, nil
-}
-
-// renamedOwnerName is owner/name under its new name where a rename pair renames it away
-// (refs.Renames.Canonical), split again into owner and name. Every name of a pair is an
-// `owner/name`, so the new name splits as the old one does.
-func (s *server) renamedOwnerName(owner, name string) (string, string) {
-	renamedOwner, renamedName, _ := strings.Cut(s.deps.Renames.Canonical(owner+"/"+name), "/")
-	return renamedOwner, renamedName
+// sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository.
+func sourcePathRepo(r *http.Request) (owner, name string, err error) {
+	return parseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }
 
 // parseSourceRepo reads raw, trimmed of the space around it, as a repository GitHub could hold, in

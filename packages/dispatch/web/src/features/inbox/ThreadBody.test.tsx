@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
@@ -68,6 +69,13 @@ const test = (name: string, body: () => Promise<void>): void =>
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
+}
+
+function listed(agents: Agent[]): void {
+  restores.push(
+    spyOn(api, "listAgents").mockResolvedValue(agents),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(agents))
+  );
 }
 
 const session: Agent = {
@@ -268,7 +276,7 @@ test("a thread opened at its first unread message is the page's own move", async
 });
 
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -300,7 +308,7 @@ test("an Agent row's card draws the message, the session's reply and the compose
 });
 
 function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -367,7 +375,7 @@ for (const [receipt, earlierWritten] of [
       write_receipt: receipt,
       ...(receipt === "unconfirmed" ? { write_receipt_expired_at: "2026-10-12T02:00:05Z" } : {}),
     };
-    spy("listAgents", [session]);
+    listed([session]);
     spy("listAgentMessages", [
       {
         message: message("message-1", "Have a look at the build", {
@@ -410,7 +418,7 @@ for (const [receipt, earlierWritten] of [
 
 test("Inbox shows a failed no-envelope pending receipt instead of Waiting and keeps the new-message composer", async () => {
   const error = "The session did not answer the listener.";
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build", {
@@ -454,7 +462,7 @@ for (const reader of ["planner", "reviewer"] as const) {
       message_id: "message-1",
       reply_id: null,
     } as const;
-    spy("listAgents", [session, { ...session, session_id: "reviewer", title: "Reviewer" }]);
+    listed([session, { ...session, session_id: "reviewer", title: "Reviewer" }]);
     spy("listAgentMessages", [
       {
         message: message("message-1", "Have a look at the build", {
@@ -515,7 +523,7 @@ test("an Agent row names the role for an earlier attempt kept for it, not its ow
     message_id: "message-1",
     reply_id: null,
   } as const;
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build", {
@@ -570,7 +578,7 @@ test("a session the live list no longer holds says so and offers no composer", a
   // The reply is read as soon as the ended note shows, and only a loaded engine has drawn it by
   // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
-  spy("listAgents", []);
+  listed([]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -592,7 +600,7 @@ test("a session the live list no longer holds says so and offers no composer", a
 });
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
-  spy("listAgents", [{ ...session, capabilities: [] }]);
+  listed([{ ...session, capabilities: [] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -608,7 +616,7 @@ test("a listed session that advertises no delivery mode warns above its composer
 // A list that holds only capabilities that are no delivery mode takes no message either, and the
 // warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
-  spy("listAgents", [{ ...session, capabilities: ["future-capability"] }]);
+  listed([{ ...session, capabilities: ["future-capability"] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -739,7 +747,7 @@ test("a comment thread on a project document heads each turn with the document's
 });
 
 test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -866,7 +874,7 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(thread).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
   cleanup();
 
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -958,7 +966,7 @@ function cardOf(id: string): HTMLElement {
 // no refusal, no pending turn, no Retry that would send it as a reply there - and the refused
 // card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy(
     "listAgentMessages",
     ["1", "2"].map(
@@ -1037,7 +1045,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", { pending: [] });
-  spy("listAgents", [session]);
+  listed([session]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },
     { message: message("message-2", "Question two"), replies: [] },
@@ -1113,7 +1121,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
 // refusal has no Retry there, and the box says what it can do: Discard, to write a reply to the
 // newer message - never "reply to that message again", which it offers no way to do.
 test("an Agent card whose thread moves on under a refused reply says what its box can do", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   const answer = (id: string, body: string, at: string) =>
     message(id, body, {
       author: { id: "planner", kind: "session" },
@@ -1153,7 +1161,7 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
 });
 
 test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Which checks have you read?"),

@@ -19,6 +19,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [In CI](docs/stage1-skeleton.md#in-ci)
 
+## [pane-environment-tmux.sh](docs/pane-environment-tmux.md)
+
+## [pane-user-sudo.sh](docs/pane-user-sudo.md)
+
+## [pane-user-hostile.sh](docs/pane-user-hostile.md)
+
 ## [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
@@ -75,9 +81,13 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
 
+## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
+
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
+
+## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
 ## [leading-mark-reads.sh](docs/leading-mark-reads.md)
 
@@ -145,6 +155,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [parent-waits.sh](docs/parent-waits.md)
 
+## [held-merge-close.sh](docs/held-merge-close.md)
+
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)
@@ -164,6 +176,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
 
 ## [step-records.sh](docs/step-records.md)
+
+## [plan-roles.sh](docs/plan-roles.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
 
@@ -306,6 +320,14 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
+
+## [lib/pane-rig.sh](docs/lib/pane-rig.md)
+
+## [lib/pane-stub.py](docs/lib/pane-stub.md)
+
+## [lib/pane-user-box.sh](docs/lib/pane-user-box.md)
+
+## [lib/pane-user-hostile-reads.py](docs/lib/pane-user-hostile-reads.md)
 
 ## [lib/controller-rig.sh](docs/lib/controller-rig.md)
 
