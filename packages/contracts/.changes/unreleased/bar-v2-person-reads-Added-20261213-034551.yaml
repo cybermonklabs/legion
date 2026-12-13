@@ -4,7 +4,8 @@ body: |-
   dispatch_read_openapi, dispatch_list_document_versions, dispatch_read_comment_body,
   dispatch_read_role_holder_sessions, dispatch_list_issue_steps,
   dispatch_read_legion_admission_blocks, dispatch_list_lens_kinds,
-  dispatch_list_project_issues, dispatch_read_forward_merge and dispatch_read_source_map.
+  dispatch_list_project_issues, dispatch_read_forward_merge, dispatch_read_source_map and
+  dispatch_read_event_pages.
   Each uses the generic route-backed command; the shadow command's text and JSON output
   do not change.
   dispatch_read_comment_body sets the new printsETag spec field, so its command prints the

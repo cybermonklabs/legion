@@ -4,7 +4,8 @@ body: |-
   run's caller, preserving their wire answers, project visibility and grant checks.
   It also reads each other v2-only person route through a bound tool: artifact versions,
   a comment's body, every role-holder session, an issue's step runs, Legion admission
-  blocks, lens kinds, a project's issues, a forward-merge proof and a dashboard source map.
+  blocks, lens kinds, a project's issues, a forward-merge proof, a dashboard source map and
+  the newest events of several issues at once.
   The bar's comment edit now takes blocks with base_revision, the revision the comment's blocks
   read answers, so a moved or reworded block keeps its id as a comment-body PUT keeps it. It also
   takes etag, the ETag the bar's dispatch_read_comment_body read answers, which the model is told

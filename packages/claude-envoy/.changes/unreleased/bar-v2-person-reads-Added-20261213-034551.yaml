@@ -3,7 +3,7 @@ body: |-
   Codex's Dispatch tool allows the new route-backed read commands as ordinary session
   commands: read-merge-bot-groups, read-openapi, list-document-versions, read-comment-body,
   read-role-holder-sessions, list-issue-steps, read-legion-admission-blocks, list-lens-kinds,
-  list-project-issues, read-forward-merge and read-source-map.
+  list-project-issues, read-forward-merge, read-source-map and read-event-pages.
 time: 2026-12-13T03:45:51Z
 custom:
   Issue: bar-v2-person-reads

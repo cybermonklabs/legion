@@ -237,6 +237,7 @@ func TestThePersonRouteInventoryRefusesAnUncoveredV2Read(t *testing.T) {
 		"GET /api/v2/projects/{key}/issues",
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge",
 		"GET /api/v2/source-maps/{file}",
+		"GET /api/v2/events/pages",
 	} {
 		t.Run(route, func(t *testing.T) {
 			called := goingCalledRoutes(t)

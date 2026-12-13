@@ -70,9 +70,12 @@ describe.skipIf(!dispatchStackEnabled)(
         "--etag",
         first.etag,
       ]);
-      expect(edited).toBe(
+      // Every write prints its recipients last; this stack runs no listener to name them.
+      const [saved, recipients] = edited.split("\n");
+      expect(saved).toBe(
         `Saved comment ${comment} through conditional PUT with If-Match ${first.etag}.`
       );
+      expect(recipients).toMatch(/^Recipients: .+\.$/);
 
       const stale = await runAs(AUTHOR, "edit-comment", [
         "--comment",

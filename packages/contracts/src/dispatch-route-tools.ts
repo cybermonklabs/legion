@@ -761,6 +761,35 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v2/source-maps/{file}", { params: { file: "chunk" } }),
   },
   {
+    name: "dispatch_read_event_pages",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the newest events of several issues",
+      past: "Read the newest events of several issues",
+    },
+    example: { issue: ["DSP-1"] },
+    description: `Read one page of events for each of several issues at once, in the order the issues are named: each page holds the issue's events newest first, each with only its seq, type, created_at and actor, as GET /api/v2/issues/{key}/events would answer them with sort=-seq. Name 1 to 50 distinct issue keys. issue_before continues one issue's page below a seq it already read, written <key>:<seq>, once per named issue at most. events_limit bounds each page, 200 when omitted. A page shorter than events_limit is that issue's last. An issue that does not exist gets an empty page with the error ISSUE_NOT_FOUND and leaves the other pages as they are. The answer is {pages, events_limit}, each page {issue_key, events, error}, and holds no payload. Too many, repeated or empty keys, or a cursor naming an issue the call does not name, is 400 INVALID_QUERY; a malformed cursor is 400 POSITION_INVALID. ${AS_DATA}`,
+    arguments: (z) => ({
+      issue: z
+        .array(z.string())
+        .describe(`The issues to read, 1 to 50 distinct keys. ${ISSUE_KEY}`),
+      issue_before: z
+        .array(z.string())
+        .describe(
+          "Continue a page: <key>:<seq> keeps that issue's events below seq. At most one per named issue."
+        )
+        .optional(),
+      events_limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Events per issue's page; 200 when omitted.")
+        .optional(),
+    }),
+    narrows: { issue_before: "page", events_limit: "page" },
+    strict: true,
+    routes: get("/api/v2/events/pages", { query: ["issue", "issue_before", "events_limit"] }),
+  },
+  {
     name: "dispatch_read_delivery_rank",
     label: {
       kind: "read",

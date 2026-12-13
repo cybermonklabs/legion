@@ -22317,7 +22317,7 @@ test("dispatch edit-comment refuses etag with base_revision before making any re
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
     })
   ).rejects.toThrow("Send etag or base_revision, not both");
   expect(requests).toBe(0);

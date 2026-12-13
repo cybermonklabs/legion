@@ -1233,6 +1233,7 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_list_project_issues":               {},
 	"dispatch_read_forward_merge":                {},
 	"dispatch_read_source_map":                   {},
+	"dispatch_read_event_pages":                  {},
 	"dispatch_read_delivery_rank":                {},
 	"dispatch_list_architecture_sources":         {},
 	"dispatch_list_project_architecture_sources": {},

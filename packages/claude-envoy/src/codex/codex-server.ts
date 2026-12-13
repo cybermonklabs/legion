@@ -426,6 +426,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "read-document-read-mark": SESSION_COMMAND,
   "read-document-references": SESSION_COMMAND,
   "read-event-log": SESSION_COMMAND,
+  "read-event-pages": SESSION_COMMAND,
   "read-first-architecture-source": SESSION_COMMAND,
   "read-forward-merge": SESSION_COMMAND,
   "read-handoff": SESSION_COMMAND,
