@@ -83,18 +83,15 @@ empty-ID, second-copy, stream-change and argument controls remain.
 
 ## Committed capture provenance
 
-The committed files below predate the extended capture. They contain only the two successful
-legacy rows and zero consumer positions, so they must be regenerated from actual output before
-using the harness's default fixture paths. They are not evidence of the added refusal, grant or
-acknowledgement cases.
+`capture-base.json` and `capture-head.json` are the unmodified JSON of the `CAPTURE` lines from
+builds run `20261213T013907Z-6662d250a92c-fec9`, driven by
+`6662d250a92cadbc441f6217667ab11a8bb78bb0`.
+Both captures include the scoped/refusal exchanges and acknowledged delivery described above.
+The comparison was `EQUAL`, and every captured-output mutation was detected.
 
-`capture-base.json` and `capture-head.json` are the JSON of the `CAPTURE` line of two runs of the
-script on 2026-12-12, each in a builds Job at the scratch commit `f485194bb8a0` of INFRA-8590, which
-`onecopy-scenario.test.sh` compares:
-
-| File | Command | Run |
-| --- | --- | --- |
-| `capture-base.json` | `bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree 71d0318a2a34c925d8b3ff10e1f964d9788e53d5` (INFRA-8590's base) | `20261212T200403Z-f485194bb8a0-d786` |
-| `capture-head.json` | `bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree f485194bb8a084b229de404a78db0b79f8f0b730` | `20261212T200403Z-f485194bb8a0-3fc1` |
+| File | Product tree passed to `--capture --tree` |
+| --- | --- |
+| `capture-base.json` | `71d0318a2a34c925d8b3ff10e1f964d9788e53d5` |
+| `capture-head.json` | `6662d250a92cadbc441f6217667ab11a8bb78bb0` |
 
 They hold the runs' own ids, times, sessions and stream identities, and no private name.
