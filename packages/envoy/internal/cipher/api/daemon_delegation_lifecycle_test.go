@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,8 +108,14 @@ func releaseDelegationSubject(t *testing.T, f *ciphertest.DelegationRig) {
 
 func TestDaemonDelegationTradeSubjectService(t *testing.T) {
 	t.Parallel()
-	f := ciphertest.NewDelegationRig(t)
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil)
+	clock := &gateClock{}
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
 	subject := f.RegisterSubject(t, "acme-service-agent", ciphertest.DelegationServiceAccount)
+	dispatch.SetDown(true)
+	clock.pastCache()
 	ordinary := ciphertest.TokenForm(t, f.Broker.URL, subject.Key,
 		ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, subject.Account, subject.PodUID), subject.Session))
 	if ordinary.Status != http.StatusOK || ordinary.AccessToken == "" {
@@ -174,7 +181,7 @@ func TestDaemonDelegationEdgeRefusal(t *testing.T) {
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
 	seen := len(capture.Records())
-	assertDelegationEdgeRefusal(t, f)
+	assertDelegationEdgeRefusal(t, f.Broker, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken))
 	matched := false
 	for _, record := range capture.Records()[seen:] {
 		fields := map[string]any{}
@@ -193,24 +200,40 @@ func TestDaemonDelegationEdgeRefusal(t *testing.T) {
 	}
 }
 
-func TestDaemonDelegationTradeEdgeControl(t *testing.T) {
+func TestDaemonDelegationEdgeRefusesActorTokenGrant(t *testing.T) {
 	t.Parallel()
-	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
-	requireDaemonDelegationToken(t, f.Response)
-	assertDelegationEdgeRefusal(t, f)
+	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithEdge())
+	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
+	for _, grant := range []string{"urn:ietf:params:oauth:grant-type:token-exchange", "refresh_token"} {
+		t.Run(grant, func(t *testing.T) {
+			form := ciphertest.DelegationForm("acme-agent", daemon.AccessToken)
+			form.Set("grant_type", grant)
+			assertDelegationEdgeRefusal(t, r, form)
+		})
+	}
+	for _, row := range []struct{ field, value string }{
+		{"actor_token", daemon.AccessToken},
+		{"actor_token_type", "urn:ietf:params:oauth:token-type:access_token"},
+		{"subject_token_type", "urn:envoy:params:oauth:token-type:registered-session"},
+	} {
+		t.Run("refresh_"+row.field, func(t *testing.T) {
+			form := url.Values{"grant_type": {"refresh_token"}, "client_id": {oauthwire.ExchangeClientID}}
+			form.Set(row.field, row.value)
+			assertDelegationEdgeRefusal(t, r, form)
+		})
+	}
 }
 
-func assertDelegationEdgeRefusal(t *testing.T, f *ciphertest.DelegationRig) {
+func assertDelegationEdgeRefusal(t *testing.T, r *ciphertest.Rig, form url.Values) {
 	t.Helper()
-	before := delegationTokenCounts(t, f.Broker)
-	status, body := postEdge(t, f.Broker.EdgeURL, "/v1/oauth/token",
-		ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken),
+	before := delegationTokenCounts(t, r)
+	status, body := postEdge(t, r.EdgeURL, "/v1/oauth/token", form,
 		map[string]string{"X-Forwarded-For": forwardedFor("", "203.0.113.90")})
 	if status != http.StatusBadRequest || body["error"] != "unsupported_grant_type" || body["code"] != "EDGE_GRANT_REFUSED" ||
 		body["access_token"] != nil || body["refresh_token"] != nil {
 		t.Errorf("registered-session delegation through edge = %d %v, want unchanged EDGE_GRANT_REFUSED and no tokens", status, body)
 	}
-	if after := delegationTokenCounts(t, f.Broker); after != before {
+	if after := delegationTokenCounts(t, r); after != before {
 		t.Errorf("edge refusal changed token rows from %v to %v", before, after)
 	}
 }

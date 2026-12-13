@@ -8,12 +8,16 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,11 +68,15 @@ func requireDelegationRefusal(t *testing.T, r *ciphertest.Rig, capture *logtest.
 	if loggedCode == "" {
 		loggedCode = oauthError
 	}
+	loggedSubject := form.Get("subject_token")
+	if !exchange.ValidSession(loggedSubject) || exchange.DaemonNamed(loggedSubject) {
+		loggedSubject = "invalid"
+	}
 	matched := false
 	for _, record := range capture.Records()[seen:] {
 		fields := map[string]any{}
 		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
-		if fields["code"] == loggedCode && fields["actor"] == actor && fields["subject"] == form.Get("subject_token") {
+		if fields["code"] == loggedCode && fields["actor"] == actor && fields["subject"] == loggedSubject {
 			matched = true
 		}
 		encoded, err := json.Marshal(fields)
@@ -78,6 +86,9 @@ func requireDelegationRefusal(t *testing.T, r *ciphertest.Rig, capture *logtest.
 		if token := form.Get("actor_token"); token != "" && strings.Contains(string(encoded), token) {
 			t.Error("refusal log exposed the actor token")
 		}
+		if subject := form.Get("subject_token"); !exchange.ValidSession(subject) && subject != "" && strings.Contains(string(encoded), subject) {
+			t.Error("refusal log exposed an invalid subject token")
+		}
 		for _, forbidden := range []string{"actor_token", "subject_token", "proof", "DPoP", "private_key"} {
 			if _, present := fields[forbidden]; present {
 				t.Errorf("refusal log includes credential field %s", forbidden)
@@ -85,7 +96,7 @@ func requireDelegationRefusal(t *testing.T, r *ciphertest.Rig, capture *logtest.
 		}
 	}
 	if !matched {
-		t.Errorf("no refusal log names code=%s actor=%s subject=%s", loggedCode, actor, form.Get("subject_token"))
+		t.Errorf("no refusal log names code=%s actor=%s subject=%s", loggedCode, actor, loggedSubject)
 	}
 	return got
 }
@@ -323,6 +334,9 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 		{"wrong_client", "client_id", oauthwire.ClientID},
 		{"empty_subject", "subject_token", ""},
 		{"invalid_subject", "subject_token", "not a session"},
+		{"forbidden_character_subject", "subject_token", "not-logged-subject-token>"},
+		{"oversized_subject", "subject_token", strings.Repeat("not-logged-subject-token", 100)},
+		{"daemon_subject", "subject_token", ciphertest.DelegationDaemonSession},
 	} {
 		t.Run("profile/"+row.name, func(t *testing.T) {
 			form := ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken)
@@ -363,6 +377,215 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 	})
 }
 
+func TestDaemonDelegationSubjectHeld(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures the subject hold's refusal code and identities.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil)
+	clock := &gateClock{}
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	requireDaemonDelegationToken(t, f.Response)
+	podForm := ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, f.Subject.Account, f.Subject.PodUID), f.Subject.Session)
+	dispatch.SetHeld(ciphertest.DelegationPerson, true)
+	clock.pastCache()
+	pod := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, podForm)
+	got := decode[daemonDelegationRefusal](t, pod.Body)
+	if pod.Status != http.StatusBadRequest || got.Error != "membership_held" || pod.AccessToken != "" || pod.RefreshToken != "" {
+		t.Fatalf("held subject's own trade = %d %s, want 400 membership_held without tokens", pod.Status, pod.Body)
+	}
+	refused := requireDelegationRefusal(t, f.Broker, capture, f.Broker.URL, f.Daemon.Key,
+		ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), "invalid_grant", "DELEGATION_SUBJECT_HELD",
+		ciphertest.DelegationDaemonSession, ciphertest.DelegationPerson)
+	if got.Description == "" || !strings.Contains(refused.Description, got.Description) {
+		t.Errorf("delegation changed the hold's words from %q to %q", got.Description, refused.Description)
+	}
+	service := f.RegisterSubject(t, "acme-held-person-service", ciphertest.DelegationServiceAccount)
+	requireDaemonDelegationToken(t, f.Trade(t, service.Session))
+	dispatch.SetHeld(ciphertest.DelegationPerson, false)
+	clock.pastCache()
+	served := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, podForm)
+	if served.Status != http.StatusOK || served.AccessToken == "" {
+		t.Fatalf("served subject's own trade = %d %s, want 200 with a token", served.Status, served.Body)
+	}
+	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+}
+
+func TestDaemonDelegationSubjectProjectUnseen(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures the subject project's refusal code and identities.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	access := &projectaccesstest.Swappable{}
+	visible := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil)
+	access.Serve(visible)
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithProjectAccess(access))
+	requireDaemonDelegationToken(t, f.Response)
+	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "private", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil))
+	podForm := ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, f.Subject.Account, f.Subject.PodUID), f.Subject.Session)
+	pod := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, podForm)
+	got := decode[daemonDelegationRefusal](t, pod.Body)
+	if pod.Status != http.StatusBadRequest || got.Error != "invalid_request" || pod.AccessToken != "" || pod.RefreshToken != "" {
+		t.Fatalf("unseen subject project's own trade = %d %s, want 400 invalid_request without tokens", pod.Status, pod.Body)
+	}
+	requireDelegationRefusal(t, f.Broker, capture, f.Broker.URL, f.Daemon.Key,
+		ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), "invalid_grant", "DELEGATION_SUBJECT_PROJECT_UNSEEN",
+		ciphertest.DelegationDaemonSession, "ACME", ciphertest.DelegationPerson, "cannot see")
+	service := f.RegisterSubject(t, "acme-unseen-person-service", ciphertest.DelegationServiceAccount)
+	requireDaemonDelegationToken(t, f.Trade(t, service.Session))
+	access.Serve(visible)
+	served := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, podForm)
+	if served.Status != http.StatusOK || served.AccessToken == "" {
+		t.Fatalf("visible subject project's own trade = %d %s, want 200 with a token", served.Status, served.Body)
+	}
+	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+}
+
+func TestDaemonDelegationSubjectSessionMismatch(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures the fixed-session refusal code and identities.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := ciphertest.NewDelegationRig(t)
+	requireDaemonDelegationToken(t, f.Response)
+	for _, fixed := range []string{"acme-fixed-name", f.Subject.Session} {
+		t.Run(fixed, func(t *testing.T) {
+			accounts := strings.Replace(ciphertest.DelegationAccounts,
+				ciphertest.DelegationAccount+"=ACME="+ciphertest.DelegationPerson,
+				ciphertest.DelegationAccount+"=ACME="+ciphertest.DelegationPerson+"="+fixed, 1)
+			baseURL := f.Broker.DelegationReplica(t, accounts)
+			pod := ciphertest.TokenForm(t, baseURL, f.Subject.Key,
+				ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, f.Subject.Account, f.Subject.PodUID), f.Subject.Session))
+			form := ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken)
+			if fixed == f.Subject.Session {
+				if pod.Status != http.StatusOK || pod.AccessToken == "" {
+					t.Fatalf("matching fixed session's own trade = %d %s, want 200", pod.Status, pod.Body)
+				}
+				requireDaemonDelegationToken(t, ciphertest.TokenForm(t, baseURL, f.Daemon.Key, form))
+				return
+			}
+			got := decode[daemonDelegationRefusal](t, pod.Body)
+			if pod.Status != http.StatusBadRequest || got.Error != "invalid_request" || pod.AccessToken != "" || pod.RefreshToken != "" ||
+				!strings.Contains(got.Description, fixed) {
+				t.Fatalf("mismatched fixed session's own trade = %d %s, want refusal naming %s without tokens", pod.Status, pod.Body, fixed)
+			}
+			requireDelegationRefusal(t, f.Broker, capture, baseURL, f.Daemon.Key, form,
+				"invalid_grant", "DELEGATION_SUBJECT_SESSION_MISMATCH", ciphertest.DelegationDaemonSession, fixed)
+		})
+	}
+}
+
+func TestDaemonDelegationRefreshFieldsUseRefreshGrant(t *testing.T) {
+	t.Parallel()
+	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts())
+	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
+	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {oauthwire.ExchangeClientID}, "refresh_token": {"not-a-refresh-token"}}
+	control := ciphertest.TokenForm(t, r.URL, daemon.Key, form)
+	want := decode[daemonDelegationRefusal](t, control.Body)
+	if control.Status < 400 || control.Status >= 500 || want.Error == "" || want.Error == "invalid_dpop_proof" ||
+		strings.HasPrefix(want.Code, "DELEGATION_") || control.AccessToken != "" || control.RefreshToken != "" {
+		t.Fatalf("ordinary refresh control = %d %s, want ordinary refresh refusal without tokens", control.Status, control.Body)
+	}
+	before := delegationTokenCounts(t, r)
+	for field, values := range ciphertest.DelegationForm("acme-agent", daemon.AccessToken) {
+		if field != "grant_type" {
+			form[field] = values
+		}
+	}
+	response := ciphertest.TokenForm(t, r.URL, daemon.Key, form)
+	got := decode[daemonDelegationRefusal](t, response.Body)
+	if response.Status != control.Status || got.Error != want.Error || got.Code != want.Code ||
+		response.AccessToken != "" || response.RefreshToken != "" {
+		t.Errorf("refresh carrying delegation fields = %d %s, want the ordinary refresh refusal %d %s",
+			response.Status, response.Body, control.Status, control.Body)
+	}
+	if after := delegationTokenCounts(t, r); after != before {
+		t.Errorf("refused refresh changed token rows from %v to %v", before, after)
+	}
+}
+
+type delegationProjectReadBarrier struct {
+	access  projectaccess.Access
+	entered chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (a *delegationProjectReadBarrier) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
+	if person == ciphertest.DelegationPerson {
+		a.once.Do(func() {
+			close(a.entered)
+			select {
+			case <-a.resume:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return a.access.Access(ctx, project, person)
+}
+
+func (a *delegationProjectReadBarrier) MemberKind(ctx context.Context, person string) (string, error) {
+	return a.access.MemberKind(ctx, person)
+}
+
+func (a *delegationProjectReadBarrier) States(ctx context.Context, projects []string) (map[string]projectaccess.Answer, error) {
+	return a.access.States(ctx, projects)
+}
+
+func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil)
+	access := &delegationProjectReadBarrier{
+		access:  projectaccess.New(dispatch.URL, dispatch.Account, nil),
+		entered: make(chan struct{}),
+		resume:  make(chan struct{}),
+	}
+	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithProjectAccess(access))
+	f := &ciphertest.DelegationRig{Broker: r, Daemon: r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)}
+	f.Subject = f.RegisterSubject(t, "acme-reregistered-agent", ciphertest.DelegationAccount)
+	before := delegationTokenCounts(t, r)
+	responses := make(chan ciphertest.TokenResponse, 1)
+	go func() { responses <- f.Trade(t, f.Subject.Session) }()
+	ctx := testwait.Context(t)
+	select {
+	case <-access.entered:
+	case response := <-responses:
+		t.Fatalf("delegation answered before checking the subject's project: %d %s", response.Status, response.Body)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	changed := f.Subject
+	changed.Account, changed.PodUID = ciphertest.DelegationServiceAccount, "acme-reregistered-job-pod"
+	changed.Person, changed.Service = "", ciphertest.DelegationServiceAccount
+	status, body := r.RegisterDelegationSubject(t, changed)
+	close(access.resume)
+	if status != http.StatusOK {
+		t.Fatalf("re-registration during the project read = %d %s, want 200 before issuance locks any row", status, body)
+	}
+	select {
+	case response := <-responses:
+		got := decode[daemonDelegationRefusal](t, response.Body)
+		if response.Status != http.StatusServiceUnavailable || got.Error != "temporarily_unavailable" ||
+			response.AccessToken != "" || response.RefreshToken != "" || !strings.Contains(got.Description, "permanent registration changed") {
+			t.Errorf("delegation after the verified account changed = %d %s, want 503 temporarily_unavailable naming the changed registration without tokens",
+				response.Status, response.Body)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if after := delegationTokenCounts(t, r); after != before {
+		t.Errorf("refused concurrent delegation changed token rows from %v to %v", before, after)
+	}
+	response := f.Trade(t, changed.Session)
+	requireDaemonDelegationToken(t, response)
+	assertDaemonDelegationIdentity(t, f, changed, response, time.Now())
+}
+
 func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 	// Not parallel: logtest.SetDefault captures the pre-provider refusal from the process-wide logger.
 	capture := &logtest.Recorder{}
@@ -370,7 +593,7 @@ func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		adjust(d)
-		d.TokenLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1}
+		d.TokenLimit = &ratelimit.Limit{Every: time.Hour, Burst: 2}
 	})
 	form := ciphertest.DelegationForm("acme-early-agent", "not-logged-actor-token")
 	for _, row := range []struct {
@@ -378,6 +601,8 @@ func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 		status                    int
 	}{
 		{"malformed_form", form.Encode() + "&broken=%ZZ", "REQUEST_INVALID", "acme-early-agent", http.StatusBadRequest},
+		{"invalid_subject_not_logged", ciphertest.DelegationForm("not-logged-subject-token>", "not-logged-actor-token").Encode() + "&broken=%ZZ",
+			"REQUEST_INVALID", "invalid", http.StatusBadRequest},
 		{"rate_before_form", form.Encode(), "RATE_LIMITED", "unavailable", http.StatusTooManyRequests},
 		{"ordinary_subject_is_not_logged", url.Values{
 			"grant_type":         {"urn:ietf:params:oauth:grant-type:token-exchange"},

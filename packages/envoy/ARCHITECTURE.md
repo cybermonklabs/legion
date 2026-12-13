@@ -51,7 +51,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding.
   Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.
-  Issuance checks the current account policy and the ordinary claim on the subject's session name in the token-storage transaction.
+  Issuance checks the current account policy, the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.
+  That transaction locks the permanent registration, refuses an account that changed meanwhile, and takes the ordinary claim on the subject's session name.
 
 - `internal/ciphertoken` interprets the distinct delegated token shape and requires each service to opt in.
   Dispatch owns its route, body and project restrictions; the listener owns its direct-send restriction.

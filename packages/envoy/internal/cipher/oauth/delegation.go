@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 )
 
 const delegationLifetime = 15 * time.Minute
@@ -107,7 +108,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 		return delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor must be the current entry's own live ordinary Legion daemon token.")
 	}
 	name := request.GetRequestForm().Get("subject_token")
-	verified, found, err := h.store.LockDelegationRegistration(ctx, name, account)
+	verified, found, err := h.store.ReadDelegationRegistration(ctx, name, account)
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -125,6 +126,9 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	_, projects, _ := h.registry.Policy().MappedProjects(principal)
 	if len(projects) != 1 || projects[0] != entry.Project || subject.Job.Listed() && subject.Job.Scope() != exchange.ProjectScopeNamed {
 		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current project differs from the daemon's project.")
+	}
+	if _, err := exchange.ResolveSession(subject.Session, name, principal); err != nil {
+		return delegationRefusal(oauthwire.DelegationSubjectSessionMismatch, fmt.Sprintf("The subject session was refused: %s.", err))
 	}
 	// Restoring the actor's row populated prior with its claims. None of those claims is the
 	// subject's authority; only the inherited proof binding and the verified actor record survive.
@@ -244,9 +248,36 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, nil, actor, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
+	request, err := p.oauth.NewAccessRequest(ctx, r, oauthstore.NewExchangeSession())
+	noteClient(ctx, request)
+	if err != nil {
+		p.writeDelegationError(w, r, request, actor, false, err)
+		return
+	}
+	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
+	if !ok || session.DelegatingSession == "" {
+		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithDebug("The registered-session handler made no delegation decision."))
+		return
+	}
+	if err := p.heldRefusal(ctx, personOf(session)); err != nil {
+		if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
+			err = delegationRefusal(oauthwire.DelegationSubjectHeld, refused.GetDescription())
+		}
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
+	if err := p.projectAccess(ctx, oauthwire.SubjectTokenTypeRegisteredSession, session); err != nil {
+		if errors.Is(err, projectaccess.ErrNotVisible) || errors.Is(err, projectaccess.ErrListRequired) {
+			err = delegationRefusal(oauthwire.DelegationSubjectProjectUnseen,
+				fmt.Sprintf("The subject's person %s cannot see %s, the project of its current entry.", personOf(session), session.Extra[ClaimProjects]))
+		}
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
+	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
-		p.writeDelegationError(w, r, nil, actor, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
 	committed := false
@@ -262,21 +293,19 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 		}
-		p.writeDelegationError(w, r, nil, actor, false, err)
+		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	request, err := p.oauth.NewAccessRequest(txCtx, r, oauthstore.NewExchangeSession())
-	noteClient(ctx, request)
+	verified, found, err := p.store.LockDelegationRegistration(txCtx, session.Subject, session.Registrar)
 	if err != nil {
-		p.writeDelegationError(w, r, request, actor, false, err)
+		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
-	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
-	if !ok || session.DelegatingSession == "" {
-		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithDebug("The registered-session handler made no delegation decision."))
+	if !found || verified == "" || p.exchange.Registry.PodPrincipal(verified) != session.Principal {
+		p.writeDelegationError(w, r, request, actor, true,
+			oauth2.ErrTemporarilyUnavailable.WithHint("The subject's permanent registration changed during delegation; try again."))
 		return
 	}
-	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	response, err := p.oauth.NewAccessResponse(txCtx, request)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, err)
@@ -360,6 +389,9 @@ func (p *Provider) writeDelegationError(w http.ResponseWriter, r *http.Request, 
 	subject := "unavailable"
 	if types := r.PostForm[FormSubjectTokenType]; len(types) == 1 && types[0] == oauthwire.SubjectTokenTypeRegisteredSession {
 		subject = r.PostForm.Get("subject_token")
+		if !exchange.ValidSession(subject) || exchange.DaemonNamed(subject) {
+			subject = "invalid"
+		}
 	}
 	slog.Warn("broker: registered-session delegation refused", "code", code, "actor", name, "subject", subject)
 	if isRefusal {

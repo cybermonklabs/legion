@@ -375,11 +375,11 @@ func storedTokenActor(value any) (*oauthwire.Actor, error) {
 		}
 	}
 	if nested, present := claims["act"]; present {
-		var err error
-		actor.Act, err = storedTokenActor(nested)
+		raw, err := json.Marshal(nested)
 		if err != nil {
 			return nil, err
 		}
+		actor.Act = raw
 	}
 	return actor, nil
 }

@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -243,10 +244,16 @@ func edgeFormGate(w http.ResponseWriter, r *http.Request) bool {
 // edgeGrant reports whether form, a token request's, is one of the grants an agent outside the
 // deployment trades at the edge: one grant_type, which is the device code, a refresh token, or
 // the RFC 8693 trade of one of the broker's own access tokens (subject_token_type
-// urn:ietf:params:oauth:token-type:access_token, given once) with no actor token or actor token
-// type at all. Every other grant, every other subject token type, an actor of any kind and a
+// urn:ietf:params:oauth:token-type:access_token, given once). No grant may carry an actor token,
+// an actor token type or the registered-session subject token type, so the provider never sees
+// delegation fields from the edge. Every other grant, every other subject token type and a
 // parameter given twice are refused.
 func edgeGrant(form url.Values) bool {
+	_, actor := form["actor_token"]
+	_, actorType := form["actor_token_type"]
+	if actor || actorType || slices.Contains(form[oauth.FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession) {
+		return false
+	}
 	grants := form["grant_type"]
 	if len(grants) != 1 {
 		return false
@@ -256,9 +263,7 @@ func edgeGrant(form url.Values) bool {
 		return true
 	case oauth2.GrantTypeTokenExchange:
 		types := form[oauth.FormSubjectTokenType]
-		_, actor := form["actor_token"]
-		_, actorType := form["actor_token_type"]
-		return len(types) == 1 && types[0] == oauthwire.SubjectTokenTypeAccessToken && !actor && !actorType
+		return len(types) == 1 && types[0] == oauthwire.SubjectTokenTypeAccessToken
 	}
 	return false
 }

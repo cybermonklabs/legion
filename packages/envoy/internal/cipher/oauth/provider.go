@@ -517,8 +517,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	// Read before the library does, because the two kinds of request need different sessions and
 	// the exchange needs its whole request in one transaction; a body the library cannot parse
 	// is left for it to refuse in its own words.
-	if err := r.ParseForm(); err == nil && (r.PostForm.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) ||
-		slices.Contains(r.PostForm[FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession)) {
+	if err := r.ParseForm(); err == nil && r.PostForm.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) {
 		p.exchangeGrant(w, r, hooks.Trade)
 		return
 	}

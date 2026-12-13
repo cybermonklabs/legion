@@ -90,7 +90,8 @@ the in-cluster `POST /v1/oauth/token`.
 The subject is a session name, not a bearer credential, under
 `subject_token_type=urn:envoy:params:oauth:token-type:registered-session`.
 The daemon proves the key its own token is bound to with the existing DPoP proof.
-The edge continues to refuse every actor-token exchange.
+The edge refuses every grant that carries an actor token, an actor token type or the
+registered-session subject token type.
 
 The broker retains the verified pod account in the permanent `pod_session_registrars` binding.
 It writes that evidence only when a verified registration is applied; an ignored lower generation
@@ -100,6 +101,11 @@ daemon of exactly one project and give the verified subject account that same pr
 The ordinary session-name claim still belongs to the subject account, never the daemon account.
 The subject's current entry supplies its person or service identity; the daemon's person does not
 become the subject's owner.
+The broker checks the subject's person hold, project visibility and fixed session name as it
+checks them for the subject pod's own trade.
+The hold and visibility checks finish before issuance opens a transaction.
+The transaction locks the permanent registration and refuses issuance if its verified account
+no longer identifies the subject principal those checks admitted.
 
 The issued token has `sub` and `session` equal to the subject and
 `act: {"sub":"legion-daemon:<PROJECT>"}`.

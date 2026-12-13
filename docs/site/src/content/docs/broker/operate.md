@@ -1619,6 +1619,8 @@ The actor's current entry must still fix `legion-daemon:<PROJECT>` for its own a
 project.
 The permanent registration must belong to that account, and its verified pod account must have
 a current exchange entry for the same project.
+As for the subject pod's own trade, Dispatch must not hold the subject's person, that person must
+see the project, and a current entry that fixes a session must fix the subject's name.
 The broker claims the session name for that subject account under the ordinary reservation,
 account-pair and declared-handover rules, in the same transaction that stores the token.
 No transient registration or live pod is required.
@@ -1631,14 +1633,19 @@ No transient registration or live pod is required.
 | Verified account has no current entry | `invalid_grant` | `DELEGATION_SUBJECT_ACCOUNT_UNLISTED` |
 | Subject's current project differs | `invalid_grant` | `DELEGATION_SUBJECT_PROJECT_MISMATCH` |
 | Ordinary claim refuses a held or reserved name | `invalid_grant` | `DELEGATION_SUBJECT_NAME_HELD` |
+| Dispatch holds the subject's person | `invalid_grant` | `DELEGATION_SUBJECT_HELD` |
+| Subject's person cannot see its current project | `invalid_grant` | `DELEGATION_SUBJECT_PROJECT_UNSEEN` |
+| Subject's current entry fixes another session name | `invalid_grant` | `DELEGATION_SUBJECT_SESSION_MISMATCH` |
 | Unsupported, duplicate or conflicting profile field | `invalid_request` | `DELEGATION_REQUEST_INVALID` |
-| Any actor-token trade through the edge | `unsupported_grant_type` | `EDGE_GRANT_REFUSED` |
+| Any grant carrying an actor token, actor token type or registered-session subject type through the edge | `unsupported_grant_type` | `EDGE_GRANT_REFUSED` |
 
 Each refusal's `error_description` names the same cause as its `code`.
 Proof/key failures retain their OAuth cause, and infrastructure failures are not recast as
 delegation authorization failures.
-The refusal log names `code`, the authenticated actor session or `unverified`, and the untrusted
-requested subject, never token, proof or key bytes.
+The refusal log names `code`, the authenticated actor session or `unverified`, and the requested
+subject only when it is a valid non-daemon session name; otherwise it records `invalid`, or
+`unavailable` when the form has not been read.
+It never records token, proof or key bytes.
 
 A permanent binding written before migration 0063 has a NULL verified account.
 `DELEGATION_SUBJECT_EVIDENCE_MISSING` tells the daemon to register the session again with a pod
