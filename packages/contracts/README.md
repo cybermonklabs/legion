@@ -25,7 +25,9 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` and
   `listenerwire/native/envelope_generated.go` (independent envelopes and format-first decoders from
-  `schemas/envelope.schema.json`), `internal/contracts/generated.go` (the aliases and shared constants),
+  `schemas/envelope.schema.json`), `listenerwire/role_claim_generated.go` (a role claim's request
+  and answer, from `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (the
+  aliases and shared constants),
   `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
@@ -41,7 +43,8 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/catchup_generated.go` (the catch-up wire's closed lists, bounds, export list,
   struct types and field tables, from `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`,
   whose vectors are in `packages/envoy/listenerwire/testdata/catchup/`), and here
-  `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  `src/block-schema.generated.ts`, `src/envelope.generated.ts` and `schemas/role-claim.schema.json`
+  (from the zod schemas of `src/role-claim.ts`).
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

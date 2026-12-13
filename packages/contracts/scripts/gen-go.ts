@@ -233,6 +233,7 @@ import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderRoleClaimGo, renderRoleClaimSchema } from "./gen-go-role-claim";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -1938,6 +1939,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const roleClaimSchema = renderRoleClaimSchema();
 
 const outputs = [
   {
@@ -1996,6 +1998,16 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
     rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../schemas/role-claim.schema.json"),
+    rendered: roleClaimSchema,
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/role_claim_generated.go"),
+    rendered: renderRoleClaimGo(roleClaimSchema),
     language: "go",
   },
   {

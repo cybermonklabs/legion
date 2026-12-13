@@ -301,6 +301,14 @@ exports_files(
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
 )
 
+# The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
+# TestRoleClaimVectorsDecodeAsInTypeScript both decode.
+# keep
+exports_files(
+    ["fixtures/role-claim.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
+)
+
 # The captured events replayed by the daemon and edge frame reader and compared with real routes.
 # keep
 exports_files(
