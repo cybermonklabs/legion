@@ -1,10 +1,14 @@
-import { afterEach, beforeAll, test as bunTest, expect, spyOn } from "bun:test";
+import { afterEach, beforeAll, test as bunTest, expect, jest, spyOn } from "bun:test";
+import type { AgentConversationRead } from "@legion/contracts";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { onRealTurns } from "../../__tests__/fake-clock";
+import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -21,6 +25,14 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
+import {
+  beginNamedPress,
+  holdFirstScreenWithoutContent,
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+} from "../../lib/browser-timings";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -32,6 +44,7 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { InboxOpenContext, type InboxOpenTiming } from "./inbox-open-timing";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -414,6 +427,130 @@ test("a selected Agent root outside the list window reads fresh turns after repl
 const listedOnce = (body: string): MessageRead[] => [
   { message: message("message-1", body), replies: [] },
 ];
+
+for (const outcome of ["paint", "refusal"] as const) {
+  test(`an Agent conversation kept drawn during eviction keeps its open's paint watcher until ${outcome}`, async () => {
+    spy("listAgents", [session]);
+    const focused = Promise.withResolvers<AgentConversationRead[]>();
+    spy("listAgentMessages", []).mockImplementation(async (_session, _press, root) =>
+      root === undefined ? [] : focused.promise
+    );
+    const initial: AgentConversationRead[] = [
+      { message: message("message-1", "Still drawn"), replies: [], unread: false },
+    ];
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const paint = mockFirstScreen(main);
+    const release = holdFirstScreenWithoutContent("inbox");
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const queryKey = agentMessagesQuery("planner").queryKey;
+    client.setQueryData(queryKey, initial);
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    let unmount: (() => void) | undefined;
+    try {
+      paint.observe("/", observeBrowserTimings);
+      startBrowserVisit("/", "/", "inbox", undefined);
+      paint.now.mockReturnValue(100);
+      const press = beginNamedPress("dispatch.inbox.open", {
+        isTrusted: true,
+        target: main,
+        timeStamp: 100,
+        type: "click",
+      });
+      if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+      const requestId = "9d33c3e5-8b1e-470f-8043-1fa5f1babc57";
+      press.attempted = true;
+      press.attempts = 1;
+      press.answeredRequestStart = 110;
+      press.request = {
+        attempts: 1,
+        fields: {
+          request_id: requestId,
+          request_ms: 10,
+          request_route: DISPATCH_TIMING_GET_ROUTES.live,
+        },
+      };
+      const open: InboxOpenTiming = {
+        canTimeRead: () => false,
+        isCurrent: () => true,
+        press,
+        ready: 0,
+        result: initial,
+      };
+      paint.now.mockReturnValue(120);
+      ({ unmount } = render(
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <InboxOpenContext.Provider value={open}>
+              <section id="inbox-pane">
+                <InboxOpenPaintScope threadId="message-1">
+                  <ThreadBody thread={plannerAgentRow({ unread_reply_ids: [] })} />
+                </InboxOpenPaintScope>
+              </section>
+            </InboxOpenContext.Provider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+        { container: main }
+      ));
+      const target = () =>
+        main.querySelector<HTMLElement>('[data-inbox-thread-turn="message-1"] [elementtiming]');
+      await onRealTurns(() => target() !== null, "the selected conversation's paint target", {
+        each: () => act(() => jest.advanceTimersByTime(1)),
+      });
+      const content = target();
+      if (content === null) throw new Error("The selected conversation has no paint target");
+      content.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+      const body = content.closest<HTMLElement>("[data-inbox-open-body]");
+      if (body === null) throw new Error("The selected conversation has no paint body");
+      body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+      expect(open.ready).toBe(1);
+      expect(paint.mark).not.toHaveBeenCalled();
+      await act(() => client.invalidateQueries({ queryKey }));
+      await onRealTurns(
+        () => client.getQueryState([...queryKey, "root", "message-1"])?.fetchStatus === "fetching",
+        "the read by root to be out",
+        { each: () => act(() => jest.advanceTimersByTime(1)) }
+      );
+      expect(screen.getByText("Still drawn")).toBeInTheDocument();
+      expect(target()).toBe(content);
+      expect(open.ready).toBe(1);
+      if (outcome === "refusal") {
+        await act(async () =>
+          focused.reject(new ApiError(403, { code: "THREAD_FORBIDDEN", error: "Access refused" }))
+        );
+        await onRealTurns(() => open.ready === 0, "the refused open to stop waiting for paint", {
+          each: () => act(() => jest.advanceTimersByTime(1)),
+        });
+        expect(screen.getByText("Could not load this conversation.")).toBeInTheDocument();
+      }
+      paint.now.mockReturnValue(170);
+      paint.emit([elementPaint(content, 160)]);
+      if (outcome === "refusal") {
+        expect(paint.mark).not.toHaveBeenCalled();
+      } else {
+        expect(paint.mark).toHaveBeenCalledWith(
+          "dispatch.inbox.open",
+          expect.objectContaining({
+            duration_ms: 60,
+            render_source: "element",
+            request_id: requestId,
+            request_ms: 10,
+            request_route: DISPATCH_TIMING_GET_ROUTES.live,
+            request_start_ms: 10,
+          })
+        );
+      }
+    } finally {
+      unmount?.();
+      client.clear();
+      release();
+      identifyBrowserUser(undefined);
+      paint.restore();
+    }
+  });
+}
 
 test("a selected Agent root the list holds draws from the list with no read by root", async () => {
   spy("listAgents", [session]);
