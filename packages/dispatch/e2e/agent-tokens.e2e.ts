@@ -196,7 +196,7 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
 });
 
 // This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+// (`realStackBudget`), so the full lane runs it.
 test("Settings mints Create issues and saves its removal and addition on a token", async ({
   page,
 }) => {
