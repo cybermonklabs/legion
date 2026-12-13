@@ -2,16 +2,24 @@ package repositoryinputs
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
+
+var GlobalNames = []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
+	".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}
+var GlobalSuffixes = []string{".bzl"}
 
 // GlobalFile identifies workspace files that can change every target's actions.
 func GlobalFile(p string) bool {
 	base := path.Base(p)
-	switch base {
-	case "MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
-		".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum":
+	if slices.Contains(GlobalNames, base) {
 		return true
 	}
-	return strings.HasSuffix(base, ".bzl")
+	for _, suffix := range GlobalSuffixes {
+		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+	return false
 }
