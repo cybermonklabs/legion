@@ -287,12 +287,16 @@ func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, 
 			and (stands.at = any($6) or not exists (select 1 from unnest(links.blockers) as link (key)
 				left join dispatch_issues blocker on blocker.key = link.key where blocker.status is distinct from 'done'))
 			and not exists (select 1 from dispatch_issues child left join issues kept on kept.key = child.key and kept.project = $1
-				where child.parent = run.key
-					and not (kept.key is not null and (kept.phase = 'done' or kept.status = any($3))
+				where child.parent = run.key and child.status not in ('done', 'icebox') and kept.phase is distinct from 'verifying'
+					and not (kept.key is not null and kept.status = any($3)
+						and not (child.status = 'todo' and kept.status = 'done' and kept.handed_over_from = '' and kept.key <> kept.tree
+							and child.dispatch_seq > kept.last_dispatch_seq)
 						and not (child.dispatch_seq > kept.last_dispatch_seq and child.status <> kept.dispatch_status))
-					and child.status not in ('done', 'icebox') and kept.phase is distinct from 'verifying'
-					and case when kept.handed_over_from <> '' or kept.key = kept.tree then kept.phase <> 'done' and kept.status <> all($3)
-						when child.status in ('backlog', 'triage') then kept.key is null or kept.phase <> 'done' and kept.status <> all($3)
+					and case when kept.key is null then true
+						when kept.handed_over_from <> '' or kept.key = kept.tree then kept.phase <> 'done' and kept.status <> all($3)
+						when kept.status = 'done' and child.dispatch_seq > 0 then child.dispatch_seq > kept.last_dispatch_seq
+							and (child.status = 'todo' or kept.dispatch_status = 'done' and child.status <> all($3))
+						when child.status in ('backlog', 'triage') then kept.phase <> 'done' and kept.status <> all($3)
 						else true end)
 		union
 		select answered.key from issues answered
