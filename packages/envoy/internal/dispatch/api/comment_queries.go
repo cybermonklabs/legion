@@ -290,6 +290,9 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
+	if !s.readsProjectOf(w, r, s.projectOfComment, errorf(apicode.NotFound, "no comment %s", r.PathValue("id"))) {
+		return
+	}
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
