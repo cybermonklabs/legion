@@ -23,19 +23,34 @@ const generationKey = "dispatch.stream-generation"
 
 // rawJetStream is a JetStream context on a plain connection to url, which ensures nothing, for a
 // row that needs each of its requests answered: one that plays another build's process with it,
-// sets up or reads a stream through it, or hands it to the code under test. The connection is
-// testnats.Connect's and closes when the test ends. testnats.MaxWait samples its duration when
-// this context is constructed; each request using the default reuses that duration, not an
+// sets up or reads a stream through it, or hands it to the code under test. Explicit native options
+// must preserve other callers' connection defaults and this fixture's JetStream readiness guarantee.
+// testnats.MaxWait samples its duration when this context is constructed; each request reuses it, not an
 // absolute give-up time. With a test deadline, a later request can therefore wait past the shared
 // give-up. A fixed wait, nats.go's own 5 s or testnats.Cluster.JetStream's 10 s, is a margin a
 // loaded runner can pass, so it could fail a correct row on an answer that merely arrived late.
-func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
+func rawJetStream(t *testing.T, url string, options ...nats.Option) nats.JetStreamContext {
 	t.Helper()
-	conn := testnats.Connect(t, url)
+	var conn *nats.Conn
+	if len(options) == 0 {
+		conn = testnats.Connect(t, url)
+	} else {
+		var err error
+		conn, err = testnats.AwaitConnectSeed(t, url, "", options...)
+		if err != nil {
+			t.Fatalf("connect the raw JetStream client: %v", err)
+		}
+	}
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
+	}
+	if len(options) > 0 {
+		testwait.Until(t, "JetStream to answer an account read", func() (error, bool) {
+			_, err := js.AccountInfo()
+			return err, err == nil
+		})
 	}
 	return js
 }

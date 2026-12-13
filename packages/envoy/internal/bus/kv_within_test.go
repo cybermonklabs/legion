@@ -528,7 +528,10 @@ func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStor
 // send. The policy still permits a first stream read to consume the span without any retry.
 func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testing.T) {
 	t.Parallel()
-	base := withinBucket(t, testnats.URL(t), "kv_within_retry_limit", nil)
+	base := withinBucket(t, testnats.URL(t), "kv_within_retry_limit", nil, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 	for _, withDeadline := range []bool{true, false} {
 		t.Run(fmt.Sprintf("caller deadline %t", withDeadline), func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {

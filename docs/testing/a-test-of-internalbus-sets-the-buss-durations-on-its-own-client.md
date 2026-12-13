@@ -40,6 +40,9 @@ It still requires the constructor's snapshot before publishing.
 Their initial reads use `readDeployedSubjectsOnClock`, without another readiness wait or clock movement.
 `freshSubjectsClient` applies `answered` defaults before caller options, with no default client clock.
 `TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead` keeps its omitted request wait, real client clock and `firstStreamSubjectsRead` bound.
+`freshSubjectsClientVia` opens its raw admin connection with `rawJetStream(t, uri, nats.FlusherTimeout(UntilGiveUp(t)))` and prepends `WithWriteDeadline(UntilGiveUp(t))` before caller options on its bus client.
+`rawJetStream` keeps `testnats.Connect` unchanged when called with no options, and waits for JetStream to answer an account read when raw options are passed.
+`streamInfoReads` gives its watcher `nats.FlusherTimeout(UntilGiveUp(t))` beside `nats.Timeout(UntilGiveUp(t))`.
 
 `TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt` supplies its own stationary client clock before construction through `freshSubjectsClientVia`, without `answered` or a request-wait override.
 `ConnectLettingRetries` guards custom-clock construction without moving that clock; this row also gives its client `WithConnectTimeout(UntilGiveUp(t))` and `WithWriteDeadline(UntilGiveUp(t))` before construction.
@@ -105,6 +108,7 @@ This distinction covers only this root and these operations, not direct retry te
 The no-stream retry spans of `writtenOn` and `writtenWithin`, their retry-send bounds and `pause(noStreamPause(...))` stay on the time package's clock.
 They do not follow the owning client's `WithClock`.
 `TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller` creates its real bucket outside `testwait.Bubble`.
+Its setup client takes its own `answered` options, stationary `WithClock` and positive `WithWriteDeadline(UntilGiveUp(t))`.
 Inside each bubble, its copied handle has no owner, and every send and stream read is scripted.
 `limitedRead` uses `Bounded` with a nil connection, and the stream callback returns no error, so no connection wait or `STREAM.NAMES` lookup performs I/O.
 All assertion timestamps come from inside the bubble.
@@ -269,6 +273,8 @@ They keep their acknowledgement options and explicit or nil window deadlines.
 The life-loss row also keeps its day-long Request timeout.
 A configured window clock also runs confirmation-flush timeouts through `flushWithin`, so a healthy flush still needs the server's answer rather than a clock move.
 Rows that assert a window or flush deadline keep their existing arm witnesses and clock movements.
+`TestASpentFlushWindowKeepsItsText` constructs its client through `ConnectLettingRetries` with `answered`, a stationary `WithClock`, `WithWriteDeadline(UntilGiveUp(t))`, and a separate stationary `WithWindowClock`.
+`TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd` passes its own stationary `WithClock` and `WithWriteDeadline(UntilGiveUp(t))` beside its driven `WithWindowClock` fake.
 `TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject` keeps its real-clock caller exception: it supplies no window clock, and that exception covers no other permission row.
 
 `windowWithAnotherStream` configures only the clients of `TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged` and `TestAWindowRequestAnotherStreamWouldStoreAnswersAnError`.
@@ -339,7 +345,7 @@ The options are made on the owning test goroutine before `ConnectLettingRetries`
 
 `withinBucket` forwards caller options unchanged and applies only a positive configured request wait to its raw legacy context with `nats.MaxWait`.
 It adds no `answered` defaults, client clock or native write deadline.
-Omission therefore keeps the raw legacy five-second wait, real client clock, native one-minute write bound and default retry limit for its legacy/no-stream and retry-limit callers.
+Omission therefore keeps the raw legacy five-second wait, real client clock, native one-minute write bound and default retry limit; the retry-limit root supplies its own setup profile instead.
 `leaderReadBucket` still applies `answered` and `testnats.MaxWait(t)` by default; its caller options come last, and omission keeps its real client clock and native write bound.
 
 The watchers of `TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet` and `TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet` each get their own `answered` options, independent stationary `WithClock` and positive `WithWriteDeadline(UntilGiveUp(t))` before construction.

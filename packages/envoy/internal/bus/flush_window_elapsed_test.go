@@ -17,7 +17,11 @@ import (
 // publish and flush with time left, which the server confirms.
 func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{testnats.URL(t)}, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+		WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+	)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -59,7 +63,11 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 		start := time.Now()
 		fake := clocktest.New(start)
 		const timeout = time.Second
-		client := serverClient(t, proxy.URL(), WithWindowClock(fake))
+		client := serverClient(t, proxy.URL(),
+			WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+			WithWriteDeadline(UntilGiveUp(t)),
+			WithWindowClock(fake),
+		)
 		conn := client.Connection()
 		if err := conn.Publish("notifications.team.flush-timeout", []byte("{}")); err != nil {
 			t.Fatalf("publish: %v", err)

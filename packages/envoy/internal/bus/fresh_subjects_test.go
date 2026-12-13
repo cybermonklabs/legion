@@ -39,14 +39,14 @@ func freshSubjectsClient(t *testing.T, options ...ConnectOption) (*Client, nats.
 // wait). A custom client clock stays held while ConnectLettingRetries guards construction.
 func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
-	js := rawJetStream(t, uri)
+	js := rawJetStream(t, uri, nats.FlusherTimeout(UntilGiveUp(t)))
 	current := *streamCfg
 	current.Replicas = 1
 	current.Metadata = map[string]string{generationKey: "1"}
 	if _, err := js.AddStream(&current); err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
-	client, err := ConnectLettingRetries(t, Connect, []string{dial}, append([]ConnectOption{WithStreamSubjectsRefresh(time.Hour)}, options...)...)
+	client, err := ConnectLettingRetries(t, Connect, []string{dial}, append([]ConnectOption{WithStreamSubjectsRefresh(time.Hour), WithWriteDeadline(UntilGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -70,7 +70,7 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOp
 // not a span of the row's own.
 func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	t.Helper()
-	watcher, err := nats.Connect(uri, nats.Name("stream-info-watcher"), nats.Timeout(UntilGiveUp(t)))
+	watcher, err := nats.Connect(uri, nats.Name("stream-info-watcher"), nats.Timeout(UntilGiveUp(t)), nats.FlusherTimeout(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the watcher: %v", err)
 	}
