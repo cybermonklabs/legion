@@ -78,10 +78,12 @@ func TestCodeSpanBudgetZeroReadsTheExistingRowsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	templates := map[string]string{
-		"at the top level":         "a `probe`\n\nnext\n\n# after\n",
-		"in a quote":               "> a `probe`\n\nnext\n\n# after\n",
-		"in an ordered list item":  "1. a `probe`\n\nnext\n\n# after\n",
-		"in a footnote definition": "x[^1]\n\n[^1]: a `probe`\n\n    next\n\n    # after\n",
+		"at the top level":                    "a `probe`\n\nnext\n\n# after\n",
+		"in a quote":                          "> a `probe`\n\nnext\n\n# after\n",
+		"in an ordered list item":             "1. a `probe`\n\nnext\n\n# after\n",
+		"in a footnote definition":            "x[^1]\n\n[^1]: a `probe`\n\n    next\n\n    # after\n",
+		"in a quote in an ordered list item":  "1. > a `probe`\n\nnext\n\n# after\n",
+		"in a quote in a footnote definition": "x[^1]\n\n[^1]: > a `probe`\n\n    next\n\n    # after\n",
 	}
 	var markdowns []string
 	var trees []*Node

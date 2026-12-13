@@ -47,7 +47,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	// tabs off the end of a paragraph's last line, so the line is compared without them.
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		lines := probeParagraphLines(probe, kinds, goReading)
+		lines := probeParagraphLines(probe, kinds)
 		if lines == nil || lines.Len() < 3 {
 			return false
 		}
@@ -188,7 +188,7 @@ func (r *renderer) indentHTMLLine() {
 func refusesBlockHTML(source []byte) bool {
 	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
 	if err == nil {
-		err = refuseBlocks(root, source, fromStart.line, goReading)
+		err = refuseBlocks(root, source, fromStart.line)
 	}
 	return errors.Is(err, ErrBlockHTML)
 }

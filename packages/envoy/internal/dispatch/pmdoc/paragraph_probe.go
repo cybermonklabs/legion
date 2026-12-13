@@ -45,12 +45,12 @@ func (r *renderer) containerProbeHead(footnote string, numberWide bool) []byte {
 }
 
 // probeParagraphLines reads probe with the reader Parse reads with, refusing its blocks as Parse
-// does for reading (refuseBlocks), and gives the lines of its last paragraph or text block where
-// the blocks it reads are kinds, in document order, and no others. It gives nil where the reader
-// refuses the probe, reads other blocks, or reads no paragraph.
-func probeParagraphLines(probe []byte, kinds []ast.NodeKind, reading refusalReading) *gmtext.Segments {
+// does (refuseBlocks), and gives the lines of its last paragraph or text block where the blocks it
+// reads are kinds, in document order, and no others. It gives nil where the reader refuses the
+// probe, reads other blocks, or reads no paragraph.
+func probeParagraphLines(probe []byte, kinds []ast.NodeKind) *gmtext.Segments {
 	root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
-	if err != nil || refuseBlocks(root, probe, fromStart.line, reading) != nil {
+	if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
 		return nil
 	}
 	count := 0

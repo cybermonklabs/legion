@@ -5,28 +5,31 @@ import (
 )
 
 // A code line that takesCodeLineIndent matches is written behind its containers' prefix, also
-// where a quote is inside a list item or a footnote. Both readers read each source below back
-// unchanged, so each of its line endings changes nothing, and Go writes it back with the same bytes.
+// where a quote is inside a list item. Go's reader, and Go's write path, which reads the line feeds
+// the browser editor's reader reads (LineFeeds), read each source below back unchanged, so each of
+// its line endings changes nothing, and Go writes it back with the same bytes. A line holding a
+// typed block's opening, which the write path refuses on a paragraph's later line, changes the
+// paragraph instead: testdata/code-span-lines.json holds those rows.
 func TestCodeSpanInANestedQuoteKeepsALineThatChangesNothing(t *testing.T) {
 	t.Parallel()
+	codeOf := func(tree *Node) string {
+		var code string
+		Walk(tree, func(n *Node) bool {
+			if HasMark(n, "inlineCode") {
+				code = n.Text
+			}
+			return true
+		})
+		return code
+	}
 	for _, row := range []struct{ name, source, code string }{
 		{
-			"a quote in a list item",
-			"1. > a `b\r\n   >     :::requirement{#r}\r\nc`\n",
-			"b\r\n    :::requirement{#r}\r\nc",
-		},
-		{
-			"a quote in a footnote",
-			"x[^1]\n\n[^1]: > a `b\r\n    >     :::requirement{#r}\r\nc`\n",
-			"b\r\n    :::requirement{#r}\r\nc",
-		},
-		{
-			"control: a quote in a list item, with no line after",
+			"a quote in a list item, with no line after a typed block's opening",
 			"1. > a `b\r\n   >     :::requirement{#r}`\n",
 			"b\r\n    :::requirement{#r}",
 		},
 		{
-			"control: a quote in a list item, before a heading's marker",
+			"a quote in a list item, before a heading's marker",
 			"1. > a `b\r\n   >     # c\r\nd`\n",
 			"b\r\n    # c\r\nd",
 		},
@@ -36,17 +39,15 @@ func TestCodeSpanInANestedQuoteKeepsALineThatChangesNothing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var code string
-			Walk(tree, func(n *Node) bool {
-				for _, mark := range n.Marks {
-					if mark.Type == "inlineCode" {
-						code = n.Text
-					}
-				}
-				return true
-			})
-			if code != row.code {
+			if code := codeOf(tree); code != row.code {
 				t.Fatalf("source %q reads the code as %q, want %q", row.source, code, row.code)
+			}
+			stored, err := ParseForWrite(row.source, nil)
+			if err != nil {
+				t.Fatalf("Go's write path refuses %q: %v", row.source, err)
+			}
+			if code := codeOf(stored); code != LineFeeds(row.code) {
+				t.Fatalf("Go's write path reads %q's code as %q, want %q", row.source, code, LineFeeds(row.code))
 			}
 			written, err := Render(tree)
 			if err != nil {

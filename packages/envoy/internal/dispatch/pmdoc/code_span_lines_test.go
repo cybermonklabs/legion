@@ -40,8 +40,9 @@ func renderedTree(doc *Node) (string, *Node, error) {
 // written, changes the paragraph, and the browser editor's writer where one of its `atBreak`
 // patterns matches that line or the line opens a directive Go's reader refuses; each row holds
 // each writer's bytes as they are, and the code's text each reader reads them as, none derived from
-// either writer. Go's reader reads each writer's bytes here, and the browser editor's reader through
-// testdata/engine-answers.json; the tree Go's writer says it wrote is the tree both read.
+// either writer. Go's reader and Go's write path, which reads the line feeds the browser editor's
+// reader reads (LineFeeds), read each writer's bytes here, and the browser editor's reader through
+// testdata/engine-answers.json; the tree Go's writer says it wrote is the tree they read.
 func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(codeSpanLinesPath)
@@ -65,22 +66,25 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 	item := func(blocks ...*Node) *Node {
 		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Null[bool](), Spread: Some(false)}}, Children: blocks}
 	}
+	quote := func(p *Node) *Node { return &Node{Type: "blockquote", Children: []*Node{p}} }
+	orderedList := func(blocks ...*Node) *Node {
+		return doc(&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{item(blocks...)}})
+	}
+	footnote := func(block *Node) *Node {
+		return doc(
+			paragraph(text("x"), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}}),
+			&Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}, Children: []*Node{block}},
+		)
+	}
 	places := map[string]func(paragraph *Node) *Node{
-		"at the top level": func(p *Node) *Node {
-			return doc(p)
-		},
-		"in a quote": func(p *Node) *Node {
-			return doc(&Node{Type: "blockquote", Children: []*Node{p}})
-		},
-		"in an ordered list item": func(p *Node) *Node {
-			return doc(&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{item(p)}})
-		},
-		"in a footnote definition": func(p *Node) *Node {
-			return doc(
-				paragraph(text("x"), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}}),
-				&Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}, Children: []*Node{p}},
-			)
-		},
+		"at the top level":         func(p *Node) *Node { return doc(p) },
+		"in a quote":               func(p *Node) *Node { return doc(quote(p)) },
+		"in an ordered list item":  func(p *Node) *Node { return orderedList(p) },
+		"in a footnote definition": footnote,
+		// A list item opens with a paragraph in the Proof schema, so both readers read a quote on
+		// the marker's line as an empty paragraph and the quote.
+		"in a quote in an ordered list item":  func(p *Node) *Node { return orderedList(paragraph(), quote(p)) },
+		"in a quote in a footnote definition": func(p *Node) *Node { return footnote(quote(p)) },
 	}
 
 	var read []string
@@ -136,6 +140,14 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 				if !back.Equal(want) {
 					got, _ := back.JSON()
 					t.Fatalf("Go reads %q as %s, want the code %q", write.Markdown, got, *write.Code)
+				}
+				stored, err := ParseForWrite(write.Markdown, nil)
+				if err != nil {
+					t.Fatalf("Go's write path refuses %q: %v", write.Markdown, err)
+				}
+				if lineFeeds := holding(paragraph(text("a "), code(LineFeeds(*write.Code)))); !stored.Equal(lineFeeds) {
+					got, _ := stored.JSON()
+					t.Fatalf("Go's write path reads %q as %s, want the code %q", write.Markdown, got, LineFeeds(*write.Code))
 				}
 				reading := engine[write.Markdown]
 				if reading == nil {

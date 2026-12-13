@@ -700,8 +700,9 @@ func (r *renderer) paragraphProbeHead() []byte {
 // above, so the caller can still join above to its preceding line (codeLineAbove).
 //
 // After such a break, an ASCII-letter-led line opens no block or directive, and needs no parse.
-// A CRLF pair is read both with its CR (Go) and without it (the browser's block parsing).
-// The latter must not apply Go's paragraph-only typed-opener refusal (browserReading).
+// A line that a CRLF ends is read both with its CR, as Go's reader reads the stored bytes, and
+// without it, as Go's write path (LineFeeds) and the browser editor's reader read them. Both
+// readings refuse what Go's write path refuses (refuseBlocks).
 //
 // A line written behind less than the prefix of the lines of the typed block around the
 // paragraph, which only a list item, a quote or a footnote definition around that typed block
@@ -725,9 +726,9 @@ func (p *codeLineProbe) changes(above []byte, text int, afterBreak bool, form, l
 	if p.render.codeWork.spent {
 		return false
 	}
-	changes := p.readChanges(above, text, afterBreak, form, line, last, goReading)
+	changes := p.readChanges(above, text, afterBreak, form, line, last, false)
 	if aboveLF, lineLF := bytes.TrimSuffix(above, []byte{'\r'}), bytes.TrimSuffix(line, []byte{'\r'}); !changes && (len(aboveLF) < len(above) || len(lineLF) < len(line)) {
-		changes = p.readChanges(aboveLF, min(text, len(aboveLF)), afterBreak, form, lineLF, last, browserReading)
+		changes = p.readChanges(aboveLF, min(text, len(aboveLF)), afterBreak, form, lineLF, last, true)
 	}
 	if p.render.codeWork.spent {
 		return false
@@ -735,7 +736,8 @@ func (p *codeLineProbe) changes(above []byte, text int, afterBreak bool, form, l
 	return changes
 }
 
-// readChanges checks one reader's interpretation. If above itself leaves the paragraph and a code
+// readChanges reads line with each CR as it is written, or where lineFeeds is true without the CR
+// of a CRLF that ends a line (changes). If above itself leaves the paragraph and a code
 // break precedes it, that break is judged too, from the line before above as it is written
 // (codeLineAbove), cells and all. Where that line and above continue the paragraph together, line
 // is read as the third line after them. Where they do not, the break before above is to be a space,
@@ -746,35 +748,35 @@ func (p *codeLineProbe) changes(above []byte, text int, afterBreak bool, form, l
 // At a paragraph boundary or after an ordinary soft/hard break, no earlier code break can absorb
 // above. It must be judged as emitted. In particular, a line-start span's fence of three or more
 // backticks opens a code block unless its first line contains a backtick after the fence.
-func (p *codeLineProbe) readChanges(above []byte, text int, afterBreak bool, form, line []byte, last bool, reading refusalReading) bool {
+func (p *codeLineProbe) readChanges(above []byte, text int, afterBreak bool, form, line []byte, last, lineFeeds bool) bool {
 	p.body = append(append(append(append(p.body[:0], above...), '\n'), form...), line...)
-	if p.continues(p.body, 2, line, last, reading) {
+	if p.continues(p.body, 2, line, last) {
 		return false
 	}
-	if !afterBreak || p.continues(above, 1, above[text:], false, reading) {
+	if !afterBreak || p.continues(above, 1, above[text:], false) {
 		return true
 	}
 	prev, _, _ := p.render.codeLineAbove(p.prev[:0], p.breaks, p.index-1, p.from, p.prefix)
 	p.prev = prev
-	if reading == browserReading {
+	if lineFeeds {
 		prev = bytes.TrimSuffix(prev, []byte{'\r'})
 	}
 	p.body = append(append(append(p.body[:0], prev...), '\n'), above...)
-	if p.continues(p.body, 2, above[text:], false, reading) {
+	if p.continues(p.body, 2, above[text:], false) {
 		p.body = append(append(append(p.body, '\n'), form...), line...)
-		return !p.continues(p.body, 3, line, last, reading)
+		return !p.continues(p.body, 3, line, last)
 	}
 	// A CRLF before above is written as one space.
 	p.joined = append(append(append(p.joined[:0], bytes.TrimSuffix(prev, []byte{'\r'})...), ' '), above[text:]...)
 	under := line
 	if p.lineUnits > 0 {
 		under = p.materializeUnder(p.joined, p.rawLine, p.lineUnits)
-		if reading == browserReading {
+		if lineFeeds {
 			under = bytes.TrimSuffix(under, []byte{'\r'})
 		}
 	}
 	p.body = append(append(append(append(p.body[:0], p.joined...), '\n'), form...), under...)
-	return !p.continues(p.body, 2, under, last, reading)
+	return !p.continues(p.body, 2, under, last)
 }
 
 // codeLineFiller is a line read after a probe's line that another line follows, which continues
@@ -785,11 +787,11 @@ const codeLineFiller = "x"
 
 // continues reports whether lines, the count of them in body, read after the head as later lines of
 // its paragraph, the last of them as line reads, then the filler where last is false: Go's reader,
-// which refuses what the browser editor's reader reads otherwise (refuseBlocks, holding reading's
-// refusals), reads the same blocks as the head alone, and line as the paragraph's line, the filler
-// as the paragraph's last. It takes the spaces and tabs off each end of a paragraph's line, so the
-// two are compared without them, and without the CR of a CRLF that ends the line.
-func (p *codeLineProbe) continues(body []byte, lines int, line []byte, last bool, reading refusalReading) bool {
+// which refuses what the browser editor's reader reads otherwise (refuseBlocks), reads the same
+// blocks as the head alone, and line as the paragraph's line, the filler as the paragraph's last.
+// It takes the spaces and tabs off each end of a paragraph's line, so the two are compared without
+// them, and without the CR of a CRLF that ends the line.
+func (p *codeLineProbe) continues(body []byte, lines int, line []byte, last bool) bool {
 	if !p.kindsRead {
 		if !p.read(len(p.head)) {
 			return false
@@ -810,7 +812,7 @@ func (p *codeLineProbe) continues(body []byte, lines int, line []byte, last bool
 		after = 1
 	}
 	p.source = probe
-	paragraph := probeParagraphLines(probe, p.kinds, reading)
+	paragraph := probeParagraphLines(probe, p.kinds)
 	if paragraph == nil || paragraph.Len() < lines+1+after {
 		return false
 	}

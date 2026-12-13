@@ -125,6 +125,74 @@
       ]
     },
     {
+      "name": "a typed block's opening four columns in before a CRLF, then a list item's marker",
+      "value": "b\r\n    :::x{a}\r\n    * c",
+      "writes": [
+        { "place": "in a quote in an ordered list item", "by": "go", "markdown": "1. > a `b     :::x{a}\r\n   >     * c`\n", "code": "b     :::x{a}\r\n    * c" },
+        { "place": "in a quote in an ordered list item", "by": "browser", "markdown": "1.\n   > a `b     :::x{a}     * c`\n", "code": "b     :::x{a}     * c" },
+        { "place": "in a quote in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}\r\n    >     * c`\n", "code": "b     :::x{a}\r\n    * c" },
+        { "place": "in a quote in a footnote definition", "by": "browser", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}     * c`\n", "code": "b     :::x{a}     * c" }
+      ]
+    },
+    {
+      "name": "a typed block's opening four columns in before a CRLF, then a tag",
+      "value": "b\r\n    :::x{a}\r\n    <div>",
+      "writes": [
+        { "place": "in a quote in an ordered list item", "by": "go", "markdown": "1. > a `b     :::x{a}\r\n   >     <div>`\n", "code": "b     :::x{a}\r\n    <div>" },
+        { "place": "in a quote in an ordered list item", "by": "browser", "markdown": "1.\n   > a `b     :::x{a}     <div>`\n", "code": "b     :::x{a}     <div>" },
+        { "place": "in a quote in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}\r\n    >     <div>`\n", "code": "b     :::x{a}\r\n    <div>" },
+        { "place": "in a quote in a footnote definition", "by": "browser", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}     <div>`\n", "code": "b     :::x{a}     <div>" }
+      ]
+    },
+    {
+      "name": "a typed block's opening four columns in before a CRLF, then a task box",
+      "value": "b\r\n    :::x{a}\r\n    [x]",
+      "writes": [
+        { "place": "in a quote in an ordered list item", "by": "go", "markdown": "1. > a `b     :::x{a}\r\n   >     [x]`\n", "code": "b     :::x{a}\r\n    [x]" },
+        { "place": "in a quote in an ordered list item", "by": "browser", "markdown": "1.\n   > a `b     :::x{a}     [x]`\n", "code": "b     :::x{a}     [x]" },
+        { "place": "in a quote in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}\r\n    >     [x]`\n", "code": "b     :::x{a}\r\n    [x]" },
+        { "place": "in a quote in a footnote definition", "by": "browser", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}     [x]`\n", "code": "b     :::x{a}     [x]" }
+      ]
+    },
+    {
+      "name": "a typed block's opening four columns in before a CRLF, then a four-colon opening",
+      "value": "b\r\n    :::x{a}\r\n    ::::x{a}",
+      "writes": [
+        { "place": "in a quote in an ordered list item", "by": "go", "markdown": "1. > a `b     :::x{a}\r\n   >     ::::x{a}`\n", "code": "b     :::x{a}\r\n    ::::x{a}" },
+        { "place": "in a quote in an ordered list item", "by": "browser", "markdown": "1.\n   > a `b     :::x{a}     ::::x{a}`\n", "code": "b     :::x{a}     ::::x{a}" },
+        { "place": "in a quote in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}\r\n    >     ::::x{a}`\n", "code": "b     :::x{a}\r\n    ::::x{a}" },
+        { "place": "in a quote in a footnote definition", "by": "browser", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}     ::::x{a}`\n", "code": "b     :::x{a}     ::::x{a}" }
+      ]
+    },
+    {
+      "name": "a typed block's opening four columns in before a CRLF, then a table row",
+      "value": "b\r\n    :::x{a}\r\n    |a|b|",
+      "writes": [
+        { "place": "in a quote in an ordered list item", "by": "go", "markdown": "1. > a `b     :::x{a}\r\n   >     |a|b|`\n", "code": "b     :::x{a}\r\n    |a|b|" },
+        { "place": "in a quote in an ordered list item", "by": "browser", "markdown": "1.\n   > a `b     :::x{a}\r\n   >     |a|b|`\n", "code": "b     :::x{a}\r\n    |a|b|" },
+        { "place": "in a quote in a footnote definition", "by": "both", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}\r\n    >     |a|b|`\n", "code": "b     :::x{a}\r\n    |a|b|" }
+      ]
+    },
+    {
+      "name": "a typed block's opening four columns in before a CRLF, then two dollar signs",
+      "value": "b\r\n    :::x{a}\r\n    $$",
+      "writes": [
+        { "place": "in a quote in an ordered list item", "by": "go", "markdown": "1. > a `b     :::x{a}\r\n   >     $$`\n", "code": "b     :::x{a}\r\n    $$" },
+        { "place": "in a quote in an ordered list item", "by": "browser", "markdown": "1.\n   > a `b     :::x{a}\r\n   >     $$`\n", "code": "b     :::x{a}\r\n    $$" },
+        { "place": "in a quote in a footnote definition", "by": "both", "markdown": "x[^1]\n\n[^1]: > a `b     :::x{a}\r\n    >     $$`\n", "code": "b     :::x{a}\r\n    $$" }
+      ]
+    },
+    {
+      "name": "a typed block's opening four columns in before a CRLF, then a line of text",
+      "value": "b\r\n    :::requirement{#r}\r\nc",
+      "writes": [
+        { "place": "in a quote in an ordered list item", "by": "go", "markdown": "1. > a `b     :::requirement{#r}\r\nc`\n", "code": "b     :::requirement{#r}\r\nc" },
+        { "place": "in a quote in an ordered list item", "by": "browser", "markdown": "1.\n   > a `b     :::requirement{#r}\r\n   > c`\n", "code": "b     :::requirement{#r}\r\nc" },
+        { "place": "in a quote in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: > a `b     :::requirement{#r}\r\nc`\n", "code": "b     :::requirement{#r}\r\nc" },
+        { "place": "in a quote in a footnote definition", "by": "browser", "markdown": "x[^1]\n\n[^1]: > a `b     :::requirement{#r}\r\n    > c`\n", "code": "b     :::requirement{#r}\r\nc" }
+      ]
+    },
+    {
       "name": "a marker's own line ending before another marker",
       "value": "a\n-\n- c",
       "writes": [

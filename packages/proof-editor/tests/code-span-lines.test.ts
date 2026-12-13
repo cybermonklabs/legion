@@ -8,8 +8,9 @@
  * line one of its `atBreak` patterns matches, before the closing fence after a last line of spaces
  * and tabs, and before a line that opens a directive Go's reader refuses (the root patch of
  * `mdast-util-to-markdown@2.1.2`); Go's writer only where the line changes the paragraph. Here this
- * editor writes the rows it writes, and reads every row's markdown, Go's bytes among them; Go reads
- * each row's markdown in its own test.
+ * editor, built with the block schema the document service serves, so that it refuses what a
+ * browser's editor refuses, writes the rows it writes, and reads every row's markdown, Go's bytes
+ * among them; Go reads each row's markdown in its own test.
  */
 
 import { expect, test } from "bun:test";
@@ -17,6 +18,7 @@ import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type DocumentJSON, documentFromJSON } from "../src/document-json.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
 
 /**
  * `node` as nested `type[child, ...]` text: a text node is its quoted string and a node under
@@ -43,6 +45,27 @@ const paragraph = (...content: DocumentJSON[]): DocumentJSON => ({ type: "paragr
 const doc = (...content: DocumentJSON[]): DocumentJSON => ({ type: "doc", content });
 
 const reference: DocumentJSON = { type: "footnote_reference", attrs: { label: "1" } };
+const quote = (block: DocumentJSON): DocumentJSON => ({ type: "blockquote", content: [block] });
+const orderedList = (...blocks: DocumentJSON[]): DocumentJSON =>
+  doc({
+    type: "ordered_list",
+    attrs: { order: 1, spread: false },
+    content: [
+      {
+        type: "list_item",
+        attrs: { label: "•", listType: "bullet", spread: false, checked: null },
+        content: blocks,
+      },
+    ],
+  });
+const footnote = (block: DocumentJSON): DocumentJSON =>
+  doc(paragraph(text("x"), reference), {
+    type: "footnote_definition",
+    attrs: { label: "1" },
+    content: [block],
+  });
+const footnoteTree = (block: string) =>
+  `doc[paragraph["x", footnote_reference[]], footnote_definition[${block}]]`;
 
 /**
  * A place holds the paragraph `a ` and a code span (`holding`) and outlines the tree around the
@@ -55,33 +78,21 @@ interface Place {
 
 const places: Record<string, Place> = {
   "at the top level": { holding: (p) => doc(p), tree: (p) => `doc[${p}]` },
-  "in a quote": {
-    holding: (p) => doc({ type: "blockquote", content: [p] }),
-    tree: (p) => `doc[blockquote[${p}]]`,
-  },
+  "in a quote": { holding: (p) => doc(quote(p)), tree: (p) => `doc[blockquote[${p}]]` },
   "in an ordered list item": {
-    holding: (p) =>
-      doc({
-        type: "ordered_list",
-        attrs: { order: 1, spread: false },
-        content: [
-          {
-            type: "list_item",
-            attrs: { label: "•", listType: "bullet", spread: false, checked: null },
-            content: [p],
-          },
-        ],
-      }),
+    holding: (p) => orderedList(p),
     tree: (p) => `doc[ordered_list[list_item[${p}]]]`,
   },
-  "in a footnote definition": {
-    holding: (p) =>
-      doc(paragraph(text("x"), reference), {
-        type: "footnote_definition",
-        attrs: { label: "1" },
-        content: [p],
-      }),
-    tree: (p) => `doc[paragraph["x", footnote_reference[]], footnote_definition[${p}]]`,
+  "in a footnote definition": { holding: footnote, tree: footnoteTree },
+  // A list item opens with a paragraph in the Proof schema, so both readers read a quote on the
+  // marker's line as an empty paragraph and the quote.
+  "in a quote in an ordered list item": {
+    holding: (p) => orderedList(paragraph(), quote(p)),
+    tree: (p) => `doc[ordered_list[list_item[paragraph[], blockquote[${p}]]]]`,
+  },
+  "in a quote in a footnote definition": {
+    holding: (p) => footnote(quote(p)),
+    tree: (p) => footnoteTree(`blockquote[${p}]`),
   },
 };
 
@@ -112,7 +123,7 @@ const writers = {
   both: "as both writers write it",
 };
 
-const proof = await createHeadlessProof();
+const proof = await createHeadlessProof({ blockSchema: serverBlockSchema });
 
 for (const row of rows) {
   for (const write of row.writes) {
