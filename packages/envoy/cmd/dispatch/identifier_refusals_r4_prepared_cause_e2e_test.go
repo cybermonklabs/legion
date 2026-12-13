@@ -1,0 +1,558 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func init() {
+	for _, family := range []githubreads.Read{
+		githubreads.DeliveryReconcile,
+		githubreads.ArchitectureImport,
+		githubreads.CIReconcile,
+		githubreads.WebhookRedelivery,
+	} {
+		for _, branch := range []string{"short", "cut"} {
+			registerR4Case(r4Case{
+				Name:  "cause/" + string(family) + "/" + branch,
+				PRow:  "P09",
+				DRows: []string{"D18", "D38"},
+				Run: func(t *testing.T, h *identifierRefusalsHarness) {
+					r4PreparedRunCause(t, h, family, branch)
+				},
+			})
+		}
+	}
+	for _, kind := range []string{"held-last-try", "recovered-retry", "shutdown"} {
+		registerR4Case(r4Case{
+			Name:  "cause/delivery_reconcile/" + kind,
+			PRow:  "P09",
+			DRows: []string{"D18", "D38"},
+			Run: func(t *testing.T, h *identifierRefusalsHarness) {
+				r4PreparedRunCauseRetry(t, h, kind)
+			},
+		})
+	}
+}
+
+type r4PreparedCauseBodyMode string
+
+const (
+	r4PreparedCauseShortLoneCR    r4PreparedCauseBodyMode = "short-lone-cr"
+	r4PreparedCauseShortPlain     r4PreparedCauseBodyMode = "short-ordinary"
+	r4PreparedCauseShortLF        r4PreparedCauseBodyMode = "short-lf"
+	r4PreparedCauseShortCRLF      r4PreparedCauseBodyMode = "short-crlf"
+	r4PreparedCauseShortMixed     r4PreparedCauseBodyMode = "short-mixed"
+	r4PreparedCauseShortLiteral   r4PreparedCauseBodyMode = "short-literal"
+	r4PreparedCauseShortNULLoneCR r4PreparedCauseBodyMode = "short-nul-lone-cr"
+	r4PreparedCauseShortNUL       r4PreparedCauseBodyMode = "short-nul"
+	r4PreparedCauseCutCRLF        r4PreparedCauseBodyMode = "cut-crlf"
+	r4PreparedCauseCutClean       r4PreparedCauseBodyMode = "cut-clean"
+)
+
+// r4PreparedCauseLogToken is a part of each mode's response body that the loop's log line of the
+// returned error holds as slog's text handler quotes it.
+var r4PreparedCauseLogToken = map[r4PreparedCauseBodyMode]string{
+	r4PreparedCauseShortLoneCR:    "R4P09CAUSEA",
+	r4PreparedCauseShortPlain:     "R4P09PLAINA",
+	r4PreparedCauseShortLF:        "R4P09LFA",
+	r4PreparedCauseShortCRLF:      "R4P09CRLFA",
+	r4PreparedCauseShortMixed:     "R4P09MIXA",
+	r4PreparedCauseShortLiteral:   "R4P09LITA",
+	r4PreparedCauseShortNULLoneCR: "R4P09NULA",
+	r4PreparedCauseShortNUL:       "R4P09NULD",
+	r4PreparedCauseCutCRLF:        `€\r\n€`,
+	r4PreparedCauseCutClean:       "€XY€",
+}
+
+type r4PreparedCauseGitHub struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	mode   r4PreparedCauseBodyMode
+	raws   map[string]string
+}
+
+func r4PreparedNewCauseGitHub(t *testing.T, mode r4PreparedCauseBodyMode) *r4PreparedCauseGitHub {
+	t.Helper()
+	g := &r4PreparedCauseGitHub{
+		mode: mode,
+		raws: map[string]string{},
+	}
+	g.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		target := "http://" + r.Host + r.URL.RequestURI()
+		prefix := r.Method + " " + githubapp.ShownBody(target) + ": status 503: "
+		g.mu.Lock()
+		current := g.mode
+		body := r4PreparedBuildCauseBody(t, prefix, current)
+		raw := r4PreparedLegacyCause(prefix + githubapp.ShownBody(body))
+		g.raws[raw] = target
+		g.mu.Unlock()
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, body)
+	}})
+	return g
+}
+
+func (g *r4PreparedCauseGitHub) setMode(mode r4PreparedCauseBodyMode) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mode = mode
+	g.raws = map[string]string{}
+}
+
+func (g *r4PreparedCauseGitHub) matchesRawOrPrepared(cause string) (raw string, ok bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for candidate := range g.raws {
+		if cause == candidate || cause == r4PreparedLineFeeds(candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// r4PreparedLegacyCause reproduces B's pre-enforcement githubreads.Cause so the stand-in can place
+// a CRLF pair across byte 1,024 without depending on H's runtime Cause implementation.
+func r4PreparedLegacyCause(value string) string {
+	value = text.StorableReplacement(value)
+	if len(value) <= githubreads.CauseLimit {
+		return value
+	}
+	marker := " … (cut from " + strconv.Itoa(len(value)) + " bytes)"
+	head, _ := text.HeadBytes(value, githubreads.CauseLimit-len(marker))
+	return head + marker
+}
+
+func r4PreparedBuildCauseBody(t *testing.T, prefix string, mode r4PreparedCauseBodyMode) string {
+	t.Helper()
+	switch mode {
+	case r4PreparedCauseShortLoneCR:
+		return "R4P09CAUSEA\rR4P09CAUSEB"
+	case r4PreparedCauseShortPlain:
+		return "R4P09PLAINA-clean-R4P09PLAINB"
+	case r4PreparedCauseShortLF:
+		return "R4P09LFA\nR4P09LFB"
+	case r4PreparedCauseShortCRLF:
+		return "R4P09CRLFA\r\nR4P09CRLFB"
+	case r4PreparedCauseShortMixed:
+		return "R4P09MIXA\r\r\nR4P09MIXB"
+	case r4PreparedCauseShortLiteral:
+		return `R4P09LITA\rR4P09LITB`
+	case r4PreparedCauseShortNULLoneCR:
+		return "R4P09NULA\x00\xffR4P09NULB\rR4P09NULC"
+	case r4PreparedCauseShortNUL:
+		return "R4P09NULD\x00\xffR4P09NULE"
+	case r4PreparedCauseCutCRLF, r4PreparedCauseCutClean:
+		sep := "\r\n"
+		if mode == r4PreparedCauseCutClean {
+			sep = "XY"
+		}
+		for euros := 200; euros <= 360; euros++ {
+			for pad := range 6 {
+				head := strings.Repeat("a", pad) + strings.Repeat("€", euros)
+				body := head + sep + strings.Repeat("€", 100)
+				full := prefix + githubapp.ShownBody(body)
+				cut := r4PreparedLegacyCause(full)
+				marker := " … (cut from " + strconv.Itoa(len(full)) + " bytes)"
+				if !strings.HasSuffix(cut, marker) {
+					continue
+				}
+				kept := strings.TrimSuffix(cut, marker)
+				if mode == r4PreparedCauseCutCRLF {
+					if strings.HasSuffix(kept, "\r") && !strings.HasSuffix(kept, "\r\n") && strings.HasPrefix(full[len(kept):], "\n") {
+						return body
+					}
+				} else if strings.HasSuffix(kept, "X") && strings.HasPrefix(full[len(kept):], "Y") {
+					return body
+				}
+			}
+		}
+		t.Fatalf("could not place %s across the %d-byte cause cut for prefix len=%d", mode, githubreads.CauseLimit, len(prefix))
+	}
+	t.Fatalf("unknown cause body mode %q", mode)
+	return ""
+}
+
+func r4PreparedSeedCauseFamily(t *testing.T, s *r4PreparedStack, family githubreads.Read) {
+	t.Helper()
+	ctx := context.Background()
+	switch family {
+	case githubreads.WebhookRedelivery:
+	case githubreads.DeliveryReconcile:
+		if _, err := s.Pool.Exec(ctx, `
+			insert into delivery_settings (
+				singleton, deploy_repo, deploy_workflow_path, production_job_names,
+				pr_checks_workflow_path, population_authors, excluded_repos, updated_by
+			) values (
+				true, 'acme/deploy', '.github/workflows/deploy.yaml', array['production'],
+				'.github/workflows/pr.yaml', '{}', '{}', '{"kind":"user","id":"ada@example.test"}'
+			)
+			on conflict (singleton) do nothing
+		`); err != nil {
+			t.Fatalf("%s seed delivery_settings: %v", s.Role, err)
+		}
+	case githubreads.ArchitectureImport:
+		if _, err := s.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('R4ARCH', 'R4ARCH', 'ada@example.test')
+			on conflict (key) do nothing;
+			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ('R4ARCH', 'acme/r4arch', 'main', 1, '{"kind":"session","id":"0195d1a0-3242-7000-8000-00000000e2e1"}')
+			on conflict do nothing;
+		`); err != nil {
+			t.Fatalf("%s seed architecture_sources: %v", s.Role, err)
+		}
+	case githubreads.CIReconcile:
+		makeCIStateBucket(t, s.NATSURL)
+		seedCIReconcileHead(t, s.storeOf(t))
+	default:
+		t.Fatalf("unknown read family %q", family)
+	}
+}
+
+func r4PreparedCauseEnv(t *testing.T, family githubreads.Read) map[string]string {
+	t.Helper()
+	env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+	switch family {
+	case githubreads.WebhookRedelivery:
+		env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "500ms"
+	case githubreads.DeliveryReconcile:
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+		env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
+	case githubreads.CIReconcile:
+		env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
+		env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
+		env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	case githubreads.ArchitectureImport:
+		env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
+	}
+	return env
+}
+
+func r4PreparedAwaitCause(t *testing.T, s *r4PreparedStack, gh *r4PreparedCauseGitHub, family githubreads.Read, after time.Time) (dbCause, healthCause, matchedRaw string, recordedAt time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	r4PreparedPoll(t, fmt.Sprintf("%s %s cause in DB and /healthz", s.Role, family), r4PreparedWait, func() (string, bool) {
+		var succeeded bool
+		var cause string
+		var at time.Time
+		err := s.Pool.QueryRow(ctx, `select at, succeeded, coalesce(cause, '') from github_read_attempts where read = $1`, string(family)).Scan(&at, &succeeded, &cause)
+		if err != nil {
+			return fmt.Sprintf("db err=%v", err), false
+		}
+		if succeeded || !at.After(after) {
+			return fmt.Sprintf("db succeeded=%t at=%s want after %s", succeeded, at.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano)), false
+		}
+		raw, ok := gh.matchesRawOrPrepared(cause)
+		if !ok {
+			return fmt.Sprintf("db cause not from current mode (%s)", r4PreparedShape(cause)), false
+		}
+		ans := s.Process.readHealthz(t, ctx)
+		entry, exists := ans.reads[string(family)]
+		if !exists || entry.State != "failed" || entry.Cause == nil {
+			return fmt.Sprintf("healthz %s state=%q", family, entry.State), false
+		}
+		if *entry.Cause != cause {
+			return fmt.Sprintf("healthz cause sha=%s != db cause sha=%s", r4PreparedDigest(*entry.Cause), r4PreparedDigest(cause)), false
+		}
+		dbCause, healthCause, matchedRaw, recordedAt = cause, *entry.Cause, raw, at
+		return "", true
+	})
+	return dbCause, healthCause, matchedRaw, recordedAt
+}
+
+// r4PreparedCausePrepared names the modes whose recorded cause carries a lone CR on B.
+func r4PreparedCausePrepared(mode r4PreparedCauseBodyMode) bool {
+	switch mode {
+	case r4PreparedCauseShortLoneCR, r4PreparedCauseShortMixed, r4PreparedCauseShortNULLoneCR, r4PreparedCauseCutCRLF:
+		return true
+	}
+	return false
+}
+
+func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githubreads.Read, branch string) {
+	roles := r4PreparedRolesOf(h)
+	modes := []r4PreparedCauseBodyMode{
+		r4PreparedCauseShortLoneCR,
+		r4PreparedCauseShortPlain,
+		r4PreparedCauseShortLF,
+		r4PreparedCauseShortCRLF,
+		r4PreparedCauseShortMixed,
+		r4PreparedCauseShortLiteral,
+		r4PreparedCauseShortNULLoneCR,
+		r4PreparedCauseShortNUL,
+	}
+	if branch == "cut" {
+		modes = []r4PreparedCauseBodyMode{r4PreparedCauseCutCRLF, r4PreparedCauseCutClean}
+	}
+	key := "read=" + string(family)
+
+	gh := r4PreparedNewCauseGitHub(t, modes[0])
+	var collectRole func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]string
+	collectRole = func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]string {
+		if family == githubreads.CIReconcile && len(runModes) > 1 {
+			// A head whose read failed is held back from the next passes, so a later mode on the
+			// same stack is never read; each mode gets a stack of its own.
+			out := map[r4PreparedCauseBodyMode]string{}
+			for _, mode := range runModes {
+				maps.Copy(out, collectRole(role, obs, []r4PreparedCauseBodyMode{mode}))
+			}
+			return out
+		}
+		gh.setMode(runModes[0])
+		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
+			GitHubURL: gh.server.URL,
+			Env:       r4PreparedCauseEnv(t, family),
+			Label:     string(family) + "-" + branch,
+		})
+		defer stack.stop(t)
+		r4PreparedSeedCauseFamily(t, stack, family)
+		// The at-start import pass records its lease period served, so the restarted process's own
+		// at-start pass would skip that period without reading GitHub; forget the served period.
+		forgetServedImport := func() {
+			if family != githubreads.ArchitectureImport {
+				return
+			}
+			if _, err := stack.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'architecture-import%'`); err != nil {
+				t.Fatalf("%s forget the served architecture-import period: %v", role.Name, err)
+			}
+		}
+		if family == githubreads.ArchitectureImport || family == githubreads.DeliveryReconcile || family == githubreads.CIReconcile {
+			// Seed arrived after boot (required for W's empty DB), so restart once to trigger the at-start pass cleanly.
+			forgetServedImport()
+			stack.restart(t, nil)
+		}
+
+		out := map[r4PreparedCauseBodyMode]string{}
+		var prevAt time.Time
+		for index, mode := range runModes {
+			if index > 0 {
+				gh.setMode(mode)
+				if family == githubreads.ArchitectureImport {
+					forgetServedImport()
+					stack.restart(t, nil)
+				}
+			}
+			dbCause, healthCause, raw, at := r4PreparedAwaitCause(t, stack, gh, family, prevAt)
+			prevAt = at
+			if dbCause != healthCause {
+				t.Errorf("%s %s (%s): /healthz cause differs from github_read_attempts.cause", role.Name, family, mode)
+			}
+			if len(dbCause) > githubreads.CauseLimit {
+				t.Errorf("%s %s (%s): cause length %d exceeds %d", role.Name, family, mode, len(dbCause), githubreads.CauseLimit)
+			}
+			if branch == "cut" && !strings.Contains(dbCause, " … (cut from ") {
+				t.Errorf("%s %s (%s): cut branch did not reach the truncation marker (%s)", role.Name, family, mode, r4PreparedShape(dbCause))
+			}
+			if mode == r4PreparedCauseShortNULLoneCR || mode == r4PreparedCauseShortNUL {
+				if !utf8.ValidString(dbCause) || strings.IndexByte(dbCause, 0) >= 0 || !strings.Contains(dbCause, "\uFFFD\uFFFD") {
+					t.Errorf("%s %s (%s): the cause did not keep Cause's storable replacement of NUL and invalid UTF-8 (%s)", role.Name, family, mode, r4PreparedShape(dbCause))
+				}
+			}
+			if roles.Base == nil && dbCause != r4PreparedLineFeeds(raw) {
+				t.Errorf("%s %s (%s): the cause is not the legacy bounded text with its lone CRs written as LF (%s)", role.Name, family, mode, r4PreparedShape(dbCause))
+			}
+			prefix := string(mode) + "|"
+			r4PreparedObserveRow(obs, prefix+"github_read_attempts", key, map[string]any{
+				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": r4PreparedUnclock(dbCause),
+			})
+			r4PreparedObserveRow(obs, prefix+"healthz", key, map[string]any{"state": "failed", "cause": r4PreparedUnclock(healthCause)})
+			// The loop's log line carries the error the read returned, which no conversion touches.
+			lines := stack.Process.logLines("level=", r4PreparedCauseLogToken[mode])
+			if len(lines) == 0 {
+				t.Errorf("%s %s (%s): the loop logged no line holding the returned error", role.Name, family, mode)
+			} else {
+				r4PreparedObserveLog(obs, prefix+"loop-error", lines[len(lines)-1:])
+			}
+			out[mode] = dbCause
+			r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s family=%s mode=%s", role.Name, family, mode), r4PreparedShape(dbCause))
+		}
+		return out
+	}
+
+	var wObs, bObs *r4Observation
+	if roles.Warning != nil {
+		wObs = r4PreparedNewObservation(roles.Warning.Name)
+		collectRole(*roles.Warning, wObs, modes[:1])
+	}
+	if roles.Base != nil {
+		bObs = r4PreparedNewObservation(roles.Base.Name)
+		collectRole(*roles.Base, bObs, modes)
+	}
+	hObs := r4PreparedNewObservation(roles.Head.Name)
+	collectRole(roles.Head, hObs, modes)
+
+	var permitted []r4PermittedTransform
+	for _, mode := range modes {
+		if r4PreparedCausePrepared(mode) {
+			prefix := string(mode) + "|"
+			permitted = append(permitted,
+				r4PreparedLineFeedsAt("P09-cause", r4TableLocation(prefix+"github_read_attempts", key, "cause")),
+				r4PreparedLineFeedsAt("P09-cause-healthz", r4TableLocation(prefix+"healthz", key, "cause")))
+		}
+	}
+	bToH := r4ComparisonConfig{Permitted: permitted}
+	r4PreparedBindTableTimes(&bToH, bObs, "at")
+	var wToB r4ComparisonConfig
+	var wBase *r4Observation
+	if wObs != nil && bObs != nil {
+		wBase = r4PreparedOnly(bObs, string(modes[0])+"|")
+		r4PreparedBindTableTimes(&wToB, wObs, "at")
+	}
+	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, wBase, bObs, hObs, wToB, bToH)
+}
+
+// r4PreparedHeldTryBody is the 502 body the search page's nth try of a pass gets.
+func r4PreparedHeldTryBody(try int) []byte {
+	return []byte(fmt.Sprintf("R4P09HELD%dA\rR4P09HELD%dB", try, try))
+}
+
+// r4PreparedRunCauseRetry drives the delivery reconcile's merged-pull-request search, whose page
+// read asks again on a 502 within one pass, each try in a held scope of the pass's attempt
+// (delivery/github_pages.go askGitHubPage, githubreads.Hold). The process's interval keeps it to
+// the pass a restart runs at start, so the stand-in's counts are that one pass's reads.
+func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind string) {
+	roles := r4PreparedRolesOf(h)
+	gh := r4PreparedNewReconcileGitHub(t)
+	type outcome struct {
+		cause     string
+		lastError *string
+		target    string
+		served502 int64
+		served200 int64
+	}
+	run := func(role r4PreparedRole) (*r4Observation, outcome) {
+		obs := r4PreparedNewObservation(role.Name)
+		gh.clearOverrides()
+		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "cause-"+kind, "1h")
+		defer stack.stop(t)
+		stack.restart(t, nil)
+		r4PreparedAwaitDeliverySuccess(t, stack, gh)
+		cleanAt, _, _, found := r4PreparedReadDeliveryCause(t, stack)
+		if !found {
+			t.Fatalf("%s cause/%s: the clean pass recorded no attempt", role.Name, kind)
+		}
+		gh.resetCounts()
+		switch kind {
+		case "held-last-try":
+			gh.setSequence("graphql", func(n int) *r4PreparedReconcileOverride {
+				return &r4PreparedReconcileOverride{Status: http.StatusBadGateway, Body: r4PreparedHeldTryBody((n-1)%3 + 1)}
+			})
+		case "recovered-retry":
+			gh.setSequence("graphql", func(n int) *r4PreparedReconcileOverride {
+				if n%2 == 1 {
+					return &r4PreparedReconcileOverride{Status: http.StatusBadGateway, Body: r4PreparedHeldTryBody(1)}
+				}
+				return nil
+			})
+		case "shutdown":
+			gh.setOverride("graphql", &r4PreparedReconcileOverride{Block: true})
+		}
+		stack.restart(t, nil)
+		var got outcome
+		if kind == "shutdown" {
+			select {
+			case <-gh.blocked:
+			case <-time.After(r4PreparedWait):
+				t.Fatalf("%s cause/shutdown: the pass never sent its search read", role.Name)
+			}
+			stack.Process.Terminate(t)
+			stack.Process.WaitExit(t, "stop "+role.Name+" during its search read")
+			at, succeeded, cause, _ := r4PreparedReadDeliveryCause(t, stack)
+			if at == nil || !at.Equal(*cleanAt) || !succeeded || cause != "" {
+				t.Errorf("%s cause/shutdown: a pass this process's shutdown cut short recorded an attempt (at %v, clean pass at %v, succeeded=%t)",
+					role.Name, at, cleanAt, succeeded)
+			}
+		} else {
+			r4PreparedPoll(t, role.Name+" the restarted pass's attempt", r4PreparedWait, func() (string, bool) {
+				at, _, _, found := r4PreparedReadDeliveryCause(t, stack)
+				return fmt.Sprintf("found=%t at=%v clean=%v", found, at, cleanAt), found && at.After(*cleanAt)
+			})
+		}
+		_, got.lastError = r4PreparedReadDeliveryFreshness(t, stack)
+		_, _, got.cause, _ = r4PreparedReadDeliveryCause(t, stack)
+		got.target = gh.targetOf("graphql")
+		r4PreparedObserveDelivery(t, obs, "", stack)
+		gh.observeServed(obs, "")
+		got.served502 = obs.Probes["github graphql 502"]
+		got.served200 = obs.Probes["github graphql 200"]
+		if kind == "held-last-try" {
+			lines := stack.Process.logLines("level=ERROR", "dispatch delivery: reconcile merged pull requests")
+			if len(lines) == 0 {
+				t.Errorf("%s cause/held-last-try: the pass logged no failed search step", role.Name)
+			} else {
+				r4PreparedObserveLog(obs, "search-error", lines[len(lines)-1:])
+			}
+		}
+		r4PreparedEvidence(t, []string{"D18", "D38"}, fmt.Sprintf("role=%s kind=%s graphql502=%d graphql200=%d", role.Name, kind, got.served502, got.served200),
+			"cause="+r4PreparedShape(got.cause))
+		return obs, got
+	}
+
+	var wObs, bObs *r4Observation
+	var bGot outcome
+	if roles.Warning != nil && kind == "held-last-try" {
+		wObs, _ = run(*roles.Warning)
+	}
+	if roles.Base != nil {
+		bObs, bGot = run(*roles.Base)
+	}
+	hObs, hGot := run(roles.Head)
+
+	check := func(role string, got outcome, prepare func(string) string) {
+		switch kind {
+		case "held-last-try":
+			// Only the last try's scope is kept, and in it the client's note of the 502 comes
+			// before the step's own wrapping note, so the cause is that note of the third body.
+			want := prepare(r4PreparedLegacyCause("POST " + githubapp.ShownBody(got.target) + ": " + githubapp.StatusText(http.StatusBadGateway, r4PreparedHeldTryBody(3))))
+			if got.cause != want {
+				t.Errorf("%s cause/held-last-try: the cause is not the client's note of the last try (cause %s; want %s)", role, r4PreparedShape(got.cause), r4PreparedShape(want))
+			}
+			if got.served502 == 0 || got.served502%3 != 0 || got.served200 != 0 {
+				t.Errorf("%s cause/held-last-try: the search was answered 502 %d times and 200 %d times, want three tries for each page", role, got.served502, got.served200)
+			}
+		case "recovered-retry":
+			if got.cause != "" || got.lastError != nil {
+				t.Errorf("%s cause/recovered-retry: a page that read on its second try left a failure (cause %s)", role, r4PreparedShape(got.cause))
+			}
+			if got.served502 == 0 || got.served502 != got.served200 {
+				t.Errorf("%s cause/recovered-retry: the search was answered 502 %d times and 200 %d times, want one retry for each page", role, got.served502, got.served200)
+			}
+		}
+	}
+	if bObs != nil {
+		check("B", bGot, func(s string) string { return s })
+	} else {
+		check(roles.Head.Name, hGot, r4PreparedLineFeeds)
+	}
+
+	var bToH r4ComparisonConfig
+	if kind == "held-last-try" {
+		bToH.Permitted = []r4PermittedTransform{
+			r4PreparedLineFeedsAt("P09-cause", r4TableLocation("github_read_attempts", "read=delivery_reconcile", "cause")),
+			r4PreparedLineFeedsAt("P10-last-error", r4TableLocation("delivery_settings", "singleton=true", "last_error")),
+		}
+	}
+	r4PreparedBindTableTimes(&bToH, bObs, "at", "last_reconcile_at")
+	var wToB r4ComparisonConfig
+	r4PreparedBindTableTimes(&wToB, wObs, "at", "last_reconcile_at")
+	r4PreparedCompare(t, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
+}
