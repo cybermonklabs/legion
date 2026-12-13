@@ -163,10 +163,8 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 			if readResp.Code != http.StatusOK {
 				t.Fatalf("GET /api/v1/me/state status=%d", readResp.Code)
 			}
-			readEnvelope := decodeBody[struct {
-				Issues map[string]json.RawMessage `json:"issues"`
-			}](t, readResp)
-			wantDigest := canonicalJSONDigest(t, readEnvelope.Issues[issue.Key])
+			readMap := decodeBody[map[string]json.RawMessage](t, readResp)
+			wantDigest := canonicalJSONDigest(t, readMap[issue.Key])
 
 			refusal := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state",
 				map[string]any{"pinned": false, "seq": 4}, "alice")
@@ -254,7 +252,7 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 						t.Errorf("snapshot GET issue after step 0: status=%d", snap.Code)
 						return
 					}
-					step0Digest = canonicalJSONDigest(t, snap.Body.Bytes())
+					step0Digest = canonicalJSONDigest(t, mustJSON(t, decodeBody[model.Issue](t, snap)))
 					return
 				}
 				if step == 1 {
@@ -273,14 +271,14 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 				Code    string `json:"code"`
 				Error   string `json:"error"`
 				Changed []struct {
-					Key   string          `json:"key"`
-					Issue json.RawMessage `json:"issue"`
+					Key   string      `json:"key"`
+					Issue model.Issue `json:"issue"`
 				} `json:"changed"`
 			}](t, refusal)
 			if body.Code != "ISSUE_CHANGED" || len(body.Changed) < 1 || body.Changed[0].Key != named {
 				t.Fatalf("midway refusal code=%q changedLen=%d, want ISSUE_CHANGED with step 0 for %s (first=%s)", body.Code, len(body.Changed), named, first)
 			}
-			if gotDigest := canonicalJSONDigest(t, body.Changed[0].Issue); gotDigest != step0Digest {
+			if gotDigest := canonicalJSONDigest(t, mustJSON(t, body.Changed[0].Issue)); gotDigest != step0Digest {
 				t.Errorf("midway changed[0].issue digest=%s, want step-0 snapshot digest=%s", gotDigest, step0Digest)
 			}
 			assertNoLoneCRInResponse(t, "status-change/midway", refusal.Header(), mustJSON(t, errorBody{Code: body.Code, Error: body.Error}), sideA, sideB)
@@ -304,7 +302,7 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 			if snap.Code != http.StatusOK {
 				t.Fatalf("snapshot GET issue after step 0: status=%d", snap.Code)
 			}
-			step0Digest := canonicalJSONDigest(t, snap.Body.Bytes())
+			step0Digest := canonicalJSONDigest(t, mustJSON(t, decodeBody[model.Issue](t, snap)))
 
 			// Mutate named after step 0 committed so a refreshed read would disagree with step0Digest.
 			if patched := rig.send(t, patchOf(named, map[string]any{"title": "Touched while held"})); patched.Code != http.StatusOK {
@@ -320,14 +318,14 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 				Code    string `json:"code"`
 				Error   string `json:"error"`
 				Changed []struct {
-					Key   string          `json:"key"`
-					Issue json.RawMessage `json:"issue"`
+					Key   string      `json:"key"`
+					Issue model.Issue `json:"issue"`
 				} `json:"changed"`
 			}](t, inFlight)
 			if body.Code != contracts.IdempotencyKeyInFlight || len(body.Changed) != 1 || body.Changed[0].Key != named {
 				t.Fatalf("KEY_IN_FLIGHT code=%q changedLen=%d, want %s with 1 entry", body.Code, len(body.Changed), contracts.IdempotencyKeyInFlight)
 			}
-			if gotDigest := canonicalJSONDigest(t, body.Changed[0].Issue); gotDigest != step0Digest {
+			if gotDigest := canonicalJSONDigest(t, mustJSON(t, body.Changed[0].Issue)); gotDigest != step0Digest {
 				t.Errorf("KEY_IN_FLIGHT changed[0].issue digest=%s, want step-0 snapshot digest=%s", gotDigest, step0Digest)
 			}
 			assertNoLoneCRInResponse(t, "status-change/KEY_IN_FLIGHT", inFlight.Header(), mustJSON(t, errorBody{Code: body.Code, Error: body.Error}), sideA, sideB)
@@ -358,7 +356,10 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 		if readComment.Code != http.StatusOK {
 			t.Fatalf("GET deleted comment: status=%d", readComment.Code)
 		}
-		wantDigest := canonicalJSONDigest(t, decodeBody[map[string]json.RawMessage](t, readComment)["deleted_by"])
+		readObj := decodeBody[struct {
+			Comment map[string]json.RawMessage `json:"comment"`
+		}](t, readComment)
+		wantDigest := canonicalJSONDigest(t, readObj.Comment["deleted_by"])
 
 		refusal := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/c01a0001", nil, "alice")
 		if refusal.Code != http.StatusConflict {
@@ -414,11 +415,10 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 		t.Run("name-and-free-text-entity", func(t *testing.T) {
 			t.Parallel()
 			const longInstruction = "Run the merge verification suite against the isolated fixture server so every single instruction sentence clearly exceeds the twenty word maximum."
-			const entityMarkdown = "# Verification\n\n" +
-				":::requirement{#req-entity}\nFirst&#13;sentence. Second sentence. Third sentence.\n:::\n\n" +
-				"## Heading&#13;Bad:\n\n" +
+			const specEntityMarkdown = "# Spec\n\n" +
+				":::requirement{#req-entity}\nFirst&#13;sentence. Second sentence. Third sentence.\n:::\n"
+			const verificationMarkdown = "# Verification\n\n" +
 				":::procedure{#run-merge}\n1. " + longInstruction + "\n:::\n"
-
 			for _, form := range []struct {
 				name   string
 				sep    string
@@ -431,8 +431,7 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 				t.Run(form.name, func(t *testing.T) {
 					t.Parallel()
 					tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-					issue := createFormIssue(t, tree.handler, tree.root, "Spec form member "+form.name,
-						"# Spec\n\n:::requirement{#clean}\nDispatch stores each record.\n:::\n")
+					issue := createFormIssue(t, tree.handler, tree.root, "Spec form member "+form.name, specEntityMarkdown)
 					docName := sideA + form.sep + sideB + ".md"
 					verID := uuid.NewString()
 					seedExec(t, tree.database, "verification doc", `
@@ -441,7 +440,7 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 					`, verID, issue.Key, docName)
 					seedExec(t, tree.database, "verification v1", `
 						insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, $2)
-					`, verID, entityMarkdown)
+					`, verID, verificationMarkdown)
 
 					resp := requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true})
 					if resp.Code != http.StatusConflict {
@@ -455,23 +454,30 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 					if form.loneCR {
 						wantDoc = heldLoneCRPlaceholder
 					}
-					sawExcerptCR := false
+					sawExcerptCR, sawVerFinding := false, false
 					for i, f := range body.Findings {
-						if f.ArtifactID != verID {
-							t.Errorf("finding[%d].artifact_id=%q, want %q", i, f.ArtifactID, verID)
+						switch f.ArtifactID {
+						case verID:
+							sawVerFinding = true
+							if f.Document != wantDoc {
+								t.Errorf("finding[%d].document mismatch (got sha256=%s, want sha256=%s)",
+									i, digestSHA256([]byte(f.Document)), digestSHA256([]byte(wantDoc)))
+							}
+							wantWhere := wantDoc + " version 1"
+							if f.Where != wantWhere {
+								t.Errorf("finding[%d].where mismatch (got sha256=%s, want sha256=%s)",
+									i, digestSHA256([]byte(f.Where)), digestSHA256([]byte(wantWhere)))
+							}
+						case issue.PrimaryArtifactID:
+							if f.Node == "req-entity" && strings.Contains(f.Excerpt, "First\rsentence.") {
+								sawExcerptCR = true
+							}
+						default:
+							t.Errorf("finding[%d] unexpected artifact_id=%q", i, f.ArtifactID)
 						}
-						if f.Document != wantDoc {
-							t.Errorf("finding[%d].document mismatch (got sha256=%s, want sha256=%s)",
-								i, digestSHA256([]byte(f.Document)), digestSHA256([]byte(wantDoc)))
-						}
-						wantWhere := wantDoc + " version 1"
-						if f.Where != wantWhere {
-							t.Errorf("finding[%d].where mismatch (got sha256=%s, want sha256=%s)",
-								i, digestSHA256([]byte(f.Where)), digestSHA256([]byte(wantWhere)))
-						}
-						if f.Node == "req-entity" && strings.Contains(f.Excerpt, "First\rsentence.") {
-							sawExcerptCR = true
-						}
+					}
+					if !sawVerFinding {
+						t.Errorf("SPEC_FORM/%s: missing verification document finding", form.name)
 					}
 					if !sawExcerptCR {
 						t.Errorf("SPEC_FORM/%s: free-text &#13; lone CR in excerpt was lost or not produced", form.name)
@@ -629,9 +635,16 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 						t.Errorf("document candidate first_line mismatch (got sha256=%s, want placeholder)", digestSHA256([]byte(target.FirstLine)))
 					}
 					assertNoLoneCRInResponse(t, "ID_AMBIGUOUS/doc", resp.Header(), resp.Body.Bytes(), sideA, sideB)
-				} else if target.FirstLine != docName {
-					t.Errorf("control document candidate first_line changed (got sha256=%s, want sha256=%s)",
-						digestSHA256([]byte(target.FirstLine)), digestSHA256([]byte(docName)))
+				} else {
+					// contracts.FirstNonEmptyLine splits on LF and trims CR, so a CRLF name yields its first line.
+					wantFirstLine := docName
+					if form.sep == "\r\n" {
+						wantFirstLine = sideA
+					}
+					if target.FirstLine != wantFirstLine {
+						t.Errorf("control document candidate first_line changed (got sha256=%s, want sha256=%s)",
+							digestSHA256([]byte(target.FirstLine)), digestSHA256([]byte(wantFirstLine)))
+					}
 				}
 			})
 		}
@@ -747,32 +760,35 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 			sideB = "T35QBB"
 		)
 		for _, variant := range []struct {
-			name     string
-			question string
-			replace  bool
+			name    string
+			docName string
+			summary string
+			replace bool
 		}{
-			{"lone-cr-in-name", "Approve " + sideA + "\r" + sideB + ".md (version 1)? Approve it.", true},
-			{"lone-cr-in-summary", "Approve clean-t35.md (version 1)? " + sideA + "\r" + sideB + ".", true},
-			{"lone-cr-and-crlf", "Approve " + sideA + "\r" + sideB + ".md (version 1)? Line1\r\nLine2.", true},
-			{"lone-cr-and-backslash-r", "Approve " + sideA + "\r" + sideB + ".md (version 1)? Keep \\r literal.", true},
-			{"ordinary", "Approve clean-t35.md (version 1)? Approve it.", false},
-			{"crlf-only", "Approve " + sideA + "\r\n" + sideB + ".md (version 1)? Approve it.", false},
-			{"backslash-r-only", "Approve " + sideA + `\r` + sideB + ".md (version 1)? Approve it.", false},
+			{"lone-cr-in-name", sideA + "\r" + sideB + ".md", "Approve it.", true},
+			{"lone-cr-in-summary", "clean-t35.md", sideA + "\r" + sideB + ".", true},
+			{"lone-cr-and-crlf", sideA + "\r" + sideB + ".md", "Line1\r\nLine2.", true},
+			{"lone-cr-and-backslash-r", sideA + "\r" + sideB + ".md", `Keep \r literal.`, true},
+			{"ordinary", "clean-t35.md", "Approve it.", false},
+			{"crlf-only", sideA + "\r\n" + sideB + ".md", "Approve it.", false},
+			{"backslash-r-only", sideA + `\r` + sideB + ".md", "Approve it.", false},
 		} {
 			t.Run(variant.name, func(t *testing.T) {
 				t.Parallel()
 				handler, database := newTestHandlerWithStore(t)
 				issue := createInteractionIssue(t, handler, "T35P", "T35 fresh "+variant.name, "# Spec\n\nBody.\n")
+				// Seed the document name before opening the request so ask.Approval.Documents carries it.
+				seedExec(t, database, "legacy artifact name", `update artifacts set name = $2 where id = $1::uuid`, issue.PrimaryArtifactID, variant.docName)
 				opened := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 					map[string]any{"actor": sessionActor(), "summary": "Initial summary."})
 				if opened.Code != http.StatusCreated {
 					t.Fatalf("open approval request: status=%d", opened.Code)
 				}
-				askID := decodeBody[approvalRequestRead](t, opened).Ask.ID
-				// Seed the legacy question directly in SQL (legacy document name or summary).
-				seedExec(t, database, "legacy approval question", `update asks set question = $2 where id = $1::uuid`, askID, variant.question)
-				beforeDigest := digestSHA256([]byte(variant.question))
-
+				openedRead := decodeBody[approvalRequestRead](t, opened)
+				askID := openedRead.Ask.ID
+				wantQuestion := strings.TrimSuffix(openedRead.Ask.Question, " Initial summary.") + " " + variant.summary
+				seedExec(t, database, "legacy approval question", `update asks set question = $2 where id = $1::uuid`, askID, wantQuestion)
+				beforeDigest := digestSHA256([]byte(wantQuestion))
 				resp := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 					map[string]any{"actor": sessionActor(), "summary": "A completely different summary."})
 				if resp.Code != http.StatusConflict {
@@ -791,7 +807,7 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 					}
 					assertNoLoneCRInResponse(t, "T35/"+variant.name, resp.Header(), resp.Body.Bytes(), sideA, sideB)
 				} else {
-					if !strings.Contains(msg, strconv.Quote(variant.question)) {
+					if !strings.Contains(msg, strconv.Quote(wantQuestion)) {
 						t.Errorf("T35/%s control did not preserve quoted question (sha256=%s)", variant.name, digestSHA256([]byte(msg)))
 					}
 					if strings.Contains(msg, heldLoneCRQuestionPlaceholder) {

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -105,19 +107,31 @@ func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
 				}
 				entry := found[0]
 				gotDoc, _ := entry["document"].(string)
-				gotErr, _ := entry["error"].(string)
 				if tc.loneCR {
 					if gotDoc != heldLoneCRPlaceholder {
-						t.Errorf("spec_terms/lone-cr: document=%q, want placeholder", gotDoc)
-					}
-					if !strings.Contains(gotErr, "read "+heldLoneCRPlaceholder+" version 1:") {
-						t.Errorf("spec_terms/lone-cr: error missing placeholder in UnreadableError (sha256=%s)", digestSHA256([]byte(gotErr)))
+						t.Errorf("spec_terms/lone-cr: document mismatch (sha256=%s)", digestSHA256([]byte(gotDoc)))
 					}
 					assertLogLineSafe(t, "spec_terms/lone-cr", entry, sideA, sideB)
-				} else {
-					if gotDoc != tc.docName || !strings.Contains(gotErr, "read "+tc.docName+" version 1:") {
-						t.Errorf("spec_terms/ordinary: document=%q error=%q, want %q", gotDoc, gotErr, tc.docName)
+				} else if gotDoc != tc.docName {
+					t.Errorf("spec_terms/ordinary: document=%q, want %q", gotDoc, tc.docName)
+				}
+
+				// Non-sentinel UnreadableError reaches unreadApproved's error field verbatim (not masked by RefusalClass).
+				mark = logs.Len()
+				_ = unreadApproved(approvedSpecDocument{id: verID, name: tc.docName, issue: approvedIssue.Key}, 1,
+					&specform.UnreadableError{Document: tc.docName, Version: 1, Err: errors.New("corrupt version")}, false)
+				direct := linesSince(mark, "dispatch: the form of The Spec compares no text with an approved version that it cannot read")
+				if len(direct) != 1 {
+					t.Fatalf("spec_terms direct/%s: got %d lines, want 1", tc.name, len(direct))
+				}
+				gotErr, _ := direct[0]["error"].(string)
+				if tc.loneCR {
+					if !strings.Contains(gotErr, "read "+heldLoneCRPlaceholder+" version 1:") {
+						t.Errorf("spec_terms/lone-cr: UnreadableError missing placeholder (sha256=%s)", digestSHA256([]byte(gotErr)))
 					}
+					assertLogLineSafe(t, "spec_terms-direct/lone-cr", direct[0], sideA, sideB)
+				} else if !strings.Contains(gotErr, "read "+tc.docName+" version 1:") {
+					t.Errorf("spec_terms/ordinary: UnreadableError=%q missing %q", gotErr, tc.docName)
 				}
 			})
 		}

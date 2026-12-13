@@ -1215,9 +1215,35 @@ func routePatternFromMeta(route string) string {
 		route = route[:cut]
 	}
 	if _, pattern, ok := strings.Cut(route, " "); ok {
-		return strings.TrimSpace(pattern)
+		route = strings.TrimSpace(pattern)
+	}
+	// Captured metadata writes the concrete arm ("agent") where the mounted v2 pattern uses {kind}.
+	if route == "/api/v2/me/marks/agent/{id}" {
+		return "/api/v2/me/marks/{kind}/{id}"
 	}
 	return route
+}
+
+// seedOpenIssueForReplay ensures an open issue row exists for key so refuseUploadToAClosedIssue
+// (which answers 404 NOT_FOUND for a missing v1 issue ahead of keyedWrites) passes to the key layer.
+func seedOpenIssueForReplay(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	project, numText, ok := strings.Cut(key, "-")
+	if !ok {
+		t.Fatalf("unexpected issue key %q", key)
+	}
+	num, err := strconv.Atoi(numText)
+	if err != nil {
+		t.Fatalf("parse issue number in %q: %v", key, err)
+	}
+	seedExec(t, database, "replay project "+project, `
+		insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing
+	`, project)
+	seedExec(t, database, "replay issue "+key, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ($1, $2, $3, 'Replay target', 'todo', '{"kind":"user","id":"alice"}'::jsonb, 'U')
+		on conflict do nothing
+	`, key, project, num)
 }
 
 // populatePathValues binds each wildcard of pattern from escapedPath (decoded per segment),
@@ -1451,6 +1477,9 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 		}
 
 		t.Run(meta.Fixture, func(t *testing.T) {
+			if pattern == "/api/v1/issues/{key}/artifacts" {
+				seedOpenIssueForReplay(t, database, digestReq.PathValue("key"))
+			}
 			key := "replay-" + meta.Fixture + "-" + uuid.NewString()[:8]
 			seedExec(t, database, "stored refusal key", `
 				insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, headers, response)
@@ -1773,6 +1802,7 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 			},
 		} {
 			t.Run(row.name, func(t *testing.T) {
+				seedOpenIssueForReplay(t, database, "SEED-1")
 				stored, _ := json.Marshal(errorBody{Code: apicode.AnsweredAskKept.V1Name(), Error: row.msg})
 				rec, _, _ := seedAndReplay(t, http.MethodPost, "/api/v1/issues/{key}/artifacts", "/api/v1/issues/SEED-1/artifacts",
 					[]byte(`{"name":"spec.md","content":"# Spec\n"}`), stored, http.StatusConflict, false)
