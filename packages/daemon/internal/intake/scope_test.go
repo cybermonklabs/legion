@@ -81,6 +81,9 @@ func wantScopes() map[string][]scopeCase {
 			// It writes only the project's listener_reports row, which takes no barrier to read
 			// and keeps itself by its greatest() upsert (record's open class).
 			{name: "the listener's ready", fact: ListenerWake{Kind: ListenerWakeReady}, want: treelock.None()},
+			// The handler reads any other kind as a role message (workflow's listenerWake), so the
+			// scope is the claim its role names.
+			{name: "a wake of no known kind", fact: ListenerWake{Role: "role-token"}, want: treelock.ForClaims("role-token")},
 		},
 		// The facts that name their issue.
 		"DefectReport":     one(DefectReport{Issue: scopeIssue}, issue),
