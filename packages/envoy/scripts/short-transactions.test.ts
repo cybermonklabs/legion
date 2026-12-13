@@ -31,6 +31,8 @@ import {
   browserParagraphUpdate,
   type ContentionRecord,
   changedWindowMarkdown,
+  type DrainPoll,
+  drainSettled,
   driveNeedsRetry,
   fillsSettled,
   historyReplacedClosed,
@@ -6526,6 +6528,27 @@ test("the first boot's fills settle on a pass that ran or a period served, never
   expect(cut).toEqual(["text-tree-fill"]);
 });
 
+test("commit-drain settles only once the commit's calls stand still and nothing runs it for the whole quiet span", () => {
+  const poll = (at_ms: number, calls: number, running = false): DrainPoll => ({
+    at_ms,
+    calls,
+    running,
+  });
+  // A pass still commits its rows, one a statement.
+  expect(drainSettled([poll(0, 10), poll(250, 11), poll(500, 12)], 1_000)).toBe(false);
+  // The calls stood still for the span, but the last poll found a commit or a renewal running.
+  expect(drainSettled([poll(0, 12), poll(600, 12), poll(1_200, 12, true)], 1_000)).toBe(false);
+  // A claim renewal between two commits ran inside the span.
+  expect(drainSettled([poll(0, 12), poll(500, 12, true), poll(1_200, 12)], 1_000)).toBe(false);
+  // A commit landed after a gap shorter than the span.
+  expect(drainSettled([poll(0, 12), poll(900, 12), poll(1_000, 13), poll(1_900, 13)], 1_000)).toBe(
+    false
+  );
+  expect(drainSettled([poll(0, 12), poll(500, 12), poll(1_000, 12)], 1_000)).toBe(true);
+  expect(drainSettled([poll(0, 12), poll(1_000, 13), poll(2_000, 13)], 1_000)).toBe(true);
+  expect(drainSettled([], 1_000)).toBe(false);
+});
+
 test("fills waits for every fill pass, and fails on a pass cut short, a server gone or its bound", async () => {
   const fills = async (lines: string[], pid: number, limit: number) => {
     const dir = join(work, `fills-${runs++}`);
@@ -6744,10 +6767,11 @@ const POSTMASTER_START_US = 1_797_069_376_735_851;
 
 /**
  * COLD_WINDOW_SHELL runs st_cold_window for the case $6 as st_drive calls it, with stand-ins for
- * PostgreSQL, the server, the stub embedder and short-transactions.ts's load and priming; get and
- * manifest are short-transactions.ts's own ($3, run by $7). PostgreSQL's new start is $5, read
- * from pg_postmaster_start_time() for restart and from the recovery snapshot for failover; the
- * restart's admission writes its client release to restart-admission.json. R3's reader is $4. The
+ * PostgreSQL, the server, the stub embedder and short-transactions.ts's load, commit drain and
+ * priming; get and manifest are short-transactions.ts's own ($3, run by $7). PostgreSQL's new
+ * start is $5, read from pg_postmaster_start_time() for restart and from the recovery snapshot for
+ * failover; the restart's admission writes its client release to restart-admission.json. R3's
+ * reader is $4. The
  * stub embedder is no process, so its pause and resumption (kill -STOP and -CONT)
  * do nothing: in a gVisor pod, stopping a process of the test's own process group hangs the whole
  * group up (SIGHUP), the test runner with it.
@@ -6761,7 +6785,7 @@ set -euo pipefail
 root=$1 st_out=$2 st_ts=$3 r3=$4 postmaster_us=$5 st_case=$6 st_bun=$7
 st_work="$root/work" st_case_dir="$root/case" st_case_pgbin="$root/pgbin"
 st_postgres_data="$root/case/data"
-st_event_at=\${ST_TEST_EVENT_AT:-0} st_embed_drain_s=0 st_tail_s=0 st_settle_s=0 st_reconnect_limit=1
+st_event_at=\${ST_TEST_EVENT_AT:-0} st_drain_quiet_ms=1 st_drain_limit_s=1 st_tail_s=0 st_settle_s=0 st_reconnect_limit=1
 st_load_pid="" st_stub_pid="" st_stub_paused="" st_barrier_state=""
 admin_conninfo=admin stats_conninfo=stats st_conninfo=app database=st_run cold_s=1
 baseline_url=http://127.0.0.1:9 baseline_pid=$$ baseline_token=token fixture_json="$root/fixture.json"
@@ -6832,7 +6856,7 @@ bun() {
   case "$2" in
     get | manifest) "$st_bun" "$@" ;;
     load) shift 2; stand_in_load "$@" ;;
-    prime) ;;
+    prime | commit-drain) ;;
     *) return 1 ;;
   esac
 }

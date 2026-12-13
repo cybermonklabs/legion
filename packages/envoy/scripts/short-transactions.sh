@@ -135,10 +135,14 @@ readonly st_tail_s=5
 # The seconds the sampler goes on after that tail, past R2's 5 s and two sampling gaps, so that
 # every transaction open at the window's end is seen to end or to pass 5 s, never cut off unknown.
 readonly st_settle_s=6
-# The seconds a cold case waits after pausing the stub embedder before it reads pg_stat_statements
-# and stops PostgreSQL: an embedding commit already holding its vectors ends within its 3.5 s work
-# deadline (embedqueue's statement bound), and no later one can start without the embedder.
-readonly st_embed_drain_s=5
+# How long the embedding commit must stand still, once a cold case has paused the stub embedder,
+# before the case reads pg_stat_statements and stops PostgreSQL (short-transactions.ts
+# commit-drain): a pass that took its vectors before the pause commits them a row a statement, and
+# this span is far longer than the gap between two of them or a claim renewal between them.
+readonly st_drain_quiet_ms=10000
+# The most a cold case waits for that: a full batch of 96 rows, each up to the queue's 5 s client
+# deadline, is 480 s.
+readonly st_drain_limit_s=600
 
 # What a command made, each empty until it exists, for st_cleanup to undo.
 st_work=""
@@ -2534,12 +2538,15 @@ st_cold_window() {
   # answering (SIGSTOP) before the stop and answers again only after the baseline read below. An
   # embedding commit needs its vectors, and Dispatch waits for them outside any transaction, so no
   # embedding write lands before that read, while the sampler and R3 observe from PostgreSQL's
-  # readiness on. The drain lets a commit already holding its vectors end first, so the read before
-  # the stop counts every commit before the baseline.
+  # readiness on. The drain (commit-drain) waits until a pass that took its vectors before the pause
+  # has committed them, so the read before the stop counts every commit before the baseline.
   kill -STOP "$st_stub_pid" || st_die "could not pause the stub embedder"
   st_stub_paused=1
   embedder_paused_us="$(st_now_us)"
-  sleep "$st_embed_drain_s"
+  ST_DRAIN_DATABASE="$stats_conninfo" bun "$st_ts" commit-drain --database-env ST_DRAIN_DATABASE \
+    --database "$database" --quiet-ms "$st_drain_quiet_ms" --limit-s "$st_drain_limit_s" \
+    --out "$st_out/commit-drain.json" >"$st_out/logs/commit-drain.log" 2>&1 ||
+    st_log "the embedding commit had not stopped ${st_drain_limit_s} s after the stub embedder's pause (commit-drain.json): a commit can land after the read before the stop, which the analysis refuses"
   local shared_buffers maintenance_work_mem before_log after_log oid
   # The start after the stop passes the sizes the stopped server ran with, which postgres-start
   # set on its command line, so the cluster's own files cannot change them across the event.

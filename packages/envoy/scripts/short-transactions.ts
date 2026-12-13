@@ -110,6 +110,7 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   postgres-record --label LABEL --data DIR --out FILE [--cgroup DIR] [--device yes]
   window-summary --run DIR --out FILE [--after tail]
   prime     --database-env NAME --statements FILE --out FILE
+  commit-drain --database-env NAME --database NAME --quiet-ms N --limit-s N --out FILE
   recovery-barrier [--kind failover|restart] --action prepare|snapshot|release|admit|restore
                    --state FILE --out FILE [--database-env NAME --app-database-env NAME --data DIR]
             failover (the default) takes snapshot and release; restart takes admit
@@ -124,7 +125,8 @@ Exit status: 0 done (analyze: the expectation holds; lock-waits: every wait was 
 completed; fills: every fill pass ran, and a background search index build the boot started
 ended), 1 failed (analyze: it does not, the evidence cannot judge it, or its only long
 transactions waited on I/O on storage slower than production's; fills: a pass was cut short, the
-server exited or the bound passed), 2 a bad or missing input.`;
+server exited or the bound passed; commit-drain: the embedding commit had not stopped by
+--limit-s), 2 a bad or missing input.`;
 
 /** A refusal of the caller's input: printed with the usage, exit status 2. */
 class InputError extends Error {}
@@ -148,6 +150,7 @@ function main(argv: string[]): Promise<number> {
     "lock-sample": runLockSample,
     load: runLoad,
     prime: runPrime,
+    "commit-drain": runCommitDrain,
     "lock-waits": runLockWaits,
     capture: runCapture,
     "rollback-rows": runRollbackRows,
@@ -3488,6 +3491,86 @@ async function runPrime(flags: Flags): Promise<number> {
     record.reason ??= "no form of the statement takes the entry's queryid";
   writeFileSync(out, canonical(record));
   return record.primed === true ? 0 : 1;
+}
+
+// --- commit-drain ---------------------------------------------------------------------------------
+
+/** One read of commit-drain: its time on the drain's clock and what it saw of the commit. */
+export interface DrainPoll {
+  at_ms: number;
+  /** The calls of the embedding commit's top-level entries, the ones a cold case's pair counts. */
+  calls: number;
+  /** Whether a backend was running the commit, or the claim renewal a pass makes between commits. */
+  running: boolean;
+}
+
+/** The embedqueue claim renewal's statement (extendClaim), which a pass runs between two commits. */
+const CLAIM_RENEWAL_STATEMENT =
+  /update\s+embeddings\s+e\s+set\s+next_attempt_at\s*=\s*now\(\)\s*\+\s*\$4\s+from\s+unnest\(\$1::text\[\],\s*\$2::text\[\],\s*\$3::text\[\]\)\s+as\s+v\(kind,\s*id,\s*content_hash\)/;
+
+const DRAIN_POLL_MS = 250;
+
+/**
+ * drainSettled reports whether polls, in time order, end with the embedding commit stopped: the
+ * same calls, and nothing running, at every poll of the last quietMs.
+ */
+export function drainSettled(polls: DrainPoll[], quietMs: number): boolean {
+  const last = polls.at(-1);
+  if (last === undefined || last.running) return false;
+  let since = last.at_ms;
+  for (let i = polls.length - 2; i >= 0; i--) {
+    const poll = polls[i];
+    if (poll === undefined || poll.running || poll.calls !== last.calls) break;
+    since = poll.at_ms;
+  }
+  return last.at_ms - since >= quietMs;
+}
+
+/**
+ * runCommitDrain waits, once a cold case has paused the stub embedder, until the embedding commit
+ * of --database has stopped (drainSettled over --quiet-ms). A pass that took its vectors before
+ * the pause still commits them, one row a statement, which takes minutes for a full batch on a
+ * cold index; the passes after it wait on the paused embedder and commit nothing. The polls go to
+ * --out. Exit 1 where --limit-s passes first.
+ */
+async function runCommitDrain(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--database", "--quiet-ms", "--limit-s", "--out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const database = required(flags, "--database");
+  const quietMs = integer(required(flags, "--quiet-ms"), "--quiet-ms", 1, 600_000);
+  const limitS = integer(required(flags, "--limit-s"), "--limit-s", 1, 3_600);
+  const out = required(flags, "--out");
+  const polls: DrainPoll[] = [];
+  const start = performance.now();
+  let settled = false;
+  const sql = connect(conninfo);
+  try {
+    await sql`select set_config('application_name', 'short-transactions-commit-drain', false)`;
+    while (!settled && performance.now() - start < limitS * 1000) {
+      const entries: StatementRow[] = await sql`
+        select queryid::text as queryid, toplevel, calls::float8 as calls, query
+          from pg_stat_statements
+         where dbid = (select oid from pg_database where datname = ${database})`;
+      const active: { query: string }[] = await sql`
+        select query from pg_stat_activity
+         where datname = ${database} and state = 'active' and pid <> pg_backend_pid()`;
+      polls.push({
+        at_ms: performance.now() - start,
+        calls: (topLevelCommitRows(entries) ?? []).reduce((sum, row) => sum + Number(row.calls), 0),
+        running: active.some(
+          (row) =>
+            EMBEDDING_COMMIT_STATEMENT?.test(row.query) === true ||
+            CLAIM_RENEWAL_STATEMENT.test(row.query)
+        ),
+      });
+      settled = drainSettled(polls, quietMs);
+      if (!settled) await Bun.sleep(DRAIN_POLL_MS);
+    }
+  } finally {
+    await sql.close();
+  }
+  writeFileSync(out, canonical({ settled, quiet_ms: quietMs, limit_s: limitS, polls }));
+  return settled ? 0 : 1;
 }
 
 // --- load -----------------------------------------------------------------------------------------
