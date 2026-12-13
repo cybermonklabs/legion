@@ -686,7 +686,10 @@ const searchIssueAboveItsDocument = 1e-9
 // matching items counted to searchTotalCap, capped past it, plus the fused hits that count omits.
 // While the GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it
 // builds after a deploy), the count reads the fused hits alone, by key, rather than scan search_items
-// for every match, so the total is the number of hits the search found.
+// for every match, so the total is the number of hits the search found. It keeps the filters of
+// the count it replaces (searchBM25Filters), which every fused hit already met; they also name
+// the statement's project parameter, which no arm the read feeds names (searchBM25Legs), so a
+// statement of a kind with no named-key arm still binds every parameter it is sent.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	words, must := searchParam(p.words), searchParam(p.must)
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
@@ -697,7 +700,7 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + searchBM25Filters(projects, kinds, p) + `))`
 	}
 	unmatched := `(select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
