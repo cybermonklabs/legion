@@ -181,20 +181,25 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 // carries the Retry-After the answer wrote, and no other header. w is the request's own writer,
 // which the member's answer reads the client's close from (readAnswer). Every path writes a
 // status: a refusal and a failure through writeHandlerError, and a read that wrote none, or no
-// JSON, through the server fault below.
+// JSON, through the server fault below. A member of a read this route answers writes the access
+// line its single read would write when it answers a server fault (accesslog.Member).
 func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) referenceRead {
+	started := s.clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
-	sub, refusal := referenceReadRequest(ctx, r, read, s.referenceReads)
+	sub, route, refusal := referenceReadRequest(ctx, r, read, s.referenceReads)
 	if refusal != nil {
 		s.writeHandlerError(answer, r, refusal)
-	} else if readCtx, err := store.ForConcurrentRead(sub.Context()); err != nil {
-		s.writeHandlerError(answer, r, err)
 	} else {
-		s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
-		if !json.Valid(answer.body.Bytes()) {
-			answer = &readAnswer{header: http.Header{}, request: w}
-			s.writeHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+		if readCtx, err := store.ForConcurrentRead(sub.Context()); err != nil {
+			s.writeHandlerError(answer, r, err)
+		} else {
+			s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
+			if !json.Valid(answer.body.Bytes()) {
+				answer = &readAnswer{header: http.Header{}, request: w}
+				s.writeHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+			}
 		}
+		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.clock().Now().Sub(started), answer.body.Len())
 	}
 	return referenceRead{
 		Read:       read,
@@ -205,14 +210,15 @@ func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 }
 
 // referenceReadRequest is the request one member's single read runs as: a copy of r on ctx that
-// names read, a path under /api/v1 and its query, whose route the mux holds; or the refusal of a
-// read that is none of those, which writes no other member's answer. The path must be written as
-// the mux reads it, with no segment to clean, since a path the mux would redirect names no read.
-func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, error) {
+// names read, a path under /api/v1 and its query, whose route the mux holds, with that route's
+// pattern as its access line names it; or the refusal of a read that is none of those, which
+// writes no other member's answer. The path must be written as the mux reads it, with no segment
+// to clean, since a path the mux would redirect names no read.
+func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, string, error) {
 	target, err := url.Parse(read)
 	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil || target.Fragment != "" ||
 		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
-		return nil, referenceReadRefusal(read)
+		return nil, "", referenceReadRefusal(read)
 	}
 	sub := r.Clone(ctx)
 	sub.Method = http.MethodGet
@@ -223,10 +229,11 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 	for _, header := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
 		sub.Header.Del(header)
 	}
-	if _, pattern := mux.Handler(sub); pattern == "" {
-		return nil, referenceReadRefusal(read)
+	_, pattern := mux.Handler(sub)
+	if pattern == "" {
+		return nil, "", referenceReadRefusal(read)
 	}
-	return sub, nil
+	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
 }
 
 // referenceReadRefusal is the 400 INVALID_QUERY of one member that names no single read this route
