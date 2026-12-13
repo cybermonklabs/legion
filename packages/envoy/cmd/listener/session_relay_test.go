@@ -959,11 +959,8 @@ func TestRelayRunPauseOutlastsAWakeHeardBeforeItsFrame(t *testing.T) {
 	}
 }
 
-// A session that stops answering is taken for unreachable: within the receipt wait of the oldest
-// frame it has not answered the relay sends nothing more, and it logs that once. It resumes on its
-// own, with no registration: after its pause backoff it restarts at the ack floor and sends the
-// unanswered frame and the one stored during the pause, in stream order, which a session that is
-// answering again takes once.
+// A silent session is probed without recreating its consumer. Once it answers, the
+// relay rewinds before delivering later messages, including messages it never read.
 func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigOnFakeClock(t)
@@ -974,9 +971,220 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	requireRelayStillPaused(t, fake, deadline, standIn)
 	standIn.silent.Store(false)
 	fake.Set(deadline)
-	requireFrames(t, standIn.receive(t, 2), e1, e2)
+	probe := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{probe}, e1)
+	next := standIn.receive(t, 1)[0]
+	// received can wake the rewind before done advances the old consumer's floor.
+	if next.item.EventID == e1.EventID {
+		next = standIn.receive(t, 1)[0]
+	}
+	requireFrames(t, []relayedFrame{probe, next}, e1, e2)
 	rig.noneThroughMarker(t, standIn, sessionID)
 	requireOnePause(t, rig, sessionID)
+	for _, resume := range []string{relayReplyReceived, relayReplyDone, "registration"} {
+		t.Run(resume+" with an unseen prefetched message", func(t *testing.T) {
+			testPausedRelayProbeRewinds(t, resume)
+		})
+	}
+	for _, change := range []string{"removed", "stream identity", "unfollowed", "admission", "consumer removed", "consumer replaced"} {
+		t.Run(change, func(t *testing.T) {
+			testPausedRelayProbeRevalidates(t, change)
+		})
+	}
+}
+
+func testPausedRelayProbeRewinds(t *testing.T, resume string) {
+	t.Helper()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
+	sessionID := "ses_paused_probe_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"paused-probe"}`)
+	first, _ := rig.storeEvent(t, agent)
+	barrier := listenerTestEnvelope(agent, "relay-test-"+id.New())
+	barrier.Role = "paused-probe"
+	if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, barrier)); err != nil {
+		t.Fatal(err)
+	}
+	hidden, hiddenSeq := rig.storeEvent(t, agent)
+	reached, release := make(chan struct{}, 1), make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
+		relayClaimRead: func(string) error {
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			<-release
+			return nil
+		},
+	})
+	rig.relays.setOwned(true)
+	original := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{original}, first)
+	testwait.Receive(t, "the relay to stop before publishing the role frame", reached)
+	testwait.Until(t, "the server to prefetch the message the relay has not read", func() (uint64, bool) {
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Delivered.Stream, info.Delivered.Stream >= hiddenSeq
+	})
+	fake.Advance(relayReceiptWait)
+	letGo()
+	requireFrames(t, standIn.receive(t, 1), barrier)
+	backoff, pause := fake.Now().Add(relayPauseFirst), relayPauseFirst
+	fake.AwaitArmedAt(t, "the initial pause with an unseen prefetched message", backoff)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	readConsumer := func() *jetstream.ConsumerInfo {
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	before := readConsumer()
+	probe := original
+	for range 3 {
+		fake.Set(backoff)
+		probe = standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{probe}, first)
+		after := readConsumer()
+		if after.Name != before.Name || !after.Created.Equal(before.Created) {
+			t.Fatalf("a silent pause probe recreated consumer %s (%s) as %s (%s)",
+				before.Name, before.Created, after.Name, after.Created)
+		}
+		if after.NumAckPending != before.NumAckPending || after.Delivered.Consumer != before.Delivered.Consumer || after.Delivered.Stream != before.Delivered.Stream {
+			t.Fatalf("a silent probe changed the consumer's delivery state: before %+v, after %+v", before, after)
+		}
+		expireReceiptWait(t, fake)
+		pause = min(2*pause, relayPauseMax)
+		backoff = fake.Now().Add(pause)
+		fake.AwaitArmedAt(t, "the next silent pause backoff", backoff)
+		requireRelayStillPaused(t, fake, backoff, standIn)
+		standIn.reply(probe, "not-a-reply")
+	}
+	later, _ := rig.storeEvent(t, agent)
+	if resume == "registration" {
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	} else {
+		standIn.reply(probe, resume)
+	}
+	frames := standIn.receive(t, 3)
+	if resume != relayReplyDone || frames[0].item.EventID == first.EventID {
+		frames = append(frames, standIn.receive(t, 1)...)
+		requireFrames(t, frames, first, barrier, hidden, later)
+	} else {
+		requireFrames(t, frames, barrier, hidden, later)
+	}
+	after := readConsumer()
+	if after.Name == before.Name && after.Created.Equal(before.Created) {
+		t.Fatal("responsive delivery reused the consumer that held an unseen prefetched message")
+	}
+	for _, frame := range frames {
+		standIn.reply(frame, relayReplyDone)
+	}
+	awaitAcked(t, rig.consumers, sessionID, frames[len(frames)-1].seq)
+	requireOnePause(t, rig, sessionID)
+}
+
+func testPausedRelayProbeRevalidates(t *testing.T, change string) {
+	t.Helper()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
+	sessionID := "ses_probe_revalidate_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	topic := "notifications.dispatch.issue.PROBE.comment"
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	if change == "admission" {
+		rig.relays.repositories = &edgeRepositories{}
+		rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+	}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	subject := agent
+	if change == "unfollowed" {
+		subject = topic
+	}
+	old, _ := rig.storeEvent(t, subject)
+	rig.relays.setOwned(true)
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, old)
+	var run *relayRun
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the pause before the stored frame changes", backoff)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	switch change {
+	case "removed":
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, frame.seq); err != nil {
+			t.Fatal(err)
+		}
+	case "stream identity":
+		info, err := rig.harness.client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info.Config.Metadata[bus.StreamIDMetadataKey] = "probe-replacement"
+		if _, err := rig.harness.client.JS().UpdateStream(&info.Config); err != nil {
+			t.Fatal(err)
+		}
+	case "consumer removed", "consumer replaced":
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, info.Name); err != nil {
+			t.Fatal(err)
+		}
+		if change == "consumer replaced" {
+			if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{agent}, frame.seq); err != nil {
+				t.Fatal(err)
+			}
+		}
+	case "unfollowed":
+		rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+topic+`"]}`)
+	case "admission":
+		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
+	}
+	marker, _ := rig.storeEvent(t, agent)
+	fake.Set(backoff)
+	switch change {
+	case "stream identity":
+		replayed := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{replayed}, old)
+		if got := replayed.msg.Header.Get(relayHeaderStreamID); got != "probe-replacement" {
+			t.Fatalf("the probe sent the remembered stream identity %q after replacement", got)
+		}
+		standIn.noneBefore(t, marker)
+	case "consumer replaced":
+		replayed := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{replayed}, old)
+		if replayed.msg.Reply == frame.msg.Reply {
+			t.Fatal("the probe reused a reply token and acker from the replaced consumer")
+		}
+		standIn.noneBefore(t, marker)
+	case "admission", "consumer removed":
+		testwait.Receive(t, "the relay without admission or a consumer to end", run.done)
+		// This marker uses the relay's own connection, after that run ended, so any
+		// leaked probe precedes it even if the server has not flushed that frame yet.
+		if err := rig.relays.delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{
+			Subject: bus.DeliverSubject(sessionID),
+			Header:  natsgo.Header{relayHeaderStreamSeq: []string{"0"}},
+			Data:    marshalListenerEnvelope(t, marker),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		standIn.noneBefore(t, marker)
+	default:
+		standIn.noneBefore(t, marker)
+	}
 }
 
 // A registration resumes a paused relay at once, long before its backoff would send again.

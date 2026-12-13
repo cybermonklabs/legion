@@ -14,7 +14,7 @@ import (
 const relayResumedPrefix = "session relay resumed:"
 
 // relayInAProbe answers e0, then sends a heartbeat before e1 goes out. That heartbeat must
-// not end the pause on e1. The test fires the pause timer to get the first probe of e1 and e2.
+// not end the pause on e1. The test fires the pause timer to get the first probe of e1 alone.
 func relayInAProbe(t *testing.T, sessionID string) (*relayRig, *clocktest.Fake, *sessionStandIn, contracts.Envelope, contracts.Envelope) {
 	t.Helper()
 	rig, fake := newRelayRigOnFakeClock(t)
@@ -29,7 +29,7 @@ func relayInAProbe(t *testing.T, sessionID string) (*relayRig, *clocktest.Fake, 
 	silent.silent.Store(true)
 	e1, _ := rig.storeEvent(t, agent)
 	requireFrames(t, silent.receive(t, 1), e1)
-	// The probe recreates this consumer at its persisted ack floor.
+	// A responsive session must still rewind at this persisted floor.
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, fake)
 	backoff := fake.Now().Add(relayPauseFirst)
@@ -38,7 +38,7 @@ func relayInAProbe(t *testing.T, sessionID string) (*relayRig, *clocktest.Fake, 
 	fake.Set(backoff.Add(-time.Nanosecond))
 	requireRelayStillPaused(t, fake, backoff, silent)
 	fake.Set(backoff)
-	requireFrames(t, silent.receive(t, 2), e1, e2)
+	requireFrames(t, silent.receive(t, 1), e1)
 	return rig, fake, silent, e1, e2
 }
 
@@ -50,14 +50,10 @@ func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	fake.Set(receipt)
 }
 
-// Check l19 of dispatch://INFRA-3589 (R21): a registration that holds an open relay subject
-// resumes a relay the listener paused while the session could not answer, so the session has its
-// messages at once rather than after the pause backoff. The session's connection that left e1 and
-// e2 unanswered is gone; the session opens a new one and registers, with the epoch it holds, while
-// the relay's probe waits for its receipt, and answers frames from then on. The relay pauses when
-// that receipt wait ends, and the registration, heard after the frames that pause is about went
-// out, ends it before the test advances the backoff: e1 and e2 reach the session once each,
-// in stream order. The listener logs one INFO resume naming the backoff it cut short.
+// A registration resumes a relay whose session could not answer without waiting for the next
+// pause backoff. The old connection is gone; the session opens a new one and registers with
+// its existing epoch while the probe waits for its receipt. That registration ends the next
+// pause before the test advances the backoff.
 func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_resumed_in_probe"
