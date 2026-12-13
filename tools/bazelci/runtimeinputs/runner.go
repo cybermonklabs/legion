@@ -30,7 +30,7 @@ var runnerTools = [...]string{
 	"ar", "as", "awk", "base64", "bash", "blkid", "cat", "cc", "chmod", "cmp", "cp", "curl",
 	"cut", "date", "diff", "dirname", "docker", "env", "find", "flock", "gcc", "git", "grep",
 	"gzip", "head", "jq", "ld", "ln", "mkdir", "mkfs.ext4", "mktemp", "mv", "od", "openssl",
-	"paste", "pgrep", "pkg-config", "python3", "readlink", "rm", "sed", "seq", "setsid", "sh",
+	"paste", "pgrep", "pkg-config", "pkill", "ps", "python3", "readlink", "rm", "sed", "seq", "setsid", "sh",
 	"sha256sum", "sleep", "sort", "split", "stat", "strace", "tail", "tar", "timeout", "touch",
 	"tr", "uname", "unzip", "wc", "xargs",
 }

@@ -15,9 +15,11 @@
 #   files in data, and harness_test (bazel/sh/defs.bzl) holds its runner in srcs and the harness
 #   in data (a harness of another package in srcs).
 #
-# The labels come from bazel query with --output=label, one label a line, so nothing here parses
-# a structured output. A file a filegroup holds does not count: such a file is an input of the
-# target, not a test it runs.
+# The labels are the strings in the srcs and data of the rules that `bazel query 'tests(//...)'`
+# names, as --output=streamed_jsonproto writes them; only a label of the main repository names a
+# file git tracks. They stay strings: labels() would load the package of each label, and so fetch
+# each external repository that a test's data names, such as a tool's download. A file a
+# filegroup holds does not count: such a file is an input of the target, not a test it runs.
 #
 # Usage: bazel/test-inventory.sh
 # BAZEL names the Bazel command to run (default: bazel).
@@ -59,38 +61,15 @@ excluded() {
   return 1
 }
 
-query() {
-  local out
-  if ! out=$("$bazel" query --output=label "$1" 2> "$scratch/query.err"); then
-    echo "::error::bazel query '$1' failed, so this check cannot say which test files a target holds:" >&2
-    cat "$scratch/query.err" >&2
-    exit 1
-  fi
-  # A label of the main repository names the file //package:path, which is package/path.
-  grep '^//' <<< "$out" | sed -e 's#^//##' -e 's#^:##' -e 's#:#/#' | LC_ALL=C sort -u
-}
-
-# package_of PATH: the Bazel package that holds PATH, the nearest directory above it with a
-# BUILD.bazel or BUILD file ("" for the root).
-package_of() {
-  local dir
-  dir=$(dirname "$1")
-  while [ "$dir" != . ] && [ ! -f "$dir/BUILD.bazel" ] && [ ! -f "$dir/BUILD" ]; do
-    dir=$(dirname "$dir")
-  done
-  [ "$dir" != . ] || dir=
-  printf '%s\n' "$dir"
-}
-
 # fix_for PATH: what puts a test file that no target holds into one. A Go test file joins its
 # package's go_test, which Gazelle writes and names after the directory (<dir>_test). A shell
 # harness gets a harness_test of its own in the BUILD.bazel of its directory, named after the file
 # with - and . as _ (bazel/sh/defs.bzl). A Bun or Python test joins the test targets that hold a
-# test file of its kind in its directory, which one more query names; with none there, a test
-# target of its package's BUILD.bazel: the nearest directory at or above its own with a
-# BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
+# test file of its kind in its directory; with none there, a test target of its package's
+# BUILD.bazel: the nearest directory at or above its own with a BUILD.bazel, BUILD or
+# package.json, or its own directory when only the root has one.
 fix_for() {
-  local path=$1 dir name kind near pkg out
+  local path=$1 dir name kind near pkg
   dir=$(dirname "$path")
   case $path in
     *_test.go)
@@ -107,12 +86,8 @@ fix_for() {
   esac
   near=$(awk -v d="$dir" -v k="$kind" '{ p = $0; if (!sub(/\/[^\/]*$/, "", p)) p = "."; if (p == d && $0 ~ k) { print; exit } }' "$scratch/other-held")
   if [ -n "$near" ]; then
-    pkg=$(package_of "$near")
-    if out=$("$bazel" query --output=label "tests(rdeps(//..., //$pkg:${near#"$pkg/"}, 1))" 2> "$scratch/query.err"); then
-      echo "add it to $(grep '^//' <<< "$out" | paste -sd ' ' -), the test targets that hold $near"
-      return
-    fi
-    cat "$scratch/query.err" >&2
+    echo "add it to $(awk -F '\t' -v p="$near" '$1 == p { print $2 }' "$scratch/holders" | paste -sd ' ' -), the test targets that hold $near"
+    return
   fi
   pkg=$dir
   while [ "$pkg" != . ] && [ ! -f "$pkg/BUILD.bazel" ] && [ ! -f "$pkg/BUILD" ] && [ ! -f "$pkg/package.json" ]; do
@@ -150,8 +125,43 @@ while IFS= read -r path; do
   fi
 done <<< "$other_tests"
 
-query 'labels(srcs, kind("^go_test rule$", //...))' > "$scratch/go-held"
-query 'labels(srcs, tests(//...)) + labels(data, kind("^sh_test rule$", //...))' > "$scratch/other-held"
+# tests(//...) holds every go_test and sh_test of the tree: query's //... keeps manual targets, such
+# as the <name>_inner test of a with_tools_test, and tests() keeps each test rule it is given.
+if ! "$bazel" query --output=streamed_jsonproto --proto:output_rule_attrs=srcs,data \
+  --noproto:rule_inputs_and_outputs --noproto:locations --order_output=no 'tests(//...)' \
+  > "$scratch/rules" 2> "$scratch/query.err"; then
+  echo "::error::bazel query 'tests(//...)' failed, so this check cannot say which test files a target holds:" >&2
+  cat "$scratch/query.err" >&2
+  exit 1
+fi
+# go-held: each file in the srcs of a go_test. holders: each file in the srcs of a test or in the
+# data of an sh_test, a tab, and that target's label. A label of the main repository names the
+# file //package:path, which is package/path.
+python3 - "$scratch" <<'PY'
+import json
+import sys
+
+scratch = sys.argv[1]
+
+
+def path(label):
+    package, _, name = label[2:].partition(":")
+    return f"{package}/{name}" if package else name
+
+
+with open(f"{scratch}/rules") as rules, open(f"{scratch}/go-held", "w") as go, open(f"{scratch}/holders", "w") as holders:
+    for line in rules:
+        rule = json.loads(line)["rule"]
+        held = {a["name"]: [path(label) for label in a.get("stringListValue", []) if label.startswith("//")]
+                for a in rule.get("attribute", [])}
+        if rule["ruleClass"] == "go_test":
+            go.writelines(f"{file}\n" for file in held.get("srcs", []))
+        files = held.get("srcs", []) + (held.get("data", []) if rule["ruleClass"] == "sh_test" else [])
+        holders.writelines(f"{file}\t{rule['name']}\n" for file in files)
+PY
+LC_ALL=C sort -u -o "$scratch/go-held" "$scratch/go-held"
+LC_ALL=C sort -u -o "$scratch/holders" "$scratch/holders"
+cut -f1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"
 LC_ALL=C sort -u -o "$scratch/other" "$scratch/other"

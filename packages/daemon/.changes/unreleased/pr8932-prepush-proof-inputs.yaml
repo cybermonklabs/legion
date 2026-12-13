@@ -1,0 +1,5 @@
+kind: Fixed
+body: Declare the process tools used by pre-push proofs and build their fixture binary without checkout VCS metadata.
+time: 2026-12-13T05:50:00Z
+custom:
+    Issue: pr8932
