@@ -34,6 +34,7 @@ restoreEnvironment([
   "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
   "LEGION_CONTROLLER_SECRET_FILE",
+  "LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS",
 ]);
 afterEach(() => {
   // A fake-clock row that its guard ended leaves no fake clock to the rows after it.
@@ -78,6 +79,9 @@ interface DaemonAnswers {
   readonly register?: () => Response | Promise<Response>;
   readonly hostStop?: () => Promise<void> | undefined;
   readonly steps?: string[];
+  /** The session's LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, the first wait after a 503 to its
+   *  role claim; unset by default, so the claim waits the 1 s every deployment runs on. */
+  readonly firstDelayMs?: number;
 }
 
 /**
@@ -88,6 +92,7 @@ interface DaemonAnswers {
  * subscription with `subscribe` of its topic and the session it names (both default to landing),
  * recording each. The host's stop is `answers.hostStop`; by default none has begun. Every exit is
  * recorded, in `exits` and as `exit <code>` on `answers.steps`, and `exited` settles at the first.
+ * `answers.firstDelayMs` is the session's first wait after a 503 (unset by default).
  * The session takes each message the process hands it. Every line the Oh My Pi log takes, every
  * message the session took (`told`), every daemon route (`posted`), role claim and subscription is
  * recorded too.
@@ -101,6 +106,8 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   process.env.LEGION_PROJECT = "legion";
   process.env.LEGION_SLACK_CHANNELS = answers.slackChannels ?? "";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
+  if (answers.firstDelayMs === undefined) delete process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS;
+  else process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS = String(answers.firstDelayMs);
   const posted: string[] = [];
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: 60,
@@ -215,9 +222,11 @@ test("a daemon-launched controller whose role claim Envoy refuses for another re
 // `session_shutdown` (R24 of dispatch://INFRA-3589). Its role claim is answered 503, and the stop
 // begins while it waits to claim again: the next claim is refused naming the stop
 // (`RoleClaimStoppingError`). The controller exits nothing and writes no line from then on, so the
-// stop's role release and DELETE run to their end.
+// stop's role release and DELETE run to their end. The session sets its first wait to 10 ms
+// (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS), and the wait's line names it, so a claim that ignored
+// the setting, and waited the deployment's 1 s, fails here.
 test("a daemon-launched controller whose claim, answered 503, is refused naming the stop exits nothing and writes no line", async () => {
-  const run = daemonLaunchedController({ claims: [answered503, refusedForStop] });
+  const run = daemonLaunchedController({ claims: [answered503, refusedForStop], firstDelayMs: 10 });
   try {
     await run.controller.handleSessionStart(run.context);
     await settled();
@@ -226,7 +235,7 @@ test("a daemon-launched controller whose claim, answered 503, is refused naming 
     expect(run.exits).toEqual([]);
     // The one line is the wait after the 503, written before the stop began.
     expect(run.lines.map(({ message }) => message)).toEqual([
-      expect.stringContaining("was answered 503 at attempt 1"),
+      expect.stringContaining("was answered 503 at attempt 1; claiming it again in 10 ms"),
     ]);
     // The row "… ready the daemon refuses with no stop begun exits at once" shows it posted.
     expect(run.posted).not.toContain("/legion/v1/claims/ready");
