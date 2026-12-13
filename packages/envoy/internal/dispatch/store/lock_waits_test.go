@@ -28,13 +28,12 @@ const (
 )
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
-// (WriteBatch.QueueLockWait), the repository rename pass's lock and its rows' locks, the search
-// items lock and the priority_members lock wait for their holder past the role's default
-// statement_timeout and give their transaction back the bound in force before (lockOwnersAt,
-// ExecLockWait): the owner's writer - a block-index pass over a large document among them - holds
-// its lock through its whole transaction, as the pass's other line, a search items batch, and a
-// priority_members recompute or fill batch hold theirs. The role's default is lockWaitRoleDefault
-// on the test's database; each row holds the lock in one transaction, runs
+// (WriteBatch.QueueLockWait), the search items lock and the priority_members lock wait for their
+// holder past the role's default statement_timeout and give their transaction back the bound in
+// force before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large
+// document among them - holds its lock through its whole transaction, as a search items batch
+// and a priority_members recompute or fill batch hold theirs. The role's default is
+// lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs
 // the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
 // queued behind it. The wait answers nil, and its transaction reads the role's default again. A
 // shared wait waits behind an exclusive hold. The last row registers a process of an earlier
@@ -46,26 +45,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	// wall-clock bound the parallel tests' load could push a statement around the wait past.
 	ctx := context.Background()
 	s, owners := openFleetStore(t)
-	// A run of the old name with one job, whose job the rename pass's runs line locks.
-	if _, err := s.Pool.Exec(ctx, `
-		insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, url) values
-			('sjawhar/legion', 100, 'deploy', 'old', now(), now(), 'https://github.com/sjawhar/legion/actions/runs/100');
-		insert into delivery_run_jobs (repo, run_id, name) values ('sjawhar/legion', 100, 'old-build')`); err != nil {
-		t.Fatalf("seed a run of the old name: %v", err)
-	}
-	renames := []repoRename{{
-		RepoRename: RepoRename{From: "sjawhar/legion", To: "cybermonklabs/legion"},
-		url:        NewRepoURLRule("sjawhar/legion", "cybermonklabs/legion"),
-	}}
-	var rowLines []repoRenameLine
-	for _, line := range repoRenameLines {
-		if line.lockRows != nil {
-			rowLines = append(rowLines, line)
-		}
-	}
-	if len(rowLines) != 1 {
-		t.Fatalf("%d lines of the rename pass lock rows, want the runs line alone", len(rowLines))
-	}
 	var name string
 	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatalf("read the test's database: %v", err)
@@ -92,9 +71,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			return nil
 		})
 	}
-	renamedRows := func(ctx context.Context, tx pgx.Tx) error {
-		return lockRepoRenameRows(ctx, tx, rowLines[0], renames, []string{`["sjawhar/legion", 100]`})
-	}
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
@@ -114,8 +90,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		}},
 		{name: "a person's machine-login approvals (LockMachineLoginApprovals)", hold: approvals, wait: approvals},
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
-		{name: "the repository rename pass (lockRepoRenamePass)", hold: lockRepoRenamePass, wait: lockRepoRenamePass},
-		{name: "a renamed repository's run jobs (lockRepoRenameRows)", hold: renamedRows, wait: renamedRows},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the priority_members lock (lockPriorityMembers)", hold: lockPriorityMembers, wait: lockPriorityMembers},
 		{

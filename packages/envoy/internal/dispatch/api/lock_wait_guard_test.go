@@ -83,9 +83,8 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/repo_rename_pass.go": {"lockRepoRenamePass", "repoRenameLines.lockRows"},
-	"internal/dispatch/store/search_items.go":     {"lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/textversions/restore.go":   {"lockCursorRow"},
+	"internal/dispatch/store/search_items.go":   {"lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
 }
 
 // lockWaitExemption is one statement of lockWaitExemptions: a fragment of its normalised text
@@ -205,11 +204,6 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/store/people.go": {
 		"EndSubject":    {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"SignInSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"repoRenameLines.hold": {
-			{"from delivery_pull_requests where order by repo, number for update", rowLockReadsItsAnswer},
-			{"from delivery_runs where order by repo, run_id for update", rowLockReadsItsAnswer},
-			{"from delivery_settings where for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
@@ -307,7 +301,7 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // helper, called by its selector's name or a bare identifier, or a Queue after a lift of the
 // default in the same declaration (liftsTheDefault), and each statement of the site is carried by
 // such a call or returned. A statement returned makes the function a builder, as store's
-// lockSessionOwnersSQL and repoRenameLines' lockRows are, and every call of it in scope gives its
+// lockSessionOwnersSQL is, and every call of it in scope gives its
 // answer to a helper: as an argument, or as the call a range runs over whose element goes only to
 // helpers. In a package-level value that is text, every call in scope that carries the value's
 // name in an argument is a helper: store.QueueLockOwner queuing ownerLock with b.Queue reds.
