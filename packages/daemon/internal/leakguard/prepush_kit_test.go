@@ -1,11 +1,13 @@
 package leakguard_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -265,6 +267,7 @@ func gitStandIn(real string) string {
 type kitBuild struct {
 	deadline, prefix, list string
 	bound                  prepushBound
+	callerDiagnostic       *prepushCallerDiagnostic
 }
 
 // buildKit builds a kit in dir: legion, in the checkout (testcheckout), with the link flags
@@ -295,7 +298,11 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.list != "" {
 		list = b.list
 	}
-	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, filepath.Join(k.hooks, "prepush-check"), b.deadline)
+	checkPath := filepath.Join(k.hooks, "prepush-check")
+	if b.callerDiagnostic != nil {
+		checkPath = b.callerDiagnostic.install(t, k)
+	}
+	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, checkPath, b.deadline)
 	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", k.legion, "github.com/sjawhar/legion/daemon/cmd/legion")
 	build.Dir = testcheckout.Dir(t)
 	if out, err := build.CombinedOutput(); err != nil {
@@ -318,11 +325,18 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 		execs = b.prefix + "\n" + execs
 	}
 	leakguard.RepointedCopy(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), 0o755, [2]string{"exec '/opt/legion/bin/legion'", execs})
-	leakguard.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755,
-		[2]string{"real=/usr/bin/git", "real=" + shellprefix.Literal(k.git)},
-		[2]string{"hooks=/opt/legion/githooks", "hooks=" + shellprefix.Literal(k.hooks)},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},
-	)
+	gitRepoints := [][2]string{
+		{"real=/usr/bin/git", "real=" + shellprefix.Literal(k.git)},
+		{"hooks=/opt/legion/githooks", "hooks=" + shellprefix.Literal(k.hooks)},
+		{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},
+	}
+	if b.callerDiagnostic != nil {
+		gitRepoints = append(gitRepoints, [2]string{
+			"\nexec \"$real\" \"$@\"\n",
+			"\nexec " + shellprefix.Literal(filepath.Join(filepath.Dir(b.callerDiagnostic.program), "native-git")) + " \"$real\" \"$@\"\n",
+		})
+	}
+	leakguard.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755, gitRepoints...)
 	gitWrapper := filepath.Join(k.bin, "git")
 	if n := strings.Count(prepushFile(t, "../../docker/jj"), prepushJJForce); n != 1 {
 		t.Fatalf("docker/jj holds %q %d times, want once: the harness repoints that one assignment", prepushJJForce, n)
@@ -428,3 +442,206 @@ func prepushFile(t *testing.T, path string) string {
 	}
 	return string(read)
 }
+
+func (d *prepushCallerDiagnostic) install(t *testing.T, kit *prepushKit) string {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	python, err = filepath.Abs(python)
+	if err != nil || strings.ContainsAny(python, " \t\r\n") {
+		t.Fatalf("caller observer needs an absolute Python shebang path without whitespace: %q (%v)", python, err)
+	}
+	dir := filepath.Dir(d.program)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := json.Marshal(map[string]any{
+		"directory": d.dir, "git": kit.git, "jj": kit.jj,
+		"step": filepath.Join(kit.hooks, "prepush-check"), "git_context": prepushGitContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := filepath.Join(dir, "observer.py")
+	writeExecutable(t, observer, []byte("#!"+python+"\nsettings_json = "+strconv.Quote(string(settings))+"\n"+prepushCallerObserver))
+	for _, name := range []string{"capture", "step", "native-git"} {
+		if err := os.Symlink(observer, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.Join(dir, "step")
+}
+
+const prepushCallerObserver = `
+import base64
+import hashlib
+import json
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+settings = json.loads(settings_json)
+directory = settings["directory"]
+# Python may coerce LC_CTYPE at startup; native payloads must inherit the original exec environment.
+with open("/proc/self/environ", "rb") as source:
+    environment = dict(
+        (os.fsdecode(name), os.fsdecode(value))
+        for name, value in (
+            entry.split(b"=", 1) for entry in source.read().split(b"\0") if b"=" in entry
+        )
+    )
+git_environment = {
+    name: value for name, value in environment.items()
+    if name not in settings["git_context"]
+}
+
+def write_json(name, value):
+    with open(os.path.join(directory, name), "x", encoding="utf-8") as target:
+        json.dump(value, target, indent=2, ensure_ascii=True)
+        target.write("\n")
+
+def record_error(boundary, error):
+    with open(os.path.join(directory, "observer-errors.jsonl"), "a", encoding="utf-8") as target:
+        json.dump({"boundary": boundary, "error": str(error)}, target, ensure_ascii=True)
+        target.write("\n")
+
+def command(argv):
+    result = subprocess.run(
+        argv, env=git_environment, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    return {
+        "argv": argv, "returncode": result.returncode,
+        "stdout_base64": base64.b64encode(result.stdout).decode("ascii"),
+        "stderr_base64": base64.b64encode(result.stderr).decode("ascii"),
+    }
+
+def git(*args):
+    return command([settings["git"], *args])
+
+def capture(boundary, payload):
+    try:
+        head = git("rev-parse", "--verify", "HEAD")
+        if boundary == "baseline":
+            if head["returncode"] != 0:
+                raise RuntimeError("cannot fix original caller HEAD: " + json.dumps(head))
+            original = base64.b64decode(head["stdout_base64"]).decode("ascii").strip()
+            with open(os.path.join(directory, "original-head"), "x", encoding="ascii") as target:
+                target.write(original + "\n")
+            path = os.path.abspath(settings["jj"])
+            resolved = os.path.realpath(path)
+            digest = hashlib.sha256()
+            with open(resolved, "rb") as native:
+                for block in iter(lambda: native.read(1024 * 1024), b""):
+                    digest.update(block)
+            write_json("jj-identity.json", {
+                "schema": 1, "path": path, "target": resolved,
+                "sha256": digest.hexdigest(), "version": command([path, "--version"]),
+                "cwd": os.getcwd(), "environment_names": sorted(environment),
+            })
+        else:
+            with open(os.path.join(directory, "original-head"), encoding="ascii") as source:
+                original = source.read().strip()
+        state = {
+            "schema": 1, "boundary": boundary, "time_ns": time.time_ns(),
+            "pid": os.getpid(), "cwd": os.getcwd(), "original_head": original,
+            "environment_names": sorted(environment),
+            "git_environment_names": sorted(git_environment),
+            "cleared_git_context": settings["git_context"], "payload": payload,
+            "head": head, "symbolic_ref": git("symbolic-ref", "-q", "HEAD"),
+            "index_tree": git("write-tree"),
+            "staged_entries": git("ls-files", "--stage", "-z"),
+            "staged_diff": git("diff", "--cached", "--binary", original),
+            "tracked_diff": git("diff", "--binary", original),
+        }
+        suffix = "" if boundary in ("baseline", "whole-command-return") else "-" + str(os.getpid())
+        write_json(boundary + suffix + ".json", state)
+        return True
+    except Exception as error:
+        record_error(boundary, error)
+        return False
+
+def run_payload(mode, argv):
+    payload = {
+        "argv": argv, "cwd": os.getcwd(),
+        "environment_names": sorted(environment),
+    }
+    child = None
+    pending = []
+    def forward(signum, frame):
+        if child is None:
+            pending.append(signum)
+        else:
+            try:
+                os.kill(child.pid, signum)
+            except ProcessLookupError:
+                pass
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, forward)
+    if mode == "step":
+        capture("step-entry", payload)
+    child = subprocess.Popen(
+        argv, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        restore_signals=True,
+    )
+    for signum in pending:
+        forward(signum, None)
+    streams = selectors.DefaultSelector()
+    streams.register(child.stdout, selectors.EVENT_READ, (1, []))
+    streams.register(child.stderr, selectors.EVENT_READ, (2, []))
+    output = {}
+    while streams.get_map():
+        for key, events in streams.select():
+            fd, blocks = key.data
+            block = os.read(key.fileobj.fileno(), 65536)
+            if not block:
+                streams.unregister(key.fileobj)
+                key.fileobj.close()
+                output[fd] = b"".join(blocks)
+                continue
+            blocks.append(block)
+            view = memoryview(block)
+            while view:
+                try:
+                    written = os.write(fd, view)
+                    view = view[written:]
+                except BrokenPipeError:
+                    forward(signal.SIGPIPE, None)
+                    break
+    streams.close()
+    status = child.wait()
+    payload["returncode"] = status
+    for fd, label in ((1, "stdout"), (2, "stderr")):
+        name = mode + "-" + str(os.getpid()) + "." + label
+        try:
+            with open(os.path.join(directory, name), "xb") as target:
+                target.write(output[fd])
+        except Exception as error:
+            record_error(mode + "-output", error)
+        payload[label + "_file"] = name
+    capture("step-return" if mode == "step" else "native-git-return", payload)
+    if status < 0:
+        signum = -status
+        if signum != signal.SIGKILL:
+            signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+    os._exit(status)
+
+mode = os.path.basename(sys.argv[0])
+if mode == "capture":
+    if len(sys.argv) != 2 or sys.argv[1] not in ("baseline", "whole-command-return"):
+        raise SystemExit("capture requires baseline or whole-command-return")
+    raise SystemExit(0 if capture(sys.argv[1], json.load(sys.stdin)) else 1)
+if mode == "step":
+    run_payload(mode, [settings["step"], *sys.argv[1:]])
+elif mode == "native-git":
+    run_payload(mode, sys.argv[1:])
+else:
+    raise SystemExit("unknown caller observer mode")
+`

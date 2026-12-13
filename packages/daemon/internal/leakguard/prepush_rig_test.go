@@ -3,7 +3,9 @@ package leakguard_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -272,12 +274,13 @@ type prepushPush struct {
 	protocols string
 	record    bool
 
-	kit    *prepushKit
-	path   []string
-	system string
-	during func(t *testing.T, run *prepushRunning)
-	setsid bool
-	others string
+	kit        *prepushKit
+	path       []string
+	system     string
+	during     func(t *testing.T, run *prepushRunning)
+	setsid     bool
+	others     string
+	diagnostic *prepushCallerDiagnostic
 }
 
 // prepushResult is what one push did: its output and exit status, its own directory (dir) and
@@ -370,6 +373,9 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	if kit == nil {
 		kit = r.kit
 	}
+	if p.diagnostic != nil {
+		kit = p.diagnostic.kit
+	}
 	r.pushes++
 	res := prepushResult{dir: filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes)), bound: kit.bound}
 	res.tmp = filepath.Join(res.dir, "tmp")
@@ -391,6 +397,9 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		argv[0] = filepath.Join(kit.bin, argv[0])
 	}
 	trace := filepath.Join(res.dir, "trace")
+	if p.diagnostic != nil {
+		trace = filepath.Join(p.diagnostic.dir, "execve.strace")
+	}
 	if p.record {
 		strace, err := exec.LookPath("strace")
 		if err != nil {
@@ -415,6 +424,10 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	started := time.Now()
 	var output prepushOutput
 	command.Stdout, command.Stderr = output.streams()
+	var diagnosticStderr bytes.Buffer
+	if p.diagnostic != nil {
+		command.Stderr = io.MultiWriter(command.Stderr, &diagnosticStderr)
+	}
 	if err := command.Start(); err != nil {
 		t.Fatalf("%s: %v", strings.Join(p.args, " "), err)
 	}
@@ -426,6 +439,28 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	}
 	err := command.Wait()
 	res.ended = time.Now()
+	if p.diagnostic != nil {
+		status := 0
+		var exited *exec.ExitError
+		if errors.As(err, &exited) {
+			status = exited.ExitCode()
+			if wait, ok := exited.Sys().(syscall.WaitStatus); ok && wait.Signaled() {
+				status = -int(wait.Signal())
+			}
+		}
+		stderr := diagnosticStderr.Bytes()
+		if stderr == nil {
+			stderr = []byte{}
+		}
+		waitError := ""
+		if err != nil {
+			waitError = err.Error()
+		}
+		p.diagnostic.capture(t, repo, env, "whole-command-return", map[string]any{
+			"argv": p.args, "returncode": status, "wait_error": waitError,
+			"stdout_base64": []byte(output.stdout.String()), "stderr_base64": stderr,
+		})
+	}
 	close(done)
 	acted.Wait()
 	res.took = res.ended.Sub(started)
@@ -1025,4 +1060,121 @@ func (r *prepushRig) systemWithout(t *testing.T, names ...string) string {
 		}
 	}
 	return dir
+}
+
+var prepushCallerDiagnosticEnabled = flag.Bool("prepush-caller-diagnostic", false, "retain case-b jj caller boundaries under LEGION_GO_JOB_ARTIFACTS")
+
+type prepushCallerDiagnostic struct {
+	dir, program string
+	kit          *prepushKit
+}
+
+func (r *prepushRig) callerDiagnostic(t *testing.T, repo string) *prepushCallerDiagnostic {
+	t.Helper()
+	artifacts := os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	if !filepath.IsAbs(artifacts) {
+		t.Fatal("-prepush-caller-diagnostic requires an absolute external LEGION_GO_JOB_ARTIFACTS directory")
+	}
+	if err := os.MkdirAll(artifacts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	artifacts, err := filepath.EvalSymlinks(artifacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, removable := range []string{r.root, leakguard.PrepushHarnessDir} {
+		removable, err = filepath.EvalSymlinks(removable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relative, err := filepath.Rel(removable, artifacts)
+		if err != nil || relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			t.Fatalf("caller evidence directory %s must be outside fixture cleanup at %s", artifacts, removable)
+		}
+	}
+	parent := filepath.Join(artifacts, "prepush-caller")
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := strings.Map(func(char rune) rune {
+		if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' {
+			return char
+		}
+		return '_'
+	}, t.Name())
+	run, err := os.MkdirTemp(parent, name[:min(len(name), 80)]+"-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &prepushCallerDiagnostic{
+		dir:     filepath.Join(run, fmt.Sprintf("push-%03d", r.pushes+1)),
+		program: filepath.Join(r.root, "caller-observer", "capture"),
+	}
+	if err := os.Mkdir(d.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.write(t, "manifest.json", map[string]any{
+		"schema": 1, "test": t.Name(), "client": "jj git push", "push": r.pushes + 1, "caller": repo,
+		"cleared_git_context": prepushGitContext,
+	})
+	t.Logf("caller diagnostic evidence: %s", d.dir)
+	t.Cleanup(func() {
+		for _, pattern := range []string{
+			"baseline.json", "step-entry-*.json", "step-return-*.json",
+			"native-git-return-*.json", "whole-command-return.json",
+			"jj-identity.json", "comparisons.json", "execve.strace",
+		} {
+			matches, err := filepath.Glob(filepath.Join(d.dir, pattern))
+			if err != nil || len(matches) == 0 {
+				t.Errorf("caller diagnostic evidence missing %s in %s (%v)", pattern, d.dir, err)
+			}
+		}
+		if body, err := os.ReadFile(filepath.Join(d.dir, "observer-errors.jsonl")); err == nil {
+			t.Errorf("caller observer could not retain all evidence:\n%s", body)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+	})
+	b := kitBuild{prefix: prepushTrustPrefix, callerDiagnostic: d}
+	if end, ok := t.Deadline(); ok {
+		b.deadline = end.Format(time.RFC3339Nano)
+	}
+	d.kit = buildKit(t, filepath.Join(r.root, "caller-diagnostic-kit"), b)
+	d.kit.trust(t, r.qURL)
+	d.capture(t, repo, r.setup.Env, "baseline", nil)
+	return d
+}
+
+func (d *prepushCallerDiagnostic) capture(t *testing.T, repo string, env []string, boundary string, payload any) {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	command := exec.Command(d.program, boundary)
+	command.Dir, command.Env, command.Stdin = repo, env, bytes.NewReader(body)
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Errorf("capture caller boundary %s: %v\n%s", boundary, err, out)
+	}
+}
+
+func (d *prepushCallerDiagnostic) write(t *testing.T, name string, value any) {
+	t.Helper()
+	body, err := json.MarshalIndent(value, "", "  ")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(d.dir, name), append(body, '\n'), 0o600)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func (d *prepushCallerDiagnostic) comparisons(t *testing.T, index, afterIndex, diff, afterDiff string) {
+	t.Helper()
+	d.write(t, "comparisons.json", map[string]any{
+		"schema":           1,
+		"index":            map[string]any{"argv": []string{d.kit.git, "write-tree"}, "before": index, "after": afterIndex, "unchanged": index == afterIndex},
+		"tracked_worktree": map[string]any{"argv": []string{d.kit.git, "diff", "--binary", "HEAD"}, "before": diff, "after": afterDiff, "unchanged": diff == afterDiff},
+	})
 }

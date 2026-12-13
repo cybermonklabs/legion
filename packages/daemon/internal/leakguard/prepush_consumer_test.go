@@ -239,20 +239,30 @@ func TestPushStepRunsTheHeadsConsumer(t *testing.T) {
 				t.Fatal(err)
 			}
 			index, diff := c.git(t, repo, "write-tree"), c.git(t, repo, "diff", "--binary", "HEAD")
+			var diagnostic *prepushCallerDiagnostic
+			if client == jjClient && *prepushCallerDiagnosticEnabled {
+				diagnostic = c.callerDiagnostic(t, repo)
+			}
 			args := client.push("b")
 			if client == jjClient {
 				// jj's own snapshot is not part of the consumer's caller-preservation contract.
 				args = append([]string{"jj", "--ignore-working-copy"}, args[1:]...)
 			}
-			res := c.pushConsumer(t, repo, prepushPush{args: args, others: others})
+			res := c.pushConsumer(t, repo, prepushPush{args: args, others: others, diagnostic: diagnostic})
 			c.landed(t, res, c.q, "b", clean)
 			saysLine(t, res, "prepush "+clean+": pass", "prepush: PASS")
 			c.checkConsumerRuns(t, repo, res, consumerRun{clean, "//checks:quality"})
 			if strings.Contains(res.out, "uncommitted-consumer-ran") {
 				t.Error("checkout consumer ran")
 			}
-			if c.git(t, repo, "write-tree") != index || c.git(t, repo, "diff", "--binary", "HEAD") != diff {
-				t.Error("consumer changed the caller's index or tracked worktree")
+			afterIndex := c.git(t, repo, "write-tree")
+			afterDiff := c.git(t, repo, "diff", "--binary", "HEAD")
+			indexUnchanged, diffUnchanged := afterIndex == index, afterDiff == diff
+			if diagnostic != nil {
+				diagnostic.comparisons(t, index, afterIndex, diff, afterDiff)
+			}
+			if !indexUnchanged || !diffUnchanged {
+				t.Errorf("consumer changed the caller's index or tracked worktree: index unchanged=%t, tracked diff unchanged=%t; index before=%s after=%s; tracked diff before=%q after=%q", indexUnchanged, diffUnchanged, index, afterIndex, diff, afterDiff)
 			}
 			if got, err := os.ReadFile(filepath.Join(repo, "FAIL")); err != nil || string(got) != "uncommitted\n" {
 				t.Errorf("consumer changed the caller's untracked FAIL: %q (%v)", got, err)

@@ -208,7 +208,22 @@ with bep.open('a') as output:
             timeout=parent(consumer); launcher=parent(timeout)
             assert argv(launcher)[1] == os.fsencode(Path(os.environ['PREPUSH_SCRATCH_PARENT'])/'prepush.sh')
             children=Path('/proc/'+str(runner)+'/task/'+str(runner)+'/children').read_text().split()
-            follower,=[int(pid) for pid in children if b'--follow' in argv(int(pid))]
+            candidates=[]
+            for child in children:
+                pid=int(child)
+                try:
+                    fields=dict(line.split(':',1) for line in Path('/proc/'+str(pid)+'/status').read_text().splitlines() if ':' in line)
+                    words=argv(pid)
+                except (FileNotFoundError,ProcessLookupError):
+                    candidates.append(dict(pid=pid,error='ended'))
+                    continue
+                candidates.append(dict(pid=pid,tgid=int(fields['Tgid']),ppid=int(fields['PPid']),
+                                       argv=[os.fsdecode(word) for word in words]))
+            followers=[candidate['pid'] for candidate in candidates
+                       if candidate.get('tgid')==candidate['pid'] and '--follow' in candidate['argv']]
+            if len(followers)!=1:
+                print('follower candidates: '+json.dumps(dict(runner=runner,candidates=candidates)),file=sys.stderr,flush=True)
+            follower,=followers
             assert os.fsencode(bep.parent.parent/'native-failures') in argv(follower)
             Path(os.environ['PROBE_HARD_STOP']).write_text(json.dumps(dict(
                 runner=runner,consumer=consumer,launcher=launcher,follower=follower,group=str(bep.parent.parent))))
