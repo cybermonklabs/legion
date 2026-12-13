@@ -9,6 +9,9 @@ A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
 `internal/cipher/oauth`'s `TestMain` puts the default transport under a `sharedTransport` of its own, with a `TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen` of its own, because there product code (the issuers' discovery and key reads, a project-access client made with none) sends on it beside the tests' own requests.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
 
+Closing a test server can refuse a new connection or reset one the server already accepted, even with a transport of its own.
+`TestARetriedTradeIsLoggedAsWhatHappened` keeps the listener open and uses `http.ErrAbortHandler` after it reads each renewal request, so the trade reaches the server without receiving an HTTP response.
+
 `packages/envoy/cmd/cipherd`'s tests share one process-owned clone of the concrete default transport and one client on it.
 `TestMain` closes the clone's idle connections after `cmdtest.Main` returns, before exiting.
 The default itself stays unchanged and concrete because production client setup reads it as a `*http.Transport`.

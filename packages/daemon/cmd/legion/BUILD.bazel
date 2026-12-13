@@ -218,6 +218,7 @@ go_test(
         "jj_warnings_test.go",
         "launcher_sigterm_test.go",
         "launcher_test.go",
+        "leak_check_source_resolution_test.go",
         "leak_check_test.go",
         "main_test.go",
         "merge_history_report_candidates_test.go",
@@ -264,6 +265,8 @@ go_test(
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
+        # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
+        "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).

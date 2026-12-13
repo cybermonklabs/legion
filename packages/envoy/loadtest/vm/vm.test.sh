@@ -279,6 +279,7 @@ case $url in
     print_file "$FAKE_DIR/compute-$name.json"
     ;;
   */healthz) print_file "$FAKE_DIR/healthz" ;;
+  */readyz) ;;
   *debug/pprof/*)
     # A read of the profiling port on Dispatch's own machine always answers. A read of any other
     # port is one through the step's tunnel, and answers only while the fake tunnel that forwards
