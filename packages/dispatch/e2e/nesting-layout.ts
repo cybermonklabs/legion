@@ -340,7 +340,7 @@ export async function awaitDrawn(page: Page, view: View, timeout: number): Promi
   await awaitEditor(page, view, timeout);
   await settledValue(
     "what the editor draws",
-    () => editorOf(page, view).evaluate(readDOMShape, "drawn"),
+    () => editorOf(page, view).evaluate(readDOMShape, "drawn" as const),
     { intervals: [250], timeout }
   );
 }
@@ -439,6 +439,7 @@ function readDOMShape(root: Element, mode: "drawn" | "structural"): string {
     PRE: "code_block",
   };
   const chrome = (element: Element): boolean => {
+    // ProseMirror's chrome markers stay fixed throughout this synchronous DOM snapshot.
     const nonEditable = element.getAttribute("contenteditable") === "false";
     return nonEditable || element.classList.value.includes("collab-cursor");
   };
@@ -483,6 +484,7 @@ function readDOMShape(root: Element, mode: "drawn" | "structural"): string {
         drawn = true;
         continue;
       }
+      // The node type marker stays fixed throughout this synchronous DOM snapshot.
       const kind = kinds[child.tagName] ?? child.getAttribute("data-proof-block-type");
       if (kind === undefined || kind === null) {
         drawn = walk(child, path, level) || drawn;

@@ -710,7 +710,9 @@ async function underStyle<Value>(
     await nextFrames(page);
     return await read();
   } finally {
-    await style.evaluate((element) => element.remove());
+    await style.evaluate((element) => {
+      element.parentNode?.removeChild(element);
+    });
     await nextFrames(page);
   }
 }
@@ -826,6 +828,7 @@ test(DRAWN_CONTROL_TITLE, async ({ browser }, testInfo) => {
     await awaitDrawn(page, "version", DEADLINES.draw);
     const emptyStyle = ".milkdown .editor p { display: block !important; width: 0px !important; }";
     await underStyle(page, emptyStyle, async () => {
+      // The injected rule fixes these boxes before this synchronous read.
       const emptyBoxes = await editor.evaluate((root) =>
         [...root.querySelectorAll("p")]
           .filter((paragraph) => paragraph.textContent === "")
