@@ -112,8 +112,12 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 // factIssues is each issue fact names: its own, or the issue of each pull request it names by
 // number or by branch (pullRequestRow, pullRequestRowsOnBranch). So it is found under a renamed
 // repository's other name too, and only where its issue is on the fact's repository. It is nil for
-// a fact that names none, or a pull request the store does not hold.
+// a fact that names none, or a pull request the store does not hold, and for a check state
+// (intake.DispatchCheckState), which starts and ends no step, so ReadFact reads no totals for it.
 func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
+	if _, ok := fact.(intake.DispatchCheckState); ok {
+		return nil, nil
+	}
 	if issue, ok := intake.IssueOf(fact); ok {
 		return []string{issue}, nil
 	}

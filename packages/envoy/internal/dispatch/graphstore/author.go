@@ -135,22 +135,36 @@ type authorCredential struct {
 
 // ActingCredential is the one value an author-private read binds beside its own arguments: the
 // acting credential as AuthorCredentialIsSQL compares it, and beside it the author it proved
-// (provedAuthor), as AuthorIsSQL compares that. A credential that proves no author binds nil,
-// which is SQL null, which both comparisons answer false for - so a reader the store cannot name
-// reads no author-private node at all, rather than every node written on the shared bearer.
+// (provedAuthor), as AuthorIsSQL compares that, in ActingCredentialBytes's encoding. A credential
+// that proves no author binds nil, which is SQL null, which both comparisons answer false for - so
+// a reader the store cannot name reads no author-private node at all, rather than every node
+// written on the shared bearer.
 func ActingCredential(actor model.Actor) any {
+	encoded, proved := ActingCredentialBytes(actor)
+	if !proved {
+		return nil
+	}
+	return encoded
+}
+
+// ActingCredentialBytes is the value ActingCredential binds, as bytes, and whether the credential
+// proved an author: nil and false for a credential that proves none. AuthorIsSQL and
+// AuthorCredentialIsSQL read nothing of the bound value but these bytes, so two actors that answer
+// the same bytes are answered alike by every predicate, and a value kept for one reader is keyed
+// by them (api's readerCredential) rather than by an assertion of what type ActingCredential binds.
+func ActingCredentialBytes(actor model.Actor) ([]byte, bool) {
 	proved, ok := provedAuthor(actor)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	encoded, err := json.Marshal(authorCredential{
 		Kind: actor.Kind, ID: actor.ID, Owner: actor.Owner, Service: actor.Service, Author: proved,
 	})
 	if err != nil {
 		// Strings and string pointers: json.Marshal has nothing here to fail on.
-		return nil
+		return nil, false
 	}
-	return encoded
+	return encoded, true
 }
 
 // AuthorIsSQL is the SQL half of the one rule: true when the author a node's `made_by` column
