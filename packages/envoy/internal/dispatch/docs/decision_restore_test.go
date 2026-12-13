@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The section reader cuts a decisions document as the Decisions read of the release before cut
@@ -1198,10 +1199,10 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	if _, err := issue.database.Pool.Exec(ctx, `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
 		t.Fatalf("leave a fleet of one build: %v", err)
 	}
+	recorded, unsubscribe := observeBrowserEdit(t, issue.service, issue.spec, alice)
 	typeOver(t, alice, "Spec", retitled)
-	waitFor(t, roomWait(t), "the spec's room to take alice's keystroke", func() bool {
-		return strings.Contains(residentRoomMarkdown(t, issue.service, issue.spec), retitled)
-	})
+	testwait.Receive(t, "the room to record alice's keystroke", recorded)
+	unsubscribe()
 	waitForLandedAppends(t, issue.service, issue.spec)
 
 	before := latestVersionNumber(t, issue.service, issue.spec)
