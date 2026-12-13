@@ -247,7 +247,7 @@ func membershipRows() []string {
 		for _, table := range []string{"credential_requests", "requests", "credential_request_events", "credential_request_dismissals"} {
 			rows = append(rows, "cutover/"+iso+"/"+table)
 		}
-		rows = append(rows, "seed-trigger-contention/"+iso)
+		rows = append(rows, "seed-trigger-contention/"+iso, "rights/"+iso+"/"+membershipActiveDeleteRow)
 		for _, actor := range []string{"head", "compatibility"} {
 			for _, writer := range membershipWriterRows {
 				rows = append(rows, "rights/"+iso+"/"+actor+"/"+writer)

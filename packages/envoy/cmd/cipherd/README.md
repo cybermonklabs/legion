@@ -452,6 +452,27 @@ exercises nonempty request, event and dismissal maintenance paths.
 For 0026 its evidence names `history/migration_0026`: 0026 never runs after the cutover,
 since the kind check it narrows refuses every `vm` row it retires.
 
+`rights/<iso>/compatibility-active-delete-control` runs once for each isolation default, after `anchor_rights_exact` and `rights/compatibility-anchor-update-control` where those run.
+It is not a `membershipWriterRows` row, so neither the writer classes nor M3's page-accounting reuse of `writerClass` runs it.
+`membershipRaceRecord` makes one pending `agent_secret` request on an existing enrollment.
+The control stops as `UNKNOWN` before any attempt unless that record has one source, one linked request, a computed anchor and an active entry.
+The driver then revokes only DELETE on `pending_membership_entries` from the restricted login.
+`anchor_rights_exact`'s reading must differ from the inventory in that one privilege alone, so every other inventoried right is held and anchor DELETE and generation-marker writes stay absent.
+The login must also hold the source SELECTs and the request UPDATE that the ending uses.
+The login sends one `psql` script over TCP: in one transaction, a guard on `current_user`, a non-null `inet_client_addr()` and the `transaction_isolation` the isolation default names, then the request's real `UPDATE` to `denied`.
+That attempt must end with psql exit 3 and SQLSTATE `42501` from the first `ERROR` line.
+A failed guard stops the script with an unlisted SQLSTATE, so it cannot stand for the refusal.
+The record's source, requests, events, dismissal, anchor, active entry and current generation row must then read as they did before, with the request still pending.
+The driver grants the DELETE back at once; a deferred grant restores it if a failure stops the control first, so no later writer runs without it.
+With exactly the inventory restored, the same script must exit 0 with no error.
+The request is then denied, the anchor stays computed with a later revision and all three intervals null, and the active entry is gone.
+The anchor must agree with a fresh derivation, and `membershipLists` must find every anchor, this record's included, agreeing with the legacy predicates and every active entry with its anchor.
+A `42501` from any other missing right would also fail that restored ending, so only the missing DELETE passes the row.
+Each snapshot read filters every relation on the record's own key, and the generation row on its primary key; it aggregates no whole table, so it stays small on the million-row history clone.
+The snapshot stays in memory and leaves out the source body and code, the request reason and decision detail, and the event detail and credential id.
+The evidence keeps only ids, rights and record readings, revisions, psql exits, SQLSTATEs and SHA-256 digests of the snapshots, never psql's stderr.
+The row adds coverage to the existing rights inventory; it does not establish a full M4 pass.
+
 `history/migration_0026` runs 0026 where it ran, on a disposable database of its own.
 The retained source's real files through 0025 run there in one transaction, each recorded
 after it runs under the identity the runner records.
@@ -548,7 +569,7 @@ For the fast local privilege and evidence-verdict checks and driver smoke, on a 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|DriverSmoke|PSQLNativeSQLState|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(AnchorRightsExact|ActiveDeleteRightsRollback|DriverSmoke|PSQLNativeSQLState|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
@@ -562,6 +583,9 @@ and rejects generation-marker UPDATE and PUBLIC function EXECUTE until each is r
 requires the stopping error's own SQLSTATE: `40001` for a `RAISE` whose message names `42501`,
 `42501` for an actual privilege refusal, and no code for an unlisted error or a script with no
 error, whatever allowlisted code a message, detail, hint, context, notice or result row holds.
+`TestMembershipActiveDeleteRightsRollback` runs the active-DELETE control under both isolation defaults on a small disposable migrated database with one seeded session enrollment, through the same `psql` helper.
+Its own reads of the database show that the refused ending left the request pending with an unchanged anchor revision and its active entry, and that the login held its inventoried rights again before the second attempt.
+They then show the request denied, the computed anchor kept with a later revision and null intervals, no active entry and equal lists.
 These privilege controls do not establish native M4 proof.
 `TestMembershipObserverJudgesTheActualRunner` runs `store.MigrateAll` with a size-one pool
 on an empty database through the observer.
