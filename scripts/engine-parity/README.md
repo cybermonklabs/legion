@@ -39,6 +39,10 @@ It records the selected kind and build for each result, SHA-256 identities for t
 Its inputs reuse `pmdoc/testdata/display-reading-placement.json`, the block-cut and literal-tag fixtures, and soft-break, HTML and refused-directive controls.
 For each kind, removing `displayMisplaced` must change the quoted misplaced typed block's reading in every mode; reading Version with strict typed blocks must also change a reading and fail the comparison.
 
+`--boundaries` runs only two discriminating cases and their controls through both kinds: a Body span that draws nothing between a misplaced typed block and formatted neighbours, with an authored empty mark control, and the existing 100- and 101-deep strong inputs.
+Past the bound, both kinds must give the same inline-bound refusal and the server must show the literal Markdown; within it, both must equal the server.
+The parity adapter's headless read-only and live display factories request that inline bound, as the server's display caller does.
+
 A read or a fact the engine does not give is counted as uncompared, with its reason, never as equal.
 Until the server's engine host (`packages/proof-editor/src/engine-host.ts`) is in the head, the engine is the headless entry point (`createHeadlessProof`), which gives no source facts, block offsets or layouts, reads no fragment without front matter and has no inline-only or typed-block-children read.
 `engine.ts` is the one module the run reaches the engine through: it takes the host where the head has it, with its block offsets and source starts, and the headless entry point otherwise.

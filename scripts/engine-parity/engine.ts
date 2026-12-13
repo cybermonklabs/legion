@@ -106,6 +106,7 @@ type HeadlessFactory = (options: {
   readOnly?: boolean;
   typedBlocks?: "live";
   blockId?: () => string;
+  inlineBound?: boolean;
 }) => Promise<HeadlessEditor>;
 
 interface EngineHost {
@@ -180,8 +181,8 @@ export async function createParityEngine(
   }
   const editors: Record<TypedBlocks, HeadlessEditor> = {
     strict,
-    readOnly: await headless({ blockSchema, readOnly: true, blockId }),
-    live: await headless({ blockSchema, typedBlocks: "live", blockId }),
+    readOnly: await headless({ blockSchema, readOnly: true, blockId, inlineBound: true }),
+    live: await headless({ blockSchema, typedBlocks: "live", blockId, inlineBound: true }),
     none: await headless({ blockId }),
   };
   // A document to write is built as the editor and the host build one from JSON
