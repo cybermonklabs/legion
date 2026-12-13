@@ -447,7 +447,7 @@ type SessionRegistry struct {
 	// no record decoded again (SetTTL).
 	cache    kvwatch.Copy[*cachedSession]
 	lastSeen map[string]lastSeenSession
-	// followingSince is when the read that last restored following swept the copy
+	// followingSince is when the read that last restored following completed
 	// (sessionCache.CompleteRead), and the zero time until the first one does, as in a registry
 	// built from a struct literal, which has no watcher and so misses no record. No row left the
 	// live view before it: a deadline that passed while the copy did not follow its bucket is no

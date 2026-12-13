@@ -105,9 +105,8 @@ jobs:
   envoy-refill:
     if: inputs.job == 'envoy-refill'
     runs-on: ubuntu-24.04-arm
-    # Measured on ubuntu-24.04-arm at 721.5 s (~12 min) across all seven scenarios on a warm Go
-    # cache; 46 minutes leaves margin for cold Go caches, the v2.14.10 producer install, and up to
-    # four recreate-live retries (~5 min).
+    # All eight scenarios passed in 872.7 s in a builds Job at b6b6b446.
+    # The 46-minute bound also covers cold caches, the legacy producer install and recreate retries.
     timeout-minutes: 46
     env:
       CONFIGURED_GROUP: envoy-refill/envoy-refill

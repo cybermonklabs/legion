@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,7 +33,7 @@ type markerRig struct {
 	t *testing.T
 	*repairRig
 	js        natsgo.JetStreamContext
-	collector *markerCollector
+	collector *roleMarkerCollector
 	server    *clocktest.Fake
 	loop      *clocktest.Fake
 	streams   *markerStreams
@@ -108,8 +109,7 @@ func markerRigOn(t *testing.T, rig *repairRig) *markerRig {
 	kv := rig.reg.roles()
 	rig.reg.roleKV = bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams)
 	return &markerRig{t: t, repairRig: rig, js: js, server: server, loop: loop, streams: streams, logs: logs,
-		collector: &markerCollector{bucket: rig.reg.roles, log: rig.reg.logger(), clock: loop,
-			purgeAge: roleMarkerPurgeAge}}
+		collector: &roleMarkerCollector{log: rig.reg.logger(), clock: loop, purgeAge: roleMarkerPurgeAge}}
 }
 
 func (rig *markerRig) tick() {
@@ -164,16 +164,75 @@ func (rig *markerRig) scan(old ...string) (bus.StreamState, roleRecords) {
 	return read, records
 }
 
-func (rig *markerRig) collect(read bus.StreamState, records roleRecords, js natsgo.JetStreamContext) roleMarkerReport {
+func (rig *markerRig) collect(read bus.StreamState, records roleRecords, purges *markerPurges) roleMarkerReport {
 	rig.t.Helper()
-	if js == nil {
-		js = rig.js
-	}
-	report, err := rig.collector.collectRoleMarkers(rig.t.Context(), rig.reg.roles(), read, records, js)
+	report, err := rig.collectWith(rig.t.Context(), read, records, purges)
 	if err != nil {
 		rig.t.Fatal(err)
 	}
 	return report
+}
+
+type markerPurgeConnection struct {
+	jetstream.JetStream
+	conn *natsgo.Conn
+}
+
+func (s markerPurgeConnection) Conn() *natsgo.Conn { return s.conn }
+
+func (rig *markerRig) collectWith(ctx context.Context, read bus.StreamState, records roleRecords, purges *markerPurges) (roleMarkerReport, error) {
+	rig.t.Helper()
+	if purges == nil {
+		return rig.collector.collectRoleMarkers(ctx, rig.reg.roles(), read, records)
+	}
+	type request struct {
+		subject string
+		body    []byte
+		reply   chan []byte
+	}
+	requests := make(chan request)
+	done := make(chan struct{})
+	defer close(done)
+	conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.NoReconnect(), natsgo.Name(rig.t.Name()),
+		natsgo.InProcessServer(emptyKeyList{answer: func(subject string, body []byte) []byte {
+			incoming := request{subject: subject, body: body, reply: make(chan []byte, 1)}
+			select {
+			case requests <- incoming:
+			case <-done:
+				return nil
+			}
+			select {
+			case answer := <-incoming.reply:
+				return answer
+			case <-done:
+				return nil
+			}
+		}}))
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	defer conn.Close()
+	kv := rig.reg.roles()
+	kv = bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), markerPurgeConnection{JetStream: kv.Streams(), conn: conn})
+	type result struct {
+		report roleMarkerReport
+		err    error
+	}
+	returned := make(chan result, 1)
+	go func() {
+		report, err := rig.collector.collectRoleMarkers(ctx, kv, read, records)
+		returned <- result{report: report, err: err}
+	}()
+	for {
+		select {
+		case incoming := <-requests:
+			incoming.reply <- purges.answer(rig, incoming.subject, incoming.body)
+		case result := <-returned:
+			return result.report, result.err
+		case <-testwait.Context(rig.t).Done():
+			rig.t.Fatal("the role marker collection did not return")
+		}
+	}
 }
 
 func (rig *markerRig) wantKeys(want ...string) {
@@ -190,34 +249,54 @@ func (rig *markerRig) wantKeys(want ...string) {
 	}
 }
 
-// markerPurges records the exact request the SDK sends, and lets a test impose the
-// scan/check/send/answer order without replacing a scan or the server's purge.
+// The stand-in receives requestMarkerPurge's real request and forwards its bytes to JetStream.
+// Hooks run on the collecting test goroutine, before the real request or its reply is delivered.
 type markerPurges struct {
 	natsgo.JetStreamContext
 	requests []natsgo.StreamPurgeRequest
 	before   func(int, string, *natsgo.StreamPurgeRequest) error
 	after    func(int)
+	silent   bool
 }
 
-func (j *markerPurges) PurgeStream(name string, opts ...natsgo.JSOpt) error {
+func (p *markerPurges) answer(rig *markerRig, subject string, body []byte) []byte {
+	rig.t.Helper()
+	if subject != "$JS.API.STREAM.PURGE.KV_"+bus.RoleClaimBucket {
+		rig.t.Fatalf("unexpected purge API subject %q", subject)
+	}
 	var request natsgo.StreamPurgeRequest
-	for _, opt := range opts {
-		if value, ok := opt.(*natsgo.StreamPurgeRequest); ok {
-			request = *value
+	if err := json.Unmarshal(body, &request); err != nil {
+		rig.t.Fatal(err)
+	}
+	p.requests = append(p.requests, request)
+	n := len(p.requests)
+	if p.before != nil {
+		if err := p.before(n, "KV_"+bus.RoleClaimBucket, &request); err != nil {
+			api := &natsgo.APIError{Code: 503, Description: err.Error()}
+			var reported *natsgo.APIError
+			if errors.As(err, &reported) {
+				api = reported
+			}
+			answer, marshalErr := json.Marshal(struct {
+				Error *natsgo.APIError `json:"error"`
+			}{Error: api})
+			if marshalErr != nil {
+				rig.t.Fatal(marshalErr)
+			}
+			return answer
 		}
 	}
-	j.requests = append(j.requests, request)
-	n := len(j.requests)
-	if j.before != nil {
-		if err := j.before(n, name, &request); err != nil {
-			return err
-		}
+	if p.silent {
+		return nil
 	}
-	err := j.JetStreamContext.PurgeStream(name, &request)
-	if j.after != nil {
-		j.after(n)
+	answer, err := rig.conn.RequestWithContext(testnats.Context(rig.t), subject, body)
+	if err != nil {
+		rig.t.Fatal(err)
 	}
-	return err
+	if p.after != nil {
+		p.after(n)
+	}
+	return answer.Data
 }
 
 // IncludeHistory makes the real server deliver successive operations of the same key.
@@ -540,20 +619,51 @@ func TestAFloorThatDidNotRunPurgesEveryOldMarkerBySubject(t *testing.T) {
 
 func TestAPurgeWithoutAnAnswerEndsTheBatch(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []error{natsgo.ErrTimeout, context.DeadlineExceeded, errors.New("explicit purge error")} {
-		t.Run(failure.Error(), func(t *testing.T) {
+	for _, ending := range []string{"request deadline", "reaper context", "API error response"} {
+		t.Run(ending, func(t *testing.T) {
 			t.Parallel()
 			rig := newMarkerRig(t)
 			rig.claim("floor")
 			rig.marker("a")
 			rig.marker("b")
 			read, records := rig.scan("a", "b")
-			purges := &markerPurges{JetStreamContext: rig.js, before: func(int, string, *natsgo.StreamPurgeRequest) error { return failure }}
-			report, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records, purges)
-			if !errors.Is(err, failure) || len(purges.requests) != 1 || report.subjectPurged != 0 {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			api := &natsgo.APIError{Code: 503, ErrorCode: 10007, Description: "the server refused the purge"}
+			want := error(context.DeadlineExceeded)
+			purges := &markerPurges{silent: true, before: func(int, string, *natsgo.StreamPurgeRequest) error {
+				switch ending {
+				case "request deadline":
+					rig.loop.Advance(bus.RequestTimeout)
+				case "reaper context":
+					cancel()
+				case "API error response":
+					return api
+				}
+				return nil
+			}}
+			if ending == "reaper context" {
+				want = context.Canceled
+			} else if ending == "API error response" {
+				want = api
+			}
+			report, err := rig.collectWith(ctx, read, records, purges)
+			if ending == "API error response" {
+				var response *natsgo.APIError
+				if !errors.As(err, &response) || *response != *api {
+					t.Fatalf("purge error = %v, want API response %+v", err, api)
+				}
+			} else if !errors.Is(err, want) {
+				t.Fatalf("purge error = %v, want %v", err, want)
+			}
+			if len(purges.requests) != 1 || report.floorPurged != 0 || report.subjectPurged != 0 {
 				t.Fatalf("%+v, %v, %v", report, err, purges.requests)
 			}
-			if !strings.Contains(rig.logs.String(), "role markers collected") || strings.Contains(rig.logs.String(), "permission denied") {
+			line := jsonRecord(t, rig.logs.String(), "role markers collected")
+			if cause, ok := line["error"].(string); !ok || !strings.Contains(cause, want.Error()) {
+				t.Fatalf("the pass line lost its error %v: %v", want, line)
+			}
+			if strings.Contains(rig.logs.String(), "permission denied") {
 				t.Fatal(rig.logs.String())
 			}
 			rig.wantKeys("floor", "a", "b")
@@ -761,7 +871,7 @@ func TestARolePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 	}}
 	finished := make(chan error, 1)
 	go func() {
-		_, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records, purges)
+		_, err := rig.collectWith(t.Context(), read, records, purges)
 		finished <- err
 	}()
 	testwait.Receive(t, "the first purge waiting for its answer", first.reached)
@@ -989,7 +1099,7 @@ func TestRoleReaperShutdownWaitsForItsPurgeBatch(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		purges := &markerPurges{JetStreamContext: rig.js, after: func(int) { cancel() }}
-		report, err := rig.collector.collectRoleMarkers(ctx, rig.reg.roles(), read, records, purges)
+		report, err := rig.collectWith(ctx, read, records, purges)
 		if err != nil || len(purges.requests) != 1 || report.subjectPurged != 1 || report.reason != "the reaper context ended" {
 			t.Fatalf("%+v, %v, %v", report, err, purges.requests)
 		}
@@ -1067,13 +1177,14 @@ func TestEachRolePassLineCarriesItsPurgeError(t *testing.T) {
 	rig.marker("released")
 	read, records := rig.scan("released")
 	for _, reason := range []string{"first transport failure", "second transport failure"} {
-		failure := errors.New(reason)
+		failure := &natsgo.APIError{Code: 503, ErrorCode: 10007, Description: reason}
 		purges := &markerPurges{JetStreamContext: rig.js,
 			before: func(int, string, *natsgo.StreamPurgeRequest) error { return failure }}
 		start := len(rig.logs.String())
-		_, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records, purges)
-		if !errors.Is(err, failure) {
-			t.Fatalf("purge error: %v, want %v", err, failure)
+		_, err := rig.collectWith(t.Context(), read, records, purges)
+		var response *natsgo.APIError
+		if !errors.As(err, &response) || *response != *failure || len(purges.requests) != 1 {
+			t.Fatalf("purge error: %v, want %v from one request, got %v", err, failure, purges.requests)
 		}
 		lines := rig.logs.String()[start:]
 		var result string
@@ -1082,7 +1193,7 @@ func TestEachRolePassLineCarriesItsPurgeError(t *testing.T) {
 				result = line
 			}
 		}
-		if !strings.Contains(result, `"error":`) || !strings.Contains(result, reason) {
+		if !strings.Contains(result, `"level":"INFO"`) || !strings.Contains(result, `"error":`) || !strings.Contains(result, reason) {
 			t.Fatalf("this pass's line omitted its cause %q:\n%s", reason, lines)
 		}
 	}
@@ -1111,12 +1222,12 @@ func TestARolePurgeEndsAtItsClockBoundOrReaperContext(t *testing.T) {
 				kv := bus.NewKeyValue(bucketNamed{name: bus.RoleClaimBucket}, nil, emptyStreams{conn: conn})
 				timers := clocktest.New(registryClockStart)
 				logs := &lockedBuffer{}
-				collector := &markerCollector{clock: timers, log: slog.New(slog.NewTextHandler(logs, nil))}
+				collector := &roleMarkerCollector{clock: timers, log: slog.New(slog.NewTextHandler(logs, nil))}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				returned := make(chan error, 1)
 				go func() {
-					returned <- collector.purgeRoleMarkers(ctx, kv, nil, &natsgo.StreamPurgeRequest{Sequence: 2})
+					returned <- collector.purgeRoleMarkers(ctx, kv, &natsgo.StreamPurgeRequest{Sequence: 2})
 				}()
 				testwait.Receive(t, "the stand-in to take the purge", sent)
 				want := context.Canceled

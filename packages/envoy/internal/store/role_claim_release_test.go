@@ -820,10 +820,15 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 		holder = "ses_marked_under_renewal"
 	)
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+	seeded := storedRoleClaim(t, reg, role)
+	var renewed bool
+	var renewalErr error
+	var renewal RoleClaim
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
 	racing.beforeFirstUpdate = func() {
-		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
-			t.Errorf("the holder's renewal that wins the race: %v", err)
+		renewed, renewalErr = reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance)
+		if renewalErr == nil && renewed {
+			renewal = storedRoleClaim(t, reg, role)
 		}
 	}
 	reg.roleKV = withTwin(racing, reg.roleKV)
@@ -832,12 +837,24 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 		t.Fatalf("hand %s's role back under its own renewal: %v", role, err)
 	}
 
+	if racing.updates != 2 {
+		t.Fatalf("the hand-back sent %d conditional writes, want the losing mark and its retry over the renewal", racing.updates)
+	}
+	if !renewed || renewalErr != nil || renewal.Revision <= seeded.Revision {
+		t.Fatalf("the racing renewal returned %t (%v), claim %+v, seed %+v; want a successful newer stored renewal", renewed, renewalErr, renewal, seeded)
+	}
+
 	marked := storedRoleClaim(t, reg, role)
 	if !marked.HandedBack {
 		t.Fatalf("the claim after the hand-back is %+v, want it marked: the release read the renewal and marked the claim it left", marked)
 	}
 	if marked.HolderSessionID != holder || marked.ClientInstanceID != roleClaimInstance {
 		t.Fatalf("the marked claim is held by %q of process %q, want %q of %q", marked.HolderSessionID, marked.ClientInstanceID, holder, roleClaimInstance)
+	}
+	want := renewal
+	want.HandedBack, want.Revision = true, marked.Revision
+	if marked.Revision <= renewal.Revision || !reflect.DeepEqual(marked, want) {
+		t.Fatalf("the marked claim is %+v, want the renewal %+v with only its mark and revision changed", marked, renewal)
 	}
 }
 

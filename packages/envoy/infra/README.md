@@ -5801,14 +5801,16 @@ For `listener` and `webhook-listener` admissions only, it uses `natsgrant.Admitt
 `$JS.API.STREAM.PURGE.KV_envoy_roles`.
 That purge is granted by stream, not by the subject or sequence in its request.
 The reaper's marker collector uses it for old role markers; a refused or unanswered purge stops
-the batch, logs its failure once while the listener serves, and leaves the next pass to retry.
+the batch and leaves the next pass to retry. The collector warns once per process, and every
+batch's result line records its error.
 The rendered grants `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`,
 `Host`, `Dispatch` and `Edge` do not hold this purge.
 A listener whose NATS user is rendered rather than admitted, such as a VM hub's listener, a
 `ListenerHost` or `WebhookListenerHost` user, or an `aws:WebhookListener` with a seed, lacks that
 purge grant. While old role markers remain, each reaper pass sends one refused purge, every
 5 minutes by default (`ENVOY_ROLE_CLAIM_REAP_INTERVAL`).
-The listener logs the publish refusal at ERROR once per connection and repeats it at DEBUG.
+The connection logs the publish refusal once at WARN per copied or kept bucket and request kind
+until the server answers a request of that kind for that bucket.
 The collector warns once per process, but nats-server records a `Publish Violation` for every
 refused request.
 An `aws:NatsService`'s `auth-error` metric filter counts each server line into `AuthErrors`

@@ -1195,17 +1195,18 @@ install it, what each component deploys and which settings it sets.
 the listener compares the copy with the role claims in NATS. It also compares them at once after
 each read that resumes where the copy stopped and reads only what changed since, whether a NATS
 reconnect or the listener's self-health check rebuilding its watchers started that read. The
-comparison reads each record's metadata and no values. Where the two differ, the listener reads
+scan reads each record's metadata and no values; each surplus key it omitted is settled by one
+read on the stream's leader. Where the two differ, the listener reads
 every role claim from NATS again. It also reads them all again when the copy stays 30 seconds
 behind the newest record a read of the stream found. Such a full read puts back a claim the copy
 lost and takes out one NATS no longer holds. A full read or a comparison is certified when the
 listener can prove from NATS that it saw every role claim the stream held when it was sent. Each
 certified full read that completes shows the copy complete, and so does each certified comparison
 that finds the copy equal to the role claims in NATS. A full read that completes uncertified still
-fills or repairs the copy and counts what it put back and took out, but shows nothing. When
-nothing has shown the copy complete by the time its comparisons start, the first comparison runs
-at once rather than 65 seconds later; until a certified comparison or full read shows the copy
-complete, it has no freshness:
+fills or repairs the copy and counts what it put back and took out, but shows nothing.
+If no read has shown the copy complete when comparisons start, the first comparison runs at once
+only if a whole read has completed. Otherwise it waits 65 seconds; a later whole completion does
+not wake that wait. Until a certified comparison or full read shows the copy complete, it has no freshness:
 
 | Field | Meaning |
 | --- | --- |
@@ -1221,8 +1222,9 @@ the claimant's own session id is refused with a `409` naming that session rather
 [Live, unresponsive, gone](#live-unresponsive-gone)). `/metrics` reports the same as
 `envoy_role_claim_repair_completed_timestamp_seconds`, `envoy_role_claim_repair_put_back` and
 `envoy_role_claim_repair_took_out`, with no sample before the first full read completes and no
-timestamp sample until the copy is first shown complete, so an alert can watch the timestamp's
-age. No setting changes the 65-second comparison or the 2-minute bound.
+timestamp sample until the copy is first shown complete. An alert must fire when the timestamp
+is more than 120 seconds old or when its series is absent. No setting changes the 65-second
+comparison or the 2-minute bound.
 
 `GET /livez` needs no credential either. It answers `204` and reads nothing: no flush to NATS, no
 cache ping and no read of the durable consumer. A liveness or startup probe reads it, so a bus

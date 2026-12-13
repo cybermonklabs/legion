@@ -51,55 +51,6 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 // the async error callback for a server's -ERR (processErr).
 func violation(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
 
-// The server refuses each publish a grant leaves out, and a caller that retries one on its own
-// interval meets the same refusal each time. A connection logs a subject's first refusal at ERROR
-// and a repeat of it at DEBUG (publishRefusalLines), so a retry adds no ERROR line, while a
-// refusal of another subject, and a refusal of a subscription, are each an ERROR. A connection
-// that connects again may carry another grant, so its next refusal of the subject is an ERROR
-// again. Past publishRefusalSubjects subjects a new subject is logged at ERROR and not remembered,
-// so its repeat is an ERROR too: the bound hides no refusal.
-func TestARepeatedPublishRefusalIsAnErrorOncePerConnection(t *testing.T) {
-	t.Parallel()
-	logs := &capturedLogs{}
-	lines := newCallbackLines(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), "refusal-test")
-	opts := options(lines, "refusal-test", nil, connectCallbacks{}, nil)
-	refused := func(subject string) error {
-		return fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
-	}
-	purge := "$JS.API.STREAM.PURGE.KV_envoy_roles"
-	opts.AsyncErrorCB(nil, nil, refused(purge))
-	opts.AsyncErrorCB(nil, nil, refused(purge))
-	opts.AsyncErrorCB(nil, nil, refused("$JS.API.STREAM.INFO.KV_envoy_known_sessions"))
-	subscription := violation(`Permissions Violation for Subscription to "notifications.>"`)
-	opts.AsyncErrorCB(nil, nil, subscription)
-	opts.AsyncErrorCB(nil, nil, subscription)
-	opts.ConnectedCB(nil)
-	opts.AsyncErrorCB(nil, nil, refused(purge))
-	for i := range publishRefusalSubjects {
-		opts.AsyncErrorCB(nil, nil, refused(fmt.Sprintf("filler.%d", i)))
-	}
-	opts.AsyncErrorCB(nil, nil, refused("past.the.bound"))
-	opts.AsyncErrorCB(nil, nil, refused("past.the.bound"))
-
-	var levels []string
-	for _, record := range recordsHandedBefore(t, lines, logs, "refusal-test") {
-		text, _ := record["error"].(string)
-		if strings.Contains(text, "filler.") {
-			continue
-		}
-		_, subject, _ := strings.Cut(text, " to ")
-		levels = append(levels, fmt.Sprint(subject, "=", record["level"]))
-	}
-	want := strings.Join([]string{
-		`"` + purge + `"=ERROR`, `"` + purge + `"=DEBUG`, `"$JS.API.STREAM.INFO.KV_envoy_known_sessions"=ERROR`,
-		`"notifications.>"=ERROR`, `"notifications.>"=ERROR`, `"` + purge + `"=ERROR`,
-		`"past.the.bound"=ERROR`, `"past.the.bound"=ERROR`,
-	}, " ")
-	if got := strings.Join(levels, " "); got != want {
-		t.Fatalf("async error levels =\n%s\nwant\n%s", got, want)
-	}
-}
-
 // A server that closes or resets the connection during a reconnect's handshake - one restarting,
 // as in TestListenerFollowsTheInterestRegistryAcrossNATSRestarts - makes nats.go report the read's
 // error (io.EOF, or "connection reset by peer") to the async error callback with no subscription,

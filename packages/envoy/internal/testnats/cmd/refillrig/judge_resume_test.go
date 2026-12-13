@@ -514,6 +514,30 @@ func TestJudgeResume(t *testing.T) {
 		}
 	})
 
+	for _, row := range []struct {
+		name, kind string
+		from       uint64
+		entries    int
+	}{
+		{"sessions from 20001 in failover is FAIL", "sessions", 20001, 1000},
+		{"interests from 20001 in failover is FAIL", "interests", 20001, 1000},
+		{"known replays a seeded record in failover is FAIL", "known", 20000, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := writeResumeEvidence(t, func(f *resumeFixture) {
+				f.failoverReads[row.kind][0].From = row.from
+				f.failoverReads[row.kind][0].Entries = row.entries
+			})
+			v, err := judgeResume([]string{"-dir", dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(v.problems) != 1 || !strings.Contains(v.problems[0], "member failover: "+liveWatchers[row.kind]+" from_revision") {
+				t.Fatalf("got problems=%v invalid=%q, want FAIL for replay before the observed pre-failover last+1", v.problems, v.invalid)
+			}
+		})
+	}
+
 	t.Run("role watcher resuming from revision 1 in failover is FAIL", func(t *testing.T) {
 		dir := writeResumeEvidence(t, func(f *resumeFixture) {
 			f.failoverReads["roles"][0].From = 1

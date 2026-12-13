@@ -2343,9 +2343,9 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	}
 }
 
-// The main client and role lane fill the account's two connection slots. On the held
-// clock, the session-consumer step logs the failure, closes the main connection,
-// and calls the exit callback once with status 1 after ten waits.
+// The main client and role lane fill the account's two connection slots, so the next
+// connection fails without a real-time wait. A role comparison still needs the main
+// connection while it ends; the start must join it before closing that connection.
 func TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart(t *testing.T) {
 	t.Parallel()
 	serverConfig := `jetstream {}
@@ -2365,9 +2365,11 @@ accounts {
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
 	type outcome struct {
-		err          error
-		exitCodes    []int
-		closedAtExit bool
+		err                     error
+		exitCodes               []int
+		closedAtExit            bool
+		closedAtRoleCheckCancel bool
+		roleCheckJoinedAtExit   bool
 	}
 	returned := make(chan outcome, 1)
 	clock.goStart(func() {
@@ -2386,11 +2388,31 @@ accounts {
 		defer lane.stopWatch()
 		mainConn := client.Connection()
 		var got outcome
+		roleCheckCtx, roleCheckCancel := context.WithCancel(context.Background())
+		roleCheckDone := make(chan struct{})
+		go func() {
+			<-roleCheckCtx.Done()
+			close(roleCheckDone)
+		}()
 		exit := func(code int) {
 			got.exitCodes = append(got.exitCodes, code)
 			got.closedAtExit = mainConn.IsClosed()
+			select {
+			case <-roleCheckDone:
+				got.roleCheckJoinedAtExit = true
+			default:
+			}
 		}
-		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, logger, nil, start, testnats.SeedOnly(""), exit)
+		startup := listenerStartupExit{
+			roleCheckCancel: func() {
+				got.closedAtRoleCheckCancel = mainConn.IsClosed()
+				roleCheckCancel()
+			},
+			roleCheckDone: roleCheckDone,
+			exit:          exit,
+		}
+		defer startup.stopRoleCheck()
+		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, logger, nil, start, testnats.SeedOnly(""), startup.fail)
 		if err == nil {
 			delivery.close()
 		}
@@ -2411,6 +2433,12 @@ accounts {
 	}
 	if !got.closedAtExit {
 		t.Fatal("the session-consumer start step left the main client connection open at exit")
+	}
+	if got.closedAtRoleCheckCancel {
+		t.Fatal("the session-consumer start step closed the main connection before cancelling the role check")
+	}
+	if !got.roleCheckJoinedAtExit {
+		t.Fatal("the session-consumer start step exited before the role check returned")
 	}
 	const message = "session consumer connection failed: every session is delivered through a consumer of its own"
 	for line := range strings.SplitSeq(logs.String(), "\n") {

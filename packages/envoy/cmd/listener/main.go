@@ -1907,11 +1907,12 @@ func main() {
 	// for reads; every start failure and the ordered shutdown end it before NATS is drained.
 	roleCheckCtx, roleCheckCancel := context.WithCancel(context.Background())
 	roleCheckDone := registry.StartRoleCopyCheck(roleCheckCtx, clock.Real())
-	stopRoleCheck := func() {
-		roleCheckCancel()
-		<-roleCheckDone
+	startupExit := listenerStartupExit{
+		roleCheckCancel: roleCheckCancel,
+		roleCheckDone:   roleCheckDone,
+		exit:            os.Exit,
 	}
-	defer stopRoleCheck()
+	defer startupExit.stopRoleCheck()
 
 	// A departed session's last heartbeat is kept for the registry's own session.LastSeenMemory
 	// (2 hours), which this listener does not shorten: it is the one value, declared once, and it
@@ -1937,8 +1938,7 @@ func main() {
 	// roleHolderWindows).
 	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
 	if err != nil {
-		stopRoleCheck()
-		log.Fatal(err)
+		startupExit.fail(func() { log.Print(err) })
 	}
 	// The two reaper loops below run on periods of their own: what the session reaper decides is
 	// what the role claim reaper waits for, but each pass costs something different and a gone
@@ -1946,13 +1946,11 @@ func main() {
 	// why).
 	sessionReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_REAP_INTERVAL", defaultSessionReapInterval)
 	if err != nil {
-		stopRoleCheck()
-		log.Fatal(err)
+		startupExit.fail(func() { log.Print(err) })
 	}
 	roleClaimReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_ROLE_CLAIM_REAP_INTERVAL", defaultRoleClaimReapInterval)
 	if err != nil {
-		stopRoleCheck()
-		log.Fatal(err)
+		startupExit.fail(func() { log.Print(err) })
 	}
 	// The session consumer sweep's period, the bound on how long a session that ended without
 	// deregistering keeps its consumer (startSessionConsumerSweep, session_consumer_sweep.go).
@@ -1961,8 +1959,7 @@ func main() {
 	// a session.
 	sessionConsumerSweepInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL", defaultSessionConsumerSweepInterval)
 	if err != nil {
-		stopRoleCheck()
-		log.Fatal(err)
+		startupExit.fail(func() { log.Print(err) })
 	}
 	sessions, err := openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
 		return session.OpenSessionRegistry(
@@ -1977,8 +1974,7 @@ func main() {
 		)
 	})
 	if err != nil {
-		stopRoleCheck()
-		log.Fatal(err)
+		startupExit.fail(func() { log.Print(err) })
 	}
 
 	// The margin between a client's registration refresh and this lifetime can only be checked
@@ -2223,9 +2219,7 @@ func main() {
 	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
-		stopRoleCheck()
-		client.Conn.Close()
-		os.Exit(1)
+		startupExit.fail(client.Conn.Close)
 	}
 	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role forwards queued behind their holder or waiting for their outcome", func() int64 {
 		return int64(roleForwards.outstanding())
@@ -2245,10 +2239,7 @@ func main() {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, func(code int) {
-		stopRoleCheck()
-		os.Exit(code)
-	})
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, startupExit.fail)
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
@@ -2258,15 +2249,14 @@ func main() {
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
-		stopRoleCheck()
-		os.Exit(1)
+		startupExit.fail(nil)
 	}
 	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
-		stopRoleCheck()
-		delivery.close()
-		client.Conn.Close()
-		os.Exit(1)
+		startupExit.fail(func() {
+			delivery.close()
+			client.Conn.Close()
+		})
 	}
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
@@ -2275,10 +2265,10 @@ func main() {
 	relays, err := startSessionRelays(delivery, deliveryConfig)
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
-		stopRoleCheck()
-		delivery.close()
-		client.Conn.Close()
-		os.Exit(1)
+		startupExit.fail(func() {
+			delivery.close()
+			client.Conn.Close()
+		})
 	}
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
@@ -2289,11 +2279,11 @@ func main() {
 		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
-			stopRoleCheck()
-			relays.stop(context.Background())
-			delivery.close()
-			client.Conn.Close()
-			os.Exit(1)
+			startupExit.fail(func() {
+				relays.stop(context.Background())
+				delivery.close()
+				client.Conn.Close()
+			})
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 	}
@@ -2649,15 +2639,34 @@ func main() {
 	})
 }
 
-// openSessionDelivery opens the session-consumer connection. If it fails, it logs the error,
-// closes the main connection, and calls exit(1). An error returns only if exit returns,
-// so a test can drive the start clock and check the whole failure path without exiting.
-func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), exit func(int)) (*sessionDelivery, error) {
+// Startup failures cannot rely on defers: os.Exit bypasses them, and a comparison
+// still running when NATS closes can no longer retire its consumer.
+type listenerStartupExit struct {
+	roleCheckCancel context.CancelFunc
+	roleCheckDone   <-chan struct{}
+	exit            func(int)
+}
+
+func (s listenerStartupExit) stopRoleCheck() {
+	s.roleCheckCancel()
+	<-s.roleCheckDone
+}
+
+func (s listenerStartupExit) fail(cleanup func()) {
+	s.stopRoleCheck()
+	if cleanup != nil {
+		cleanup()
+	}
+	s.exit(1)
+}
+
+// failStart owns the close so a role comparison still ending can use the main connection.
+// It returns only in tests, which drive the start clock without exiting the process.
+func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), failStart func(func())) (*sessionDelivery, error) {
 	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start)
 	if err != nil {
 		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, lookup)
-		client.Conn.Close()
-		exit(1)
+		failStart(client.Conn.Close)
 	}
 	return delivery, err
 }

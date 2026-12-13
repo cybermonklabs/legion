@@ -133,7 +133,8 @@ Placement attempts share one owning-clock 10-second metadata/create budget and a
 shutdown. A usable candidate remains available on exhaustion or a later create/metadata error,
 explicitly uncertified. Proof-budget expiry after its ACK does not cancel its subscription or
 restart its scan. Initial setup failure still waits for external Rewatch; an installed reread
-keeps its existing five-second retry.
+retries after `RereadDelay` (five seconds) by default. Dispatch's CI verify watch instead uses
+`WithRereadBackoff`: five seconds, doubled on each failure up to two minutes.
 
 The resume proof (`Watcher.resumable`) is set only by a certified full completion in its original
 proof generation. Each full installation invalidates the current-view lineage before BeginRead
@@ -179,8 +180,9 @@ The role claim
 watcher reads its bucket in full again for a repair only: every 65 seconds, and at once after a
 resumed read of the role claims completes, the copy's check (`store.Registry.StartRoleCopyCheck`,
 `checkRoleCopy` in `internal/store/role_claim_repair.go`)
-reads the bucket's stream and scans its records' metadata, values left out, and asks for a whole
-read only where the copy differs from the bucket; and the watcher reads in full on its own once
+reads the bucket's stream and scans its records' metadata, values left out. Each surplus key the
+scan omitted is settled by one read on the stream's leader. It asks for a whole read only where
+the copy differs from the bucket; and the watcher reads in full on its own once
 its copy, still following, has stayed behind the last sequence a stream probe found for 30
 seconds (`kvwatch.WithMissedChangeRead`, `roleMissedChangeBound`).
 The listener starts the check after the interest and role claim cache warm-up, before the session warm-ups and durable binding.
@@ -193,7 +195,9 @@ and fails without a certificate covering its original S, retrying after five sec
 recording equality. Equality dates freshness at the original stream-request send, never B0/B1;
 while behind, it uses at most the watcher's last proved time under a still-valid current lineage.
 A resumed read requests an immediate comparison and counts as no whole-read repair.
-A copy that whole reads have filled, none of them certified, and that no comparison has shown complete has no freshness yet: the role report carries no time and no age, its repair is reported late (`store.RoleClaimRepairReport.Err`), and the check loop compares at once when it starts rather than after an interval.
+A copy that whole reads have filled, none of them certified, and that no comparison has shown complete has no freshness yet: the role report carries no time and no age, and its repair is reported late (`store.RoleClaimRepairReport.Err`).
+When the check starts without a certified showing but after a whole read has completed, its first comparison runs at once.
+Without a completed whole read, it waits 65 seconds; a later whole completion does not wake that wait.
 A stream probe whose last sequence the copy has applied moves the watcher's proof time, which a rewatch measures the outage from, and not the role report's timestamp.
 The bound on the age of the last showing is 2 minutes (`store.RoleClaimRepairBound`, no setting).
 Failed attempts keep the last proved timestamp; prolonged failures can make health degraded, and no finite repair time is claimed during an unbounded bus outage.
@@ -201,8 +205,9 @@ Failed attempts keep the last proved timestamp; prolonged failures can make heal
 and took out, as `role_claim_repair` (below), and `/metrics` as
 `envoy_role_claim_repair_completed_timestamp_seconds`, `envoy_role_claim_repair_put_back` and
 `envoy_role_claim_repair_took_out`, with no sample before the first whole read completes, and no
-timestamp sample until a certified whole read or comparison has shown the copy complete. The copy
-decides no act: the role lane, the kept lane's handover and
+timestamp sample until a certified whole read or comparison has shown the copy complete.
+An alert must fire both when the timestamp is more than 120 seconds old and when its series is absent.
+The copy decides no act: the role lane, the kept lane's handover and
 sweep, the renewal, the deregistration release and the controller notice lane each read the
 role's claim record from the bucket. JetStream
 delivers no event when the session bucket's `MaxAge` expires a key, so the session cache gives
@@ -325,8 +330,9 @@ a skipped floor covers nothing.
 Every destructive request follows a fresh stream-info check of creation time, Raft group and
 nondecreasing first and last sequences, plus, for the floor, the one-message-per-subject limit and
 the age of every marker below it, and, for a subject purge, that marker's age.
-A failed or unanswered purge ends the batch, and a failed purge is reported once while the listener
-serves; an unanswered call alone establishes no permission refusal.
+A failed or unanswered purge ends the batch. The collector warns once per process and records
+each batch's error on its result line while the listener serves; an unanswered call alone
+establishes no permission refusal.
 The collector forgets no cache entry or fence.
 NATS offers no expected-stream condition on a purge, so replacement between its last check and
 send remains a one-request race, never permission to continue an old batch against a replacement.

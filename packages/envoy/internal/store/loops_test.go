@@ -250,6 +250,87 @@ func TestTheRoleReaperCancelsItsWatchOnlyAfterItsScansStopReturns(t *testing.T) 
 	})
 }
 
+func TestTheRoleCopyCheckJoinsEveryScanStopBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	for _, ending := range []string{"loop context", "attempt deadline"} {
+		t.Run(ending, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				roles := newHeldStopBucket(t, bus.RoleClaimBucket)
+				defer roles.end()
+				roles.releaseStop()
+				scans := &heldStopBucket{entered: make(chan struct{}), release: make(chan struct{})}
+				defer scans.releaseStop()
+				watches := &roleCheckStopWatches{KeyValue: roles.kv.WatchHandle(), scans: scans}
+				kv := bus.NewKeyValue(roles.kv.Legacy(), watches, roles.kv.Streams())
+				timers := clocktest.New(registryClockStart)
+				logs := &lockedBuffer{}
+				registry := &Registry{roleKV: kv, now: timers.Now, timers: timers,
+					log: slog.New(slog.NewTextHandler(logs, nil))}
+				registry.roleHolders = newRoleHolderCopy(registry)
+				registry.roleWatcher = kvwatch.New("role claims", kv, roleCache{registry},
+					kvwatch.WithNow(timers.Now), kvwatch.WithStreamProbeInterval(0),
+					kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }))
+				registry.roleWatcher.Start()
+				defer registry.roleWatcher.Stop()
+				synctest.Wait()
+				if !registry.roleWatcher.Following() || registry.RoleClaimRepair().Completed == 0 {
+					t.Fatal("the role copy did not finish its initial whole read")
+				}
+				watches.hold = true
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := registry.StartRoleCopyCheck(ctx, timers)
+				testwait.Receive(t, "the comparison's first discarded scan Stop", scans.entered)
+				synctest.Wait()
+				if len(watches.contexts) < 2 {
+					t.Fatalf("the uncertified comparison created %d watches, want discarded candidates and a selected scan", len(watches.contexts))
+				}
+				if ending == "attempt deadline" {
+					timers.Advance(roleCopyCheckDeadline)
+				}
+				cancel()
+				synctest.Wait()
+				for i, ctx := range watches.contexts {
+					if err := ctx.Err(); err != nil {
+						t.Fatalf("scan %d's context ended before its Stop returned: %v", i, err)
+					}
+				}
+				select {
+				case <-done:
+					t.Fatal("the role copy check ended with discarded scan Stops still held")
+				default:
+				}
+				scans.releaseStop()
+				testwait.Receive(t, "the role copy check after every scan Stop returned", done)
+				for i, ctx := range watches.contexts {
+					if err := ctx.Err(); err != context.Canceled {
+						t.Fatalf("scan %d's context after its Stop = %v, want canceled", i, err)
+					}
+				}
+				if !scans.stopReturned() {
+					t.Fatal("the comparison ended before a scan Stop returned")
+				}
+			})
+		})
+	}
+}
+
+type roleCheckStopWatches struct {
+	jetstream.KeyValue
+	scans    *heldStopBucket
+	hold     bool
+	contexts []context.Context
+}
+
+func (k *roleCheckStopWatches) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if !k.hold {
+		return k.KeyValue.Watch(ctx, keys, opts...)
+	}
+	k.contexts = append(k.contexts, ctx)
+	return (heldStopWatch{bucket: k.scans}).Watch(ctx, keys, opts...)
+}
+
 // heldStopBucket is a bucket with no key whose every read a scan makes is answered in memory, so
 // a loop whose pass scans it runs whole in a testing/synctest bubble and synctest.Wait says when
 // that loop has gone as far as it can. Its stream, read for its state
@@ -381,11 +462,12 @@ type emptyKeyList struct {
 	bucket string
 	// purges receives each purge the stand-in takes without answering.
 	purges chan<- struct{}
+	answer func(string, []byte) []byte
 }
 
 func (s emptyKeyList) InProcessConn() (net.Conn, error) {
 	client, server := net.Pipe()
-	go serveEmptyKeyList(server, s.bucket, s.purges)
+	go serveEmptyKeyList(server, s.bucket, s.purges, s.answer)
 	return client, nil
 }
 
@@ -395,7 +477,7 @@ func (s emptyKeyList) InProcessConn() (net.Conn, error) {
 // bus.KeyValue.StoredKeys sends, is answered as the stream's leader would answer it for a stream
 // with no message: no subject. Any other request is answered with a JetStream error, so a pass
 // that sends one fails where it sends it. It returns once the client closes its end.
-func serveEmptyKeyList(conn net.Conn, bucket string, purges chan<- struct{}) {
+func serveEmptyKeyList(conn net.Conn, bucket string, purges chan<- struct{}, respond func(string, []byte) []byte) {
 	defer conn.Close()
 	const (
 		info    = `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"
@@ -429,7 +511,8 @@ func serveEmptyKeyList(conn net.Conn, bucket string, purges chan<- struct{}) {
 			if err != nil {
 				return
 			}
-			if _, err := io.ReadFull(lines, make([]byte, size+len("\r\n"))); err != nil {
+			body := make([]byte, size+len("\r\n"))
+			if _, err := io.ReadFull(lines, body); err != nil {
 				return
 			}
 			if purges != nil && fields[1] == "$JS.API.STREAM.PURGE.KV_"+bucket {
@@ -444,9 +527,14 @@ func serveEmptyKeyList(conn net.Conn, bucket string, purges chan<- struct{}) {
 			if !subscribed {
 				continue
 			}
-			answer := refused
-			if fields[1] == listing {
-				answer = listed
+			answer := []byte(refused)
+			if respond != nil {
+				answer = respond(fields[1], body[:size])
+				if answer == nil {
+					continue
+				}
+			} else if fields[1] == listing {
+				answer = []byte(listed)
 			}
 			if _, err := fmt.Fprintf(conn, "MSG %s %s %d\r\n%s\r\n", reply, sid, len(answer), answer); err != nil {
 				return
