@@ -126,6 +126,8 @@ Use a clean committed capture-input checkout containing this tooling, not a dirt
 The listener SHA is independent of that checkout's HEAD: the two size answers must use exactly
 `69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, while `base` records the actual capture-input HEAD.
 Do not repin or regenerate the other historical fixtures with that listener.
+In a build Job, set `CAPTURE_OUT` to a directory the Job collects on success and failure.
+Give each command a separate `CAPTURE_WORK` beneath it so the native logs are collected too.
 
 To capture and import only the two size answers, with scratch, caches and outputs under an
 existing `TMPDIR` outside the checkout:
@@ -134,9 +136,8 @@ existing `TMPDIR` outside the checkout:
 : "${TMPDIR:?set TMPDIR to the build Job scratch directory}"
 export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod" GOPATH="$TMPDIR/go"
 export CAPTURE_RUN='job/<capture-job>'
-export CAPTURE_WORK="$(mktemp -d "$TMPDIR/publish-capture.XXXXXX")"
-export CAPTURE_OUT="$CAPTURE_WORK/fixtures"
-packages/daemon/internal/notify/testdata/publish/capture.sh \
+export CAPTURE_OUT="$(mktemp -d "$TMPDIR/publish-capture.XXXXXX")"
+CAPTURE_WORK="$CAPTURE_OUT/sizes" packages/daemon/internal/notify/testdata/publish/capture.sh \
   69d535656cbbd4b0138e0e5fd0f265ccd727a8bf \
   413-forward-too-large 413-forward-relay-room
 cp "$CAPTURE_OUT/413-forward-too-large.json" \
@@ -147,20 +148,50 @@ cp "$CAPTURE_OUT/413-forward-too-large.json" \
 ```
 
 It takes the listener's commit and optional answer ids.
-With none it attempts every confirming-listener answer, but a run passes only where each
-fixture's listener matches its rule, so use explicit ids for this mixed-provenance set.
+With none it attempts every confirming-listener answer.
+Scratch captures are judged against the supplied listener commit and every other rule of their
+answer (below), while committed fixtures must match the listener each rule pins, so use explicit
+ids for this mixed-provenance set.
 Against the confirming listener both size answers are mismatches: its physical 413 lacks
 `its headers included`, so the relay-room search stops at its upper input (below), and the run
 still makes every later answer it was given before it exits 1.
 To recapture a historical answer, name only that answer and the listener its rule pins;
 `504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`.
 It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
+and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires, natscli v0.5.2, and,
 at the checkout's own commit, the capture program and notify package's test binary (`go test -c`).
 Every listener and NATS server it starts listens on
 loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
 own and the settings the script gives it. The capture program reads each bearer from a file in
 `CAPTURE_WORK` (`-token-file`).
+
+A listener of a commit whose tree holds `packages/envoy/internal/testnats/cmd/fixturebuckets`
+creates none of the key-value buckets it copies, and keeps its `/v1` shut until its NATS server
+holds them. For such a commit the script builds that command from the listener's worktree, with
+nothing but `go`, and runs it on each NATS server it starts, before the first listener there: the
+main server (port 4221), the cluster through `n1` (4231, once all three servers answer), the full
+stream's server (4241) and the receipt listener's (4251). It creates each bucket in one copy, the
+copies of a listener that sets no `ENVOY_NATS_REPLICAS`, as no listener the script starts sets it,
+and the marker stream `ENVOY_TEST_FIXTURE`, which the cluster's placement moves to `n1` as it
+moves a bucket. It acts once per server, so each later listener there, a restart included, finds
+the buckets as the run left them. On the main server it connects as `admin`, and the listener's
+own user keeps its publish deny; that URL carries the login, so it reaches the command in its
+environment (`FIXTUREBUCKETS_URL`), never in its arguments.
+A subshell attempts to unset each exported variable listed by `compgen -e` and ignores failures.
+It then exports `FIXTUREBUCKETS_URL` and `PATH=/usr/bin:/bin` and execs the command.
+Readonly exported variables and exported functions can remain.
+This does not guarantee an empty environment.
+Its output goes to `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
+failed provisioning stops the run with that output, in which the command names the server by its
+host and port alone. A commit whose tree holds no `fixturebuckets`, such as the three listener commits above,
+built a listener that creates its own buckets: the script builds no such command for it and starts
+its listeners on bare servers, as when these fixtures were captured. It never builds the command
+from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
+`FIXTUREBUCKETS_URL`, and answers with its usage (`usage: fixturebuckets -url ...`) where the
+variable is set, stops the run at its first provisioning with a message that says so, its output
+kept in that log: the script gives no `fixturebuckets` a server's URL in its arguments, since the
+main server's carries a login, and builds no other `fixturebuckets` for that commit.
 
 Its environment:
 
@@ -170,6 +201,15 @@ Its environment:
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
+  Set it beneath the Job's collected directory, outside the checkout, separately for each command.
+
+Collect `CAPTURE_WORK/logs` on success and failure; the script keeps the native logs there and
+copies none to another directory.
+When a readiness wait reaches its existing bound, it prints the last 40 lines of the native log
+whose path its caller supplied, then exits nonzero.
+Each caller names its process's log directly, such as `logs/open.log` for the open listener,
+without inferring a process from its port; cluster placement names `logs/placement.log`.
+A restarted listener appends to the same named log, keeping its earlier output.
 
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
@@ -191,6 +231,17 @@ relay-room search met an answer it cannot use (below), after it has written ever
 it refuses to start: no listener commit, no `CAPTURE_RUN`, or a change under `packages/daemon` or
 `packages/envoy`; and, when a step of the run fails, such as a server that does not start within
 its bound, 1 where the script stops the run itself, else the status of the command that failed.
+
+Beside `LEGION_TEST_PUBLISH_FIXTURES` the script sets `LEGION_TEST_PUBLISH_LISTENER_REVISION` to
+the listener commit it was given, in full. The test holds the fixture in that directory to that
+commit, as its `listener` and in its `command`, rather than to the commit the list pins for its
+answer, and to every other rule of the answer as it holds the fixtures here: a capture is judged
+against the listener it was asked to capture from. The test takes the two variables together or
+not at all. It refuses a directory without a revision, a revision that is not a full lowercase
+commit, and a revision without a directory, so no revision changes the listener a fixture here is
+held to: run without either, the test holds each fixture here to the commit the list pins for its
+answer (`capturedListener`, `capturedSizeListener` for the two size answers, or
+`capturedReceiptListener` for `504-receipt-timeout`).
 
 ### Relay-room sizing evidence
 
@@ -216,7 +267,7 @@ Every probe and the final capture uses a fresh six-digit row.
 Reusing a successful key can return the confirmed forward's 200 before a new forward-size check;
 changing the key's width would change the forward and its physical headers.
 Probe fixtures, gzipped bodies and capture logs stay under `CAPTURE_WORK/relay-band.XXXXXX`,
-never in `CAPTURE_OUT`.
+never directly in `CAPTURE_OUT`.
 That directory's `inputs.tsv` records each row and requested task size before publishing;
 `answers.tsv` records its returned status and request-body SHA-256.
 `boundary.tsv` names the adjacent sizes, their raw probe directories and the fresh final row.

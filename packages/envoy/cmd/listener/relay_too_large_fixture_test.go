@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"strings"
 	"testing"
@@ -11,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-// updateTooLargeNotice rewrites tooLargeNoticeFixture from this tree's notice builder.
-var updateTooLargeNotice = flag.Bool("update", false,
-	"rewrite packages/contracts/fixtures/relay-too-large-notice.json from the notice builder")
 
 // tooLargeNoticeFixture is where the notices the relay builds are recorded for the session's
 // side (packages/envoy-client/src/__tests__/relay-too-large-notice.test.ts), which renders each as
@@ -120,7 +115,7 @@ func TestTheTooLargeNoticeFixtureIsTheBuildersOwn(t *testing.T) {
 		t.Fatalf("encode the fixture: %v", err)
 	}
 	out = append(out, '\n')
-	if *updateTooLargeNotice {
+	if *update {
 		if err := os.WriteFile(tooLargeNoticeFixture, out, 0o644); err != nil {
 			t.Fatalf("write %s: %v", tooLargeNoticeFixture, err)
 		}

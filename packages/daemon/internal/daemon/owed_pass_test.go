@@ -13,8 +13,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -789,4 +791,112 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	if prefix := "owed-pass:LEGION:" + boot + ":1:"; len(ids) != 1 || !strings.HasPrefix(ids[0], prefix) {
 		t.Fatalf("processed_events holds the owed passes %v, want one under %s<the tick's end>", ids, prefix)
 	}
+}
+
+// Confirming an architect's task owes a pass even though the supervisor stored the confirmation
+// outside the fact transaction. The confirmation runs no pass of its own; the owed-pass timer runs
+// it, and the root waits on the person once that pass commits: within the rest the timer computes
+// and the duration the owed pass logs.
+func TestATaskConfirmationOwesItsPass(t *testing.T) {
+	t.Parallel()
+	const root, token = "LEGION-208", "legion-legion-legion-208-architect"
+	r := &admissionStateRig{stateRig: newStateRig(t)}
+	logged := &syncBuffer{}
+	clock := clocktest.New(owedPassStart)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
+	r.admission.UseClock(clock.Now)
+	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
+	timer := newOwedPassTimer()
+	timer.clock = clock
+	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: "confirm-test", log: jsonLogger(logged), owedPasses: timer}
+	r.admission.UseOwedPassTimer(timer)
+	running, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { w.wakeForOwedPasses(store.ForConcurrentWorker(running)); close(stopped) }()
+	t.Cleanup(func() { stop(); <-stopped })
+
+	r.running(t, root, "A")
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutRootAsk(ctx, tx, record.RootAsk{Issue: root, Ask: "ask-q", Kind: record.AskQuestion,
+			Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true}); err != nil {
+			return err
+		}
+		if err := records.Declare(ctx, tx, root, record.EventMark{Seq: 5}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'LEGION', $2, $2, 'architect', 1, 'ses_architect', '', 'working', 0, 0, 0, 0)`, token, root); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
+			values ($1, 'outbox:7', 'Decompose it.', now(), 1, 'admitted')`, token)
+		return err
+	})
+	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
+	if got := readIssue(t, r.pool, root); got.Phase != phase.Admitted {
+		t.Fatalf("root phase before confirmation = %s, want admitted", got.Phase)
+	}
+	if _, err := r.pool.Exec(t.Context(), `update pending_task_deliveries set confirmed_at = now() where claim_token = $1`, token); err != nil {
+		t.Fatal(err)
+	}
+	owedNow := func() uint64 {
+		timer.mu.Lock()
+		defer timer.mu.Unlock()
+		return timer.owed
+	}
+	owedBefore := owedNow()
+	confirmedAt := clock.Now()
+	r.applyUnsettled(t, "supervise", "confirmation", intake.TaskConfirmed{Issue: root, Role: claim.RoleArchitect, Generation: 1})
+	for _, line := range linesOf(t, logged, loadPassMsg) {
+		if line["fact"] == "intake.TaskConfirmed" {
+			t.Fatalf("the confirmation ran a pass of its own: %v", line)
+		}
+	}
+	if got := readIssue(t, r.pool, root); got.Phase != phase.Admitted {
+		t.Fatalf("root phase at confirmation = %s, want admitted until the owed pass", got.Phase)
+	}
+	if got := owedNow(); got != owedBefore+1 {
+		t.Fatalf("owed count after the confirmation = %d, want %d", got, owedBefore+1)
+	}
+	due, owed := timer.due()
+	if !owed {
+		t.Fatal("the confirmation left no pass owed")
+	}
+	deadline := confirmedAt.Add(due.rest)
+	testwait.Until(t, "the owed-pass timer to arm", func() ([]time.Time, bool) {
+		armed := clock.Armed()
+		return armed, len(armed) == 1
+	})
+	clock.Set(deadline)
+	// The fake clock stands at the rest the timer computed: a pass armed later never fires, so a
+	// bounded real wait tells an owed pass at the rest from one delayed past it.
+	var owedPass map[string]any
+	testwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the owed pass by the rest the timer computed", func() bool {
+		lines := linesOf(t, logged, loadPassMsg)
+		if len(lines) < 2 {
+			return false
+		}
+		owedPass = lines[1]
+		return true
+	})
+	if owedPass["fact"] != "intake.OwedPass" || owedPass["owed"] != true {
+		t.Fatalf("second pass = %v, want the timer's owed pass", owedPass)
+	}
+	beganText, _ := owedPass["began"].(string)
+	began, err := time.Parse(time.RFC3339Nano, beganText)
+	nanos, isNumber := owedPass["duration"].(float64)
+	if err != nil || !isNumber {
+		t.Fatalf("owed pass line %v: began %q (%v), duration %v, want a time and integer nanoseconds", owedPass, beganText, err, owedPass["duration"])
+	}
+	// The root moves when the owed pass commits, so its deadline is the rest plus that pass's own
+	// duration.
+	took := time.Duration(nanos)
+	if committed, bound := began.Add(took), confirmedAt.Add(due.rest+took); committed.After(bound) {
+		t.Fatalf("the owed pass committed at %s, after the rest %s and its duration %s from the confirmation at %s", committed, due.rest, took, confirmedAt)
+	}
+	testwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the root to wait on the person once the owed pass committed", func() bool {
+		return readIssue(t, r.pool, root).Phase == phase.AwaitingPerson
+	})
 }
