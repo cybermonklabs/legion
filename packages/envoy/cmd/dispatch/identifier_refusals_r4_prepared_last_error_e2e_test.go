@@ -293,6 +293,17 @@ func r4PreparedReadDeliveryFreshness(t *testing.T, s *r4PreparedStack) (lastReco
 	return lastReconcileAt, lastError
 }
 
+// r4PreparedRestartReconcile restarts the process so its delivery reconcile runs its at-start pass
+// again. That pass records its lease period served, and a restarted process's at-start pass skips
+// a served period without reading GitHub, so the served period is forgotten first.
+func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack) {
+	t.Helper()
+	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
+		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
+	}
+	s.restart(t, nil)
+}
+
 func r4PreparedReadDeliveryCause(t *testing.T, s *r4PreparedStack) (at *time.Time, succeeded bool, cause string, found bool) {
 	t.Helper()
 	var recorded time.Time
@@ -569,7 +580,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
-		stack.restart(t, nil)
+		r4PreparedRestartReconcile(t, stack)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		passes := map[string]r4PreparedContributorPass{}
 		for index, v := range variants {
@@ -577,7 +588,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 			body := makeBody(marker + ":" + v.token)
 			gh.setOverride(overrideKey, &r4PreparedReconcileOverride{Status: status, Body: body})
 			gh.resetCounts()
-			stack.restart(t, nil)
+			r4PreparedRestartReconcile(t, stack)
 			lastError, cause := r4PreparedAwaitFailedPass(t, stack, marker)
 			prefix := v.name + "|"
 			r4PreparedObserveDelivery(t, obs, prefix, stack)

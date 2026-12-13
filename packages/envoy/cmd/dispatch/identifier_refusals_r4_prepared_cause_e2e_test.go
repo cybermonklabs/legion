@@ -84,6 +84,15 @@ var r4PreparedCauseLogToken = map[r4PreparedCauseBodyMode]string{
 	r4PreparedCauseCutClean:       "€XY€",
 }
 
+// r4PreparedCauseLogMessage is each loop's own log message for the read it gave up on; a token
+// alone also matches other lines that carry the stand-in's answer, such as the rate reading's.
+var r4PreparedCauseLogMessage = map[githubreads.Read]string{
+	githubreads.WebhookRedelivery:  `msg="webhook redelivery sweep failed"`,
+	githubreads.DeliveryReconcile:  `msg="dispatch delivery: GitHub App permission check"`,
+	githubreads.ArchitectureImport: `msg="dispatch architecture: sync failed"`,
+	githubreads.CIReconcile:        `msg="ci reconcile did not read a head"`,
+}
+
 type r4PreparedCauseGitHub struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -376,7 +385,7 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			})
 			r4PreparedObserveRow(obs, prefix+"healthz", key, map[string]any{"state": "failed", "cause": r4PreparedUnclock(healthCause)})
 			// The loop's log line carries the error the read returned, which no conversion touches.
-			lines := stack.Process.logLines("level=", r4PreparedCauseLogToken[mode])
+			lines := stack.Process.logLines("level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode])
 			if len(lines) == 0 {
 				t.Errorf("%s %s (%s): the loop logged no line holding the returned error", role.Name, family, mode)
 			} else {
@@ -444,7 +453,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "cause-"+kind, "1h")
 		defer stack.stop(t)
-		stack.restart(t, nil)
+		r4PreparedRestartReconcile(t, stack)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, found := r4PreparedReadDeliveryCause(t, stack)
 		if !found {
@@ -466,7 +475,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		case "shutdown":
 			gh.setOverride("graphql", &r4PreparedReconcileOverride{Block: true})
 		}
-		stack.restart(t, nil)
+		r4PreparedRestartReconcile(t, stack)
 		var got outcome
 		if kind == "shutdown" {
 			select {
