@@ -386,18 +386,22 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Logf("booted the daemon of %d rows in %s", len(b.rows), took.Round(time.Millisecond))
 }
 
-// bootUnwaited starts the daemon as boot does and waits for nothing: a test that holds the boot's
-// own fact (DaemonBooted) waits for what it holds.
+// bootUnwaited starts the daemon as boot does and waits only until it serves HTTP: a test that
+// holds the boot's own reads or fact waits for what it holds.
 func (b *replayBoot) bootUnwaited(tune func(*overrides)) {
 	b.t.Helper()
 	started := b.start(tune)
-	b.secondBoot = time.Since(started)
+	b.bootTook = time.Since(started)
 }
 
 // start starts the daemon, and answers when it began.
 func (b *replayBoot) start(tune func(*overrides)) time.Time {
 	b.t.Helper()
 	started := time.Now()
+	if b.d != nil {
+		// A daemon booted again on the same configuration takes a held port of its own.
+		rebindHeldPorts(b.t, &b.cfg)
+	}
 	b.rt, b.built = fake.NewRuntime(), &built{}
 	b.rt.InPod = true
 	o := fakeRuntime(b.rt, b.built)
@@ -1189,7 +1193,15 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method != http.MethodGet:
 		g.miss(w, req)
 	case len(tail) == 0:
-		write(map[string]any{"full_name": repo, "name": parts[1], "default_branch": "main", "owner": map[string]string{"login": parts[0]}})
+		// GitHub answers a repository under the name it holds it under now, its own spelling, the
+		// name a renamed repository moved to whichever name the request named.
+		spelled := repo
+		for _, p := range pulls {
+			spelled = p.spelled
+			break
+		}
+		owner, name, _ := strings.Cut(spelled, "/")
+		write(map[string]any{"full_name": spelled, "name": name, "default_branch": "main", "owner": map[string]string{"login": owner}})
 	case len(tail) == 2 && tail[0] == "branches":
 		write(map[string]any{"name": tail[1], "protected": false, "commit": map[string]string{"sha": liveBaseSHAOf(repo)}})
 	case len(tail) == 3 && tail[0] == "rules" && tail[1] == "branches":
