@@ -44,6 +44,12 @@ def pattern_sets(root):
             if name in names:
                 raise ValueError(f"duplicate configuration {name}")
             names.add(name)
+            scopes = configuration.get("dispatch_scopes", [])
+            if (type(configuration.get("required", False)) is not bool
+                    or not isinstance(scopes, list)
+                    or any(scope not in ("dispatch-two-builds", "formal-models-deep") for scope in scopes)
+                    or len(scopes) != len(set(scopes))):
+                raise ValueError(f"{name}: invalid required population or dispatch scopes")
             if not configuration["pattern_sets"]:
                 raise ValueError(f"{name}: no pattern sets")
             executor = configuration["executor"]
@@ -416,12 +422,23 @@ def read_configured_plan(path, head, run_id, attempt):
                 or plan_attempt > current_attempt
                 or plan["selection_complete"] is not True
                 or not isinstance(plan["entries"], list)
+                or not plan["entries"]
                 or not isinstance(plan["requested"], dict)):
             raise ValueError("missing, wrong-head, wrong-run or incomplete configured plan")
         failed = plan["outputs"]["planner_failed"]
         if (failed not in ("true", "false") or bool(plan.get("placement_error")) != (failed == "true")
                 or plan["profile"] not in ("full", "pull-request")):
             raise ValueError("inconsistent planning verdict/profile")
+        comparison = plan.get("comparison")
+        if comparison is not None:
+            if (not isinstance(comparison, dict) or comparison.get("commit") is not None
+                    or plan.get("ci_base_sha") or comparison.get("kind") not in ("none", "not-required")
+                    or comparison["kind"] == "none" and plan["event"] != ""
+                    or comparison["kind"] == "not-required" and
+                       (plan["event"] != "workflow_dispatch" or plan.get("scope") != "formal-models-deep")):
+                raise ValueError("invalid no-history comparison")
+        elif not re.fullmatch(r"[0-9a-f]{40}", plan.get("ci_base_sha", "")):
+            raise ValueError("missing comparison base")
         seen, selected = set(), {}
         for entry in plan["entries"]:
             identity = entry["entry"]

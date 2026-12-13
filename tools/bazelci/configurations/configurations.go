@@ -27,17 +27,21 @@ type File struct {
 // Configuration describes an invocation before its sorted labels are divided into dedicated legs.
 // Native configurations describe graph admission only; their existing workflow runs the command.
 type Configuration struct {
-	Name         string       `json:"name"`
-	Architecture string       `json:"architecture"`
-	Command      string       `json:"command"`
-	StartupFlags []string     `json:"startup_flags,omitempty"`
-	Flags        []string     `json:"flags"`
-	Tag          string       `json:"tag,omitempty"`
-	RunUnder     string       `json:"run_under,omitempty"`
-	Execution    string       `json:"execution"`
-	Profile      string       `json:"profile,omitempty"`
-	Executor     Executor     `json:"executor"`
-	PatternSets  []PatternSet `json:"pattern_sets"`
+	Name         string   `json:"name"`
+	Architecture string   `json:"architecture"`
+	Command      string   `json:"command"`
+	StartupFlags []string `json:"startup_flags,omitempty"`
+	Flags        []string `json:"flags"`
+	Tag          string   `json:"tag,omitempty"`
+	RunUnder     string   `json:"run_under,omitempty"`
+	Execution    string   `json:"execution"`
+	Profile      string   `json:"profile,omitempty"`
+	// Required prevents graph reach from dropping prerequisites of independently admitted callers.
+	Required bool `json:"required,omitempty"`
+	// Scopes admits prerequisites without pulling the caller's other workloads into a specialized dispatch.
+	Scopes      []string     `json:"dispatch_scopes,omitempty"`
+	Executor    Executor     `json:"executor"`
+	PatternSets []PatternSet `json:"pattern_sets"`
 }
 
 // Executor names a literal source job and its concrete matrix coordinates in leg order.
@@ -237,6 +241,11 @@ func (c Configuration) validate() error {
 	}
 	if !slices.Contains([]string{"", "pull-request", "full"}, c.Profile) {
 		return fmt.Errorf("invalid profile %q", c.Profile)
+	}
+	for i, scope := range c.Scopes {
+		if !slices.Contains([]string{"dispatch-two-builds", "formal-models-deep"}, scope) || slices.Contains(c.Scopes[:i], scope) {
+			return fmt.Errorf("invalid or duplicate dispatch scope %q", scope)
+		}
 	}
 	if c.Tag != "" && (!slices.Contains([]string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}, c.Tag) || c.Command != "test") {
 		return fmt.Errorf("invalid tagged test mode %q", c.Tag)

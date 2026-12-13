@@ -6,6 +6,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -991,6 +992,92 @@ printf '%s\\n' LEGION_RUNNER_TOOLS=fixture-runner LEGION_SERVICE_IMAGES=fixture-
         refs = self.context("pull-request", "references")
         self.assertNotIn("merge", self.admitted(self.document, refs))
         self.assertIn("merge", self.admitted(no_selection, refs))
+
+
+class ConfiguredPrerequisiteContracts(unittest.TestCase):
+    def deep_plan(self, root):
+        catalog = {c["name"]: c for c in json.loads((REPO / ".github/ci/configurations.json").read_text())["configurations"]}
+        entries = []
+        for name, selected, label in (
+            ("formal-models-validate-manifest", True, "//tools/models/cmd/models:validate_manifest"),
+            ("formal-models", False, None),
+            ("test-go-work-sum", False, None),
+        ):
+            configuration = catalog[name]
+            executor = configuration["executor"]
+            caller, unit = configuration["pattern_sets"][0]["from"].split("/", 1)
+            body = (label + "\n").encode() if label else b""
+            relative = name + ".txt"
+            (root / relative).write_bytes(body)
+            entries.append({
+                "entry": name + "-1", "caller": caller, "unit": unit, "leg": 1,
+                "architecture": configuration["architecture"], "workflow": executor["workflow"],
+                "job": executor["job"], "matrix": executor["matrix"][0],
+                "deadline_minutes": executor["deadline_minutes"], "selected": selected,
+                "groups": [{"configuration": name, "execution": configuration["execution"], "command": "test",
+                            "startup_flags": [], "flags": [], "labels_file": relative,
+                            "labels_sha256": hashlib.sha256(body).hexdigest(), "count": int(selected)}],
+            })
+        document = {
+            "schema": 1, "selection_complete": True, "head": NEW_SHA, "event": "workflow_dispatch",
+            "profile": "full", "scope": "formal-models-deep", "run_id": "42", "run_attempt": "1",
+            "comparison": {"kind": "not-required", "commit": None}, "registry_mode": "head",
+            "entries": entries, "requested": {"formal-models": {"validate-manifest": [1]}},
+            "outputs": {"planner_failed": "false"},
+        }
+        path = root / "configured-plan.json"
+        path.write_text(json.dumps(document))
+        return path, document
+
+    def test_catalog_reader_refuses_malformed_prerequisite_metadata(self):
+        sys.path.insert(0, str(REPO / "bazel"))
+        from bazel_patterns import ConfigurationsFailed, pattern_sets
+
+        pattern_sets(REPO)
+        catalog = json.loads((REPO / ".github/ci/configurations.json").read_text())["configurations"]
+        source = next(c for c in catalog if c["name"] == "test-go-work-sum")
+        for fault in ({"required": "true"}, {"dispatch_scopes": "formal-models-deep"},
+                      {"dispatch_scopes": ["unknown"]}, {"dispatch_scopes": ["formal-models-deep"] * 2}):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                directory = root / ".github/ci"
+                directory.mkdir(parents=True)
+                configuration = {**source, **fault}
+                (directory / "configurations.json").write_text(json.dumps({"configurations": [configuration]}))
+                with self.assertRaises(ConfigurationsFailed):
+                    pattern_sets(root)
+
+    def test_deep_plan_reader_preserves_groups_and_no_history_provenance(self):
+        sys.path.insert(0, str(REPO / "bazel"))
+        from bazel_patterns import ConfigurationsFailed, read_configured_plan
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path, document = self.deep_plan(root)
+            loaded = read_configured_plan(path, NEW_SHA, "42", "2")
+            self.assertEqual(loaded["entries"][0]["groups"][0]["labels"],
+                             ["//tools/models/cmd/models:validate_manifest"])
+            self.assertEqual((loaded["event"], loaded["profile"], loaded["scope"], loaded["run_attempt"]),
+                             ("workflow_dispatch", "full", "formal-models-deep", "1"))
+            self.assertEqual(loaded["comparison"], {"kind": "not-required", "commit": None})
+            self.assertEqual(loaded["plan_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            for fault in ("empty entries", "wrong scope", "wrong event", "fabricated base", "missing group", "changed labels"):
+                broken = copy.deepcopy(document)
+                if fault == "empty entries":
+                    broken["entries"], broken["requested"] = [], {}
+                elif fault == "wrong scope":
+                    broken["scope"] = "dispatch-two-builds"
+                elif fault == "wrong event":
+                    broken["event"] = "pull_request"
+                elif fault == "fabricated base":
+                    broken["ci_base_sha"] = OLD_SHA
+                elif fault == "missing group":
+                    broken["entries"] = broken["entries"][1:]
+                else:
+                    (root / "formal-models-validate-manifest.txt").write_text("//other:target\n")
+                path.write_text(json.dumps(broken))
+                with self.subTest(fault=fault), self.assertRaises(ConfigurationsFailed):
+                    read_configured_plan(path, NEW_SHA, "42", "2")
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

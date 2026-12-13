@@ -1741,6 +1741,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [],
+      "dispatch_scopes": ["formal-models-deep"],
       "executor": {
         "workflow": ".github/workflows/ci-job-formal-models.yaml",
         "job": "formal-models",
@@ -1785,6 +1786,8 @@
       "execution": "bazel",
       "command": "test",
       "flags": [],
+      "required": true,
+      "dispatch_scopes": ["dispatch-two-builds", "formal-models-deep"],
       "executor": {
         "workflow": ".github/workflows/ci-job-lint.yaml",
         "job": "lint",
@@ -1822,6 +1825,8 @@
       "execution": "bazel",
       "command": "test",
       "flags": [],
+      "required": true,
+      "dispatch_scopes": ["dispatch-two-builds", "formal-models-deep"],
       "executor": {
         "workflow": ".github/workflows/ci-job-lint.yaml",
         "job": "private-names",
@@ -2267,6 +2272,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [],
+      "required": true,
       "executor": {
         "workflow": ".github/workflows/ci-job-test.yaml",
         "job": "test",

@@ -255,3 +255,181 @@ func TestSharePreservesOriginalContiguousLegs(t *testing.T) {
 		t.Fatal("unused literal leg acquired another leg's work")
 	}
 }
+
+func TestRunCatalogPrerequisitesAndIntentionalSkips(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	root, base, head := plannedRepository(t, map[string]string{"input": "base"}, map[string]string{"input": "head"})
+	catalog, d := prerequisiteCatalog(t)
+	reader := followReader(t)
+	fixture, err := filepath.Abs("../../testdata/bazel/cold/bep.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PREREQUISITE_BEP_FIXTURE", fixture)
+	producer := filepath.Join(t.TempDir(), "bazel")
+	body := `#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[:2] == ["test", "--config=ci"], args
+def argument(name):
+    return next(arg.split("=", 1)[1] for arg in args if arg.startswith(name + "="))
+labels = Path(argument("--target_pattern_file")).read_text().splitlines()
+assert len(labels) == 1, labels
+Path(argument("--build_event_json_file")).write_text(
+    Path(os.environ["PREREQUISITE_BEP_FIXTURE"]).read_text().replace("//:pass_test", labels[0]))
+`
+	if err := os.WriteFile(producer, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, only string
+		deep       bool
+		want       map[string][]string
+		skip       string
+	}{
+		{
+			name: "deep", deep: true, skip: "test/go-work-sum",
+			want: map[string][]string{
+				"lint/lint-checks":                {"//.github/scripts:check_bun_version"},
+				"lint/private-names":              {"//.github/scripts:check_private_names_public"},
+				"formal-models/validate-manifest": {"//tools/models/cmd/models:validate_manifest"},
+			},
+		},
+		{
+			name: "two-builds", only: "dispatch-two-builds", skip: "formal-models/validate-manifest",
+			want: map[string][]string{
+				"lint/lint-checks":   {"//.github/scripts:check_bun_version"},
+				"lint/private-names": {"//.github/scripts:check_private_names_public"},
+			},
+		},
+		{
+			name: "unrelated-pr-reach", skip: "formal-models/validate-manifest",
+			want: map[string][]string{
+				"lint/private-names": {"//.github/scripts:check_private_names_public"},
+				"test/go-work-sum":   {"//.github/scripts:check_go_work_sum"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := planOptions{head: head, base: base, event: "workflow_dispatch", mode: "head", only: tc.only, deep: tc.deep}
+			if tc.deep {
+				opts.base = ""
+			} else if tc.only == "" {
+				opts.event, opts.reached = "pull_request", map[string]bool{"//unrelated:target": true}
+			}
+			p, err := plan(catalog, opts, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.event == "pull_request" {
+				applyCatalogPlacement(t, p)
+			}
+			path := filepath.Join(t.TempDir(), "configured-plan.json")
+			if err := writePlan(path, p); err != nil {
+				t.Fatal(err)
+			}
+			visited := map[string]bool{}
+			for _, e := range p.Entries {
+				source := e.Caller + "/" + e.Unit
+				want, required := tc.want[source]
+				if !required && source != tc.skip {
+					continue
+				}
+				visited[source] = true
+				args := []string{"--plan", path, "--root", root, "--workflow", e.Workflow, "--source", source}
+				var out, diagnostics bytes.Buffer
+				if code := runList(args, &out, &diagnostics); code != 0 {
+					t.Fatalf("%s: list exited %d: %s", source, code, diagnostics.String())
+				}
+				var listed struct {
+					Selected  bool     `json:"selected"`
+					Labels    []string `json:"labels"`
+					Selection string   `json:"selection"`
+				}
+				if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
+					t.Fatal(err)
+				}
+				if listed.Selected != required || !slices.Equal(listed.Labels, want) || len(listed.Selection) != 64 {
+					t.Fatalf("%s: selection=%+v, want labels=%v required=%v", source, listed, want, required)
+				}
+				keep := filepath.Join(t.TempDir(), "evidence")
+				runArgs := append(slices.Clone(args), "--selection", listed.Selection, "--keep", keep, "--bazel", producer, "--verdict-reader", reader)
+				if code := runRun(runArgs, &out, &diagnostics); code != 0 {
+					t.Fatalf("%s: run exited %d: %s", source, code, diagnostics.String())
+				}
+				if !required {
+					if _, err := os.Stat(keep); !os.IsNotExist(err) {
+						t.Fatalf("intentionally unselected %s executed: %v", source, err)
+					}
+					continue
+				}
+				targets, err := os.ReadFile(filepath.Join(keep, "targets.txt"))
+				if err != nil || string(targets) != strings.Join(want, "\n")+"\n" {
+					t.Fatalf("%s: executed labels=%q error=%v, want %v", source, targets, err, want)
+				}
+				raw, err := os.ReadFile(filepath.Join(keep, "invocation.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var identity invocationIdentity
+				if err := json.Unmarshal(raw, &identity); err != nil {
+					t.Fatal(err)
+				}
+				if identity.PlanSHA256 != listed.Selection || identity.Entry != e.Entry || identity.Head != head || identity.Workflow != e.Workflow || identity.PlanRunAttempt != "1" {
+					t.Fatalf("prerequisite provenance changed: %+v", identity)
+				}
+				bad := append(slices.Clone(args), "--selection", strings.Repeat("0", 64), "--keep", keep, "--bazel", producer, "--verdict-reader", reader)
+				if code := runRun(bad, &out, &diagnostics); code != statusIncomplete {
+					t.Fatalf("changed selection executed %s: %d", source, code)
+				}
+			}
+			if len(visited) != len(tc.want)+1 {
+				t.Fatalf("required or intentionally skipped sources are missing: %v", visited)
+			}
+			for _, source := range []string{"missing/unit", "formal-models/missing"} {
+				args := []string{"--plan", path, "--root", root, "--workflow", ".github/workflows/ci-job-formal-models.yaml", "--source", source}
+				var out, diagnostics bytes.Buffer
+				if code := runList(args, &out, &diagnostics); code == 0 {
+					t.Fatalf("missing group %s passed list", source)
+				}
+				args = append(args, "--keep", filepath.Join(t.TempDir(), "evidence"), "--bazel", producer, "--verdict-reader", reader)
+				if code := runRun(args, &out, &diagnostics); code != statusIncomplete {
+					t.Fatalf("missing group %s passed run: %d", source, code)
+				}
+			}
+		})
+	}
+}
+
+func TestRunRefusesFailedPlanEvenForAnUnselectedEntry(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	root, base, head := plannedRepository(t, map[string]string{"input": "base"}, map[string]string{"input": "head"})
+	p, _ := planFixture(t, "pull_request")
+	p.Head, p.CIBaseSHA = head, base
+	p.Entries[0].Selected = false
+	if err := p.applyPlacement(); err != nil {
+		t.Fatal(err)
+	}
+	p.PlacementError = "unreadable placement"
+	p.Outputs["planner_failed"] = "true"
+	path := filepath.Join(t.TempDir(), "configured-plan.json")
+	if err := writePlan(path, p); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	args := []string{"--plan", path, "--root", root, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "1"}
+	if code := runList(args, &out, &diagnostics); code == 0 {
+		t.Fatal("failed planning became an empty successful list")
+	}
+	keep := filepath.Join(t.TempDir(), "evidence")
+	args = append(args, "--keep", keep, "--bazel", filepath.Join(keep, "absent-bazel"), "--verdict-reader", filepath.Join(keep, "absent-reader"))
+	if code := runRun(args, &out, &diagnostics); code != statusIncomplete {
+		t.Fatalf("failed planning became a successful skip: %d", code)
+	}
+	if _, err := os.Stat(keep); !os.IsNotExist(err) {
+		t.Fatalf("refused planning started execution: %v", err)
+	}
+}

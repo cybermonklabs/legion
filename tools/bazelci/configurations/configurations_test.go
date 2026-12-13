@@ -228,3 +228,23 @@ func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 		}
 	}
 }
+
+func TestReadRequiredDispatchScopes(t *testing.T) {
+	for _, scopes := range [][]string{nil, {"dispatch-two-builds"}, {"formal-models-deep"}, {"dispatch-two-builds", "formal-models-deep"}} {
+		c := fixtureConfiguration()
+		c.Required = true
+		c.Scopes = scopes
+		path, workflow := writeFixture(t, c)
+		if _, err := Read(path, workflow); err != nil {
+			t.Fatalf("valid prerequisite scopes %v: %v", scopes, err)
+		}
+	}
+	for _, scopes := range [][]string{{""}, {"full"}, {"formal-models-deep", "formal-models-deep"}} {
+		c := fixtureConfiguration()
+		c.Scopes = scopes
+		path, workflow := writeFixture(t, c)
+		if _, err := Read(path, workflow); err == nil {
+			t.Fatalf("accepted invalid prerequisite scopes %v", scopes)
+		}
+	}
+}

@@ -21,7 +21,7 @@ No enclosing Bazel test starts another Bazel command.
 After the required pool ends, the configured-plan action runs `lint/lint-checks`, `lint/daemon-api-contract` and the selected `lint/go-notices` population.
 Their membership comes only from `.github/ci/configurations.json`.
 The lint producer's existing pull-request hold remains unchanged.
-The contract check keeps its event gate and prepared base.
+The contract check (`.github/workflows/ci-job-lint.yaml#daemon-api-contract`) keeps its event gate and prepared base.
 The release checks keep the `go_notices` gate and restored Go caches.
 The actions still run after an earlier required check fails, unless the workflow is cancelled.
 
@@ -29,6 +29,9 @@ The actions still run after an earlier required check fails, unless the workflow
 The lock check no longer rewrites the checkout's bun.lock before other checks read it.
 The Gazelle test always executes over the full checkout.
 The public-name job runs `lint/private-names` separately, with public-only mode set by its target.
+The catalog's `required` keeps each eligible population whole despite narrowed graph reach.
+Its `dispatch_scopes` admits a named configuration into a specialized dispatch without admitting the caller's other configurations.
+Profile and measured-placement gates still apply.
 
 
 ## Why the quality report reads a worktree of HEAD
@@ -36,16 +39,21 @@ The public-name job runs `lint/private-names` separately, with public-only mode 
 The quality report's tools write the tree they read: on a change that reaches the dashboard's
 composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans
 and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
-`bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
+`bun install --frozen-lockfile` and builds packages/contracts.
+In the job's checkout, which
 `tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
 a pull request, those writes would race the pooled required checks and the Bazel steps that read
 the checkout: the Bazel graph's `glob(["**"])` of each package's `all_files` reads every file under
-`packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists. So the plain step
+`packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists.
+So the plain step
 `quality-head` makes a worktree of HEAD under `$RUNNER_TEMP/quality-head` before the report is
-queued, and the report reads it through `--repo`. The report takes the worktree for the head, since
+queued, and the report reads it through `--repo`.
+The report takes the worktree for the head, since
 its HEAD is the head, and reads its base, the head's first parent, from the object store the two
-trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
-reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
+trees share.
+The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
+reads.
+The cost is the worktree's checkout of the tree, in that step, and, when tsc,
 dependency-cruiser or Knip run, an install into the worktree, in the report's pool.
 When tsc runs, it also copies each prepared side, including installed dependencies, into a sibling
 twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).

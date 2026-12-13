@@ -66,8 +66,8 @@ func selectedEntry(f selectionFlags) (*shardPlan, entry, string, error) {
 	if err := p.checkIdentity(head, os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")); err != nil {
 		return nil, entry{}, "", err
 	}
-	if p.Event == "" && p.PlacementError != "" {
-		return nil, entry{}, "", fmt.Errorf("local placement is incomplete: %s", p.PlacementError)
+	if p.PlacementError != "" {
+		return nil, entry{}, "", fmt.Errorf("placement is incomplete: %s", p.PlacementError)
 	}
 	var chosen entry
 	found := false

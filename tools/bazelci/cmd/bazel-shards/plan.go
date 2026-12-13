@@ -277,7 +277,9 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 	}
 	if opts.deep {
 		p.Scope = "formal-models-deep"
-		p.Comparison = &comparison{Kind: "not-required"}
+		if opts.base == "" {
+			p.Comparison = &comparison{Kind: "not-required"}
+		}
 	} else if opts.only != "" {
 		p.Scope = opts.only
 	}
@@ -285,11 +287,11 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 	units := map[string]map[string][]int{}
 	qualityMarked := false
 	for _, c := range file.Configurations {
-		if opts.deep {
-			continue
-		}
 		caller, unit, _ := strings.Cut(c.PatternSets[0].From, "/")
-		eligible := !(c.Profile == "pull-request" && p.Profile != "pull-request" && opts.event != "schedule" || c.Profile == "full" && p.Profile == "pull-request") && (opts.only == "" || caller == opts.only)
+		eligible := !(c.Profile == "pull-request" && p.Profile != "pull-request" && opts.event != "schedule" || c.Profile == "full" && p.Profile == "pull-request")
+		if opts.deep || opts.only != "" {
+			eligible = eligible && (slices.Contains(c.Scopes, p.Scope) || !opts.deep && caller == opts.only)
+		}
 		expression := c.Expression()
 		targets, ok := queried[expression]
 		if !ok {
@@ -345,7 +347,7 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			}
 			flags = append(flags, "--test_filter="+filter)
 		}
-		whole := opts.reached == nil || opts.changedWorkflows[".github/workflows/ci.yaml"] || opts.changedWorkflows[c.Executor.Workflow]
+		whole := c.Required || opts.reached == nil || opts.changedWorkflows[".github/workflows/ci.yaml"] || opts.changedWorkflows[c.Executor.Workflow]
 		if opts.reached["//.github/ci/jobs:"+caller+"_steps"] || opts.reached["//.github/ci/jobs:"+unit+"_steps"] {
 			whole = true
 		}
@@ -536,7 +538,7 @@ func readPlan(path string) (*shardPlan, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return nil, fmt.Errorf("trailing or malformed plan JSON")
 	}
-	if p.Schema != planSchema || !p.SelectionComplete || !fullCommit.MatchString(p.Head) || p.Entries == nil || p.Outputs == nil {
+	if p.Schema != planSchema || !p.SelectionComplete || !fullCommit.MatchString(p.Head) || len(p.Entries) == 0 || p.Outputs == nil {
 		return nil, fmt.Errorf("incomplete configured plan")
 	}
 	plannerFailed := p.Outputs["planner_failed"]
@@ -564,7 +566,7 @@ func readPlan(path string) (*shardPlan, error) {
 				return nil, fmt.Errorf("invalid local no-base comparison")
 			}
 		case "not-required":
-			if p.Comparison.Commit != nil || p.CIBaseSHA != "" || p.Event != "workflow_dispatch" || p.Scope != "formal-models-deep" || len(p.Entries) != 0 {
+			if p.Comparison.Commit != nil || p.CIBaseSHA != "" || p.Event != "workflow_dispatch" || p.Scope != "formal-models-deep" {
 				return nil, fmt.Errorf("invalid no-history specialized dispatch")
 			}
 		default:

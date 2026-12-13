@@ -435,7 +435,6 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
-        ".github/ci/pull-request-held-back.json",
         ".github/ci/stable-proofs.json",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
@@ -459,8 +458,8 @@ exports_files(
     ],
 )
 
-# The configured population catalog is also read by the native coverage inventory harness and by
-# the catalog reader's test.
+# The configured population catalog is also read by the native coverage inventory harness and
+# the catalog reader's and configured planner's tests.
 # keep
 exports_files(
     [".github/ci/configurations.json"],
@@ -468,7 +467,17 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//bazel:__pkg__",
+        "//tools/bazelci/cmd/bazel-shards:__pkg__",
         "//tools/bazelci/configurations:__pkg__",
+    ],
+)
+
+exports_files(
+    [".github/ci/pull-request-held-back.json"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//tools/bazelci/cmd/bazel-shards:__pkg__",
     ],
 )
 
@@ -626,6 +635,7 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//tools/bazelci/cmd/bazel-shards:__pkg__",
         "//tools/bazelci/configurations:__pkg__",
     ],
 )

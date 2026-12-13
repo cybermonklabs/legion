@@ -282,20 +282,47 @@ const (
 	// fullPopulation is an ordinary dispatch: one that records no pull request and does not select
 	// as one, which since #8936 requests the full eligible population.
 	fullPopulation = "full population"
+
+	deepModelsPopulation = "formal-models-deep"
+	twoBuildsPopulation  = "dispatch-two-builds"
 )
 
 // selection names the population a run's recorded event fields select, or "" for a shape that is
 // none of those.
 func (f *eventFields) selection() string {
-	switch {
-	case f.EventName == "pull_request" && f.SelectsAsPullRequest && f.PullRequest != nil && f.PullRequest.Number != nil:
-		return pullRequestSelection
-	case f.EventName == "workflow_dispatch" && f.SelectsAsPullRequest && f.PullRequest != nil && f.PullRequest.Number == nil:
-		return selectedDispatch
-	case f.EventName == "workflow_dispatch" && !f.SelectsAsPullRequest && f.PullRequest == nil:
-		return fullPopulation
+	switch f.EventName {
+	case "pull_request":
+		if f.SelectsAsPullRequest && f.PullRequest != nil && f.PullRequest.Number != nil {
+			return pullRequestSelection
+		}
+		return ""
+	case "workflow_dispatch":
+		if f.SelectsAsPullRequest {
+			if f.PullRequest == nil || f.PullRequest.Number != nil {
+				return ""
+			}
+		} else if f.PullRequest != nil {
+			return ""
+		}
+	default:
+		return ""
 	}
-	return ""
+	deep, twoBuilds := f.input("formal-models-deep") == "true", f.input("two-builds-previous") != ""
+	if f.SelectsAsPullRequest {
+		if deep || twoBuilds {
+			return ""
+		}
+		return selectedDispatch
+	}
+	switch {
+	case deep && twoBuilds:
+		return ""
+	case deep:
+		return deepModelsPopulation
+	case twoBuilds:
+		return twoBuildsPopulation
+	}
+	return fullPopulation
 }
 
 // dispatchDefaults reads the workflow_dispatch inputs a ci.yaml declares, each with its default
@@ -600,13 +627,17 @@ func selectionProblems(m *proofManifest, r *runRecord) []string {
 	if sel.everyJob() {
 		problems = append(problems, "it is an every-job dispatch")
 	}
-	switch sel.selection() {
-	case fullPopulation:
+	switch selected := sel.selection(); selected {
+	case fullPopulation, deepModelsPopulation, twoBuildsPopulation:
 		route := map[string]string{"head": "selective head proof", "base": "base proof", "measurement": "measurement proof"}[r.Side]
 		if route == "" {
 			route = "proof"
 		}
-		problems = append(problems, "it is an ordinary dispatch, which runs the full eligible population, so it is no "+route)
+		population := "an ordinary dispatch, which runs the full eligible population"
+		if selected != fullPopulation {
+			population = "a " + selected + " dispatch, which runs only its specialized population and required prerequisites"
+		}
+		problems = append(problems, "it is "+population+", so it is no "+route)
 	case "":
 		number := "no pull request"
 		if pr := sel.PullRequest; pr != nil && pr.Number != nil {

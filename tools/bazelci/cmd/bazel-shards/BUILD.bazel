@@ -8,6 +8,9 @@ go_test(
         "run_test.go",
     ],
     data = [
+        "//:.github/ci/configurations.json",  # keep
+        "//:.github/ci/pull-request-held-back.json",  # keep
+        "//:github_workflows",  # keep
         "//tools:bazelci_testdata",
         "//tools/bazelci/cmd/bazel-cache",
     ],

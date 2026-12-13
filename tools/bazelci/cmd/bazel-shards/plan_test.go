@@ -552,24 +552,39 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 			two.Name = "two-builds"
 			two.PatternSets = []configurations.PatternSet{{From: "dispatch-two-builds/dispatch-two-builds-go", Patterns: []string{"//two:test"}}}
 			catalog.Configurations = append(catalog.Configurations, two)
-			calls := 0
+			for _, prerequisite := range []struct {
+				name, source string
+				scopes       []string
+			}{
+				{"lint", "lint/lint-checks", []string{"dispatch-two-builds", "formal-models-deep"}},
+				{"public-names", "lint/private-names", []string{"dispatch-two-builds", "formal-models-deep"}},
+				{"manifest", "formal-models/validate-manifest", []string{"formal-models-deep"}},
+			} {
+				c := two
+				c.Name = prerequisite.name
+				c.Required = prerequisite.name != "manifest"
+				c.Scopes = prerequisite.scopes
+				c.Executor.Matrix = []map[string]any{{}}
+				c.PatternSets = []configurations.PatternSet{{From: prerequisite.source, Patterns: []string{"//" + c.Name + ":test"}}}
+				catalog.Configurations = append(catalog.Configurations, c)
+			}
 			base := testBase
 			if deep {
 				base = ""
 			}
 			p, err := plan(catalog, planOptions{head: testHead, base: base, event: tc.event, mode: "head", only: only, deep: deep}, dependencies{query: func(string) ([]target, error) {
-				calls++
 				return []target{{Label: "//p:test"}}, nil
 			}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if deep {
-				if calls != 0 || len(p.Entries) != 0 || len(p.Requested) != 0 || p.Comparison == nil || p.Comparison.Kind != "not-required" || p.Scope != "formal-models-deep" {
-					t.Fatalf("deep native dispatch acquired configured work: %+v", p)
+				want := map[string][]string{"lint-1": {"//p:test"}, "public-names-1": {"//p:test"}, "manifest-1": {"//p:test"}}
+				if !reflect.DeepEqual(selectedPopulation(p), want) || p.Comparison == nil || p.Comparison.Kind != "not-required" || p.Scope != "formal-models-deep" {
+					t.Fatalf("deep dispatch lost prerequisites or acquired filtered workloads: %+v", p)
 				}
 			} else if only != "" {
-				if len(p.Requested) != 1 || len(p.Requested["dispatch-two-builds"]) != 1 || p.Outputs["caller"] != "false" || p.Outputs["dispatch_two_builds_go"] != "true" {
+				if len(p.Requested) != 2 || len(p.Requested["dispatch-two-builds"]) != 1 || len(p.Requested["lint"]) != 2 || p.Outputs["caller"] != "false" || p.Outputs["dispatch_two_builds_go"] != "true" {
 					t.Fatalf("two-build-only scope leaked another caller: %+v", p)
 				}
 			} else if p.Outputs["caller"] != "true" || p.Outputs["dispatch_two_builds_go"] != "true" {
@@ -820,5 +835,154 @@ fi
 				t.Fatalf("selected population = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func prerequisiteCatalog(t *testing.T) (*configurations.File, dependencies) {
+	t.Helper()
+	root := "../../../.."
+	catalog, err := configurations.Read(filepath.Join(root, ".github/ci/configurations.json"), filepath.Join(root, ".github/workflows/ci.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"lint-checks", "lint-private-names", "formal-models", "formal-models-validate-manifest", "test-go-work-sum", "dispatch-two-builds-browser"}
+	catalog.Configurations = slices.DeleteFunc(catalog.Configurations, func(c configurations.Configuration) bool { return !slices.Contains(names, c.Name) })
+	if len(catalog.Configurations) != len(names) {
+		t.Fatal("required catalog fixture population is missing")
+	}
+	return catalog, dependencies{query: func(expression string) ([]target, error) {
+		for _, c := range catalog.Configurations {
+			if expression != c.Expression() {
+				continue
+			}
+			if c.Name == "lint-checks" {
+				return []target{{Label: "//.github/scripts:check_bun_version", Quality: true}}, nil
+			}
+			var targets []target
+			for _, set := range c.PatternSets {
+				for _, label := range set.Patterns {
+					targets = append(targets, target{Label: label, Quality: true})
+				}
+			}
+			return targets, nil
+		}
+		t.Fatalf("query outside the catalog: %s", expression)
+		return nil, nil
+	}}
+}
+
+func applyCatalogPlacement(t *testing.T, p *shardPlan) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../.github/ci/pull-request-held-back.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Outputs["held_back"] = string(raw)
+	if err := p.applyPlacement(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlanCatalogRequiredPrerequisites(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "")
+	catalog, d := prerequisiteCatalog(t)
+	for _, tc := range []struct {
+		name, event, only, base string
+		deep, quality           bool
+		reached                 map[string]bool
+		want                    map[string][]string
+	}{
+		{
+			name: "deep", event: "workflow_dispatch", deep: true,
+			want: map[string][]string{
+				"lint-checks-1":                     {"//.github/scripts:check_bun_version"},
+				"lint-private-names-1":              {"//.github/scripts:check_private_names_public"},
+				"formal-models-validate-manifest-1": {"//tools/models/cmd/models:validate_manifest"},
+			},
+		},
+		{
+			name: "deep with an actual supplied base", event: "workflow_dispatch", deep: true, base: testBase,
+			want: map[string][]string{
+				"lint-checks-1":                     {"//.github/scripts:check_bun_version"},
+				"lint-private-names-1":              {"//.github/scripts:check_private_names_public"},
+				"formal-models-validate-manifest-1": {"//tools/models/cmd/models:validate_manifest"},
+			},
+		},
+		{
+			name: "two builds", event: "workflow_dispatch", only: "dispatch-two-builds", base: testBase,
+			want: map[string][]string{
+				"lint-checks-1":                 {"//.github/scripts:check_bun_version"},
+				"lint-private-names-1":          {"//.github/scripts:check_private_names_public"},
+				"dispatch-two-builds-browser-1": {"//packages/dispatch:e2e_cross_build_first_rollout", "//packages/dispatch:e2e_cross_build_previous"},
+			},
+		},
+		{
+			name: "unrelated PR reach", event: "pull_request", base: testBase, reached: map[string]bool{"//unrelated:target": true},
+			want: map[string][]string{
+				"lint-private-names-1": {"//.github/scripts:check_private_names_public"},
+				"test-go-work-sum-1":   {"//.github/scripts:check_go_work_sum"},
+			},
+		},
+		{
+			name: "local required prerequisites retain PR reach", quality: true, base: testBase, reached: map[string]bool{"//unrelated:target": true},
+			want: map[string][]string{
+				"lint-private-names-1": {"//.github/scripts:check_private_names_public"},
+				"test-go-work-sum-1":   {"//.github/scripts:check_go_work_sum"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := plan(catalog, planOptions{head: testHead, base: tc.base, event: tc.event, mode: "head", only: tc.only, deep: tc.deep, quality: tc.quality, reached: tc.reached}, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.event == "pull_request" || tc.quality {
+				applyCatalogPlacement(t, p)
+			}
+			if got := selectedPopulation(p); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("selected labels = %v, want %v", got, tc.want)
+			}
+			path := filepath.Join(t.TempDir(), "configured-plan.json")
+			if err := writePlan(path, p); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := readPlan(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := selectedPopulation(loaded); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("digest-bound labels = %v, want %v", got, tc.want)
+			}
+			if loaded.CIBaseSHA != tc.base || loaded.Event != tc.event || loaded.RegistryMode != "head" {
+				t.Fatalf("comparison provenance changed: %+v", loaded)
+			}
+		})
+	}
+}
+
+func TestRunPlanRequiredQueryFailurePublishesNoUsablePlan(t *testing.T) {
+	root, base, _ := plannedRepository(t, map[string]string{"input": "base"}, map[string]string{"input": "head"})
+	directory := t.TempDir()
+	event := filepath.Join(directory, "event.json")
+	if err := os.WriteFile(event, []byte(`{"inputs":{"formal-models-deep":true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "configured-plan.json")
+	checkout := "../../../.."
+	var stdout, stderr bytes.Buffer
+	code := runPlan([]string{
+		"--root", root, "--base", base, "--registry-mode", "head", "--event-name", "workflow_dispatch", "--event-path", event,
+		"--configurations", filepath.Join(checkout, ".github/ci/configurations.json"),
+		"--workflow", filepath.Join(checkout, ".github/workflows/ci.yaml"), "--out", path,
+	}, &stdout, &stderr, dependencies{query: func(string) ([]target, error) { return nil, io.ErrUnexpectedEOF }})
+	if code != 1 {
+		t.Fatalf("failed required enumeration exited %d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("failed enumeration published a usable plan: %v", err)
+	}
+	if _, err := readPlan(path); err == nil {
+		t.Fatal("failed planning became an empty successful manifest")
 	}
 }
