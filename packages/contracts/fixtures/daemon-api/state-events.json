@@ -241,8 +241,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -650,8 +651,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -1065,8 +1067,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -1481,8 +1484,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -1898,8 +1902,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -2320,8 +2325,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -2758,8 +2764,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -3196,8 +3203,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -3624,8 +3632,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -4065,8 +4074,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {
@@ -4507,8 +4517,9 @@
           },
           {
             "name": "pool-capacity",
-            "status": "present",
-            "detail": "the image probe pod scheduled at its first attempt",
+            "status": "open",
+            "detail": "not read: no probe has reported yet",
+            "configLine": "capabilities.decided.pool-capacity: \"\u003creason\u003e\"",
             "source": "boot"
           },
           {

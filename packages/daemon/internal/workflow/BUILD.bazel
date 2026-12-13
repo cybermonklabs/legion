@@ -178,6 +178,7 @@ go_test(
         "conflict_running_checks_test.go",
         "cyber_policy_notice_test.go",
         "decisions_gate_row_test.go",
+        "deferred_listener_wake_test.go",
         "deployment_step_test.go",
         "design_news_agents_test.go",
         "design_news_baseline_test.go",
