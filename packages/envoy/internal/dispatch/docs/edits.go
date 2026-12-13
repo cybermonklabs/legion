@@ -3191,11 +3191,7 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 		match = pmdoc.Range{From: position, To: position + pmdoc.Size(formula)}
 		removed, weighed.With, empties = match, "", true
 	}
-	if err := refuseCrossing(tree, at, weighed, match, removed, spelled, byMarker, !empties); err != nil {
-		var crossed *ErrFindCrossesSpan
-		if empties && errors.As(err, &crossed) {
-			crossed.EmptiesSource = true
-		}
+	if err := refuseCrossing(tree, at, weighed, match, removed, spelled, byMarker, empties); err != nil {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, err
 	}
 	return r, at, spelled, byMarker, nil
@@ -3205,9 +3201,11 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 // op removes there (pmdoc.TextblockAt.CrossedSpan), text being written over its match where op is
 // a replace, and nil where it crosses none. The find matched r in the textblock at, spelling
 // spelled over it, and selected the item r opens where byMarker says its list marker did. The
-// refusal names the find to send in its place (findKeepingRange) where names says one keeps the
-// edit's scope, or else the span that stops every find and what of it the find leaves on a space.
-func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker, names bool) error {
+// refusal names the find to send in its place (findKeepingRange), or else the span that stops
+// every find and what of it the find leaves on a space. empties says the find lay inside an inline
+// formula's source that the edit leaves empty; its refusal names no find
+// (ErrFindCrossesSpan.EmptiesSource).
+func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker, empties bool) error {
 	at = tree.formula.weigh(at)
 	writes := op.Op == "replace"
 	span, crossing, written := crossedSpan(tree, at, op, r, removed, spelled, byMarker)
@@ -3219,7 +3217,7 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 	// before it. Every find that keeps the text this one named holds each such link whole, or it
 	// is refused for that link in turn, so the refusal is for those links and says why the find it
 	// names covers more than this one did.
-	refusal := &ErrFindCrossesSpan{Quote: op.Find, Writes: writes}
+	refusal := &ErrFindCrossesSpan{Quote: op.Find, Writes: writes, EmptiesSource: empties}
 	cut := at.CutLinksWrittenAsItsText(r, removed)
 	if len(cut) > 0 {
 		// The span CrossedSpan answered, or one past it, may be a link the find spells with
@@ -3261,7 +3259,7 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 	var blocking pmdoc.Crossing
 	// blockedWritten is the text the replace writes over the find that crosses Blocked.
 	var blockedWritten pmdoc.Written
-	if !names {
+	if empties {
 		quotes = nil
 	}
 	for index, quote := range quotes {
@@ -3866,7 +3864,7 @@ func applyReplace(tree *batchTree, op model.EditOp, sentWith string, budget *pmd
 			if removed, err = blockReplacementRemoves(at, r); err != nil {
 				return nil, err
 			}
-			if err := refuseCrossing(tree, at, op, r, removed, spelled, byMarker, true); err != nil {
+			if err := refuseCrossing(tree, at, op, r, removed, spelled, byMarker, false); err != nil {
 				return nil, err
 			}
 			// The blocks the document keeps are the second parse's, the one the batch pays for.
@@ -4517,17 +4515,16 @@ func codeReplacement(text string) *pmdoc.Node {
 // so ` q` is stored `q`, `p$q` is stored `p\$q`, a line feed is stored as a space and, in a table
 // cell, `p\|q` is stored `p\Vert q`; one whose canonical form is empty leaves the document no
 // formula there, so the textblock is written without it and with the text on each side joined
-// (pmdoc.WithoutEmptyFormulas), the tree a read of the written document gives, which every later
-// operation of the batch reads. A source edit makes no new element, so a build that may only read
-// math writes it too. A match that holds a formula's whole source and reaches past it holds the
-// formula whole, as the mark writer reads a mark's range (formulaReach): match is r widened over
-// each such formula, which the caller writes as a match over text and whole formulas, edited false.
-// A match that takes in part of a formula's source and text outside it, or reaches from one formula
-// into another, has no source of one formula to change, and is refused naming the formula. A match
-// that reaches into no formula's source is the caller's to write as it is. at is the textblock
-// holding r, which findEditQuote keeps inside one; find is the quote that matched; field, opening
-// and value name what the caller sent in a refusal of what the edit leaves, as
-// refuseCodePipeInTableCell's do.
+// (pmdoc.WithoutChild), which every later operation of the batch reads. A source edit makes no new
+// element, so a build that may only read math writes it too. A match that holds a formula's whole
+// source and reaches past it holds the formula whole, as the mark writer reads a mark's range
+// (formulaReach): match is r widened over each such formula, which the caller writes as a match
+// over text and whole formulas, edited false. A match that takes in part of a formula's source and
+// text outside it, or reaches from one formula into another, has no source of one formula to
+// change, and is refused naming the formula. A match that reaches into no formula's source is the
+// caller's to write as it is. at is the textblock holding r, which findEditQuote keeps inside one;
+// find is the quote that matched; field, opening and value name what the caller sent in a refusal
+// of what the edit leaves, as refuseCodePipeInTableCell's do.
 func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, find, text, field, opening, value string) (next *pmdoc.Node, match pmdoc.Range, edited bool, err error) {
 	match, formula, position, inside := formulaReach(at, r)
 	if formula == nil {
@@ -4541,13 +4538,16 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 	if err != nil {
 		return nil, match, false, invalidSchemaOp(field, err)
 	}
-	var held []*pmdoc.Node
-	if written != "" {
-		held = []*pmdoc.Node{{Type: "text", Text: written}}
+	index := slices.Index(at.Node.Children, formula)
+	var textblock *pmdoc.Node
+	if written == "" {
+		textblock = pmdoc.WithoutChild(at.Node, index)
+	} else {
+		children := slices.Clone(at.Node.Children)
+		children[index] = withChildren(formula, []*pmdoc.Node{{Type: "text", Text: written}})
+		textblock = withChildren(at.Node, children)
 	}
-	children := slices.Clone(at.Node.Children)
-	children[slices.Index(children, formula)] = withChildren(formula, held)
-	next = withTextblock(at, pmdoc.WithoutEmptyFormulas(withChildren(at.Node, children)))
+	next = withTextblock(at, textblock)
 	// What is stored is the document's rendering, which writes the canonical source between two
 	// dollars, which reads back as itself: a write that still reads back otherwise would store
 	// another document.

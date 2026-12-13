@@ -591,23 +591,25 @@ func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
 		for _, row := range []struct {
 			name, markdown string
 			ops            []model.EditOp
-			// want is the document the batch leaves, "" where it is refused for the link, which
-			// names no find where emptied says the refused operation empties a formula's source.
-			want    string
-			emptied bool
+			// want is the document the batch leaves, "" where it is refused for the link, for the
+			// reason crossing says, naming no find where emptied says the refused operation
+			// empties a formula's source.
+			want     string
+			crossing pmdoc.Crossing
+			emptied  bool
 		}{
-			{"a delete that spells another URL", linked, []model.EditOp{{Op: "delete", Find: "[x](https://b.example/2)"}}, "", true},
-			{"an empty replace that spells another URL", linked, []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: " "}}, "", true},
-			{"a delete that spells the link as it is", linked, []model.EditOp{{Op: "delete", Find: "[x](https://a.example/1)"}}, "See  now.\n", false},
-			{"an empty replace that spells the link as it is", linked, []model.EditOp{{Op: "replace", Find: "[x](https://a.example/1)", With: " "}}, "See  now.\n", false},
-			{"a delete that spells no link", linked, []model.EditOp{{Op: "delete", Find: "x"}}, "See  now.\n", false},
-			{"a replace that leaves a source and spells another URL", "See [$xy$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: "z"}}, "See [$zy$](https://a.example/1) now.\n", false},
-			{"a comment that empties part of a source", "See [$%foo$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[foo](https://b.example/2)", With: "q\n"}}, "", true},
-			{"an empty replace inside bold markup", "See **a $x$ b** now.\n", []model.EditOp{{Op: "replace", Find: "**x**", With: " "}}, "See **a  b** now.\n", false},
-			{"a delete after one that empties the formula beside it", "See [$x$$y$](https://a.example/1) now.\n", []model.EditOp{{Op: "delete", Find: "x"}, {Op: "delete", Find: "[y](https://b.example/2)"}}, "", false},
-			{"a cut address after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "1", With: "2"}}, "", false},
-			{"a whole address after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "https://a.example/1", With: "home"}}, "See home now.\n", false},
-			{"an address and the text after it after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "https://a.example/1 now", With: "https://b.example/2 then"}}, "See https://b.example/2 then.\n", false},
+			{"a delete that spells another URL", linked, []model.EditOp{{Op: "delete", Find: "[x](https://b.example/2)"}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"an empty replace that spells another URL", linked, []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: " "}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"a delete that spells the link as it is", linked, []model.EditOp{{Op: "delete", Find: "[x](https://a.example/1)"}}, "See  now.\n", 0, false},
+			{"an empty replace that spells the link as it is", linked, []model.EditOp{{Op: "replace", Find: "[x](https://a.example/1)", With: " "}}, "See  now.\n", 0, false},
+			{"a delete that spells no link", linked, []model.EditOp{{Op: "delete", Find: "x"}}, "See  now.\n", 0, false},
+			{"a replace that leaves a source and spells another URL", "See [$xy$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: "z"}}, "See [$zy$](https://a.example/1) now.\n", 0, false},
+			{"a comment that empties part of a source", "See [$%foo$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[foo](https://b.example/2)", With: "q\n"}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"an empty replace inside bold markup", "See **a $x$ b** now.\n", []model.EditOp{{Op: "replace", Find: "**x**", With: " "}}, "See **a  b** now.\n", 0, false},
+			{"a delete after one that empties the formula beside it", "See [$x$$y$](https://a.example/1) now.\n", []model.EditOp{{Op: "delete", Find: "x"}, {Op: "delete", Find: "[y](https://b.example/2)"}}, "", pmdoc.SpellsAnotherLinkAlone, true},
+			{"a cut address after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "1", With: "2"}}, "", pmdoc.CutsLinkWrittenAsItsText, false},
+			{"a whole address after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "https://a.example/1", With: "home"}}, "See home now.\n", 0, false},
+			{"an address and the text after it after one that empties the formula before it", selfAddressed, []model.EditOp{{Op: "delete", Find: "z"}, {Op: "replace", Find: "https://a.example/1 now", With: "https://b.example/2 then"}}, "See https://b.example/2 then.\n", 0, false},
 		} {
 			t.Run(build.name+", "+row.name, func(t *testing.T) {
 				// The service settles after an hour, so the live document shows what the edit left
@@ -626,8 +628,8 @@ func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
 					return
 				}
 				var crossed *ErrFindCrossesSpan
-				if !errors.As(err, &crossed) || crossed.Kind() != "link" {
-					t.Fatalf("the edit = %v, want it refused for removing the link", err)
+				if !errors.As(err, &crossed) || crossed.Kind() != "link" || crossed.Crossing != row.crossing {
+					t.Fatalf("the edit = %v, want it refused for the link (crossing %v)", err, row.crossing)
 				}
 				requireUnchanged(t, service, artifactID, before, row.markdown, "the refused edit")
 				if row.emptied && crossed.Own.Quote != "" {

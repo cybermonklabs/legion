@@ -344,8 +344,11 @@ func (at TextblockAt) writtenMarks(node *Node, formula func() bool) []Mark {
 }
 
 // writesFormula reports whether the document the textblock stands in, the last of its Ancestors,
-// holds a formula (holdsMath) once inline is written over r: inline holds one, or the document holds
-// one that r does not cover whole. A textblock WithFormula answers what it was given.
+// holds a formula once inline is written over r: inline holds one (holdsMath), or the document
+// holds one that r does not cover whole. Every inline formula of the document counts, since no tree
+// an edit reads holds an empty one: the live read drops one (readChildren), and an edit that empties
+// one writes its textblock without it (WithoutChild). A textblock WithFormula answers what
+// it was given.
 func (at TextblockAt) writesFormula(r Range, inline []*Node) bool {
 	if at.formula != nil {
 		return *at.formula

@@ -139,40 +139,56 @@ func parseInlineMathDocument(t *testing.T) *pmdoc.Node {
 
 // inlineMathDocumentWith is inlineMathDocument's tree with the formula whose source is source
 // holding written in its place, and nothing else changed: the formula's marks and the text on each
-// side stay. An empty written leaves the formula empty.
+// side stay. An empty written leaves no formula there, as a read of the document's rendering gives
+// it: the formula is taken out, and the text on each side of it joined where both carry the same
+// marks.
 func inlineMathDocumentWith(t *testing.T, source, written string) *pmdoc.Node {
 	t.Helper()
 	tree := parseInlineMathDocument(t)
-	found := false
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "math_inline" && pmdoc.TextContent(node) == source {
-			node.Children = nil
-			if written != "" {
-				node.Children = []*pmdoc.Node{{Type: "text", Text: written}}
+	var edit func(parent *pmdoc.Node) bool
+	edit = func(parent *pmdoc.Node) bool {
+		for index, child := range parent.Children {
+			if child.Type != "math_inline" || pmdoc.TextContent(child) != source {
+				if edit(child) {
+					return true
+				}
+				continue
 			}
-			found = true
+			if written != "" {
+				child.Children = []*pmdoc.Node{{Type: "text", Text: written}}
+				return true
+			}
+			children := append(parent.Children[:index:index], parent.Children[index+1:]...)
+			if before, after := index-1, index; before >= 0 && after < len(children) &&
+				children[before].Type == "text" && children[after].Type == "text" &&
+				reflect.DeepEqual(children[before].Marks, children[after].Marks) {
+				joined := *children[before]
+				joined.Text += children[after].Text
+				children = append(append(children[:before:before], &joined), children[after+1:]...)
+			}
+			parent.Children = children
+			return true
 		}
-		return true
-	})
-	if !found {
+		return false
+	}
+	if !edit(tree) {
 		t.Fatalf("inlineMathDocument holds no formula whose source is %q", source)
 	}
 	return tree
 }
 
 // formulaSourceEdit is an edit of inlineMathDocument after which the formula whose source is
-// source holds written; readsBackAsItself says whether the result must read back as itself, which
-// a formula left empty does not, since the document writes it as no formula.
+// source holds written.
 type formulaSourceEdit struct {
-	name              string
-	op                model.EditOp
-	source, written   string
-	readsBackAsItself bool
+	name            string
+	op              model.EditOp
+	source, written string
 }
 
 // runFormulaSourceEdits runs each edit over inlineMathDocument on a build that may only read math
-// and on one that creates it, and requires the result to change that formula's source alone, to
-// read back as itself where the edit says so, and to leave the tree it started from as it was.
+// and on one that creates it, and requires the result to change that formula's source alone, or
+// to leave no formula where the edit empties it, to read back as itself, and to leave the tree it
+// started from as it was.
 func runFormulaSourceEdits(t *testing.T, edits []formulaSourceEdit) {
 	t.Helper()
 	for _, build := range []struct {
@@ -195,11 +211,9 @@ func runFormulaSourceEdits(t *testing.T, edits []formulaSourceEdit) {
 					wanted, _ := want.JSON()
 					t.Fatalf("%s %q wrote\n%s\nwant only the formula %q changed to %q:\n%s", edit.op.Op, edit.op.Find, got, edit.source, edit.written, wanted)
 				}
-				if edit.readsBackAsItself {
-					if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
-						rendered, _ := pmdoc.Render(next)
-						t.Fatalf("the edit does not read back from %q: %v", rendered, err)
-					}
+				if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
+					rendered, _ := pmdoc.Render(next)
+					t.Fatalf("the edit does not read back from %q: %v", rendered, err)
 				}
 				if !tree.Equal(parseInlineMathDocument(t)) {
 					t.Fatal("the edit changed the tree it started from")
@@ -230,19 +244,19 @@ func TestApplyOperationReplacesInlineMathAsLiteralSource(t *testing.T) {
 	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
 	const whole = `a \, b + x_1`
 	runFormulaSourceEdits(t, []formulaSourceEdit{
-		{"a part of the source", model.EditOp{Op: "replace", Find: `a \, b`, With: "q"}, whole, "q + x_1", true},
-		{"the whole source with plain text", model.EditOp{Op: "replace", Find: whole, With: "q"}, whole, "q", true},
-		{"the whole source with another spacing command", model.EditOp{Op: "replace", Find: whole, With: `a \; b`}, whole, `a \; b`, true},
-		{"the whole source with escaped braces", model.EditOp{Op: "replace", Find: whole, With: `\{y\}`}, whole, `\{y\}`, true},
-		{"the whole source with asterisks", model.EditOp{Op: "replace", Find: whole, With: `x*y*z`}, whole, `x*y*z`, true},
-		{"a formula in a link", model.EditOp{Op: "replace", Find: "u_1", With: `\{y\}`}, "u_1", `\{y\}`, true},
-		{"a formula in strong text", model.EditOp{Op: "replace", Find: "v^2", With: `x*y*z`}, "v^2", `x*y*z`, true},
+		{"a part of the source", model.EditOp{Op: "replace", Find: `a \, b`, With: "q"}, whole, "q + x_1"},
+		{"the whole source with plain text", model.EditOp{Op: "replace", Find: whole, With: "q"}, whole, "q"},
+		{"the whole source with another spacing command", model.EditOp{Op: "replace", Find: whole, With: `a \; b`}, whole, `a \; b`},
+		{"the whole source with escaped braces", model.EditOp{Op: "replace", Find: whole, With: `\{y\}`}, whole, `\{y\}`},
+		{"the whole source with asterisks", model.EditOp{Op: "replace", Find: whole, With: `x*y*z`}, whole, `x*y*z`},
+		{"a formula in a link", model.EditOp{Op: "replace", Find: "u_1", With: `\{y\}`}, "u_1", `\{y\}`},
+		{"a formula in strong text", model.EditOp{Op: "replace", Find: "v^2", With: `x*y*z`}, "v^2", `x*y*z`},
 		// Each source below the dollars cannot hold as written is stored in its canonical form.
-		{"the whole source with a space before it", model.EditOp{Op: "replace", Find: whole, With: " q"}, whole, "q", true},
-		{"the whole source with a dollar no backslash escapes", model.EditOp{Op: "replace", Find: whole, With: "p$q"}, whole, `p\$q`, true},
-		{"the end of a source with a backslash that escapes nothing", model.EditOp{Op: "replace", Find: "x_1", With: `x\`}, whole, `a \, b + x`, true},
-		{"the whole source with whitespace alone", model.EditOp{Op: "replace", Find: whole, With: " "}, whole, "", false},
-		{"the whole source with a line feed", model.EditOp{Op: "replace", Find: whole, With: "q\nr"}, whole, "q r", true},
+		{"the whole source with a space before it", model.EditOp{Op: "replace", Find: whole, With: " q"}, whole, "q"},
+		{"the whole source with a dollar no backslash escapes", model.EditOp{Op: "replace", Find: whole, With: "p$q"}, whole, `p\$q`},
+		{"the end of a source with a backslash that escapes nothing", model.EditOp{Op: "replace", Find: "x_1", With: `x\`}, whole, `a \, b + x`},
+		{"the whole source with whitespace alone", model.EditOp{Op: "replace", Find: whole, With: " "}, whole, ""},
+		{"the whole source with a line feed", model.EditOp{Op: "replace", Find: whole, With: "q\nr"}, whole, "q r"},
 	})
 	for _, refused := range []struct {
 		name, find, with, field, formula string
@@ -293,16 +307,15 @@ func TestApplyOperationReplacesInlineMathAsLiteralSource(t *testing.T) {
 }
 
 // A delete's quote inside an inline formula's source takes that text out of the source alone,
-// and one that takes the whole source leaves the formula empty, which the document writes as no
-// formula, the text on each side meeting. A quote that takes in part of a source and text outside
-// it is refused naming the formula.
+// and one that takes the whole source leaves no formula there, the text on each side meeting. A
+// quote that takes in part of a source and text outside it is refused naming the formula.
 func TestApplyOperationDeletesInlineMathAsLiteralSource(t *testing.T) {
 	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
 	const whole = `a \, b + x_1`
 	runFormulaSourceEdits(t, []formulaSourceEdit{
-		{"a part of the source", model.EditOp{Op: "delete", Find: `\, `}, whole, "a b + x_1", true},
-		{"a part of a formula in strong text", model.EditOp{Op: "delete", Find: "^2"}, "v^2", "v", true},
-		{"the whole source", model.EditOp{Op: "delete", Find: whole}, whole, "", false},
+		{"a part of the source", model.EditOp{Op: "delete", Find: `\, `}, whole, "a b + x_1"},
+		{"a part of a formula in strong text", model.EditOp{Op: "delete", Find: "^2"}, "v^2", "v"},
+		{"the whole source", model.EditOp{Op: "delete", Find: whole}, whole, ""},
 	})
 	t.Run("the whole source is written as no formula", func(t *testing.T) {
 		next, err := applyAlone(parseInlineMathDocument(t), model.EditOp{Op: "delete", Find: whole})
