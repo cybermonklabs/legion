@@ -5,16 +5,17 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
-import { agentsQuery } from "../refs/agent-registry";
+import { namesValues } from "../refs/agent-registry";
 import {
   DoneActLine,
   DoneActWords,
@@ -35,8 +36,8 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** Dispatch's own client, signed in as alice, with an agent list that names no session, so an
- *  agent is drawn by the name its row stored. */
+/** Dispatch's own client, signed in as alice, with a session-states answer that names no
+ *  session, so an agent is drawn by the name its row stored. */
 function client(): DispatchQueryClient {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -46,7 +47,7 @@ function client(): DispatchQueryClient {
     kind: "user",
     login: "alice",
   });
-  queryClient.setQueryData(agentsQuery().queryKey, []);
+  seedChunk(queryClient, namesValues({ sessions: ["session-agent"] }), []);
   return queryClient;
 }
 
@@ -285,12 +286,14 @@ test.each<[string, Partial<MyAnswerRow>, string]>([
   ],
 ])(
   "%s through an approve-scoped token names the agent and the token",
-  (_case, overrides, words) => {
+  async (_case, overrides, words) => {
     renderLine(
       answeredAsk([
         answerEntry({ through_token: throughToken(["person", "approve"]), ...overrides }),
       ])
     );
+    // The names store registers the row's session after commit, even for a cached chunk.
+    await act(async () => {});
     expect(document.querySelector("[data-done-handled]")).toHaveAttribute("data-done-token", "");
     expect(handledParts()).toEqual(["ship-bot", words]);
   }
