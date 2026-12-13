@@ -61,6 +61,7 @@ import {
   PAINT_FRAME_INTERVAL_MS,
   paintStages,
   preparePaintWitness,
+  type ReadStart,
   readAuthoritativeConversation,
   recordConversationStage,
   recordReversePinStage,
@@ -1075,6 +1076,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         info,
         `retention-${kind}`,
         paint,
+        "scheduled",
         kind,
         [thread, control.thread],
         seed.aliases,
@@ -1384,6 +1386,7 @@ async function measureConversationUpdate(
   info: TestInfo,
   key: string,
   paint: ControlledPaintPair,
+  readStart: ReadStart,
   kind: RelativeConversationUpdate["kind"],
   threads: readonly [ParityThread, ParityThread],
   aliases: Record<string, string>,
@@ -1415,7 +1418,7 @@ async function measureConversationUpdate(
   }
   const measured = await paint.stages.run(
     `${key}/measure`,
-    () => measureNativePaint(paint, release, info, key),
+    () => measureNativePaint(paint, release, info, key, readStart),
     30_000
   );
   return {
@@ -1632,6 +1635,7 @@ async function runNativeCalibration(
                   info,
                   `calibration-${fixture}-${kind}`,
                   measuring,
+                  "quiescent",
                   kind,
                   threads,
                   aliases,

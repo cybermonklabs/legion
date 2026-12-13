@@ -1710,11 +1710,20 @@ async function settleConversationReads(pair: ControlledPaintPair, key: string): 
   });
 }
 
+/** How a measured update's release treats the two pages' conversation reads. `quiescent`, the
+ *  identical-build diagnostics' setup, waits until neither page has a read out or inside the app's
+ *  refetch interval and refuses a pair whose reads restart before the release: their sequential
+ *  opens are harness order, not product scheduling. `scheduled`, the candidate/base rows, releases
+ *  on the row's own schedule, so a refetch interval that the product leaves running stays in the
+ *  comparison; both record each side's reads at the release. */
+export type ReadStart = ConversationReadSetup["readStart"];
+
 export async function measureNativePaint(
   pair: ControlledPaintPair,
   release: (releasedAt: number) => unknown,
   info: TestInfo,
-  key: string
+  key: string,
+  readStart: ReadStart
 ): Promise<{
   releasedAt: number;
   readSetup: ConversationReadSetup;
@@ -1733,7 +1742,7 @@ export async function measureNativePaint(
   ];
   states: [NativePaintResult["state"], NativePaintResult["state"]];
 }> {
-  await settleConversationReads(pair, key);
+  if (readStart === "quiescent") await settleConversationReads(pair, key);
   await pair.pause();
   try {
     const baseline = await pair.frame();
@@ -1741,6 +1750,7 @@ export async function measureNativePaint(
     const releasedAt = Date.now();
     const activity = pair.readActivity();
     const readSetup: ConversationReadSetup = {
+      readStart,
       minimumIntervalMs: MIN_REFETCH_INTERVAL_MS,
       checkedAt: releasedAt,
       selected: activity[0],
@@ -1748,12 +1758,13 @@ export async function measureNativePaint(
     };
     pair.stages.observe("conversation-read-setup", readSetup);
     if (
-      activity.some((side) => side.inFlight !== 0) ||
-      refetchIntervalWaitMs(
-        activity.map((side) => side.lastObservedAt),
-        releasedAt,
-        MIN_REFETCH_INTERVAL_MS
-      ) !== 0
+      readStart === "quiescent" &&
+      (activity.some((side) => side.inFlight !== 0) ||
+        refetchIntervalWaitMs(
+          activity.map((side) => side.lastObservedAt),
+          releasedAt,
+          MIN_REFETCH_INTERVAL_MS
+        ) !== 0)
     )
       throw new Error(
         `comparative proof unavailable: conversation read restarted during baseline capture: ${JSON.stringify(readSetup)}`

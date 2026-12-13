@@ -129,6 +129,7 @@ export interface ConversationReadActivity {
 }
 
 export interface ConversationReadSetup {
+  readStart: "quiescent" | "scheduled";
   minimumIntervalMs: number;
   checkedAt: number;
   selected: ConversationReadActivity;

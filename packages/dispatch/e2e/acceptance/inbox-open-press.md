@@ -186,12 +186,16 @@ deadlines. A crashed comparison is unavailable evidence, not a product latency r
 The retention row has a 120-second observation budget and calibration has a separate
 450-second budget, with bounded cleanup outside those budgets.
 
-Before common delivery, both pages must finish their conversation reads and leave the app's
-minimum refetch interval. The shared setup tracks conversation requests from before navigation
-and waits until each side's last observed request start is at least that interval old.
-It changes no page clock, poll cadence or refresh policy. `readSetup` records both sides'
-request paths, timing phases, answering process and in-flight count at delivery.
-This keeps sequential opens from leaving only the later-opened page's refresh throttled.
+In the identical-build calibration and the one-pair probe, both pages must finish their
+conversation reads and leave the app's minimum refetch interval before common delivery: their
+pages open one after the other, so without the wait only the later-opened page's refresh is
+throttled. That setup tracks conversation requests from before navigation, waits until each
+side's last observed request start is at least that interval old, and makes the pair unavailable
+when a read restarts during baseline capture. It changes no page clock, poll cadence or refresh
+policy. The candidate/base rows release on their own schedule with no such wait, so a refetch
+interval that the candidate's own query cadence leaves running stays in the comparison.
+Every measured update records `readSetup`: its `readStart` (`quiescent` or `scheduled`) and
+both sides' request paths, timing phases, answering process and in-flight count at delivery.
 
 The protocol contract is in Playwright's
 `playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and
