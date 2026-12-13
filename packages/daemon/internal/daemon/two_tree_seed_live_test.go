@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -56,6 +58,13 @@ func (r *lateCompletionLive) seedLateCompletionFixture() {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if r.twoTreeInputs != nil {
+		if _, _, err := r.st.Pause(context.Background(), store.PauseRequest{Project: r.cfg.Project,
+			By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now(), StopRow: pause.StopRow,
+			Reason: "Select the explicitly paired client plugins before fresh launches."}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func (r *lateCompletionLive) seedWithRelease(build twoTreeBuild) {
@@ -87,6 +96,6 @@ func (r *lateCompletionLive) seedWithRelease(build twoTreeBuild) {
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
-	r.note("release-owned seed ref=%s commit=%s archive-tree=%s source-sha256=%s binary-sha256=%s; architect and implementer queued through native workflow starts, no H migrations or seeded boot credentials",
+	r.note("release-owned seed ref=%s commit=%s archive-tree=%s source-sha256=%s binary-sha256=%s; architect and implementer queued and initial project pause committed through native store APIs, no H migrations or seeded boot credentials",
 		build.Ref, build.Commit, build.Tree, build.Digests["seed-source"], build.Digests["seed-binary"])
 }

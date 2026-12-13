@@ -144,6 +144,9 @@ An unresolvable ref or refused selected-tag fetch exits 2 with `FAIL server-ref`
 It fetches main's history, computes each build's release-order stamp with `scripts/daemon-contract-order.sh --stamp`, and only then archives that tree under `TMPDIR`.
 A missing history or failed stamp is a prerequisite failure, not permission to build with id-order numbering.
 The binary is explicitly a source rebuild, not the published release archive.
+The fixture seed also creates the initial project pause through the selected release's own `Store.Pause` and `pause.StopRow`.
+An OLD or R seed therefore pauses its native store without H's claim-row reader or H migrations; an H seed pauses an H-shaped store.
+The first selected daemon still loads that real pause before fresh launches, probes its own plugins, selects the declared launch plugins and ends the pause through its native operator HTTP resume route.
 
 Each daemon and helper build links its own stamp as `github.com/sjawhar/legion/daemon/internal/api.contractOrder`.
 The input manifest records the resolved commit, tree, stamp, source-derived `sourceContract`, observed binary `contract`, binary digest, `legion version` output and `legion version --contracts` entry map.

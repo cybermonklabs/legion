@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -364,12 +361,6 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	}
 	if os.Getenv("LEGION_E2E_TWO_TREE_MODE") == "rollback" {
 		server, helpers = inputs.Client, inputs.Client
-	}
-	// A real pause holds fresh launches while boot probes the server's own plugins.
-	if _, _, err := r.st.Pause(context.Background(), store.PauseRequest{Project: r.cfg.Project,
-		By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now(), StopRow: pause.StopRow,
-		Reason: "Select the explicitly paired client plugins before fresh launches."}); err != nil {
-		t.Fatal(err)
 	}
 	gitRoot := filepath.Join(work, "github")
 	bare := filepath.Join(gitRoot, "acme", "widgets")
