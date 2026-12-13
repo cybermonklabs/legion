@@ -75,9 +75,10 @@ func calleeName(call *ast.CallExpr) string {
 // barrier, and each problem: a call that takes the barrier inside a closure handed to a plain
 // transaction, which opens its own transaction around the take, outside the gate and the runner
 // (treelock refuses such a take at any depth, ErrNotRunner; the walk names the ones a closure makes
-// itself), a mark of a held record as the runner's anywhere but in the runner, and an import of
-// testpg (or a package under it), whose TakeExclusive and Held mark a record as the runner's for a
-// test's own transaction.
+// itself), a mark of a held record as the runner's anywhere but in the runner, a call of
+// treelock.HoldExclusiveForTests, which passes in a test binary and panics in production, and an
+// import of testpg (or a package under it), whose TakeExclusive and Held mark a record as the
+// runner's for a test's own transaction.
 func walkLockSites(module string) ([]lockSite, []string, error) {
 	list := exec.Command("git", append([]string{"ls-files", "-z"}, walkedPaths...)...)
 	list.Dir = module
@@ -132,6 +133,10 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				callee := calleeName(call)
 				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "MarkRunner" {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: marks a held record as the runner's outside store.TransactScoped",
+						path, fset.Position(call.Pos()).Line, function))
+				}
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "HoldExclusiveForTests" {
+					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: calls treelock.HoldExclusiveForTests, a test's holder of the barrier, which panics outside a test binary",
 						path, fset.Position(call.Pos()).Line, function))
 				}
 				if index, ok := barrierCalls[callee]; ok {
@@ -288,9 +293,10 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 
 // The walk's own control: a planted tree with one site through the runner, one wrapper that opens a
 // plain transaction around a treelifecycle call, one mark of a held record as the runner's outside
-// the runner, and one production file that imports testpg (whose TakeExclusive and Held mark the
-// record) answers the first as a site and the other three as problems, and an empty tree answers an
-// error, not an empty list.
+// the runner, one production *Tx helper that calls treelock.HoldExclusiveForTests (which panics in
+// a production binary), and one production file that imports testpg (whose TakeExclusive and Held
+// mark the record) answers the first as a site and the other four as problems, and an empty tree
+// answers an error, not an empty list.
 func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 	t.Parallel()
 	fixture := t.TempDir()
@@ -311,6 +317,8 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 			"\treturn treelock.Ensure(ctx, tx)\n}\n",
 		"internal/store/mark_site.go": "package store\nfunc mark(ctx context.Context) {\n" +
 			"\ttreelock.HeldOf(ctx).MarkRunner()\n}\n",
+		"internal/store/hold_site.go": "package store\nfunc zzHoldTx(ctx context.Context, tx pgx.Tx, project string) error {\n" +
+			"\treturn treelock.HoldExclusiveForTests(ctx, tx, project)\n}\n",
 		"internal/daemon/forged_site.go": "package daemon\nimport \"github.com/sjawhar/legion/daemon/internal/testpg\"\n" +
 			"func forged(ctx context.Context, tx pgx.Tx) error {\n\treturn testpg.TakeExclusive(ctx, tx)\n}\n",
 	} {
@@ -344,10 +352,11 @@ func TestTheWriterWalkSeesAPlainTransactionAroundALifecycleTake(t *testing.T) {
 		t.Errorf("sites = %q, want %q", got, want)
 	}
 	slices.Sort(wrapped)
-	if len(wrapped) != 3 ||
+	if len(wrapped) != 4 ||
 		!strings.HasPrefix(wrapped[0], "internal/daemon/forged_site.go:2: imports internal/testpg, whose helpers forge the runner's mark") ||
-		!strings.HasPrefix(wrapped[1], "internal/store/mark_site.go:3 mark: marks a held record as the runner's outside store.TransactScoped") ||
-		!strings.HasPrefix(wrapped[2], "internal/store/plain_site.go:4 Store.Plain: treelifecycle.ConfirmCleanup inside a closure Transact opens") {
-		t.Errorf("wrapped = %q, want the testpg import, the mark outside the runner and the plain transaction around ConfirmCleanup", wrapped)
+		!strings.HasPrefix(wrapped[1], "internal/store/hold_site.go:3 zzHoldTx: calls treelock.HoldExclusiveForTests") ||
+		!strings.HasPrefix(wrapped[2], "internal/store/mark_site.go:3 mark: marks a held record as the runner's outside store.TransactScoped") ||
+		!strings.HasPrefix(wrapped[3], "internal/store/plain_site.go:4 Store.Plain: treelifecycle.ConfirmCleanup inside a closure Transact opens") {
+		t.Errorf("wrapped = %q, want the testpg import, the call of HoldExclusiveForTests, the mark outside the runner and the plain transaction around ConfirmCleanup", wrapped)
 	}
 }
