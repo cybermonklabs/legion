@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -561,6 +562,10 @@ func TestAHandoverRetryRetainsItsReadFailureAtBothShutdownExits(t *testing.T) {
 		}{
 			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
 			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
+			// A read the shutdown cancels while it waits for the reconnect returns both errors
+			// (bus.reconnectWaitEnded), so the cancellation alone does not quiet it.
+			{name: "reconnect_wait_cancelled", err: fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.Canceled), connection: true},
+			{name: "request_lost_with_cancellation", err: errors.Join(bus.ErrRequestLostWithConnection, context.Canceled), connection: true},
 			{name: "other_failure", err: errors.New("the kept lane read returned an invalid answer")},
 			{name: "cancelled", err: context.Canceled, cancelled: true},
 		} {
