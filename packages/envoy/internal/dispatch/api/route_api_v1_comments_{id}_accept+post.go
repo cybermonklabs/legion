@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -12,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/accept",
 	Auth:    authAny,
-	Description: "Accept a suggestion, applying its replacement. A suggestion in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
+	Description: "Accept a suggestion, applying its replacement. The accept records the writer: a session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. A suggestion in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" A suggestion over part of a link written as its own text - a bare URL, an autolink, a www. link or an email " +
 		"address - is 400 INVALID_OP on replace_with, naming the whole link text, and leaves the suggestion open, since the " +
 		"accept would leave a link that shows one address and goes to another. A suggestion over the whole text of such a " +
@@ -25,10 +24,9 @@ var _ = declareRoute(routeDecl{
 		"removes the change before version rendering, the accept returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE " +
 		"and leaves the suggestion open. If it removes the change after rendering but before the version " +
 		"reaches the room, the accept stands and returns 200 with lost: true.",
-	Handler:     (*server).acceptComment,
-	Successor:   successorIs(http.MethodPut, "/comments/{id}/state"),
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
-	Shape:       routeShape{Status: http.StatusOK, Response: acceptedComment{}, Request: actorInput{}, OptionalRequest: true},
+	Handler:    (*server).acceptComment,
+	Successor:  successorIs(http.MethodPut, "/comments/{id}/state"),
+	WriteClass: scopeProject,
+	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	Shape:      routeShape{Status: http.StatusOK, Response: acceptedComment{}, Request: actorInput{}, OptionalRequest: true},
 })
