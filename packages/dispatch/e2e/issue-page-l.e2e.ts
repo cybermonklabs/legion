@@ -72,6 +72,7 @@ import {
   composerKind,
   composerTarget,
   endPlace,
+  openThread,
   outlineEnd,
   panelEntry,
   placesHolding,
@@ -2363,28 +2364,10 @@ test("the outline marks the current point of the conversation on one row, and th
       "once Escape ended the reply to the thread's head"
     );
 
-    /** Opens the thread's folds by their fold controls and the line its fourth level is folded
-     *  to at this width, as the first row of this file does, so `third`'s row is drawn. */
-    const openThread = async (): Promise<void> => {
-      const folds = nodeRows(page).getByRole("button", {
-        exact: true,
-        name: CONTROL_LABELS.unfold,
-      });
-      // Each press redraws before the next count, so a count of none means every fold is open.
-      for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
-        await folds.first().click();
-      }
-      await openEveryDeeperBranch(page);
-      await expect(
-        nodeRow(page, seeded.third),
-        "the thread's fourth level is not drawn once its branches are open"
-      ).not.toHaveCount(0);
-    };
-
     // The folded path: with the box replying to the fourth level, folding the thread's head folds
     // the point's own row away. No row is then the current location, and the head, the one row
     // of its path still drawn, carries the path's lighter ring, outside its folded halo.
-    await openThread();
+    await openThread(page, seeded.third);
     await focusRow(page, seeded.third);
     await page.keyboard.press("r");
     await expect(
@@ -2425,7 +2408,7 @@ test("the outline marks the current point of the conversation on one row, and th
       .toEqual(pathRing);
     // Unfolded again, the point's own row is drawn and carries the mark once more.
     await head.getByRole("button", { exact: true, name: CONTROL_LABELS.unfold }).click();
-    await openThread();
+    await openThread(page, seeded.third);
     await expectPointOn(
       page,
       seeded.third,
@@ -2873,4 +2856,67 @@ test("probe a held Reply caret yields after the reader's key on a parent link th
       }
     }
   );
+});
+
+// `openThread` presses fold controls until none is left. The outline queues a pressed row's
+// redraw (`TreeRows.tsx`'s `QueuedNodeRow`): until a later slice draws it, the tree is busy and
+// the row still shows the Unfold it showed before the press. Here a stand-in outline draws that
+// state and redraws the row as Fold, with the fourth level under it, thirty frames later. A press
+// on the old Unfold while the tree is busy acts on a state the page has not settled on.
+test("the thread opener presses no fold control the outline has still to redraw", async ({
+  page,
+}) => {
+  await page.setContent(`
+    <main data-issue-page>
+      <div role="tree" aria-label="${CONTROL_LABELS.tree}" aria-busy="true">
+        <div data-node-row data-node-id="head">
+          <button type="button">${CONTROL_LABELS.unfold}</button>
+        </div>
+      </div>
+    </main>
+  `);
+  await expect(tree(page), "the stand-in outline is not drawing").toHaveAttribute(
+    "aria-busy",
+    "true"
+  );
+  await expect(
+    nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold }),
+    "the stand-in outline draws no Unfold still to be redrawn"
+  ).toHaveCount(1);
+  await page.evaluate(
+    ({ fold, frames }) => {
+      const outline = document.querySelector<HTMLElement>('[role="tree"]');
+      const control = outline?.querySelector<HTMLButtonElement>("[data-node-row] button");
+      if (outline === null || control === null || control === undefined) {
+        throw new Error("the stand-in outline is not drawn");
+      }
+      control.addEventListener("click", () => {
+        if (outline.getAttribute("aria-busy") === "true") {
+          control.dataset.pressedWhileDrawing = "";
+        }
+      });
+      let left = frames;
+      const slice = () => {
+        left -= 1;
+        if (left > 0) {
+          requestAnimationFrame(slice);
+          return;
+        }
+        control.textContent = fold;
+        const third = document.createElement("div");
+        third.dataset.nodeRow = "";
+        third.dataset.nodeId = "third";
+        third.textContent = "The fourth level";
+        outline.append(third);
+        outline.setAttribute("aria-busy", "false");
+      };
+      requestAnimationFrame(slice);
+    },
+    { fold: CONTROL_LABELS.fold, frames: 30 }
+  );
+  await openThread(page, "third");
+  await expect(
+    nodeRows(page).locator("button[data-pressed-while-drawing]"),
+    "the opener pressed a fold control the outline had still to redraw"
+  ).toHaveCount(0);
 });

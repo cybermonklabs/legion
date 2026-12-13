@@ -27,6 +27,9 @@ interface ReadersRow {
   /** The box that scrolls the tree - the page itself where null - and how far down it stood. */
   readonly scroller: HTMLElement | null;
   readonly offset: number;
+  /** The top of the tree's own box as the row was read. What stands above the tree moves the
+   *  tree and the row together; the rows above the row in the tree move the row against it. */
+  readonly treeTop: number;
 }
 
 /**
@@ -65,6 +68,7 @@ export function readersRow(tree: HTMLElement | null): ReadersRow | undefined {
     row: read.row,
     scroller,
     top: read.box.top,
+    treeTop: tree.getBoundingClientRect().top,
   };
 }
 
@@ -79,6 +83,16 @@ function theFocusMovedFrom(tree: HTMLElement, reader: ReadersRow): boolean {
  *  (`thePageLeftItThere`): where it left them is their place now, not a move to undo. */
 function thePagePlacedThem(reader: ReadersRow): boolean {
   return whereTheReaderIs(reader.scroller) !== reader.offset && thePageLeftItThere(reader.scroller);
+}
+
+/** How far to scroll so that `reader`'s row stands where it was read, as far as the rows above
+ *  it in `tree` account for its move: what moved the tree's own box, such as a header above the
+ *  outline that grew or the page's scroll, is no move of the rows. Nothing where the two point
+ *  different ways, else the shorter of the two. */
+function rowsMoved(tree: HTMLElement, reader: ReadersRow): number {
+  const moved = reader.row.getBoundingClientRect().top - reader.top;
+  const grew = moved - (tree.getBoundingClientRect().top - reader.treeTop);
+  return moved > 0 ? Math.max(0, Math.min(moved, grew)) : Math.min(0, Math.max(moved, grew));
 }
 
 /** The first drawn row of `tree` whose foot is below `edge`, with its box. The rows stand one
@@ -98,34 +112,30 @@ function firstRowBelow(
 
 /**
  * Puts the row `reader` read before the slice back where it stood then, now that the slice has
- * drawn its rows: scrolls the box that carries the tree by the row's distance from that top
- * (`moveTheScroll`, the page's own scroll, which ends no landing, hold or watch over the reader's
- * acts), so rows the slice drew above it leave it where the reader last saw it. A distance of 0
- * writes nothing, so a row the browser's own scroll anchoring already held is not moved twice. A
- * row the slice took off the page is held no more. Nor is any row where the page placed the
- * reader itself after that read: the focus went to another row, or the page scrolled itself to
- * place a row (`thePageLeftItThere`), as a key's move to a row the slice drew does, and that row
- * as it takes the focus and places itself on screen. Undoing that scroll would take the reader
- * off the row it brought on screen. Nothing is written either while the reader's own scroll may
- * still be moving the page (`readers-scroll.ts`'s `theReaderIsScrolling`), which a script's
- * scroll ends in WebKit: the rows stand where the slice drew them, and the next slice's read
- * takes the row's place again.
+ * drawn its rows: scrolls the box that carries the tree by the row's move that the rows above it
+ * in the tree account for (`rowsMoved`, `moveTheScroll`, the page's own scroll, which ends no
+ * landing, hold or watch over the reader's acts), so rows the slice drew above it leave it where
+ * the reader last saw it. What grows above the tree is the page's other keepers' to answer, as
+ * for the tree's keeper below: held against it, a focused first row at the page's top would take
+ * the page down by whatever grows above the outline as the page opens. A move of 0 writes
+ * nothing, so a row the browser's own scroll anchoring already held is not moved twice. A row
+ * the slice took off the page is held no more. Nor is any row where the page placed the reader
+ * itself after that read: the focus went to another row, or the page scrolled itself to place a
+ * row (`thePageLeftItThere`), as a key's move to a row the slice drew does, and that row as it
+ * takes the focus and places itself on screen. Undoing that scroll would take the reader off the
+ * row it brought on screen. Nothing is written either while the reader's own scroll may still be
+ * moving the page (`readers-scroll.ts`'s `theReaderIsScrolling`), which a script's scroll ends in
+ * WebKit: the rows stand where the slice drew them, and the next slice's read takes the row's
+ * place again.
  */
 export function holdReadersRow(tree: HTMLElement | null, reader: ReadersRow | undefined): void {
   if (tree === null || reader === undefined || !reader.row.isConnected) return;
   if (theReaderIsScrolling()) return;
   if (theFocusMovedFrom(tree, reader)) return;
-  const moved = reader.row.getBoundingClientRect().top - reader.top;
-  if (moved === 0) return;
+  const back = rowsMoved(tree, reader);
+  if (back === 0) return;
   if (thePagePlacedThem(reader)) return;
-  moveTheScroll(tree, moved);
-}
-
-/** Where `keepTheReadersRow` keeps the reader: the row they are at (`readersRow`), and where the
- *  top of the tree's own box stood then, the box of the rows the keeper answers for. */
-interface KeptRow {
-  readonly reader: ReadersRow;
-  readonly treeTop: number;
+  moveTheScroll(tree, back);
 }
 
 /** A tree's place keeper: request a post-layout focus place, or stop keeping it on unmount. */
@@ -191,7 +201,7 @@ const READER_INPUT_EVENTS = THE_READERS_EVENTS.filter((type) => type !== "scroll
  * (`movesTheReader`), or an unrecorded scroll to a different offset, gives their scroll priority.
  */
 export function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
-  let place: KeptRow | undefined;
+  let place: ReadersRow | undefined;
   /** Whether `place` was taken where a move of the focus to its row left the reader, while their
    *  input still counts as their scroll (above). */
   let placedByAMove = false;
@@ -204,18 +214,15 @@ export function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
   let pressedInTheTree = false;
   const take = () => {
     pressedInTheTree = false;
-    const reader = readersRow(tree);
-    place =
-      reader === undefined ? undefined : { reader, treeTop: tree.getBoundingClientRect().top };
+    place = readersRow(tree);
   };
   const check = () => {
-    const kept = place;
-    if (focusNeedsLayout || kept === undefined || !kept.reader.row.isConnected) {
+    const reader = place;
+    if (focusNeedsLayout || reader === undefined || !reader.row.isConnected) {
       focusNeedsLayout = false;
       take();
       return;
     }
-    const { reader } = kept;
     if (theFocusMovedFrom(tree, reader)) {
       placedByAMove = theReaderIsScrolling();
       take();
@@ -229,12 +236,7 @@ export function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
     // The place held before the reader's own scroll stands until that scroll is over.
     if (theReaderIsScrolling() && !placedByAMove) return;
     if (!thePagePlacedThem(reader)) {
-      const moved = reader.row.getBoundingClientRect().top - reader.top;
-      const grew = moved - (tree.getBoundingClientRect().top - kept.treeTop);
-      // The row's move as far as the rows above it account for it: nothing where the two point
-      // different ways, else the shorter of the two.
-      const back =
-        moved > 0 ? Math.max(0, Math.min(moved, grew)) : Math.min(0, Math.max(moved, grew));
+      const back = rowsMoved(tree, reader);
       if (back !== 0) moveTheScroll(tree, back);
     }
     take();
@@ -244,14 +246,14 @@ export function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
     // the document, which holds the tree.
     if (!(event.target instanceof Node) || !event.target.contains(tree)) return;
     const kept = place;
-    if (kept !== undefined && event.target === (kept.reader.scroller ?? document)) {
-      if (theFocusMovedFrom(tree, kept.reader)) {
+    if (kept !== undefined && event.target === (kept.scroller ?? document)) {
+      if (theFocusMovedFrom(tree, kept)) {
         // The commit already established this move. A later input can revoke it before the
         // native notification arrives; that notification must not grant it again.
         if (!focusNeedsLayout) placedByAMove = theReaderIsScrolling();
       } else if (
-        whereTheReaderIs(kept.reader.scroller) !== kept.reader.offset &&
-        !thePageLeftItThere(kept.reader.scroller)
+        whereTheReaderIs(kept.scroller) !== kept.offset &&
+        !thePageLeftItThere(kept.scroller)
       ) {
         placedByAMove = false;
       }
