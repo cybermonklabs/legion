@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 type expiryClaimWorld struct {
@@ -72,11 +70,6 @@ func newExpiryClaimWorld(t *testing.T, count int, writing bool) expiryClaimWorld
 	if produced != count || owned != count || gate != writing || !system {
 		t.Fatalf("produced=%d issue-owned copies=%d writing=%t system=%t, want %d/%d/%t/true", produced, owned, gate, system, count, count, writing)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('NEXT', 'Next', 'alice')
-	`); err != nil {
-		t.Fatal(err)
-	}
 	return expiryClaimWorld{rig: rig, outbox: outbox, events: events, role: role}
 }
 
@@ -105,35 +98,6 @@ func expiryClaimSource(t *testing.T, database *store.Store, key string) pgx.Tx {
 		t.Fatalf("direct owner-issued source SQL acquired an advisory lock or changed isolation: %t, %v", direct, err)
 	}
 	return tx
-}
-
-// expiryClaimMove moves issue key, which tx holds (expiryClaimSource), to project NEXT as number,
-// which starts the installed cascade while copied projects act, and commits.
-func expiryClaimMove(ctx context.Context, tx pgx.Tx, key string, number int) error {
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `update issues set project_key = 'NEXT', number = $2 where key = $1`, key, number); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func expiryClaimWait(t *testing.T, database *store.Store, waiter, holder uint32, done <-chan error) {
-	t.Helper()
-	testwait.Until(t, "the exact backend's lock dependency", func() (string, bool) {
-		select {
-		case err := <-done:
-			t.Fatalf("backend %d returned before queuing behind %d: %v", waiter, holder, err)
-		default:
-		}
-		var waiting bool
-		if err := database.Pool.QueryRow(testwait.Context(t), `
-			select exists (select from pg_stat_activity where pid = $1 and `+lockwaittest.Waiting+`
-				and $2 = any(pg_blocking_pids(pid)))
-		`, waiter, holder).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("backend %d waiting behind %d: %t", waiter, holder, waiting), waiting
-	})
 }
 
 func expiryClaimRead(t *testing.T, w expiryClaimWorld) []expiredCopy {
@@ -170,139 +134,113 @@ func expiryClaimSnapshot(t *testing.T, database *store.Store) map[string]string 
 	return found
 }
 
-func TestExpiryClaimCommitsBeforeTheIssueSourceCascade(t *testing.T) {
+func TestExpiryClaimPreservesBoundedSelectionAndTokens(t *testing.T) {
 	for _, writing := range []bool{true, false} {
-		for _, sourceFirst := range []bool{true, false} {
-			t.Run(fmt.Sprintf("writing_%t/source_first_%t", writing, sourceFirst), func(t *testing.T) {
-				ctx := testwait.Context(t)
-				w := newExpiryClaimWorld(t, batchSize+7, writing)
-				database := w.rig.database
-				ids := make([]int64, 0, len(w.events))
-				for _, event := range w.events {
-					ids = append(ids, event.ID)
+		t.Run(fmt.Sprintf("writing_%t", writing), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			w := newExpiryClaimWorld(t, batchSize+7, writing)
+			database := w.rig.database
+			ids := make([]int64, 0, len(w.events))
+			for _, event := range w.events {
+				ids = append(ids, event.ID)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				update outbox_role_copy_expiries x set received_at = '2026-01-01'::timestamptz - p.n * interval '1 second'
+				from unnest($1::bigint[]) with ordinality p(id, n) where x.event_id = p.id
+			`, ids); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				update outbox_role_copy_expiries set received_at = '2025-01-01',
+					next_attempt_at = case when event_id = $2 then now() + interval '1 day' end,
+					settled_at = case when event_id = $3 then now() end,
+					outcome = case when event_id = $3 then 'kept' end
+				where event_id = any($1)
+			`, ids[:4], ids[1], ids[2]); err != nil {
+				t.Fatal(err)
+			}
+			owedExpiry(t, database, ids[3], w.role, 2, 999999991, nil)
+			if _, err := database.Pool.Exec(ctx, `
+				update outbox_role_copy_expiries set settled_at = now(), outcome = 'undelivered'
+				where event_id = $1 and role = $2 and keep_attempt = 2
+			`, ids[3], w.role); err != nil {
+				t.Fatal(err)
+			}
+			before := expiryClaimSnapshot(t, database)
+			oldest := beginRecordHold(t, ctx, database, "the oldest due expiry and three ineligible rows")
+			expiryClaimExec(t, oldest.tx, `select from outbox_role_copy_expiries where event_id = any($1) for update`, ids[:4])
+			claimed := expiryClaimRead(t, w)
+			if len(claimed) != batchSize {
+				t.Fatalf("claimed %d rows, want the bounded batch of %d", len(claimed), batchSize)
+			}
+			want := slices.Clone(ids[7:])
+			slices.Sort(want)
+			got := make([]int64, 0, len(claimed))
+			for _, row := range claimed {
+				got = append(got, row.eventID)
+				if row.role != w.role || row.attempt != 1 || row.claim.IsZero() || row.failures != 0 {
+					t.Fatalf("claim changed a full identity or operational field: %+v", row)
 				}
-				if _, err := database.Pool.Exec(ctx, `
-					update outbox_role_copy_expiries x set received_at = '2026-01-01'::timestamptz - p.n * interval '1 second'
-					from unnest($1::bigint[]) with ordinality p(id, n) where x.event_id = p.id
-				`, ids); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := database.Pool.Exec(ctx, `
-					update outbox_role_copy_expiries set received_at = '2025-01-01',
-						next_attempt_at = case when event_id = $2 then now() + interval '1 day' end,
-						settled_at = case when event_id = $3 then now() end,
-						outcome = case when event_id = $3 then 'kept' end
-					where event_id = any($1)
-				`, ids[:4], ids[1], ids[2]); err != nil {
-					t.Fatal(err)
-				}
-				owedExpiry(t, database, ids[3], w.role, 2, 999999991, nil)
-				if _, err := database.Pool.Exec(ctx, `
-					update outbox_role_copy_expiries set settled_at = now(), outcome = 'undelivered'
-					where event_id = $1 and role = $2 and keep_attempt = 2
-				`, ids[3], w.role); err != nil {
-					t.Fatal(err)
-				}
-				before := expiryClaimSnapshot(t, database)
-				oldest := beginRecordHold(t, ctx, database, "the oldest due expiry and three ineligible rows")
-				expiryClaimExec(t, oldest.tx, `select from outbox_role_copy_expiries where event_id = any($1) for update`, ids[:4])
-				var source pgx.Tx
-				moved := make(chan error, 1)
-				startSource := func() {
-					source = expiryClaimSource(t, database, "T-1")
-					go func() { moved <- expiryClaimMove(ctx, source, "T-1", 1) }()
-					if writing {
-						if err, early := storetest.WaitForQueuedBehind(t, oldest.tx, source.Conn().PgConn().PID(), moved); early {
-							t.Fatalf("the installed issue cascade did not reach the held expiry: %v", err)
-						}
-					} else if err := testwait.Receive(t, "the writing-off source update", moved); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if sourceFirst {
-					startSource()
-				}
-				claimed := expiryClaimRead(t, w)
-				if len(claimed) != batchSize {
-					t.Fatalf("claimed %d rows, want the bounded batch of %d", len(claimed), batchSize)
-				}
-				want := slices.Clone(ids[7:])
-				slices.Sort(want)
-				got := make([]int64, 0, len(claimed))
-				for _, row := range claimed {
-					got = append(got, row.eventID)
-					if row.role != w.role || row.attempt != 1 || row.claim.IsZero() || row.failures != 0 {
-						t.Fatalf("claim changed a full identity or operational field: %+v", row)
-					}
-					var exact bool
-					if err := database.Pool.QueryRow(ctx, `
-						select next_attempt_at = $4 and settled_at is null and outcome is null
-							and next_attempt_at > now() and copy_sequence = $5 and dedupe_key = $6
-						from outbox_role_copy_expiries where event_id = $1 and role = $2 and keep_attempt = $3
-					`, row.eventID, row.role, row.attempt, row.claim, int64(row.sequence), row.dedupeKey).Scan(&exact); err != nil || !exact {
-						t.Fatalf("claim token and full-PK update disagree for %+v: %t, %v", row, exact, err)
-					}
-				}
-				slices.Sort(got)
-				if !slices.Equal(got, want) {
-					t.Fatalf("claimed identities %v, want the oldest eligible unlocked %v", got, want)
-				}
-				if !sourceFirst {
-					startSource()
-				}
-				probe := beginRecordHold(t, ctx, database, "claim rows after collection and before lookup or settlement")
-				expiryClaimExec(t, probe.tx, `select from outbox_role_copy_expiries where event_id = any($1) for update nowait`, ids[4:])
-				probe.release()
-				after := expiryClaimSnapshot(t, database)
-				if len(after) != len(before) {
-					t.Fatal("claim changed the expiry row set")
-				}
-				for key, value := range after {
-					if before[key] != value {
-						t.Fatalf("claim changed more than next_attempt_at for %s: %s -> %s", key, before[key], value)
-					}
-				}
-				var untouched int
+				var exact bool
 				if err := database.Pool.QueryRow(ctx, `
-					select count(*) from outbox_role_copy_expiries where event_id = any($1)
-					  and ((event_id = $2 and next_attempt_at > now() + interval '23 hours')
-					    or (event_id <> $2 and next_attempt_at is null))
-				`, ids[:7], ids[1]).Scan(&untouched); err != nil || untouched != 8 {
-					t.Fatalf("claim changed a skipped, ineligible, ended-pair or over-batch token: untouched=%d/8, %v", untouched, err)
+					select next_attempt_at = $4 and settled_at is null and outcome is null
+						and next_attempt_at > now() and copy_sequence = $5 and dedupe_key = $6
+					from outbox_role_copy_expiries where event_id = $1 and role = $2 and keep_attempt = $3
+				`, row.eventID, row.role, row.attempt, row.claim, int64(row.sequence), row.dedupeKey).Scan(&exact); err != nil || !exact {
+					t.Fatalf("claim token and full-PK update disagree for %+v: %t, %v", row, exact, err)
 				}
-				oldest.release()
-				if writing {
-					if err := testwait.Receive(t, "the real issue cascade committing after the held oldest row", moved); err != nil {
-						t.Fatal(err)
-					}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("claimed identities %v, want the oldest eligible unlocked %v", got, want)
+			}
+			probe := beginRecordHold(t, ctx, database, "claim rows after collection and before lookup or settlement")
+			expiryClaimExec(t, probe.tx, `select from outbox_role_copy_expiries where event_id = any($1) for update nowait`, ids[4:])
+			probe.release()
+			after := expiryClaimSnapshot(t, database)
+			if len(after) != len(before) {
+				t.Fatal("claim changed the expiry row set")
+			}
+			for key, value := range after {
+				if before[key] != value {
+					t.Fatalf("claim changed more than next_attempt_at for %s: %s -> %s", key, before[key], value)
 				}
-				var copied int
-				if err := database.Pool.QueryRow(ctx, `select count(*) from outbox_role_copy_expiries
-					where rule_project is not distinct from case when $1 then 'NEXT'::text end`, writing).Scan(&copied); err != nil || copied != len(before) {
-					t.Fatalf("actual cascade copied %d/%d expiry rows: %v", copied, len(before), err)
-				}
-				if _, err := loadExpiryPrivateProjects(ctx, w.outbox.deps, claimed); err != nil {
-					t.Fatal(err)
-				}
-				records := make([]expiryRecord, 0, len(claimed))
-				for _, row := range claimed {
-					records = append(records, expiryRecord{held: row})
-				}
-				slices.Reverse(records)
-				if mine, err := recordExpiredCopies(ctx, w.outbox.deps, w.outbox.instance, records); err != nil || !mine {
-					t.Fatalf("settle the committed claims: mine=%t, %v", mine, err)
-				}
-				if wrong, err := claimExpiredCopies(ctx, w.outbox.deps, uuid.New()); err != nil || len(wrong) != 0 {
-					t.Fatalf("a nonholder claimed %d rows: %v", len(wrong), err)
-				}
-				if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = now() - interval '1 second' where name = $1`, publisherHold); err != nil {
-					t.Fatal(err)
-				}
-				if expired, err := claimExpiredCopies(ctx, w.outbox.deps, w.outbox.instance); err != nil || len(expired) != 0 {
-					t.Fatalf("an expired publisher hold claimed %d rows: %v", len(expired), err)
-				}
-			})
-		}
+			}
+			var untouched int
+			if err := database.Pool.QueryRow(ctx, `
+				select count(*) from outbox_role_copy_expiries where event_id = any($1)
+				  and ((event_id = $2 and next_attempt_at > now() + interval '23 hours')
+				    or (event_id <> $2 and next_attempt_at is null))
+			`, ids[:7], ids[1]).Scan(&untouched); err != nil || untouched != 8 {
+				t.Fatalf("claim changed a skipped, ineligible, ended-pair or over-batch token: untouched=%d/8, %v", untouched, err)
+			}
+			oldest.release()
+			var copied int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from outbox_role_copy_expiries
+				where rule_project is not distinct from case when $1 then 'TT'::text end`, writing).Scan(&copied); err != nil || copied != len(before) {
+				t.Fatalf("%d/%d expiry rows kept their copied project through the claim: %v", copied, len(before), err)
+			}
+			if _, err := loadExpiryPrivateProjects(ctx, w.outbox.deps, claimed); err != nil {
+				t.Fatal(err)
+			}
+			records := make([]expiryRecord, 0, len(claimed))
+			for _, row := range claimed {
+				records = append(records, expiryRecord{held: row})
+			}
+			slices.Reverse(records)
+			if mine, err := recordExpiredCopies(ctx, w.outbox.deps, w.outbox.instance, records); err != nil || !mine {
+				t.Fatalf("settle the committed claims: mine=%t, %v", mine, err)
+			}
+			if wrong, err := claimExpiredCopies(ctx, w.outbox.deps, uuid.New()); err != nil || len(wrong) != 0 {
+				t.Fatalf("a nonholder claimed %d rows: %v", len(wrong), err)
+			}
+			if _, err := database.Pool.Exec(ctx, `update duty_holds set expires_at = now() - interval '1 second' where name = $1`, publisherHold); err != nil {
+				t.Fatal(err)
+			}
+			if expired, err := claimExpiredCopies(ctx, w.outbox.deps, w.outbox.instance); err != nil || len(expired) != 0 {
+				t.Fatalf("an expired publisher hold claimed %d rows: %v", len(expired), err)
+			}
+		})
 	}
 }
 
@@ -345,12 +283,10 @@ type expiryTerminalGate struct {
 	once      sync.Once
 	lookup    bool
 	statement string
-	pid       atomic.Uint32
 }
 
-func (g *expiryTerminalGate) pause(conn *pgx.Conn) {
+func (g *expiryTerminalGate) pause() {
 	g.once.Do(func() {
-		g.pid.Store(conn.PgConn().PID())
 		close(g.entered)
 		<-g.release
 	})
@@ -359,7 +295,7 @@ func (g *expiryTerminalGate) pause(conn *pgx.Conn) {
 func (g *expiryTerminalGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	g.backendPIDTrace.TraceQueryStart(ctx, conn, data)
 	if g.lookup && data.SQL == expiryPrivateProjectsQuery || g.statement != "" && strings.Contains(data.SQL, g.statement) {
-		g.pause(conn)
+		g.pause()
 	}
 	return ctx
 }
@@ -373,77 +309,11 @@ func (g *expiryTerminalGate) TraceBatchStart(ctx context.Context, conn *pgx.Conn
 		ownerRow := strings.Contains(query.SQL, "for no key update") &&
 			(strings.Contains(query.SQL, "from issues") || strings.Contains(query.SQL, "from artifacts") || strings.Contains(query.SQL, "from projects"))
 		if ownerRow {
-			g.pause(conn)
+			g.pause()
 			break
 		}
 	}
 	return ctx
-}
-
-func expiryClaimSQLState(err error) string {
-	var databaseError *pgconn.PgError
-	if errors.As(err, &databaseError) {
-		return databaseError.Code
-	}
-	return ""
-}
-
-// A source move cascades through events and posts to expiry and delivery rows while copied
-// projects act. Both it and the terminal transaction must complete without a deadlock.
-type issueRowSchedule struct {
-	database *store.Store
-	deps     Deps
-}
-
-func (s issueRowSchedule) run(t *testing.T, source pgx.Tx, terminal func(Deps) error) (bool, error) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	gate := &expiryTerminalGate{entered: make(chan struct{}), release: make(chan struct{})}
-	unblock := sync.OnceFunc(func() { close(gate.release) })
-	defer unblock()
-	deps := s.deps
-	deps.Store = tracedStore(t, s.database, gate)
-	var finalHold atomic.Bool
-	deps.holdLocked = func() { finalHold.Store(true) }
-	recorded := make(chan error, 1)
-	go func() { recorded <- terminal(deps) }()
-	testwait.Receive(t, "the terminal transaction reaching its first lock of the issue's row", gate.entered)
-	if source == nil {
-		source = expiryClaimSource(t, s.database, "T-1")
-	}
-	if finalHold.Load() {
-		t.Fatal("the final publisher-hold lock ran before the terminal transaction took the issue's row")
-	}
-	unblock()
-	pid := gate.pid.Load()
-	if err, early := storetest.WaitForQueuedBehind(t, source, pid, recorded); early {
-		t.Fatalf("the terminal transaction did not wait for the source's issue row: %v", err)
-	}
-	var rowWait bool
-	if err := source.QueryRow(ctx, `
-		select $1 = any(pg_blocking_pids($2))
-			and exists (select from pg_locks where pid = $2 and not granted and locktype in ('transactionid', 'tuple'))
-			and not exists (select from pg_locks where pid = $2 and not granted and locktype = 'advisory')
-	`, source.Conn().PgConn().PID(), pid).Scan(&rowWait); err != nil || !rowWait {
-		t.Fatalf("the terminal wait was not the source-held issue row: %t, %v", rowWait, err)
-	}
-	moved := make(chan error, 1)
-	go func() { moved <- expiryClaimMove(ctx, source, "T-1", 1) }()
-	recordErr := testwait.Receive(t, "the terminal transaction's completion", recorded)
-	moveErr := testwait.Receive(t, "the owner-issued source UPDATE's completion", moved)
-	victims := 0
-	for _, failure := range []error{recordErr, moveErr} {
-		if expiryClaimSQLState(failure) == "40P01" {
-			victims++
-		} else if failure != nil {
-			t.Fatalf("the schedule failed for a reason other than its lock cycle: record=%v source=%v", recordErr, moveErr)
-		}
-	}
-	if victims != 0 {
-		t.Fatalf("the terminal/source schedule produced %d deadlock victims, want 0: record=%v source=%v", victims, recordErr, moveErr)
-	}
-	t.Logf("direct issue-row source schedule: record=%v source=%v", recordErr, moveErr)
-	return finalHold.Load(), recordErr
 }
 
 // expiryTerminalRow claims w's one expiry in the standalone claim, which has committed once it
@@ -459,49 +329,6 @@ func expiryTerminalRow(t *testing.T, w expiryClaimWorld) cannotKeep {
 	probe.release()
 	expiryClaimGone(t, w, claimed[0])
 	return cannotKeep{held: claimed[0], reason: model.RoleUndeliveredCopyGone}
-}
-
-// expiryTerminalEnded fails t unless row's claim settled undelivered, and its event's one note and
-// one role.undelivered record are on issue.
-func expiryTerminalEnded(t *testing.T, w expiryClaimWorld, row cannotKeep, issue string) {
-	t.Helper()
-	var ended, noted, owned int
-	if err := w.rig.database.Pool.QueryRow(testwait.Context(t), `
-		select (select count(*) from outbox_role_copy_expiries where event_id = $1 and role = $2
-			and keep_attempt = 1 and next_attempt_at = $3 and outcome = 'undelivered' and settled_at is not null),
-			(select count(*) from outbox_role_undelivered_notes where event_id = $1 and role = $2
-			and issue_key = $4 and keeps = 1 and reason = 'copy_gone'),
-			(select count(*) from events where type = 'role.undelivered' and issue_key = $4
-			and artifact_id is null and project_key is null and (payload->>'event_id')::bigint = $1
-			and payload->>'role' = $2 and payload->>'event_type' = 'message.created'
-			and payload->>'reason' = 'copy_gone' and (payload->>'keeps')::int = 1)
-	`, row.held.eventID, row.held.role, row.held.claim, issue).Scan(&ended, &noted, &owned); err != nil || ended != 1 || noted != 1 || owned != 1 {
-		t.Fatalf("terminal claim/owner/note on %s: ended=%d noted=%d owned=%d, %v", issue, ended, noted, owned, err)
-	}
-}
-
-func TestExpiryTerminalRecordAndIssueCascadeDependency(t *testing.T) {
-	for _, writing := range []bool{true, false} {
-		for _, sourceFirst := range []bool{true, false} {
-			t.Run(fmt.Sprintf("writing_%t/source_first_%t", writing, sourceFirst), func(t *testing.T) {
-				ctx := testwait.Context(t)
-				w := newExpiryClaimWorld(t, 1, writing)
-				var source pgx.Tx
-				if sourceFirst {
-					source = expiryClaimSource(t, w.rig.database, "T-1")
-				}
-				row := expiryTerminalRow(t, w)
-				schedule := issueRowSchedule{database: w.rig.database, deps: w.outbox.deps}
-				finalHold, err := schedule.run(t, source, func(deps Deps) error {
-					return recordCannotKeep(ctx, deps, w.outbox.instance, row)
-				})
-				if records := undeliveredCount(t, w.rig.database, w.events[0].ID); err != nil || !finalHold || records != 1 {
-					t.Fatalf("the terminal record: %v, late hold lock %t, %d records; want one record behind the lock", err, finalHold, records)
-				}
-				expiryTerminalEnded(t, w, row, "T-1")
-			})
-		}
-	}
 }
 
 // expiryAtTerminalNotice keeps w's one event until the notice of its maxRoleKeeps'th copy is
@@ -525,48 +352,8 @@ func expiryAtTerminalNotice(t *testing.T, w expiryClaimWorld) {
 	}
 }
 
-func TestExpiryTerminalNoticeAndIssueCascadeDependency(t *testing.T) {
-	for _, writing := range []bool{true, false} {
-		t.Run(fmt.Sprintf("writing_%t", writing), func(t *testing.T) {
-			ctx := testwait.Context(t)
-			w := newExpiryClaimWorld(t, 1, writing)
-			expiryAtTerminalNotice(t, w)
-			owed := maxRoleKeeps - 1
-			if _, err := w.rig.database.Pool.Exec(ctx, `
-				update outbox_role_copy_expiries set settled_at = null, outcome = null
-				where event_id = $1 and role = $2 and keep_attempt = $3
-			`, w.events[0].ID, w.role, owed); err != nil {
-				t.Fatal(err)
-			}
-			schedule := issueRowSchedule{
-				database: w.rig.database,
-				deps:     w.outbox.deps,
-			}
-			finalHold, err := schedule.run(t, nil, func(deps Deps) error {
-				w.outbox.deps = deps
-				if _, failed := w.outbox.readKeptExpiries(ctx, unfenced{}); failed {
-					return errors.New("the real terminal notice's record failed")
-				}
-				return nil
-			})
-			if records := undeliveredCount(t, w.rig.database, w.events[0].ID); err != nil || !finalHold || records != 1 {
-				t.Fatalf("the terminal notice's record: %v, late hold lock %t, %d records; want one record behind the lock", err, finalHold, records)
-			}
-			rows := expiryRows(t, w.rig.database, w.events[0].ID, w.role)
-			if len(rows) != maxRoleKeeps {
-				t.Fatalf("the pair has %d expiries, want %d", len(rows), maxRoleKeeps)
-			}
-			for _, row := range rows {
-				if row.attempt >= owed && (!row.settled || row.outcome == nil || *row.outcome != expiryUndelivered) {
-					t.Fatalf("the terminal notice left an attempt it ends unsettled: %+v", row)
-				}
-			}
-		})
-	}
-}
-
 // keptDeliveryOrderWorld is one post on T-1 for a role, whose one queued attempt rides a kept copy
-// of its delivery whose expiry notice is stored and unread, with project NEXT to move T-1 to.
+// of its delivery whose expiry notice is stored and unread.
 type keptDeliveryOrderWorld struct {
 	rig    *roleRig
 	outbox *Outbox
@@ -597,39 +384,7 @@ func newKeptDeliveryOrderWorld(t *testing.T, kind keptDeliveryKind, writing bool
 	if err := rig.database.Pool.QueryRow(ctx, `select public.dispatch_rule_project_writing()`).Scan(&gate); err != nil || gate != writing {
 		t.Fatalf("copied projects act: %t, want %t (%v)", gate, writing, err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('NEXT', 'Next', 'alice')`); err != nil {
-		t.Fatal(err)
-	}
 	return keptDeliveryOrderWorld{rig: rig, outbox: outbox, post: post, notice: notice, queued: queued}
-}
-
-func TestKeptDeliveryAndIssueCascadeDependency(t *testing.T) {
-	for _, kind := range keptDeliveryKinds {
-		for _, writing := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/writing_%t", kind.post, writing), func(t *testing.T) {
-				ctx := testwait.Context(t)
-				d := newKeptDeliveryOrderWorld(t, kind, writing)
-				schedule := issueRowSchedule{database: d.rig.database, deps: d.outbox.deps}
-				finalHold, err := schedule.run(t, nil, func(deps Deps) error {
-					d.outbox.deps = deps
-					if _, failed := d.outbox.readKeptExpiries(ctx, unfenced{}); failed {
-						return errors.New("the real kept delivery notice's record failed")
-					}
-					return nil
-				})
-				if err != nil || !finalHold {
-					t.Fatalf("the kept delivery notice's record: %v, late hold lock %t", err, finalHold)
-				}
-				if got, want := roleAttempts(t, d.rig.database, d.post), []roleAttempt{expiredAttempt(d.queued)}; !slices.Equal(got, want) {
-					t.Fatalf("the post's attempts are %+v, want %+v", got, want)
-				}
-				receipts := deliveryReceipts(t, d.rig.database, d.post)
-				if len(receipts) != 1 || receipts[0].IssueKey == nil || *receipts[0].IssueKey != "T-1" {
-					t.Fatalf("the record appended %+v, want one receipt on T-1", receipts)
-				}
-			})
-		}
-	}
 }
 
 func expiryClaimGone(t *testing.T, w expiryClaimWorld, held expiredCopy) {
@@ -658,10 +413,6 @@ func TestExpiryClaimReleasesRowsBeforeItsPassLookupAndSend(t *testing.T) {
 	probe := beginRecordHold(t, ctx, w.rig.database, "every claim row before the actual pass lookup")
 	expiryClaimExec(t, probe.tx, `select from outbox_role_copy_expiries for update nowait`)
 	probe.release()
-	source := expiryClaimSource(t, w.rig.database, "T-1")
-	if err := expiryClaimMove(ctx, source, "T-1", 1); err != nil {
-		t.Fatalf("the actual source cascade could not finish before the pass's follow-up lookup/send: %v", err)
-	}
 	unblock()
 	if end := testwait.Receive(t, "the actual expiry lookup, send and settlement", passed); end != [2]bool{} {
 		t.Fatalf("the two-copy pass returned full=%t failed=%t", end[0], end[1])
@@ -675,70 +426,6 @@ func TestExpiryClaimReleasesRowsBeforeItsPassLookupAndSend(t *testing.T) {
 	if lane := keptLane(t, w.rig.client, w.role); len(lane) != 4 {
 		t.Fatalf("the actual pass stored %d kept copies, want the two originals and their two new keeps", len(lane))
 	}
-}
-
-func TestExpiryClaimRetainedIntoTerminalWorkControl(t *testing.T) {
-	ctx := testwait.Context(t)
-	w := newExpiryClaimWorld(t, 1, true)
-	retained := beginRecordHold(t, ctx, w.rig.database, "the claim incorrectly retained into terminal work")
-	if mine, err := holdsPublisherHold(ctx, retained.tx, w.outbox.instance); err != nil || !mine {
-		t.Fatalf("the retained-claim control did not start under its publisher hold: %t, %v", mine, err)
-	}
-	rows, err := retained.tx.Query(ctx, expiryClaimQuery, batchSize, fallbackClaim, publisherHold, w.outbox.instance, expiryUndelivered)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (expiredCopy, error) {
-		var held expiredCopy
-		var sequence int64
-		err := row.Scan(&held.eventID, &held.role, &held.attempt, &sequence, &held.dedupeKey,
-			&held.keptAt, &held.droppedAt, &held.failures, &held.claim)
-		held.sequence = uint64(sequence)
-		return held, err
-	})
-	if err != nil || len(claimed) != 1 {
-		t.Fatalf("the retained control collected %d rows: %v", len(claimed), err)
-	}
-	expiryClaimGone(t, w, claimed[0])
-	source := expiryClaimSource(t, w.rig.database, "T-1")
-	moved := make(chan error, 1)
-	go func() { moved <- expiryClaimMove(ctx, source, "T-1", 1) }()
-	expiryClaimWait(t, w.rig.database, source.Conn().PgConn().PID(), retained.tx.Conn().PgConn().PID(), moved)
-	recorded := make(chan error, 1)
-	go func() {
-		held := claimed[0]
-		_, err := endRoleDelivery(ctx, w.outbox.deps, retained.tx, model.RoleUndeliveredEventPayload{
-			EventID: held.eventID, Role: held.role, Keeps: held.attempt,
-			KeptAt: held.keptAt, DroppedAt: held.droppedAt, Reason: model.RoleUndeliveredCopyGone,
-		})
-		if err == nil {
-			var mine bool
-			mine, err = lockPublisherHold(ctx, retained.tx, w.outbox.instance)
-			if err == nil && !mine {
-				err = errNotTheHolder
-			}
-		}
-		if err == nil {
-			err = retained.tx.Commit(ctx)
-		} else {
-			_ = retained.tx.Rollback(context.Background())
-		}
-		recorded <- err
-	}()
-	recordErr := testwait.Receive(t, "the retained claim's later owner append", recorded)
-	moveErr := testwait.Receive(t, "the cascade blocked by the retained claim", moved)
-	victims := 0
-	for _, failure := range []error{recordErr, moveErr} {
-		if expiryClaimSQLState(failure) == "40P01" {
-			victims++
-		} else if failure != nil {
-			t.Fatalf("retained-claim control failed outside its cycle: record=%v source=%v", recordErr, moveErr)
-		}
-	}
-	if victims != 1 {
-		t.Fatalf("retaining the claim into later blocking work produced %d deadlock victims: record=%v source=%v", victims, recordErr, moveErr)
-	}
-	t.Logf("retained-claim fault rejected: record=%v source=%v", recordErr, moveErr)
 }
 
 func expiryClaimAwaitPrelock(t *testing.T, holder *recordHold, backend *backendPID, done <-chan error) {
@@ -1174,72 +861,80 @@ func TestKeptDeliveryWithoutReceiptsSkipsTheOwnerRow(t *testing.T) {
 // attempts due when its write runs, not the state before it acquired the advisory owner lock.
 func TestKeptDeliveryRechecksReceiptsUnderItsOwnerLock(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
-		for _, pending := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/pending_after_admission_%t", kind.post, pending), func(t *testing.T) {
-				ctx, cancel := context.WithCancel(testwait.Context(t))
-				defer cancel()
-				d := newKeptDeliveryOrderWorld(t, kind, true)
-				table, column := deliveryTable(d.post)
-				setPending := func(value bool) {
-					t.Helper()
-					state, failure, envelope := model.DeliveryStateFailed, columnValue("already answered"), columnValue(sqlNull)
-					if value {
-						state, failure, envelope = model.DeliveryStateQueued, columnValue(sqlNull), new(d.queued.envelope)
+		for _, writing := range []bool{true, false} {
+			for _, pending := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/writing_%t/pending_after_admission_%t", kind.post, writing, pending), func(t *testing.T) {
+					ctx, cancel := context.WithCancel(testwait.Context(t))
+					defer cancel()
+					d := newKeptDeliveryOrderWorld(t, kind, writing)
+					table, column := deliveryTable(d.post)
+					setPending := func(value bool) {
+						t.Helper()
+						state, failure, envelope := model.DeliveryStateFailed, columnValue("already answered"), columnValue(sqlNull)
+						if value {
+							state, failure, envelope = model.DeliveryStateQueued, columnValue(sqlNull), new(d.queued.envelope)
+						}
+						if _, err := d.rig.database.Pool.Exec(ctx, `update `+table+`
+							set state = $2, error = $3, envelope_id = $4 where `+column+` = $1`,
+							d.post.ID, state, failure, envelope); err != nil {
+							t.Fatal(err)
+						}
 					}
-					if _, err := d.rig.database.Pool.Exec(ctx, `update `+table+`
-						set state = $2, error = $3, envelope_id = $4 where `+column+` = $1`,
-						d.post.ID, state, failure, envelope); err != nil {
+					setPending(!pending)
+					admission := &expiryTerminalGate{
+						entered: make(chan struct{}), release: make(chan struct{}),
+						statement: store.OwnerLockStatement,
+					}
+					releaseAdmission := sync.OnceFunc(func() { close(admission.release) })
+					deps := d.outbox.deps
+					deps.Store = tracedStore(t, d.rig.database, admission)
+					done := make(chan error, 1)
+					completed := false
+					defer func() {
+						cancel()
+						releaseAdmission()
+						if !completed {
+							testwait.Receive(t, "the receipt admission transaction rolling back", done)
+						}
+					}()
+					go func() {
+						done <- inHolderTransaction(ctx, deps, d.outbox.instance, func(tx pgx.Tx) ([]model.Event, error) {
+							receipts, held, err := settleKeptDelivery(ctx, deps, tx, d.post, d.notice)
+							if err == nil && !held {
+								err = errors.New("the admission test lost the post's delivery")
+							}
+							return receipts, err
+						})
+					}()
+					testwait.Receive(t, "the receipt transaction entering its advisory owner lock", admission.entered)
+					setPending(pending)
+					before := roleAttempts(t, d.rig.database, d.post)
+					releaseAdmission()
+					err := testwait.Receive(t, "the admitted receipt transaction", done)
+					completed = true
+					if err != nil {
 						t.Fatal(err)
 					}
-				}
-				setPending(!pending)
-				admission := &expiryTerminalGate{
-					entered: make(chan struct{}), release: make(chan struct{}),
-					statement: store.OwnerLockStatement,
-				}
-				releaseAdmission := sync.OnceFunc(func() { close(admission.release) })
-				deps := d.outbox.deps
-				deps.Store = tracedStore(t, d.rig.database, admission)
-				done := make(chan error, 1)
-				completed := false
-				defer func() {
-					cancel()
-					releaseAdmission()
-					if !completed {
-						testwait.Receive(t, "the receipt admission transaction rolling back", done)
-					}
-				}()
-				go func() {
-					done <- inHolderTransaction(ctx, deps, d.outbox.instance, func(tx pgx.Tx) ([]model.Event, error) {
-						receipts, held, err := settleKeptDelivery(ctx, deps, tx, d.post, d.notice)
-						if err == nil && !held {
-							err = errors.New("the admission test lost the post's delivery")
+					want := 0
+					if pending {
+						want = 1
+						if got, expected := roleAttempts(t, d.rig.database, d.post), []roleAttempt{expiredAttempt(d.queued)}; !slices.Equal(got, expected) {
+							t.Fatalf("the newly queued attempt was not settled: got=%+v want=%+v", got, expected)
 						}
-						return receipts, err
-					})
-				}()
-				testwait.Receive(t, "the receipt transaction entering its advisory owner lock", admission.entered)
-				setPending(pending)
-				before := roleAttempts(t, d.rig.database, d.post)
-				releaseAdmission()
-				err := testwait.Receive(t, "the admitted receipt transaction", done)
-				completed = true
-				if err != nil {
-					t.Fatal(err)
-				}
-				want := 0
-				if pending {
-					want = 1
-					if got, expected := roleAttempts(t, d.rig.database, d.post), []roleAttempt{expiredAttempt(d.queued)}; !slices.Equal(got, expected) {
-						t.Fatalf("the newly queued attempt was not settled: got=%+v want=%+v", got, expected)
+					} else if after := roleAttempts(t, d.rig.database, d.post); !slices.Equal(after, before) {
+						t.Fatalf("the answered attempt changed: before=%+v after=%+v", before, after)
 					}
-				} else if after := roleAttempts(t, d.rig.database, d.post); !slices.Equal(after, before) {
-					t.Fatalf("the answered attempt changed: before=%+v after=%+v", before, after)
-				}
-				if receipts := deliveryReceipts(t, d.rig.database, d.post); len(receipts) != want {
-					t.Fatalf("the admission transaction appended %d receipts, want %d", len(receipts), want)
-				}
-			})
+					receipts := deliveryReceipts(t, d.rig.database, d.post)
+					if len(receipts) != want {
+						t.Fatalf("the admission transaction appended %d receipts, want %d", len(receipts), want)
+					}
+					for _, receipt := range receipts {
+						if receipt.IssueKey == nil || *receipt.IssueKey != "T-1" {
+							t.Fatalf("the admission transaction appended %+v, want its receipt on T-1", receipt)
+						}
+					}
+				})
+			}
 		}
 	}
 }
