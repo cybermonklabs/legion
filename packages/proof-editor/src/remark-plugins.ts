@@ -48,7 +48,11 @@ import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
-import { remarkServerRefusals, type ServerChecks } from "./server-checks.js";
+import {
+  remarkInlineNestingRefusal,
+  remarkServerRefusals,
+  type ServerChecks,
+} from "./server-checks.js";
 import {
   firstRefusedTypedDefinition,
   treeBefore,
@@ -119,21 +123,37 @@ interface ParseRemarkOptions {
    *  refuses that the editor reads are refused, and a typed block whose content breaks its rule is
    *  kept as written for the service's content check rather than drawn as its lines. */
   readonly serverChecks?: ServerChecks;
+  /** The document service's inline-nesting bound alone, for display reads that take none of
+   *  `serverChecks` (./server-checks.ts). */
+  readonly inlineBound?: boolean;
 }
 
 /** remark plugin: the raw-HTML step of the list (`RawHtmlPolicy`), which refuses an HTML block
- *  and the other blocks the document service refuses under its checks (`remarkServerRefusals`). */
+ *  and the other blocks the document service refuses under its checks (`remarkServerRefusals`), or
+ *  the inline-nesting bound alone where `inlineBound` is set (`remarkInlineNestingRefusal`). */
 function remarkRawHtmlPolicy(
   this: Processor,
   options: {
     readonly rawHtml: RawHtmlPolicy;
     readonly serverChecks?: ServerChecks;
+    readonly inlineBound?: boolean;
     readonly blockSchema?: BlockSchema;
   }
 ) {
-  if (options.rawHtml === "text") return remarkRawHtmlAsText();
+  const refuseInline =
+    options.serverChecks === undefined && options.inlineBound === true
+      ? remarkInlineNestingRefusal(this)
+      : undefined;
+  if (options.rawHtml === "text") {
+    const asText = remarkRawHtmlAsText();
+    if (refuseInline === undefined) return asText;
+    return (tree: MdastNode, file: { toString(): string }): void => {
+      refuseInline(tree, file);
+      asText(tree);
+    };
+  }
   return options.serverChecks === undefined
-    ? undefined
+    ? refuseInline
     : remarkServerRefusals(this, options.serverChecks, options.blockSchema);
 }
 
@@ -299,9 +319,10 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkRestoreUnknownMarkSpans },
   {
     plugin: remarkRawHtmlPolicy,
-    fromPolicy: ({ rawHtml, serverChecks, typedBlocks }) => ({
+    fromPolicy: ({ rawHtml, serverChecks, inlineBound, typedBlocks }) => ({
       rawHtml,
       serverChecks,
+      inlineBound,
       blockSchema: typedBlocks.mode === "none" ? undefined : typedBlocks.blockSchema,
     }),
   },

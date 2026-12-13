@@ -150,6 +150,9 @@ export interface HeadlessProofOptions {
    *  lines, for the service to hold to its rule. The engine host's strict reads set it
    *  (./engine-host.ts). */
   serverChecks?: boolean;
+  /** With no `serverChecks`, applies the document service's inline-nesting cap and bound alone
+   *  (./server-checks.ts). The engine host's display reads set it (./engine-host.ts). */
+  inlineBound?: boolean;
 }
 
 /** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
@@ -253,6 +256,7 @@ export async function createHeadlessProof(
         typedBlockStep && options.serverChecks === true
           ? { stored: readOptions.stored === true }
           : undefined,
+      inlineBound: typedBlockStep && options.inlineBound === true,
       typedBlocks: !typedBlockStep
         ? { mode: "none" }
         : options.typedBlocks === "live"
