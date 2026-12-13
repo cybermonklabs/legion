@@ -830,6 +830,29 @@ func requiredFormsForEntry(entry identifierInventoryEntry) []string {
 	return forms
 }
 
+// registerIdentifierByName keeps family registration init-order-independent: an unimplemented
+// skeleton registered after a real implementation (from a file sorting before
+// identifier_refusals_e2e_test.go) never overwrites it, and two real implementations under one
+// name fail fast rather than silently depending on file sort order.
+func registerIdentifierByName[T any](m map[string]T, order []string, name string, item T, implemented func(T) bool) []string {
+	if name == "" {
+		panic("registerIdentifierFamily requires non-empty name")
+	}
+	existing, exists := m[name]
+	if !exists {
+		m[name] = item
+		return append(order, name)
+	}
+	if implemented(existing) {
+		if !implemented(item) {
+			return order
+		}
+		panic("duplicate implemented identifier family: " + name)
+	}
+	m[name] = item
+	return order
+}
+
 func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 	t.Parallel()
 
@@ -1266,6 +1289,47 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 			if _, err := classifyIdentifierForm(entry, nil, form); err == nil {
 				t.Fatalf("unreachable entry must reject request builder form %s", form)
 			}
+		}
+	})
+
+	t.Run("family-registration-is-init-order-independent", func(t *testing.T) {
+		type stubFamily struct {
+			label       string
+			implemented bool
+		}
+		isImpl := func(f stubFamily) bool { return f.implemented }
+
+		// Reverse init order: real family registered before core skeleton (e.g. *_clients_e2e_test.go < *_e2e_test.go).
+		m := map[string]stubFamily{}
+		var order []string
+		order = registerIdentifierByName(m, order, "upload-clients", stubFamily{label: "real", implemented: true}, isImpl)
+		order = registerIdentifierByName(m, order, "upload-clients", stubFamily{label: "skeleton", implemented: false}, isImpl)
+		if !m["upload-clients"].implemented || m["upload-clients"].label != "real" {
+			t.Fatalf("skeleton overwrote earlier real implementation: %+v", m["upload-clients"])
+		}
+		if !slices.Equal(order, []string{"upload-clients"}) {
+			t.Fatalf("order=%v, want [upload-clients]", order)
+		}
+
+		// Normal init order: skeleton registered before real implementation.
+		order = registerIdentifierByName(m, order, "client", stubFamily{label: "skeleton", implemented: false}, isImpl)
+		order = registerIdentifierByName(m, order, "client", stubFamily{label: "real", implemented: true}, isImpl)
+		if !m["client"].implemented || m["client"].label != "real" {
+			t.Fatalf("real implementation did not replace skeleton: %+v", m["client"])
+		}
+
+		// Duplicate real implementation must panic instead of depending on file order.
+		panicked := false
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicked = true
+				}
+			}()
+			registerIdentifierByName(m, order, "client", stubFamily{label: "second-real", implemented: true}, isImpl)
+		}()
+		if !panicked {
+			t.Fatal("duplicate implemented family must panic")
 		}
 	})
 }

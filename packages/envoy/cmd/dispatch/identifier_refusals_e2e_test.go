@@ -205,20 +205,25 @@ type identifierStackOptions struct {
 
 var (
 	idRefRegistryMu       sync.Mutex
-	idRefEntryBuilders    = map[string]registeredEntryBuilder{}
-	idRefEntryBuildersByK = map[identifierEntryKey]string{}
+	idRefEntryBuilders    map[string]registeredEntryBuilder
+	idRefEntryBuildersByK map[identifierEntryKey]string
 	idRefFamilyOrder      []string
-	idRefFamilies         = map[string]identifierFamilyHook{}
+	idRefFamilies         map[string]identifierFamilyHook
 	idRefWarningSeedHooks []identifierWarningSeedHook
 	idRefStackEnvHooks    []identifierStackEnvContributor
 )
 
-// registerIdentifierEntryBuilder registers the request builder and inventory form names for one entry.
 func registerIdentifierEntryBuilder(id string, key identifierEntryKey, forms []string, builder identifierEntryBuilder) {
 	idRefRegistryMu.Lock()
 	defer idRefRegistryMu.Unlock()
 	if id == "" || builder == nil {
 		panic("registerIdentifierEntryBuilder requires non-empty id and non-nil builder")
+	}
+	if idRefEntryBuilders == nil {
+		idRefEntryBuilders = map[string]registeredEntryBuilder{}
+	}
+	if idRefEntryBuildersByK == nil {
+		idRefEntryBuildersByK = map[identifierEntryKey]string{}
 	}
 	if _, dup := idRefEntryBuilders[id]; dup {
 		panic("duplicate identifier entry builder id: " + id)
@@ -248,26 +253,22 @@ func registerIdentifierEntryBuilder(id string, key identifierEntryKey, forms []s
 	idRefEntryBuildersByK[key] = id
 }
 
-// registerIdentifierFamily registers or replaces a named subtest family implementation.
-// Skeleton families are registered in init() below with Implemented=false; a worker file
-// supplying a real implementation calls registerIdentifierFamily with Implemented=true.
 func registerIdentifierFamily(hook identifierFamilyHook) {
 	idRefRegistryMu.Lock()
 	defer idRefRegistryMu.Unlock()
-	if hook.Name == "" {
-		panic("registerIdentifierFamily requires non-empty name")
+	if idRefFamilies == nil {
+		idRefFamilies = map[string]identifierFamilyHook{}
 	}
-	if _, exists := idRefFamilies[hook.Name]; !exists {
-		idRefFamilyOrder = append(idRefFamilyOrder, hook.Name)
-	}
-	idRefFamilies[hook.Name] = hook
+	idRefFamilyOrder = registerIdentifierByName(idRefFamilies, idRefFamilyOrder, hook.Name, hook,
+		func(h identifierFamilyHook) bool { return h.Implemented })
 }
 
-// registerIdentifierWarningSeeder registers a hook that seeds legacy W state before
-// W stops and its database migrates forward to B/H.
 func registerIdentifierWarningSeeder(name string, seed func(t *testing.T, w *identifierRoleStack)) {
 	idRefRegistryMu.Lock()
 	defer idRefRegistryMu.Unlock()
+	if seed == nil {
+		panic("registerIdentifierWarningSeeder requires a non-nil seed")
+	}
 	idRefWarningSeedHooks = append(idRefWarningSeedHooks, identifierWarningSeedHook{Name: name, Seed: seed})
 }
 
