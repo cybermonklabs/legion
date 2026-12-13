@@ -530,7 +530,7 @@ func TestCompactRunsLinkValuesMatchTheFullWriting(t *testing.T) {
 // practice. This test exercises nonzero padding directly so a broken padding path is still caught.
 func TestLinkValueSourceKeepsSegmentPadding(t *testing.T) {
 	compact := []byte("```x```")
-	table := &compactRuns{runs: []compactRun{{0, 5}, {4, 5}}, byStart: map[int]int{0: 0, 4: 1}}
+	table := &compactRuns{runs: []compactRun{{0, 5}, {4, 5}}}
 	padded := gmtext.NewSegmentPadding(0, len(compact), 2)
 	sources := linkValueSources{
 		Destination:    lineValueSegment(padded, 0, 2+len(compact)),
@@ -553,7 +553,7 @@ func TestLinkValueSourceKeepsSegmentPadding(t *testing.T) {
 // the second, has no single value.
 func TestLogicalValueCoversRunPortions(t *testing.T) {
 	compact := []byte("a```b")
-	table := &compactRuns{runs: []compactRun{{1, 6}}, byStart: map[int]int{1: 0}}
+	table := &compactRuns{runs: []compactRun{{1, 6}}}
 	for _, test := range []struct {
 		start, stop int
 		want        string

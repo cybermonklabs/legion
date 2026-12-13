@@ -11,19 +11,6 @@ import (
 	gmtext "github.com/yuin/goldmark/text"
 )
 
-// compactRun is a backtick run of a writing that holds at least one generated fence byte and is
-// four or more backticks long: kept as three backticks at at, its true length beside it.
-type compactRun struct {
-	at, length int
-}
-
-type compactRuns struct {
-	runs    []compactRun
-	byStart map[int]int
-}
-
-var compactRunsKey = parser.NewContextKey()
-
 // compactWriting keeps every byte of written except the runs that touch a fence byte and are four
 // or more long, which it writes as three backticks and records. Raw-only runs stay as they are.
 func compactWriting(written []byte, fences []oracleFence) ([]byte, *compactRuns) {
@@ -35,7 +22,7 @@ func compactWriting(written []byte, fences []oracleFence) ([]byte, *compactRuns)
 			}
 		}
 	}
-	table := &compactRuns{byStart: map[int]int{}}
+	table := &compactRuns{}
 	compact := make([]byte, 0, len(written))
 	for i := 0; i < len(written); {
 		if written[i] != '`' {
@@ -52,107 +39,11 @@ func compactWriting(written []byte, fences []oracleFence) ([]byte, *compactRuns)
 			compact = append(compact, written[start:i]...)
 			continue
 		}
-		table.byStart[len(compact)] = len(table.runs)
 		table.runs = append(table.runs, compactRun{at: len(compact), length: i - start})
 		compact = append(compact, "```"...)
 	}
 	return compact, table
 }
-
-// width is the true width of the compact backtick run of width bytes starting at at: a recorded
-// run read from its start or from its second byte, after an escaped first backtick.
-func (t *compactRuns) width(at, width int) int {
-	if t == nil {
-		return width
-	}
-	if index, ok := t.byStart[at]; ok && width == 3 {
-		return t.runs[index].length
-	}
-	if index, ok := t.byStart[at-1]; ok && width == 2 {
-		return t.runs[index].length - 1
-	}
-	return width
-}
-
-// trueOffset maps a compact offset to the writing's, and reports false at a recorded run's third
-// byte, the one offset that stands for many.
-func (t *compactRuns) trueOffset(at int) (int, bool) {
-	if t == nil {
-		return at, true
-	}
-	extra := 0
-	for _, run := range t.runs {
-		switch {
-		case at <= run.at:
-			return at + extra, true
-		case at == run.at+1:
-			return at + extra, true
-		case at == run.at+2:
-			return 0, false
-		}
-		extra += run.length - 3
-	}
-	return at + extra, true
-}
-
-// compactCodeSpanParser is goldmark v1.8.6's code-span parser (parser/code_span.go) with the
-// opener's width and each candidate closer's width read through compactRuns.
-type compactCodeSpanParser struct{}
-
-func (compactCodeSpanParser) Trigger() []byte { return []byte{'`'} }
-
-func (compactCodeSpanParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
-	table, _ := pc.Get(compactRunsKey).(*compactRuns)
-	line, startSegment := block.PeekLine()
-	opener := 0
-	for ; opener < len(line) && line[opener] == '`'; opener++ {
-	}
-	openerWidth := table.width(startSegment.Start, opener)
-	block.Advance(opener)
-	l, pos := block.Position()
-	node := ast.NewCodeSpan()
-	for {
-		line, segment := block.PeekLine()
-		if line == nil {
-			block.SetPosition(l, pos)
-			return ast.NewTextSegment(startSegment.WithStop(startSegment.Start + opener))
-		}
-		for i := 0; i < len(line); i++ {
-			if line[i] != '`' {
-				continue
-			}
-			oldi := i
-			for ; i < len(line) && line[i] == '`'; i++ {
-			}
-			if table.width(segment.Start+oldi, i-oldi) == openerWidth && (i >= len(line) || line[i] != '`') {
-				segment = segment.WithStop(segment.Start + oldi)
-				if !segment.IsEmpty() {
-					node.AppendChild(node, ast.NewRawTextSegment(segment))
-				}
-				block.Advance(i)
-				goto end
-			}
-		}
-		node.AppendChild(node, ast.NewRawTextSegment(segment))
-		block.AdvanceLine()
-	}
-end:
-	if !node.IsBlank(block.Source()) {
-		segment := node.FirstChild().(*ast.Text).Segment
-		shouldTrimmed := !segment.IsEmpty() && isSpaceOrNewlineByte(block.Source()[segment.Start])
-		segment = node.LastChild().(*ast.Text).Segment
-		shouldTrimmed = shouldTrimmed && !segment.IsEmpty() && isSpaceOrNewlineByte(block.Source()[segment.Stop-1])
-		if shouldTrimmed {
-			first := node.FirstChild().(*ast.Text)
-			first.Segment = first.Segment.WithStart(first.Segment.Start + 1)
-			last := node.LastChild().(*ast.Text)
-			last.Segment = last.Segment.WithStop(last.Segment.Stop - 1)
-		}
-	}
-	return node
-}
-
-func isSpaceOrNewlineByte(c byte) bool { return c == ' ' || c == '\n' }
 
 // compactRunReader is inlineParserOptions with goldmark's code-span parser replaced by type.
 func compactRunReader(rules delimiterRules) parser.Parser {

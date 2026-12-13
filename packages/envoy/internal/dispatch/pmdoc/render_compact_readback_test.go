@@ -21,14 +21,14 @@ import (
 )
 
 // compactInlineReader is newInlineReader(rules) with goldmark's code-span parser replaced by type by
-// compactCodeSpanParser, alone and with footnote definitions.
+// codeSpanParser, alone and with footnote definitions.
 func compactInlineReader(rules delimiterRules) inlineReader {
 	options := func() []parser.Option {
 		codeSpanType := reflect.TypeOf(parser.NewCodeSpanParser())
 		inline := inlineParsers(rules)
 		for index, prioritized := range inline {
 			if reflect.TypeOf(prioritized.Value) == codeSpanType {
-				inline[index].Value = compactCodeSpanParser{}
+				inline[index].Value = codeSpanParser{}
 			}
 		}
 		return []parser.Option{
@@ -204,8 +204,11 @@ func valueSegments(root ast.Node, source []byte, sources map[ast.Node]linkValueS
 	return segments
 }
 
-// valuedRuns marks each run a value segment holds a byte of. ok is false where a segment is bounded
-// at a run's third byte.
+// valuedRuns marks each run whose bytes past its first a value segment holds. A run whose first
+// byte alone is a value's, a backslash's escaped backtick before a code span's opener, keeps its
+// compact bytes: the opener is no value, and the conversion reads the byte before a code span's
+// text as the fence's backtick it is. ok is false where a segment is bounded at a run's third
+// byte.
 func valuedRuns(table *compactRuns, segments []gmtext.Segment) (valued []bool, ok bool) {
 	valued = make([]bool, len(table.runs))
 	for _, segment := range segments {
@@ -215,10 +218,24 @@ func valuedRuns(table *compactRuns, segments []gmtext.Segment) (valued []bool, o
 			if segment.Start == run.at+2 || segment.Stop == run.at+2 {
 				return nil, false
 			}
-			valued[index] = true
+			if segment.Stop > run.at+1 {
+				valued[index] = true
+			}
 		}
 	}
 	return valued, true
+}
+
+func TestValuedRunsLeaveConsumedOpenersAsBackticks(t *testing.T) {
+	table := &compactRuns{runs: []compactRun{{at: 1, length: 6}}}
+	valued, ok := valuedRuns(table, []gmtext.Segment{gmtext.NewSegment(0, 2)})
+	if !ok || valued[0] {
+		t.Fatalf("escaped first backtick values the consumed opener: %v, %t", valued, ok)
+	}
+	valued, ok = valuedRuns(table, []gmtext.Segment{gmtext.NewSegment(2, 4)})
+	if !ok || !valued[0] {
+		t.Fatalf("literal run tail is not valued: %v, %t", valued, ok)
+	}
 }
 
 type compactRead struct {
