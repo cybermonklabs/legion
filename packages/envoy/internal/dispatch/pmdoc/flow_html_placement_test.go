@@ -59,7 +59,7 @@ type placementRow struct {
 	places map[string]string
 	fence  bool
 	// spread is each list's and list item's spread both readers must read, by its path among the
-	// document's nodes; nil leaves the row's spread unjudged.
+	// document's nodes.
 	spread map[string]bool
 	// base is the base's writing, which loses a place in both readers.
 	base string
@@ -152,10 +152,11 @@ func (row placementRow) valueParts(blocks []engineBlock) []engineBlock {
 //   - ` <pre>\ncode\n</pre>`: the space before `<pre>`, which both readers take as the item's
 //     indentation.
 //
-// A row that names its lists' and items' spread holds both readers to it, as each reads the
-// document; no other attribute is judged. Each base writing is the renderer's at the commit the
-// correction started from, and each reader misplaces a block in it, which shows that the check
-// catches the loss.
+// Both readers must read each list's and item's spread as the row names it, in the document each
+// reads; no other attribute is judged. A blank line inside a value that reads as more than one
+// block falls between two blocks of its item, which spreads that item alone. Each base writing is
+// the renderer's at the commit the correction started from, and each reader misplaces a block in
+// it, which shows that the check catches the loss.
 func TestMultilineHTMLThatLeavesItsHolderKeepsTheBlocksAfterItInPlace(t *testing.T) {
 	t.Parallel()
 	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
@@ -171,6 +172,7 @@ func TestMultilineHTMLThatLeavesItsHolderKeepsTheBlocksAfterItInPlace(t *testing
 	}
 	inItem := map[string]string{"right": "0.1"}
 	tight := map[string]bool{"0": false, "0.0": false, "0.1": false}
+	splitItem := map[string]bool{"0": false, "0.0": true, "0.1": false}
 	rows := []placementRow{
 		{
 			name: "a quote in a footnote definition", value: "<div>\n", holder: "1.0",
@@ -199,10 +201,10 @@ func TestMultilineHTMLThatLeavesItsHolderKeepsTheBlocksAfterItInPlace(t *testing
 			spread: map[string]bool{},
 			base:   ":::callout{#c1 kind=\"note\" title=\"\"}\n> words\n>\n> <div>\n\n>\n> after\n\ntail\n:::\n\nright\n",
 		},
-		{name: "an item", value: "<div>\n\nbody\n</div>", holder: "0.0", doc: item, places: inItem, base: "- <div>\n\nbody\n</div>\n- right\n"},
-		{name: "an item", value: "<div>\n\nbody\n</div>", words: true, holder: "0.0", doc: item, places: inItem, base: "- x <div>\n\nbody\n</div>\n- right\n"},
-		{name: "a task item", value: "<div>\n\nbody\n</div>", holder: "0.0", doc: taskItem, places: inItem, base: "- [ ] <div>\n\nbody\n</div>\n- right\n"},
-		{name: "a task item", value: "<div>\n\nbody\n</div>", words: true, holder: "0.0", doc: taskItem, places: inItem, base: "- [ ] x <div>\n\nbody\n</div>\n- right\n"},
+		{name: "an item", value: "<div>\n\nbody\n</div>", holder: "0.0", doc: item, places: inItem, spread: splitItem, base: "- <div>\n\nbody\n</div>\n- right\n"},
+		{name: "an item", value: "<div>\n\nbody\n</div>", words: true, holder: "0.0", doc: item, places: inItem, spread: splitItem, base: "- x <div>\n\nbody\n</div>\n- right\n"},
+		{name: "a task item", value: "<div>\n\nbody\n</div>", holder: "0.0", doc: taskItem, places: inItem, spread: splitItem, base: "- [ ] <div>\n\nbody\n</div>\n- right\n"},
+		{name: "a task item", value: "<div>\n\nbody\n</div>", words: true, holder: "0.0", doc: taskItem, places: inItem, spread: splitItem, base: "- [ ] x <div>\n\nbody\n</div>\n- right\n"},
 		{name: "an item", value: "<pre>\n</pre>\nmore", holder: "0.0", doc: item, places: inItem, spread: tight, base: "- <pre>\n</pre>\nmore\n- right\n"},
 		{name: "an item", value: "<pre>\ncode\n</pre>\n", holder: "0.0", doc: item, places: inItem, spread: tight, base: "- <pre>\ncode\n</pre>\n\n- right\n"},
 		{name: "an item", value: " <pre>\ncode\n</pre>", holder: "0.0", doc: item, places: inItem, spread: tight, base: "-  <pre>\ncode\n</pre>\n- right\n"},
@@ -264,12 +266,10 @@ func TestMultilineHTMLThatLeavesItsHolderKeepsTheBlocksAfterItInPlace(t *testing
 			if wrong := row.misplaced(reader.written); len(wrong) > 0 {
 				t.Errorf("%s writes %q, where %s misplaces: %s", label, written[index], reader.name, strings.Join(wrong, "; "))
 			}
-			if row.spread != nil {
-				if reader.doc == nil {
-					t.Errorf("%s writes %q, which %s cannot read as a document", label, written[index], reader.name)
-				} else if got := listSpreads(reader.doc); !reflect.DeepEqual(got, row.spread) {
-					t.Errorf("%s writes %q, where %s reads the spreads %v, want %v", label, written[index], reader.name, got, row.spread)
-				}
+			if reader.doc == nil {
+				t.Errorf("%s writes %q, which %s cannot read as a document", label, written[index], reader.name)
+			} else if got := listSpreads(reader.doc); !reflect.DeepEqual(got, row.spread) {
+				t.Errorf("%s writes %q, where %s reads the spreads %v, want %v", label, written[index], reader.name, got, row.spread)
 			}
 			parts := row.valueParts(reader.written)
 			switch row.value {
