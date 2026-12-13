@@ -49,7 +49,11 @@ import {
   notPinned,
   ordinalAtom,
 } from "./task-drawing/builds";
-import { seedKeptExcerpts, seedReferencedExcerpts } from "./task-drawing/excerpt-seeds";
+import {
+  expectCutsHeld,
+  seedKeptExcerpts,
+  seedReferencedExcerpts,
+} from "./task-drawing/excerpt-seeds";
 import {
   answerHead,
   answerPreview,
@@ -644,8 +648,11 @@ test("task drawing/referenced-by against pinned main: each Referenced by excerpt
   const evidence = new RowEvidence(testInfo, "task drawing/referenced-by (pinned)");
   const builds = await openBuilds(browser, [EXCERPT_REFERENCE], REFERENCED_WORDS);
   try {
+    await expectCutsHeld(seeded.citing, "the head");
     const head = await watchedPageAt(builds.head, "a", seeded.target.path);
+    await expectCutsHeld(seeded.citing, "pinned main");
     const pinned = await watchedPageAt(builds.pinned, "b", seeded.target.path);
+    await expectCutsHeld(seeded.citing, "the reference");
     const reference = await watchedPageAt(builds.reference, "b", seeded.target.path);
     const carried: Carried[] = [];
     const clamped: Carried[] = [];
@@ -752,8 +759,11 @@ test("task drawing/picker-block against pinned main: each block row of the [[ pi
     const carried: Carried[] = [];
     let hidden = 0;
     for (const holder of [documentParts(seeded.citing), commentParts(seeded.comment)]) {
+      await expectCutsHeld(seeded.citing, "the head");
       const drawn = await pickerParts(head.page, holder, "the head");
+      await expectCutsHeld(seeded.citing, "pinned main");
       const main = await pickerParts(pinned.page, holder, "pinned main");
+      await expectCutsHeld(seeded.citing, "the reference");
       const referred = await pickerParts(reference.page, holder, "the reference");
       for (const [index, { excerpt, label }] of drawn.entries()) {
         const theirs = main[index].label;
@@ -817,7 +827,9 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
   await probeContext(headContext, REFERENCED_WORDS);
   const mainContext = await buildContext(browser, "b");
   try {
+    await expectCutsHeld(seeded.citing, "the head");
     const listed = await watchedPageAt(headContext, "a", seeded.target.path);
+    await expectCutsHeld(seeded.citing, "pinned main");
     const listedMain = await watchedPageAt(mainContext, "b", seeded.target.path);
     // The trees of the excerpts the list draws whole, which its body draws (`paintBlock`), and of
     // those it clamps, which its preview alone draws (`paintInlineMarkdown`): a callout mention.
@@ -899,7 +911,9 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
     const picked = await watchedPageAt(headContext, "a", path);
     const pickedMain = await watchedPageAt(mainContext, "b", path);
     const holder = documentParts(seeded.citing);
+    await expectCutsHeld(seeded.citing, "the head");
     const drawnParts = await pickerParts(picked.page, holder, "the head");
+    await expectCutsHeld(seeded.citing, "pinned main");
     const mainParts = await pickerParts(pickedMain.page, holder, "pinned main");
     expect(
       drawnParts.map(({ label }) => label),
