@@ -9,7 +9,8 @@
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, and every job
-# of ci.yaml is in ci-ok's needs or exempt by name, with why.
+# of ci.yaml is in ci-ok's needs or exempt by name, with why; and one leg of one test job that ci-ok
+# needs runs the graph checks, which targets does not.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -324,6 +325,38 @@ class Shape(unittest.TestCase):
         dropped = mutate(("needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]",
                           "needs: [targets, pr-title, test-arm64, test-x86_64, envoy-go-legs, envoy-go-race-docs]"))
         self.assertEqual(self.verdict_faults(dropped), ["test-browser is neither in ci-ok's needs nor exempt"])
+
+    def graph_check_faults(self, document):
+        """The root ruling's fallback: the one graph-check command is a step of one leg of one test
+        job that ci-ok needs, not of targets, which only selects."""
+        steps = [(name, step) for name, job in document["jobs"].items() for step in job.get("steps") or []
+                 if "graph-checks.sh" in str(step.get("run", ""))]
+        if len(steps) != 1:
+            return [f"{len(steps)} steps run graph-checks.sh, not one: {[name for name, _ in steps]}"]
+        job, step = steps[0]
+        faults = []
+        if job not in LEGS:
+            faults.append(f"{job} runs graph-checks.sh, and it is no test job")
+        if job not in (document["jobs"]["ci-ok"].get("needs") or []):
+            faults.append(f"{job} runs graph-checks.sh, and ci-ok does not need it")
+        leg = re.fullmatch(r"\$\{\{ !cancelled\(\) && matrix\.leg == (\d+) \}\}", str(step.get("if")))
+        if not leg or int(leg.group(1)) not in LEGS.get(job, []):
+            faults.append(f"{job}'s graph-checks.sh step runs in no single leg of its matrix: if {step.get('if')!r}")
+        return faults
+
+    def test_one_leg_that_ci_ok_needs_runs_the_graph_checks(self):
+        document = load(CI_TEXT)
+        self.assertEqual(self.graph_check_faults(document), [])
+        job = next(name for name, j in document["jobs"].items() for step in j.get("steps") or []
+                   if "graph-checks.sh" in str(step.get("run", "")))
+        # A ci.yaml whose ci-ok no longer needs that leg's job is named.
+        dropped = load(CI_TEXT)
+        dropped["jobs"]["ci-ok"]["needs"] = [name for name in dropped["jobs"]["ci-ok"]["needs"] if name != job]
+        self.assertEqual(self.graph_check_faults(dropped), [f"{job} runs graph-checks.sh, and ci-ok does not need it"])
+        # The command back in targets, beside the leg's, is named.
+        twice = load(CI_TEXT)
+        twice["jobs"]["targets"]["steps"].append({"run": ".github/scripts/graph-checks.sh"})
+        self.assertIn("2 steps run graph-checks.sh", self.graph_check_faults(twice)[0])
 
 
 class Verdict(unittest.TestCase):

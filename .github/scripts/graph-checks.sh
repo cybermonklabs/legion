@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # graph-checks.sh [--execution FILE]: the one command that checks the Bazel graph and what CI reads
-# beside it. The targets job of .github/workflows/ci.yaml runs it on every route, after the
-# selection, and any other caller (a local pre-push route) runs this same command, with no list of
-# its own. It runs three checks, each under its own ceiling, and each to its end however the others
+# beside it. One leg of a test job of .github/workflows/ci.yaml that ci-ok needs runs it on every
+# route, after the leg's tests and beside the other legs (the root ruling's fallback: in targets it
+# held every leg back), and any other caller (a local pre-push route) runs this same command, with
+# no list of its own. It runs three checks, each under its own ceiling, and each to its end however the others
 # end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 120 s: every test file in a target, each
@@ -14,8 +15,8 @@
 # when a bound needs a faster check rather than more time.
 #
 # --execution FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed` printed for this
-# checkout, which the targets job wrote before its selection; without it the command runs that tool
-# itself. BAZEL names the Bazel command (default: bazel). It exits 1 when any check failed or ran
+# checkout, which the targets job wrote before its selection and keeps in the ci-targets artifact
+# the legs download; without it the command runs that tool itself. BAZEL names the Bazel command (default: bazel). It exits 1 when any check failed or ran
 # past its ceiling, 2 on a usage error.
 set -uo pipefail
 

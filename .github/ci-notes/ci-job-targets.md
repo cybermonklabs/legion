@@ -95,12 +95,15 @@ The real-cluster sandbox rigs that need a head-built image also keep their merge
 Nine targets have that placement; `slow` and `merge-group-placement` together are refused.
 The worker image is not a pull-request build; other image targets keep their own graph reach and any slow rows.
 
-`graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself, before any leg; no route puts it in a test population, so no leg runs it a second time.
+`graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
 ## The graph checks
 
-After the selection, `targets` runs `.github/scripts/graph-checks.sh`, the one command of the graph checks, on every route; a local caller runs the same command with no list of its own.
+One leg of a test job that `ci-ok` needs runs `.github/scripts/graph-checks.sh`, the one command of the graph checks, on every route, after that leg's tests; a local caller runs the same command with no list of its own.
+It reads the `ci-executed` list that `targets` wrote before its selection and keeps in the `ci-targets` artifact.
+It ran in `targets` at first, as the root ruling placed it (dispatch://INFRA-6606/comment/bb55ff7f-0f93-4e89-9d49-f0bcee069db8), and took 11 minutes there before any leg could start; the ruling's fallback moved it unchanged into one leg, adding no job.
+`.github/scripts/ci-route.test.sh` holds that exactly one step runs it, in one leg of a test job `ci-ok` needs.
 It runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
@@ -152,7 +155,7 @@ Its legacy-run reader remains for comparing records made before graph selection.
 
 ## Whole-graph checks and other targets steps
 
-The slow-tag check and the graph checks ask about the whole graph, so they run in `targets`, which already has a Bazel server.
+The slow-tag check asks about the whole graph, so it runs in `targets`, which already has a Bazel server; the graph checks run in one leg (the graph checks, above).
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 

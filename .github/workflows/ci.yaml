@@ -168,8 +168,8 @@ jobs:
             .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
           fi
-          bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-executed.json"
-          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
+          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
       # A re-run of targets uploads the selection again in the same run, where an artifact of
       # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
       # refuses a name the run already holds. The legs and ci-ok then read the one left, this
@@ -184,9 +184,6 @@ jobs:
           overwrite: true
       - name: Check the slow tags agree with the times table
         run: .github/scripts/ci-targets/targets.py slow
-      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
-      - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-executed.json"
       - name: Wait for the quality report and judge it
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -445,6 +442,12 @@ jobs:
         name: Judge this leg
         if: always()
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
+      # One leg runs the graph checks, after its tests, beside the other legs: in targets they held
+      # every leg back for their 11 minutes (the root ruling's fallback).
+      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
+      - name: Check the graph, its inputs, the image triggers and the Go test name lists
+        if: ${{ !cancelled() && matrix.leg == 3 }}
+        run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # The x86_64 class: the tests tagged x86_64 and not browser, among them the release route's
   # release-comparison population and the six Playwright consumers that run on the host.
