@@ -1,6 +1,7 @@
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../web/src/lib/timing-contract";
 import { collectDisplay, collectFirstScreens } from "./expert-path-browser";
 import { collectDeliveryLogs, collectJournalDelivery, collectSend } from "./expert-path-delivery";
+import { type InboxEvent, inboxWindowEnd, summarizeInbox } from "./expert-path-inbox-open";
 import {
   DAY,
   fail,
@@ -215,7 +216,11 @@ function slow(row: ReportRow): boolean {
   return row.p90 !== undefined && figureRank(row.p90) > STEPS[row.step].target;
 }
 
-function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRow[] {
+function summarize(
+  groups: ReadonlyMap<string, Series>,
+  input: Inputs,
+  inboxEvents: readonly InboxEvent[]
+): ReportRow[] {
   const reviewed = new Map(input.reviewed?.map((cause) => [cause.row, cause]));
   const withRum = input.selection !== undefined;
   const shares = buildShares(input.selection);
@@ -224,14 +229,25 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
   for (const step of STEP_IDS) {
     const { title, target } = STEPS[step];
     const series = [...groups.values()].filter((group) => group.step === step);
-    const end = stepWindowEnd(
-      series.find((group) => group.part === PRIMARY),
-      input
-    );
+    const end =
+      step === "inbox-open" && input.inboxRepair !== undefined
+        ? inboxWindowEnd(inboxEvents, input.window, MINIMUM)
+        : stepWindowEnd(
+            series.find((group) => group.part === PRIMARY),
+            input
+          );
     for (const group of series) {
       for (const cohort of COHORTS) {
         const { sorted, window } = windowSamples(group, cohort, input, end);
-        const base = { step, part: group.part, cohort, window };
+        const base = {
+          step,
+          part: group.part,
+          cohort,
+          window,
+          ...(step === "inbox-open" && input.inboxRepair !== undefined
+            ? { inboxR1: true as const }
+            : {}),
+        };
         const row = rankedRow(
           { ...base, build: group.build, source: group.source },
           sorted,
@@ -245,7 +261,7 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
           )
         );
         rows.push(row, ...split);
-        if (row.rankedSample === undefined || !slow(row)) continue;
+        if (row.inboxR1 || row.rankedSample === undefined || !slow(row)) continue;
         const cause = reviewed.get(rowKey(row));
         const sample = row.rankedSample.map((ref) => ref.id).join(",");
         const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
@@ -295,17 +311,39 @@ export function makeAdmittedReport(input: Inputs, pairs: readonly RequestDeliver
     input,
     collect
   );
-  const marks = input.marks.filter(
-    (mark) => assets?.has(mark.build) === true && inWindow(mark.at, input.window)
-  );
-  const namedPresses = collectNamedPresses(input, marks, collect);
+  const seenInbox = new Set<string>();
+  const marks = input.marks.filter((mark) => {
+    if (!inWindow(mark.at, input.window)) return false;
+    if (mark.name === TIMING_MARK.inboxOpen && input.inboxRepair !== undefined) {
+      if (seenInbox.has(mark.id)) return false;
+      seenInbox.add(mark.id);
+      return true;
+    }
+    return assets?.has(mark.build) === true;
+  });
+  const inboxEvents: InboxEvent[] = [];
+  const namedPresses = collectNamedPresses(input, marks, collect, inboxEvents);
   ensurePressServerParts(input, collect, hasPart);
   const send = collectSend(input, marks, deliveries, collect);
   collectFirstScreens(input, marks, collect);
   const display = collectDisplay(input, marks, collect);
+  const rows = summarize(series, input, inboxEvents);
+  const inboxWindow =
+    rows.find((row) => row.step === "inbox-open" && row.part === PRIMARY)?.window ?? input.window;
 
   return {
-    rows: summarize(series, input),
+    rows,
+    ...(input.inboxRepair === undefined
+      ? {}
+      : {
+          inboxOpen: summarizeInbox(
+            inboxEvents,
+            input.inboxRepair,
+            inboxWindow,
+            MINIMUM,
+            STEPS["inbox-open"].target
+          ),
+        }),
     coverage: {
       historicalAskAnswers,
       deliveryLogs,

@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { type InboxRepair, readInboxRepair } from "./expert-path-inbox-open";
 import {
   assetPattern,
   commitPattern,
@@ -34,6 +35,7 @@ import {
   selectionAssets,
 } from "./expert-path-schema";
 import {
+  commitContains,
   file,
   type Logging,
   type ReadOptions,
@@ -50,6 +52,7 @@ Post-roll: --rum --merge SHA --deployments FILE [--to UTC_MIDNIGHT]
            One deployment can instead be given as --browser-build /assets/index-*.js
            --server-build SHA --fleet-since UTC --release-proof HTTPS_URL [--fleet-until UTC]
            RUM scope: --rum-site SITE --rum-application ID --rum-environment ENV
+Inbox repair: --inbox-repair FILE (with --rum; RUM and request logs only, no --dispatch-url or --tq)
 Logs: --log-file FILE (Dispatch request and Envoy listener logs), or
       --logging-project PROJECT --logging-location REGION --logging-bucket BUCKET
       --logging-view VIEW [--logging-namespace NS]
@@ -81,6 +84,7 @@ const stringFlags = [
   "rum-application",
   "rum-environment",
   "deployments",
+  "inbox-repair",
   "server-build",
   "browser-build",
   "fleet-since",
@@ -285,8 +289,15 @@ async function args(
         }
       : undefined;
   // In file-only mode, an inherited Dispatch URL must not silently enable a network read.
+  const repairPath = get("inbox-repair");
+  if (repairPath !== undefined && (values["dispatch-url"] !== undefined || values.tq))
+    fail("Inbox repair reads RUM and request logs only; omit --dispatch-url and --tq.");
   const dispatch =
-    logFile === undefined || values["dispatch-url"] !== undefined ? get("dispatch-url") : undefined;
+    repairPath !== undefined
+      ? undefined
+      : logFile === undefined || values["dispatch-url"] !== undefined
+        ? get("dispatch-url")
+        : undefined;
   let origin: string | undefined;
   if (dispatch !== undefined) {
     try {
@@ -310,10 +321,12 @@ async function args(
   if (values.tq && origin === undefined) fail("Use --dispatch-url with --tq.");
   let rum: RumScope | undefined;
   let provenance: ReadOptions["provenance"];
+  let inboxRepair: InboxRepair | undefined;
   let from: number;
   let to: number;
   if (values.rum) {
-    if (origin === undefined || !values.tq) fail("Use --dispatch-url and --tq with --rum.");
+    if (repairPath === undefined && (origin === undefined || !values.tq))
+      fail("Use --dispatch-url and --tq with --rum.");
     if (values.from !== undefined || values["logs-from"] !== undefined) {
       fail("Use the deployments' serving spans, not --from or --logs-from, with --rum.");
     }
@@ -348,15 +361,23 @@ async function args(
         listenerImages: [],
       };
     }
+    if (repairPath !== undefined) {
+      if (typeof manifest !== "string")
+        fail("Use --deployments with --inbox-repair to qualify serving intervals independently.");
+      inboxRepair = await readInboxRepair(repairPath, file, validEvidence, commitContains);
+    }
     rum = {
       site,
       application: need("rum-application", uuidPattern),
       environment: need("rum-environment", /^[a-z0-9][a-z0-9_.-]*$/),
       builds: [...selectionAssets(selection)],
+      ...(inboxRepair === undefined ? {} : { everyInboxAsset: true }),
     };
     provenance = { merge: need("merge", commitPattern), selection };
     const { deployments } = selection;
-    from = Math.ceil(Math.min(...deployments.map(({ since }) => since)) / DAY) * DAY;
+    from =
+      Math.ceil((inboxRepair?.since ?? Math.min(...deployments.map(({ since }) => since))) / DAY) *
+      DAY;
     const spanEnd = Math.min(now, Math.max(...deployments.map(({ until }) => until ?? now)));
     const lastFullDayEnd = Math.floor(spanEnd / DAY) * DAY;
     to = values.to === undefined ? Math.min(lastFullDayEnd, from + 7 * DAY) : when("to");
@@ -373,6 +394,7 @@ async function args(
         "deployments",
         ...singleDeploymentFlags,
         "merge",
+        "inbox-repair",
       ].some((name) => values[name] !== undefined)
     ) {
       fail("Use --rum with post-roll settings.");
@@ -388,6 +410,7 @@ async function args(
   return {
     mode: "read",
     login,
+    inboxRepair,
     issues,
     window: { from, to },
     requestWindow: { from: logsFrom, to },
@@ -417,10 +440,14 @@ async function run(argv: string[]): Promise<string> {
     `Request-log reading window: ${stamp(requestReadWindow.from)} to ${stamp(requestReadWindow.to)} (end exclusive).`,
     `Configured login: ${md(opts.login)}. The all-people cohort includes this login.`,
     `Issue A: ${opts.issues[0]}. Issue B: ${opts.issues[1]}.`,
-    `Real use only: ${opts.rum === undefined ? "" : "a RUM event counts only from the selected RUM application, environment and assets, and names its signed-in login; "}a request line counts only with caller_kind user, or session for an accept. A delivery counts only from a Send a person made as themself (actor kind user, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn. No field marks a probe account or a synthetic session, so these figures depend on there being none, as a person decided.`,
+    opts.inboxRepair === undefined
+      ? `Real use only: ${opts.rum === undefined ? "" : "a RUM event counts only from the selected RUM application, environment and assets, and names its signed-in login; "}a request line counts only with caller_kind user, or session for an accept. A delivery counts only from a Send a person made as themself (actor kind user, acting for no one) to one session directly, and from that session's first-attempt accept as its user turn. No field marks a probe account or a synthetic session, so these figures depend on there being none, as a person decided.`
+      : "Real use only: Inbox opens read every asset in the selected RUM application and environment, with its signed-in login. Client provenance and unknown eligibility are accounted separately. Other steps retain their selected deployment assets. Request lines are read only; no event journal, transcripts or listener logs are queried. No field identifies probe accounts or synthetic use, so these figures depend on there being none.",
     opts.rum === undefined
       ? HISTORICAL_MODE
-      : `Post-roll mode. Exact browser assets: ${opts.rum.builds.map(md).join(", ")}. Each step's window starts at the first completed UTC day the deployments cover and grows by completed UTC day until the step's whole step holds ${MINIMUM} events of each cohort or the selected window ends. Every row of the step reads that window.`,
+      : opts.inboxRepair !== undefined
+        ? `Inbox repair production mode. The fixed window starts on the first complete UTC day served throughout by repair ${opts.inboxRepair.commit} and grows one day at a time until both cohorts hold ${MINIMUM} judged events, up to seven days.`
+        : `Post-roll mode. Exact browser assets: ${opts.rum.builds.map(md).join(", ")}. Each step's window starts at the first completed UTC day the deployments cover and grows by completed UTC day until the step's whole step holds ${MINIMUM} events of each cohort or the selected window ends. Every row of the step reads that window.`,
     ...(opts.provenance !== undefined
       ? deploymentLines(opts.provenance.selection, opts.provenance.merge, opts.window)
       : [

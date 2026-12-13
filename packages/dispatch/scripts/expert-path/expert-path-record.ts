@@ -1,4 +1,6 @@
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import { INBOX_DIAGNOSTICS } from "./expert-path-inbox-open";
+import { readInboxRecord, renderInboxReport, validateInboxRows } from "./expert-path-inbox-record";
 import { stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
 import {
   BOUND,
@@ -14,6 +16,7 @@ import {
   deploymentSpan,
   type Figure,
   figureRank,
+  LEGACY_INBOX_SERVER_PARTS,
   MINIMUM,
   OVER_BOUND,
   PER_BUILD_LABEL,
@@ -107,7 +110,7 @@ function formatRowSource(row: ReportRow): string {
   return source;
 }
 
-function formatCoverage(coverage: Coverage): string[] {
+function formatCoverage(coverage: Coverage, inboxR1 = false): string[] {
   const notes: string[] = [
     "A monitoring batch the browser accepts on page exit can still be lost depending on how you leave, and the production loss rate is unmeasured.",
   ];
@@ -153,6 +156,7 @@ function formatCoverage(coverage: Coverage): string[] {
     for (const cohort of COHORTS) {
       const { steps, unassigned } = namedPresses[cohort];
       for (const step of PRESS_STEPS) {
+        if (inboxR1 && step === "inbox-open") continue;
         const { marks, observed, bounded, overBound, excluded, retried, replayed, withoutServer } =
           steps[step];
         const evidence =
@@ -167,7 +171,9 @@ function formatCoverage(coverage: Coverage): string[] {
         `${cohortLabel(cohort)} issue press marks without a selected issue: ${unassigned}. No issue page receives these marks.`
       );
     }
-    notes.push(PRESS_RUNS_NOTE);
+    notes.push(
+      inboxR1 ? `For issue and live-view press steps only: ${PRESS_RUNS_NOTE}` : PRESS_RUNS_NOTE
+    );
   }
   if (send !== undefined) {
     notes.push(
@@ -202,13 +208,16 @@ interface RecordFormat {
 /** A row as a record holds it, which can name a step of an earlier format. */
 type CheckedRow = Omit<ReportRow, "step"> & { step: string };
 
-function currentRule(step: Step): StepRule {
+function currentRule(step: Step, legacyInbox = true): StepRule {
   const pressParts: Readonly<Partial<Record<Step, Readonly<Record<string, string>>>>> =
     PRESS_SERVER_PARTS;
   return {
     ...STEPS[step],
     kind: stepKind(step),
-    serverParts: Object.values(pressParts[step] ?? {}),
+    serverParts:
+      step === "inbox-open" && legacyInbox
+        ? LEGACY_INBOX_SERVER_PARTS
+        : Object.values(pressParts[step] ?? {}),
     requestParts: Object.values(REQUEST_PARTS).flatMap(([first, label]) =>
       first === step ? [label] : []
     ),
@@ -269,15 +278,35 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ],
   ["4", CURRENT],
   ["5", CURRENT],
+  [
+    "6",
+    {
+      ...CURRENT,
+      steps: Object.fromEntries(STEP_IDS.map((step) => [step, currentRule(step, false)])),
+    },
+  ],
 ]);
 
-function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
+function formatForRows(rows: readonly CheckedRow[]): RecordFormat {
+  return rows.some(
+    (row) =>
+      row.inboxR1 ||
+      (row.step === "inbox-open" &&
+        row.part.startsWith("Server GET ") &&
+        !LEGACY_INBOX_SERVER_PARTS.includes(row.part))
+  )
+    ? (FORMATS.get("6") ?? CURRENT)
+    : CURRENT;
+}
+
+function partAllowed({ title, kind, serverParts, requestParts }: StepRule, part: string): boolean {
   if (part === PRIMARY) return true;
   switch (kind) {
     case "press":
       return (
         part === DRAW_BOUND_PART ||
         part === PRESS_REQUEST_PART ||
+        (title === STEPS["inbox-open"].title && Object.hasOwn(INBOX_DIAGNOSTICS, part)) ||
         Object.hasOwn(PRESS_TIMING_FIELDS, part) ||
         serverParts.includes(part)
       );
@@ -394,7 +423,7 @@ function validateBuildShares(
 
 export function validateRows(
   rows: readonly CheckedRow[],
-  format = CURRENT,
+  format = formatForRows(rows),
   listed: readonly string[] = []
 ): void {
   const keys = new Set<string>();
@@ -477,6 +506,7 @@ export function validateRows(
     // A per-build row splits a row that names the step's cause, so it names none of its own.
     if (
       p90 !== undefined &&
+      !row.inboxR1 &&
       figureRank(p90) > target &&
       !isBuildShare(row.build) &&
       !namesReviewedCause(row.cause)
@@ -605,8 +635,9 @@ export function renderReport(
   const lines = [
     "# Dispatch expert-path timing",
     "",
-    FORMAT,
+    formatForRows(summary.rows) === CURRENT ? FORMAT : "Timing report format: 6.",
     "",
+    ...(summary.inboxOpen === undefined ? [] : ["Inbox open R1 production record.", ""]),
     ...context,
     "",
     `The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A run over the ${BOUND} bound is an event of its step and ranks above every measured run. A figure on such a run reads "${OVER_BOUND_CELL}". The median reads "${OVER_BOUND_CELL}" when its middle run is over the bound, and for an even count when both middle runs are. When only the upper middle run of an even count is over the bound, the median is unknown but at least the mean of the measured lower middle run and ${BOUND}. It reads "${OVER_BOUND_CELL}" when that mean is at least ${BOUND}, and otherwise "at least N ms", where N is that mean. A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.`,
@@ -635,11 +666,17 @@ export function renderReport(
       ].join(" | ")} |`
     );
   }
+  if (summary.inboxOpen !== undefined) {
+    validateInboxRows(summary.rows, summary.inboxOpen);
+    lines.push("", ...renderInboxReport(summary.inboxOpen, md));
+  }
   lines.push(
     "",
     "## Coverage",
     "",
-    ...formatCoverage(summary.coverage).map((note) => `- ${md(note)}`),
+    ...formatCoverage(summary.coverage, summary.inboxOpen !== undefined).map(
+      (note) => `- ${md(note)}`
+    ),
     "",
     "## Read-only source queries",
     "",
@@ -653,6 +690,9 @@ export function renderReport(
 // record holds. The CLI uses this to check a published record.
 export function checkRecord(markdown: string): void {
   const lines = markdown.split(/\r?\n/);
+  const inbox = readInboxRecord(markdown, validEvidence);
+  if (markdown.includes("Inbox open R1 production record.") && inbox === undefined)
+    throw new TimingError("Inbox open record lacks its joint event evidence.");
   const header = lines.findIndex(
     (line) => line.replaceAll(/\s*\|\s*/g, "|") === HEADER.replaceAll(/\s*\|\s*/g, "|")
   );
@@ -721,6 +761,7 @@ export function checkRecord(markdown: string): void {
     rows.push({
       step,
       part,
+      ...(inbox !== undefined && step === "inbox-open" ? { inboxR1: true as const } : {}),
       cohort,
       build,
       window: { from, to },
@@ -734,4 +775,5 @@ export function checkRecord(markdown: string): void {
     });
   }
   validateRows(rows, format, listed);
+  if (inbox !== undefined) validateInboxRows(rows as ReportRow[], inbox);
 }

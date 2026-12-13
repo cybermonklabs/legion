@@ -1,4 +1,6 @@
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import type { InboxRepair, InboxReport } from "./expert-path-inbox-open";
 import {
   type JournalEvent,
   type ListenerRow,
@@ -35,19 +37,23 @@ const ISSUE_COMMENT_PARTS = {
   [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}`,
 } as const;
 export const PRESS_SERVER_PARTS = {
-  "inbox-open": {
-    [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
-    [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
-    [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
-    [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
-    [ROUTES.live]: `Server GET ${ROUTES.live}`,
-  },
+  "inbox-open": Object.fromEntries(
+    Object.values(DISPATCH_TIMING_GET_ROUTES).map((route) => [route, `Server GET ${route}`])
+  ),
   "issue-a-answer": ASK_ANSWER_PARTS,
   "issue-a-comment": ISSUE_COMMENT_PARTS,
   "issue-b-answer": ASK_ANSWER_PARTS,
   "issue-b-comment": ISSUE_COMMENT_PARTS,
   "live-send": { [ROUTES.live]: `Server POST ${ROUTES.live}` },
 } as const satisfies Partial<Record<Step, Readonly<Record<string, string>>>>;
+
+export const LEGACY_INBOX_SERVER_PARTS = [
+  ROUTES.ask,
+  ROUTES.issueComments,
+  ROUTES.issueMessages,
+  ROUTES.artifactComments,
+  ROUTES.live,
+].map((route) => `Server GET ${route}`);
 export type PressStep = keyof typeof PRESS_SERVER_PARTS;
 export const PRESS_STEPS = Object.keys(PRESS_SERVER_PARTS) as PressStep[];
 export const PRESS_TIMING_FIELDS = {
@@ -209,6 +215,7 @@ export function rowServer(
 
 export interface Inputs {
   window: Window;
+  inboxRepair?: InboxRepair | undefined;
   requestWindow?: Window;
   login: string;
   issues: readonly [string, string];
@@ -302,6 +309,7 @@ export type HasPart = (step: Step, part: string) => boolean;
 
 export interface ReportRow {
   step: Step;
+  inboxR1?: true;
   part: string;
   cohort: Cohort;
   build: string;
@@ -421,5 +429,6 @@ export interface Coverage {
 
 export interface Summary {
   rows: ReportRow[];
+  inboxOpen?: InboxReport | undefined;
   coverage: Coverage;
 }

@@ -5,6 +5,12 @@ import {
   TIMING_MARK,
 } from "../../web/src/lib/timing-contract";
 import {
+  INBOX_DIAGNOSTICS,
+  type InboxEvent,
+  inboxEvent,
+  validInboxTiming,
+} from "./expert-path-inbox-open";
+import {
   inWindow,
   type Mark,
   namedPressLogWindow,
@@ -25,6 +31,7 @@ import {
   type HasPart,
   HISTORICAL_PRESS_ENDPOINT,
   type Inputs,
+  LEGACY_INBOX_SERVER_PARTS,
   markServer,
   PRESS_REQUEST_PART,
   PRESS_SERVER_PARTS,
@@ -133,7 +140,8 @@ function handlerFitsPress(markAt: number, span: number, drawMs: number, row: Req
 export function collectNamedPresses(
   input: Inputs,
   marks: readonly Mark[],
-  collect: Collect
+  collect: Collect,
+  inboxEvents: InboxEvent[]
 ): ByCohort<PressCoverage> | undefined {
   const { selection, issues, window } = input;
   if (selection === undefined) return;
@@ -182,6 +190,7 @@ export function collectNamedPresses(
       }
       continue;
     }
+    const repairedInbox = step === "inbox-open" && input.inboxRepair !== undefined;
     const { requestId, requestRoute, requestMs, elapsed, render, renderBound, pressToMark } = mark;
     const overBound = mark.overBound === true;
     const row = requestId === undefined ? undefined : byRequest.get(requestId);
@@ -198,11 +207,15 @@ export function collectNamedPresses(
           (renderBound === undefined || renderBound <= elapsed)));
     // A run over the bound measured no draw: the bound stands in for it.
     const draw = overBound ? PRESS_LIMIT_MS : measuredDraw ? elapsed : undefined;
-    const validDraw = draw !== undefined && pressToMark !== undefined;
+    const validDraw = repairedInbox
+      ? validInboxTiming(mark)
+      : draw !== undefined && pressToMark !== undefined;
     // The mark names a request on one of its step's routes, and the browser's time for the
     // answering attempt fits inside the press it answered.
     const requestFits =
       validDraw &&
+      pressToMark !== undefined &&
+      draw !== undefined &&
       part !== undefined &&
       requestMs !== undefined &&
       requestMs > 0 &&
@@ -227,7 +240,18 @@ export function collectNamedPresses(
     // A run over the bound whose request had not answered has no log line to join.
     const pending = overBound && mark.requestPending === true;
     const accepted =
-      matched || replayed || pending || (step === "inbox-open" && mark.requestlessInbox === true);
+      repairedInbox ||
+      matched ||
+      replayed ||
+      pending ||
+      (step === "inbox-open" && mark.requestlessInbox === true);
+    let visibleBeforeBound = false;
+    if (repairedInbox && input.inboxRepair !== undefined) {
+      const event = inboxEvent(mark, input.inboxRepair, input.login, withServer, part);
+      inboxEvents.push(event);
+      if (event.provenance !== "repaired") continue;
+      visibleBeforeBound = event.observation === "visible-before-bound";
+    }
     const bucket =
       !validDraw || !accepted
         ? "excluded"
@@ -246,7 +270,7 @@ export function collectNamedPresses(
       if (mark.requestReplayed === true) ++counts.replayed;
       if (!withServer) ++counts.withoutServer;
     }
-    if (!validDraw || !accepted) continue;
+    if (!validDraw || !accepted || draw === undefined) continue;
     const evidence = [input.sources.rum(mark)];
     if (matched) evidence.push(input.sources.request(row));
     const sample: Sample = {
@@ -259,13 +283,17 @@ export function collectNamedPresses(
     // A run over the bound ranks above every measured one in the rows it reaches.
     const run: Sample = overBound ? { ...sample, overBound: true } : sample;
     const whole = overBound || render === RENDER_SOURCE.element;
-    collect(
-      step,
-      whole ? PRIMARY : DRAW_BOUND_PART,
-      build,
-      pressSource(mark.name, step, whole),
-      run
-    );
+    if (!visibleBeforeBound) {
+      collect(
+        step,
+        whole ? PRIMARY : DRAW_BOUND_PART,
+        build,
+        repairedInbox
+          ? `RUM ${mark.name}: ${whole ? "native result paint or actual bound; server split unknown without an exact join" : "frame estimate only; result time unknown"}`
+          : pressSource(mark.name, step, whole),
+        run
+      );
+    }
     if (withServer) {
       collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
         ...sample,
@@ -274,7 +302,7 @@ export function collectNamedPresses(
         server: rowServer(selection, row),
       });
     }
-    if (matched || replayed) {
+    if (matched || replayed || (repairedInbox && requestFits)) {
       collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, { ...sample, ms: requestMs });
     } else if (pending) {
       // The request had not answered at the bound, so the record names it as taking the bound.
@@ -284,6 +312,16 @@ export function collectNamedPresses(
       const timing = mark[field];
       if (timing !== undefined) {
         collect(step, label, build, `RUM ${mark.name}: ${label}`, { ...sample, ms: timing });
+      }
+    }
+    if (repairedInbox) {
+      for (const [label, field] of Object.entries(INBOX_DIAGNOSTICS)) {
+        const timing = mark[field];
+        if (timing !== undefined)
+          collect(step, label, build, `RUM ${mark.name}: diagnostic only`, {
+            ...sample,
+            ms: timing,
+          });
       }
     }
   }
@@ -374,8 +412,17 @@ export function collectRequestParts(
 
 export function ensurePressServerParts(input: Inputs, collect: Collect, hasPart: HasPart): void {
   const { selection } = input;
+  const scopedInbox =
+    input.inboxRepair !== undefined ||
+    Object.values(PRESS_SERVER_PARTS["inbox-open"]).some(
+      (part) => !LEGACY_INBOX_SERVER_PARTS.includes(part) && hasPart("inbox-open", part)
+    );
   for (const step of PRESS_STEPS) {
-    for (const part of Object.values(PRESS_SERVER_PARTS[step])) {
+    const parts =
+      step === "inbox-open" && !scopedInbox
+        ? LEGACY_INBOX_SERVER_PARTS
+        : Object.values(PRESS_SERVER_PARTS[step]);
+    for (const part of parts) {
       if (hasPart(step, part)) continue;
       const source =
         selection !== undefined

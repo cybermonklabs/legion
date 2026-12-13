@@ -879,6 +879,119 @@ Copy `row` and `sample` from the refusal. Give the specific cause the evidence s
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
+### Judge repaired Inbox opens
+
+`--inbox-repair FILE` opts into the Inbox-open production measure.
+Without it, the reader keeps the existing deployment-asset selection, join rules and day anchor.
+This mode reads RUM and request logs alone.
+Omit `--dispatch-url` and `--tq`; the reader refuses them and ignores an inherited `DISPATCH_URL`.
+It starts no browser, reads no private bodies, sends nothing to RUM intake and writes nothing to production.
+Its Datadog POST is the read-only events-search API.
+Keep source-query and verdict evidence in the full Markdown record.
+
+```bash
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
+  --rum --inbox-repair ./inbox-repair.json --merge "$REPAIR_SHA" \
+  --deployments ./deployments.json --to "$LAST_COMPLETED_UTC_MIDNIGHT" \
+  --rum-site "$DISPATCH_RUM_SITE" --rum-application "$DISPATCH_RUM_APPLICATION_ID" \
+  --rum-environment "$DISPATCH_RUM_ENV" \
+  --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
+  --log-file ./dispatch-requests.jsonl
+```
+
+The repair manifest fixes the repair commit and the first instant it served throughout.
+`since` is read from the serving metadata linked by `proof`, not from a later unrelated deployment.
+The window starts at the next UTC midnight, or at `since` when it is midnight.
+The deployment file must cover that fixed window without a gap.
+The reader checks the serving builds' repair ancestry separately from client provenance.
+The window grows one completed day at a time until both cohorts hold 20 judged events, at most seven days.
+An unrelated roll cannot reset this anchor.
+Only a deployed repair of this press, linked to a cause in the preceding failed or unknown record, can start a new window.
+Keep all preceding windows and their original verdicts in `previous` and retain their original records.
+
+```json
+{
+  "commit": "<40-digit repair commit>",
+  "since": "2026-01-01T15:00:00Z",
+  "proof": "https://release.example.test/repair-serving-metadata",
+  "cause": {
+    "record": "https://records.example.test/preceding-failed-or-unknown-record",
+    "cause": "The selected content had no native paint observation",
+    "evidence": "https://profiles.example.test/repair-cause"
+  },
+  "assets": [
+    {
+      "browser": "/assets/index-Example.js",
+      "commit": "<40-digit client build commit>",
+      "buildRecord": "./independent-build-record.json",
+      "buildRecordSha256": "<64-digit SHA-256 of that record's bytes>",
+      "buildEvidence": "https://ci.example.test/immutable-build-artifact"
+    }
+  ],
+  "previous": [],
+  "bounds": [],
+  "external": []
+}
+```
+
+An independent build artifact has this shape:
+`{"commit":"<40-digit client build commit>","assets":[{"path":"/assets/index-Example.js","sha256":"<64-digit asset SHA-256>"}]}`.
+Read that artifact from the build system's immutable output, not from an assertion written for this measurement.
+`buildRecord` is relative to the repair manifest.
+The reader checks its byte digest, exact asset membership, asset digest and build commit, then checks that commit's ancestry against the repair.
+The independent artifact and its evidence link establish the asset-to-build association; Git establishes ancestry, not that association.
+Neither a `--release-proof` URL nor the current entry chunk proves client provenance.
+Missing, inconsistent or unknown provenance stays unknown evidence.
+
+The RUM query includes every Inbox-open asset in the fixed window.
+Every proven repaired asset is pooled from its original readings, including a tab loaded before an unrelated server roll and an asset absent from the current deployment entries.
+Known pre-repair opens have diagnostic counts only.
+Each qualifying client asset has its own cohort counts, median, p90 and maximum, with no figure below 20 judged events.
+Other steps keep the selected deployment assets and their existing rules.
+
+Native element paints and actual bound runs supply judged times.
+Bounds rank above native durations, never as a measured 15,000 ms paint.
+Frame-bound opens have unknown result times.
+Only `element_timing: "unsupported"` establishes an unsupported-browser estimate.
+Supported, absent, invalid and unknown support records classify a missing observation instead.
+The report counts these classes separately with RUM's available browser/version and support data, whose absence cannot establish the browser share.
+An estimate or browser measurement limitation is never an external latency cause.
+`request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
+An element-sourced mark supplies no draw-estimate width.
+
+A valid repaired whole-press timing survives a missing, ambiguous or mismatched server join.
+Only a successful exact join supplies a handler sample.
+Unusable own timing remains unknown-time evidence, never a favourable exclusion.
+The report assesses uncertain eligibility, provenance and result time together, counting an event once.
+It compares nearest-rank p90 under pass-favouring and miss-favouring assignments.
+Required unknown times are placed fastest or slowest.
+Uncertain-membership events join or leave those assignments according to which side of 200 ms favours that outcome.
+These assignments bound the pass/fail answer, not necessarily the numerical p90 extrema.
+Different answers leave the verdict unknown.
+Fewer than 20 judged events or no native draw leaves it pending.
+The report never averages row percentiles.
+
+`bounds` entries name an exact RUM `event`, a `classification` of `late-content`, `missing-observation` or `unknown`, and an HTTPS `evidence` link.
+Exact proof that content was visible before the bound adds `visibleBeforeBound: true` and `visibleAtMs`, the evidenced elapsed time below 15,000 ms.
+That observation failure has unknown time instead of a bound ranking.
+A timeout, unsupported browser or unevidenced assertion never supplies that exception.
+An unexplained current bound or a joined owner-list comment read leaves the speed condition pending.
+
+Each `previous` entry retains `repair`, UTC `from` and `to`, `verdict` (`miss`, `unknown` or `pending`), and its HTTPS `record` link.
+Each `external` entry names one `cohort` (`configured` or `all`), `kind: "external-latency"`, `cause`, `owner`, an HTTPS latency `evidence` link, `whyUnchangeable`, and HTTPS `unchangeableEvidence`.
+Only that cohort's decided numeric miss can use this alternative.
+The report still says the cohort missed 200 ms.
+Unknown timing, measurement limitations and changeable work do not qualify.
+An evidence link is a source to review, not automated proof that the described cause is external.
+
+The reader prints these exact standalone prefixes:
+`Inbox open configured verdict:`, `Inbox open all verdict:` and `Inbox open speed condition:`.
+The speed line is exactly `Inbox open speed condition: pass.`, `Inbox open speed condition: miss.`, `Inbox open speed condition: unknown.` or `Inbox open speed condition: pending.`.
+The reader exits 0 after generating a valid report even for a miss or an unknown result; invalid input or a failed read exits 2.
+An acceptance wrapper must distinguish report generation from a speed pass: pass maps to 0, miss to 1, unknown or pending to 3, and reader failure to 2.
+Format 6 retains event-level verdict evidence so `--check-record` recomputes joint uncertainty and refuses a contradictory verdict, a dropped judged press or an invented server split.
+Formats 3, 4 and 5 retain their original five Inbox server parts, so published records keep their own contracts.
+
 ### Check browser timings before rollout
 
 Set all four RUM settings with a supported site.
