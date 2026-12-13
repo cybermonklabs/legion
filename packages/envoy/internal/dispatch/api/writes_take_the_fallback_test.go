@@ -19,7 +19,7 @@ import (
 // text (inline where the text is one paragraph of text, as blocks otherwise), an accepted
 // suggestion over that text, and a rebuild from markdown. The texts are those a write stores only
 // through a tier of the write path's fallback: pmdoc's fallbackShapes table
-// (reviewshapes.FallbackTexts) and the 10 shapes of the deep review whose upload takes the base
+// (reviewshapes.FallbackTexts) and the 8 shapes of the deep review whose upload takes the base
 // reader's reading of the markdown (reviewshapes.UploadReadsAsBase). Main stores each, so a row
 // that refuses one, or stores it otherwise than the upload does, fails.
 //

@@ -32,6 +32,7 @@ import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
+import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -44,6 +45,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
@@ -75,8 +77,13 @@ export function IssuePage(): ReactNode {
   if (unknownToShell(pathname)) return <NotFoundPage />;
   // key={route.key}: switching to a different issue remounts IssueDetail
   // fresh (discarding any unsaved local drafts); switching tabs within the
-  // same issue keeps route.key unchanged, so it only re-renders.
-  return <IssueDetail key={route.key} route={route} />;
+  // same issue keeps route.key unchanged, so it only re-renders. The following's watch stands
+  // above it, so the move to the issue that owns an item goes on with it (`ContinuedRedirect`).
+  return (
+    <FollowingReaderActsProvider>
+      <IssueDetail key={route.key} route={route} />
+    </FollowingReaderActsProvider>
+  );
 }
 
 const itemNoun: Record<ItemRoute["kind"], string> = {
@@ -337,6 +344,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
+  // Quote reply and Define on words of a comment, a message or an ask on the page
+  // (`threads/quote-reply.ts`).
+  useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -501,7 +511,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return <p className={dangerText}>Could not load this issue.</p>;
   }
   // The rewrite replaces the address with the whole id rather than adding to the reader's
-  // history, so Back still leaves the page they came from.
+  // history, so Back still leaves the page they came from. The move to the issue that owns the
+  // item is replaced too, as the same following of the address (`ContinuedRedirect`).
+  if (landing?.kind === "redirect" && landing.owner !== undefined) {
+    return <ContinuedRedirect to={landing.to} />;
+  }
   if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
     return <Navigate replace to={landing.to} />;
   }
@@ -659,7 +673,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-children-panel"
         role="tabpanel"
       >
-        {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+        {activatedTabs.children ? (
+          <ChildrenTab issue={issue.data} visible={activeTab === "children"} />
+        ) : null}
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podBroker speaks HTTP to a running broker binary at base as a service and its pods do: a
@@ -179,7 +180,7 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 			b.t.Fatal(err)
 		}
 	}
-	request, err := http.NewRequest(http.MethodPost, b.base+path, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(testwait.Context(b.t), http.MethodPost, b.base+path, bytes.NewReader(payload))
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -187,7 +188,7 @@ func (b podBroker) post(path string, auth map[string]string, body any) (int, []b
 	for name, value := range auth {
 		request.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		b.t.Fatalf("POST %s: %v", path, err)
 	}

@@ -242,7 +242,7 @@ func paragraphsHolding(tree *pmdoc.Node, text string) []string {
 	var ids []string
 	for _, block := range tree.Children {
 		if block.Type == "paragraph" && strings.Contains(blockText(block), text) {
-			ids = append(ids, blockID(block))
+			ids = append(ids, block.ID())
 		}
 	}
 	return ids
@@ -252,7 +252,7 @@ func paragraphsHolding(tree *pmdoc.Node, text string) []string {
 // in order.
 func linkedTextIn(tree *pmdoc.Node, id, href string) []string {
 	for _, block := range tree.Children {
-		if blockID(block) != id {
+		if block.ID() != id {
 			continue
 		}
 		text := blockText(block)
@@ -305,7 +305,7 @@ func requireCrossing(t *testing.T, r *crossingRoom, id string, peer int) {
 // topBlockWithID is the document-level block of tree with block id, or an empty paragraph.
 func topBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
 	for _, block := range tree.Children {
-		if blockID(block) == id {
+		if block.ID() == id {
 			return block
 		}
 	}
@@ -433,7 +433,7 @@ func TestASettlementRepairsALinkItWroteThatAKeystrokeCrossed(t *testing.T) {
 			paste: shape + "\n\nOther words.\n",
 			event: func(t *testing.T, r *crossingRoom, shapes []string) {
 				editAsBrowserTree(t, r, func(tree *pmdoc.Node) *pmdoc.Node {
-					tree.Children = slices.DeleteFunc(tree.Children, func(block *pmdoc.Node) bool { return blockID(block) == shapes[0] })
+					tree.Children = slices.DeleteFunc(tree.Children, func(block *pmdoc.Node) bool { return block.ID() == shapes[0] })
 					return tree
 				})
 			},
@@ -511,7 +511,7 @@ func TestASettlementRepairsALinkItWroteThatAKeystrokeCrossed(t *testing.T) {
 			event: func(t *testing.T, r *crossingRoom, shapes []string) {
 				editAsBrowserTree(t, r, func(tree *pmdoc.Node) *pmdoc.Node {
 					for _, block := range tree.Children {
-						if blockID(block) == shapes[0] {
+						if block.ID() == shapes[0] {
 							block.Children = []*pmdoc.Node{{Type: "text", Text: "Plain words, and no address."}}
 						}
 					}
@@ -578,10 +578,10 @@ func TestWithoutCrossedLinksJoinsTheTextItUnlinksWithTheTextBesideIt(t *testing.
 	target := "mailto:" + laterAddress
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
 		Type:  "paragraph",
-		Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: id},
+		Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)},
 		Children: []*pmdoc.Node{
 			{Type: "text", Text: "Write to "},
-			{Type: "text", Text: laterAddress + "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.Attrs{"href": target}}}},
+			{Type: "text", Text: laterAddress + "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some(target)}}}}},
 			{Type: "text", Text: " today."},
 		},
 	}}}

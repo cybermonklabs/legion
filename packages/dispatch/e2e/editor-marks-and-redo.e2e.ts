@@ -8,10 +8,11 @@
  *    node's attributes for an inline node that is not text, so at main the mark on the reference
  *    stayed in the person's editor and never reached the room.
  *  - The redo key redoes the last undo, whichever undo history took it, and with nothing left to
- *    redo it changes nothing (`src/redo-key.ts` and `src/shared-undo.ts`). The live editor keeps
- *    two undo histories: prosemirror-history's, and y-prosemirror's undo manager's. The spec page
- *    this row opens runs shared Undo (`ArtifactDocument`), which sends Mod-z and the redo keys to
- *    the undo manager first; an editor in `local` mode sends them to prosemirror-history first.
+ *    redo it changes nothing (`withSharedUndoKeys` and `withLocalUndoKeys` of `src/shared-undo.ts`).
+ *    The live editor keeps two undo histories, prosemirror-history's and y-prosemirror's undo
+ *    manager's, and its Undo and Redo keys are one of them alone, which takes them before any
+ *    keymap: the undo manager's in `shared` mode, which the spec page this row opens runs
+ *    (`ArtifactDocument`), and prosemirror-history's in `local` mode.
  *    At the merge base `3602398c` a second Mod-Shift-z after a redo took the word that redo gave
  *    back out again on this page: with nothing left to redo, prosemirror-keymap looked the key up
  *    again without its Shift, as Mod-z, in shared Undo's handler and in the collab keymap.

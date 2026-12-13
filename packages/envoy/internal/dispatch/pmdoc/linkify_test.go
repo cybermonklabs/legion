@@ -322,7 +322,7 @@ func typedTextblock(runs []typedRun) *Node {
 			node.Marks = append(node.Marks, Mark{Type: mark})
 		}
 		if run.link != "" {
-			node.Marks = append(node.Marks, Mark{Type: "link", Attrs: Attrs{"href": run.link}})
+			node.Marks = append(node.Marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(run.link)}}})
 		}
 		sortNodeMarks(node)
 		paragraph.Children = append(paragraph.Children, node)
@@ -554,7 +554,7 @@ func inlineRuns(doc *Node) []inlineRun {
 		}
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
-				run.Link = mark.Attrs["href"].(string)
+				run.Link = attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value()
 			}
 		}
 		runs = append(runs, run)
@@ -793,8 +793,8 @@ func TestLinkifyFallsBackToTheBaseWhereTheRuleDoesNotReadBack(t *testing.T) {
 		if back, err := ParseRendering(written); err != nil || !back.Equal(tree) {
 			t.Errorf("the fallback of %q is %s, written %q, which Go reads back as %s (%v)", markdown, inlineSummaries(tree), written, inlineSummaries(back), err)
 		}
-		if id := blockIDOf(doc.Children[0]); id == "" || blockIDOf(tree.Children[0]) != id {
-			t.Errorf("the fallback of %q gives its paragraph the block id %q, not %q", markdown, blockIDOf(tree.Children[0]), id)
+		if id := doc.Children[0].ID(); id == "" || tree.Children[0].ID() != id {
+			t.Errorf("the fallback of %q gives its paragraph the block id %q, not %q", markdown, tree.Children[0].ID(), id)
 		}
 		if !doc.EqualWithBlockIDs(given) {
 			t.Errorf("the fallback of %q wrote the tree it was given: %s, was %s", markdown, inlineSummaries(doc), inlineSummaries(given))
@@ -818,7 +818,7 @@ func TestLinkifyFallsBackToTheBaseWhereTheRuleDoesNotReadBack(t *testing.T) {
 }
 
 // fallbackShape is a text a write stores only through the write path's fallback (fallbackTier),
-// as the text main 1c7c8253 stores. Each reads back otherwise under the rule, so it does not fit
+// as the text main f9968659 stores. Each reads back otherwise under the rule, so it does not fit
 // testdata/refused-email-shapes.jsonl, whose every row's rule tree reads back as itself
 // (TestLinkifyStoresEveryRefusedShape, TestLinkifyFallsBackToTheBaseWhereTheRuleDoesNotReadBack).
 // tier is the tier a write of markdown stores it through (parseWritten), live the tier the
@@ -832,17 +832,15 @@ type fallbackShape struct {
 	again      string
 }
 
-// fallbackShapes are texts only a tier of the fallback stores, each as main stores it. In the four
-// `**…**`/`_…_` rows and `***x@y.co/…` the rule leaves an address unlinked and the emphasis beside
-// it has no spelling that reads back; in `*<http://example.com>*…` a web address reads on into the
-// address; in the rest an email link written explicit reads back with a link on `www`, and written
-// bare (the base's spelling, inlineWithEscapes) it reads back under the rule with the later
-// address unlinked.
+// fallbackShapes are texts only a tier of the fallback stores, each as main stores it. In
+// `***x@y.co/…` the rule leaves an address unlinked and the emphasis beside it has no spelling that
+// reads back; in `*<http://example.com>*…` a web address reads on into the address; in the review
+// shapes a phantom link is dropped (below); in the rest an email link written explicit reads back
+// with a link on `www`, and written bare (the base's spelling, inlineWithEscapes) it reads back
+// under the rule with the later address unlinked. Four `**…**`/`_…_` rows and review shapes 9031
+// and 11990 left the table when main's renderer of RendererVersion 11 found a spelling of their
+// rule trees, which a write now stores as parsed.
 var fallbackShapes = []fallbackShape{
-	{"**projects/p/agent-hosts@example.com**_)_\n", baseLinksTier, baseLinksTier, "**projects/p/agent-**[**hosts@example.com**](mailto:hosts@example.com)*)*\n", ""},
-	{"Mail **a/b-c@example.com**_._\n", baseLinksTier, baseLinksTier, "Mail **a/b-**[**c@example.com**](mailto:c@example.com)*.*\n", ""},
-	{"**serviceAccounts/agent-hosts@example.com**_,_ see\n", baseLinksTier, baseLinksTier, "**serviceAccounts/agent-**[**hosts@example.com**](mailto:hosts@example.com)*,* see\n", ""},
-	{"_a%b@example.com_**&**\n", baseLinksTier, baseLinksTier, "*a%*[*b@example.com*](mailto:b@example.com)**&**\n", ""},
 	{"*<http://example.com>*_%c@d.co_\n", baseReadingTier, baseReadingTier, "*<http://example.com>%*[*c@d.co*](mailto:c@d.co)\n", ""},
 	{"[x@y.co](mailto:x@y.co)/www.-@example.com\n", baseStoredTier, baseStoredTier, "x@y.co/www.-@example.com\n", ""},
 	{"> <a@b.co>/www.&#45;@c__.__c**o***\n", baseStoredTier, baseStoredTier, "> a@b.co/www.-@c\\_\\_.\\_\\_c**o***\n", ""},
@@ -853,13 +851,11 @@ var fallbackShapes = []fallbackShape{
 	{"***x@y.co/.%.@y.c****o*)\n", baseLinksTier, baseLinksTier, "[***x@y.co***](mailto:x@y.co)***/.%***[***.@y.c***](mailto:.@y.c)*\\*\\*o*)\n", ""},
 	{"- [x@y.co](mailto:x@y.co)/www.Z_@example-project.iam.gserviceaccount.*com.www*.q.com\n", baseStoredTier, baseStoredTier, "- x@y.co/www.Z\\_@example-project.iam.gserviceaccount.*com.www*.q.com\n", ""},
 	{"<a@b.co>/www.9.&#45;@example-project.iam.gserviceaccount.[co](http://x.co)m/x\n", baseStoredTier, baseStoredTier, "a@b.co/www.9.-@example-project.iam.gserviceaccount.[co](http://x.co)m/x\n", ""},
-	// Review shapes 2560, 9031, 11419, 11990: each holds a non-whole address beside a
-	// trailing-underscore run that neither R1's rule nor main links; the fallback drops the phantom
-	// link that only the rule tree's failed first rendering (`ats: false`) makes.
+	// Review shapes 2560 and 11419: each holds a non-whole address beside a trailing-underscore run
+	// that neither R1's rule nor main links; the fallback drops the phantom link that only the rule
+	// tree's failed first rendering (`ats: false`) makes.
 	{"> `x` \\-&#x2D;ftp://éx@y.co*@e.co_@d.cowww..!$_@a.b.c.test/x**(?(\\-@e.co_**\n", baseLinksTier, baseLinksTier, "> `x` --ftp://é[x@y.co](mailto:x@y.co)*\\@[e.co\\_@d.cowww](mailto:e.co_@d.cowww)..!$[_@a.b.c.test](mailto:_@a.b.c.test)/x\\*\\*(?(-\\@e.co\\_**\n", ""},
-	{"1. ;}www.b.c@a_b.c%c@d.co `y`/.,&period;@www.e.co_*]<br>#$@b&*\n", baseLinksTier, baseLinksTier, "1. ;}[www.b.c@a_b.c](mailto:www.b.c@a_b.c)%[c@d.co](mailto:c@d.co) `y`/.,.\\@www.e.co\\_*]*<br>*#$\\@b&*\n", ""},
 	{"- a\n  - &amp;<http://a.b>ZZ@x_y.com%c@d.co_a@b.co+){&period;_www.@example.com. and y@z.co_\n", baseLinksTier, baseLinksTier, "- a\n  - &<http://a.b>[ZZ@x_y.com](mailto:ZZ@x_y.com)%[c@d.co_a](mailto:c@d.co_a)\\@b.co+){.[\\_www.@example.com](mailto:_www.@example.com). and y\\@z.co\\_\n", ""},
-	{"ref[^1]\n\n[^1]: [_e_}é&#45;@a.b.c.test&amp;c@d.co](http://l.k);agent-hosts_www.@e.c_o'c@d.co_q/;b.c@example.com. and y@z.co_\n", baseLinksTier, baseLinksTier, "ref[^1]\n\n[^1]: [*e*}é-@a.b.c.test&c@d.co](http://l.k);[agent-hosts_www.@e.c_o](mailto:agent-hosts_www.@e.c_o)'[c@d.co_q](mailto:c@d.co_q)/;[b.c@example.com](mailto:b.c@example.com). and y\\@z.co\\_\n", ""},
 }
 
 // fallbackStores is tree's rendering, and whether a write stores tree as that rendering: it reads
@@ -1116,7 +1112,7 @@ func inlineSummary(paragraph *Node) string {
 		part := fmt.Sprintf("%s %q", node.Type, node.Text)
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
-				part += " link " + mark.Attrs["href"].(string)
+				part += " link " + attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value()
 			}
 		}
 		parts = append(parts, part)

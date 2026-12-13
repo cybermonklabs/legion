@@ -1,7 +1,17 @@
 /** @stack real answers an ask in the drawer */
-import { getAsk, getIssue, patchIssue, setAgentStreamResponder } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  getAsk,
+  getIssue,
+  patchIssue,
+  setAgentStreamResponder,
+} from "./api";
 import { listOf, listTrigger, pickFromList } from "./filters";
-import { attachShot, drawer, seedAsk } from "./inbox-drawer";
+import { nextFrames } from "./frames";
+import { handTo } from "./hand-on";
+import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -15,8 +25,9 @@ import {
   savesEnded,
   storedValues,
   watchShown,
+  watchText,
 } from "./pick-writes";
-import { expect, test } from "./test";
+import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -76,7 +87,7 @@ test("a half-typed message in a live conversation survives opening the drawer, a
 // has ended.
 
 /** A project, and an issue of it at P3 that `assignee` holds, with a question open on it that
- *  nobody has handed on (`seedAsk`), so it has a row in the Inbox of whoever holds the issue. */
+ *  has no explicit recipient (`seedAsk`), so it has a row in the Inbox of whoever holds the issue. */
 async function issueWithQuestion(assignee: string): Promise<{ askId: string; key: string }> {
   const { askId, issueKey } = await seedAsk("Ship it behind a flag?");
   await patchIssue(issueKey, { assignee, priority: 3 });
@@ -127,7 +138,7 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
 });
 
 // The assignee, picked on the issue page: the signed-in reader, alice, picked from another person,
-// bob, on an issue whose ask nobody handed on, so the issue's row enters her Inbox drawer at the
+// bob, on an issue whose ask has no explicit recipient, so the issue's row enters her Inbox drawer at the
 // pick and the person it waits on follows the assignee (`useIssueAssignee`). The row stays in the
 // drawer from its first paint until every save ends - an answer that took it out would be the
 // older value - while a rename of the issue, made with the drawer open and the save held, has the
@@ -139,7 +150,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   const { askId, key } = await issueWithQuestion("bob");
   const renamed = "Picked under a held save, renamed while it is out";
   const inDrawer = '[role="dialog"][aria-label="Inbox"]';
-  // Nobody handed the ask on: it waits on bob, the issue's assignee.
+  // The ask has no explicit recipient: it waits on bob, the issue's assignee.
   expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "bob" });
   const context = await asUser(browser, "alice");
   try {
@@ -147,9 +158,11 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
     // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
     // picker, while the issue's question waits on her - while she is its assignee. Its card names
-    // the person it waits on in its hand-on picker, which shows the assignee picked.
+    // whose turn it is only where the turn is not the reader's own: a question
+    // that waits on bob says "Waiting on bob", and one that waits on alice, read by alice, names
+    // no turn at all.
     const listedInDrawer = await watchShown(page, `Priority of ${key}`, inDrawer);
-    const waitingInDrawer = await watchShown(page, "Hand this question to", inDrawer);
+    const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
     const inboxReads = logReads(page, inboxRead);
@@ -186,22 +199,286 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
       "every assignee the page showed from the pick on"
     ).toEqual(["alice"]);
     // From the first paint of the issue's row in the drawer on, the row is listed - `(none)` is
-    // the row gone - and waits on alice alone, never on bob.
+    // the row gone - and its question waits on alice alone: its card never says it waits on bob.
     const fromListed = listedInDrawer.values.findIndex((value) => value !== "(none)");
     expect(
       listedInDrawer.values.slice(fromListed),
       `the drawer's row of the issue, from its first paint: ${JSON.stringify(listedInDrawer.values)}`
     ).toEqual(["P3"]);
-    const fromDrawn = waitingInDrawer.values.findIndex((value) => value !== "(none)");
-    // The hand-on is the shared list, whose trigger shows `Asked of <login>`, not the login alone.
+    const fromDrawn = cardInDrawer.values.findIndex((value) => value !== "(none)");
+    expect(fromDrawn, "the drawer drew the card of the issue's question").toBeGreaterThanOrEqual(0);
     expect(
-      waitingInDrawer.values.slice(fromDrawn),
-      `the person the drawer's row waits on, from its first paint: ${JSON.stringify(waitingInDrawer.values)}`
-    ).toEqual(["Asked of alice"]);
+      cardInDrawer.values.slice(fromDrawn).filter((text) => text.includes("Waiting on bob")),
+      "each text of the drawer's card, from its first paint, that said the question waits on bob"
+    ).toEqual([]);
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
+    expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "alice" });
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
   } finally {
     await context.close();
   }
 });
+
+interface DrawerBand {
+  heading: string;
+  rows: string[];
+}
+
+interface DrawerBandSeed {
+  bands: DrawerBand[];
+  signalId: string;
+  signalIssueKey: string;
+  targetId: string;
+  targetIssueKey: string;
+}
+
+/** Three priority bands, with enough cards above and below the target to scroll either way. */
+async function seedDrawerBands(targetRows: 1 | 2): Promise<DrawerBandSeed> {
+  await createProject({ key: "CORE", name: "Core" });
+  const bands: DrawerBand[] = [];
+  const issueKeys = new Map<string, string>();
+  for (const [priority, titles] of [
+    [0, ["Anchor", "Bridge", "Cedar"]],
+    [1, targetRows === 1 ? ["Willow"] : ["Garnet", "Willow"]],
+    [2, ["Fjord", "Glass", "Harbor"]],
+  ] as const) {
+    const rows: string[] = [];
+    for (const title of titles) {
+      const issue = await createIssue({ assignee: "alice", priority, project: "CORE", title });
+      expect(issue).toMatchObject({ assignee: "alice", priority });
+      const ask = await createAsk(
+        issue.key,
+        { options: [{ label: "Ship" }, { label: "Hold" }], question: `Ship ${title}?` },
+        session
+      );
+      expect(ask).toMatchObject({ asked_of: null, state: "open", waiting_on_person: "alice" });
+      rows.unshift(ask.id);
+      issueKeys.set(ask.id, issue.key);
+    }
+    bands.push({ heading: `P${priority} (${rows.length})`, rows });
+  }
+  const targetId = bands[1]?.rows[0];
+  const signalId = bands[2]?.rows[0];
+  if (targetId === undefined || signalId === undefined) throw new Error("drawer seeds missing");
+  const targetIssueKey = issueKeys.get(targetId);
+  const signalIssueKey = issueKeys.get(signalId);
+  if (targetIssueKey === undefined || signalIssueKey === undefined) {
+    throw new Error("drawer issue seeds missing");
+  }
+  return { bands, signalId, signalIssueKey, targetId, targetIssueKey };
+}
+
+/** Reads headings and their rows together, after the browser has applied scroll compensation. */
+async function drawerReading(page: Page, targetId: string) {
+  await nextFrames(page);
+  return page.evaluate((id) => {
+    const aside = document.querySelector<HTMLElement>('[data-testid="inbox-drawer"]');
+    const list = aside?.querySelector('[data-testid="inbox-list"] > * > ul');
+    if (aside === null || list === null || list === undefined) {
+      throw new Error("drawer list missing");
+    }
+    const bands: DrawerBand[] = [];
+    let band: DrawerBand | undefined;
+    for (const item of list.children) {
+      const heading = item.querySelector("h2");
+      if (heading !== null) {
+        band = { heading: heading.textContent?.trim() ?? "", rows: [] };
+        bands.push(band);
+      } else {
+        const rowId = item.getAttribute("data-inbox-row");
+        if (rowId !== null) {
+          if (band === undefined) throw new Error("drawer row has no band heading");
+          band.rows.push(rowId);
+        }
+      }
+    }
+    const target = aside.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`);
+    const focused = document.activeElement;
+    return {
+      bands,
+      drawerMax: aside.scrollHeight - aside.clientHeight,
+      drawerTop: aside.scrollTop,
+      focusTop:
+        focused instanceof HTMLElement && aside.contains(focused)
+          ? focused.getBoundingClientRect().top
+          : null,
+      focusedRow: focused?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"),
+      targetTop: target?.getBoundingClientRect().top ?? null,
+      windowY: window.scrollY,
+    };
+  }, targetId);
+}
+
+/** Expected headings count only the rows still drawn; an empty band has no heading. */
+function withoutDrawerRows(bands: DrawerBand[], removed: string[]): DrawerBand[] {
+  return bands.flatMap((band) => {
+    const rows = band.rows.filter((id) => !removed.includes(id));
+    return rows.length === 0
+      ? []
+      : [{ heading: band.heading.replace(/\(\d+\)$/, `(${rows.length})`), rows }];
+  });
+}
+
+async function focusDrawerTarget(page: Page, seed: DrawerBandSeed) {
+  await page.goto("/agents");
+  await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
+  await openInboxDrawer(page);
+  const surface = drawer(page);
+  await expect(surface).toHaveAttribute("data-testid", "inbox-drawer");
+  await expect(surface.getByTestId("inbox-list").locator(":scope > * > ul")).toHaveCount(1);
+  await expect(surface.locator("[data-inbox-row]")).toHaveCount(
+    seed.bands.reduce((count, band) => count + band.rows.length, 0)
+  );
+  await expect(page.getByTestId("inbox-pane")).toHaveCount(0);
+  const row = surface.locator(`li[data-inbox-row="${seed.targetId}"]`);
+  await expect(row).toHaveCount(1);
+  await expect(row.getByTestId(`ask-${seed.targetId}`)).toBeVisible();
+  await surface.evaluate((aside, id) => {
+    const target = aside.querySelector(`[data-inbox-row="${id}"]`);
+    if (target === null) throw new Error("target row missing");
+    aside.scrollTop += target.getBoundingClientRect().top - aside.getBoundingClientRect().top - 100;
+  }, seed.targetId);
+  const control = row.getByTestId(`ask-${seed.targetId}`).locator("[data-ask-menu-button]");
+  await expect(control).toHaveCount(1);
+  await control.focus();
+  await page.mouse.move(0, 0);
+  await expect(control).toBeFocused();
+  await expect(control).toBeInViewport();
+  const before = await drawerReading(page, seed.targetId);
+  expect(before.bands, "the target band between populated bands above and below").toEqual(
+    seed.bands
+  );
+  expect(before.focusedRow).toBe(seed.targetId);
+  expect(before.drawerTop).toBeGreaterThan(0);
+  expect(before.drawerTop).toBeLessThan(before.drawerMax);
+  console.log("drawer before", JSON.stringify(before));
+  return { before, control, row, surface };
+}
+
+async function drawerProofShot(page: Page, testInfo: TestInfo, name: string) {
+  console.log("drawer screenshot", await attachShot(page, testInfo, name));
+}
+
+/**
+ * Focus on a card's More actions control, whose menu holds Hand this question to…, holds a
+ * remotely removed row in its original priority band until focus leaves, but not after the
+ * reader's own hand-on lands. Both rules hold with one or two rows in that band.
+ */
+for (const targetRows of [1, 2] as const) {
+  const company = targetRows === 1 ? "alone in its band" : "though a second row shares its band";
+
+  // SLOW(>=2s): seven or eight seeded asks, a focused-card screenshot and a hand-on held until focus is checked.
+  test(`the Inbox drawer lets a row the reader hands on go once the hand-on lands, ${company}`, async ({
+    browser,
+  }, testInfo) => {
+    const seed = await seedDrawerBands(targetRows);
+    const context = await asUser(browser, "alice");
+    const released = Promise.withResolvers<void>();
+    try {
+      const page = await context.newPage();
+      const { before, control, row } = await focusDrawerTarget(page, seed);
+      const arrived = Promise.withResolvers<void>();
+      await page.route(`**/api/v1/asks/${seed.targetId}/asked-of`, async (route) => {
+        expect(route.request().method()).toBe("PUT");
+        expect(route.request().postDataJSON()).toEqual({ asked_of: "bob" });
+        arrived.resolve();
+        await released.promise;
+        await route.fallback();
+      });
+      await drawerProofShot(page, testInfo, "focused-target-before-hand-on");
+      await handTo(row.getByTestId(`ask-${seed.targetId}`), "bob");
+      await arrived.promise;
+      await page.mouse.move(0, 0);
+      await expect(row).toHaveCount(1);
+      await expect(control).toBeFocused();
+      released.resolve();
+      await expect
+        .poll(async () => (await getAsk(seed.targetId)).ask)
+        .toMatchObject({ asked_of: "bob", waiting_on_person: "bob" });
+      await expect(row).toHaveCount(0);
+      const after = await drawerReading(page, seed.targetId);
+      console.log("drawer after hand-on", JSON.stringify(after));
+      expect(after.bands, "the target band after the reader's hand-on lands").toEqual(
+        withoutDrawerRows(seed.bands, [seed.targetId])
+      );
+      expect(
+        Math.abs(after.windowY - before.windowY),
+        "window scroll after hand-on"
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(after.drawerTop - before.drawerTop),
+        "drawer scroll after hand-on"
+      ).toBeLessThanOrEqual(1);
+    } finally {
+      released.resolve();
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): seven or eight seeded asks, two remote ownership writes and screenshots before and during the focus hold.
+  test(`the Inbox drawer keeps a row another session's write drops under the reader's focus until the focus leaves, ${company}`, async ({
+    browser,
+  }, testInfo) => {
+    const seed = await seedDrawerBands(targetRows);
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const { before, control, row, surface } = await focusDrawerTarget(page, seed);
+      const signal = surface.locator(`li[data-inbox-row="${seed.signalId}"]`);
+      await expect(signal).toHaveCount(1);
+      await expect(control).toHaveAttribute("aria-expanded", "false");
+      await drawerProofShot(page, testInfo, "focused-target-before-remote-write");
+      expect(
+        await patchIssue(seed.targetIssueKey, { assignee: "bob" }, { login: "bob" })
+      ).toMatchObject({ assignee: "bob" });
+      expect(
+        await patchIssue(seed.signalIssueKey, { assignee: "bob" }, { login: "bob" })
+      ).toMatchObject({ assignee: "bob" });
+      await expect
+        .poll(async () => (await getAsk(seed.targetId)).ask)
+        .toMatchObject({ asked_of: null, state: "open", waiting_on_person: "bob" });
+      // The signal's removal paints a read made after both ownership writes.
+      await expect(signal).toHaveCount(0);
+      const after = await drawerReading(page, seed.targetId);
+      console.log("drawer after remote write while focused", JSON.stringify(after));
+      await drawerProofShot(page, testInfo, "focused-target-after-remote-write-held");
+      await expect(row).toHaveCount(1);
+      await expect(control).toBeFocused();
+      expect(after.bands, "the target's heading and rows stay drawn while focus holds it").toEqual(
+        withoutDrawerRows(seed.bands, [seed.signalId])
+      );
+      expect(after.focusedRow).toBe(seed.targetId);
+      // The held row is drawn as the Inbox now holds it, so its card gains a line above the
+      // focused control naming whom the question waits on. The drawer keeps that control where
+      // it was and takes up the line with its scroll offset alone; the window does not move.
+      expect(before.focusTop).not.toBeNull();
+      expect(after.focusTop).not.toBeNull();
+      const grewAboveFocus =
+        Number(after.focusTop) -
+        Number(after.targetTop) -
+        (Number(before.focusTop) - Number(before.targetTop));
+      expect(
+        Math.abs(Number(after.focusTop) - Number(before.focusTop)),
+        "focused control's top after the remote write"
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(after.windowY - before.windowY),
+        "window scroll after the remote write"
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(after.drawerTop - before.drawerTop - grewAboveFocus),
+        "drawer scroll after the remote write, beyond what the held card grew above the focus"
+      ).toBeLessThanOrEqual(1);
+      await surface.getByRole("button", { exact: true, name: "Close" }).focus();
+      await expect(row).toHaveCount(0);
+      const left = await drawerReading(page, seed.targetId);
+      console.log("drawer after focus leaves", JSON.stringify(left));
+      expect(left.bands, "the target band after focus leaves the removed row").toEqual(
+        withoutDrawerRows(seed.bands, [seed.targetId, seed.signalId])
+      );
+    } finally {
+      await context.close();
+    }
+  });
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -75,7 +76,7 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsTwoSentencesLast(t *testing
 
 // A start of the reviewer queued for news alone carries no task, so no queue named its round, and
 // the claim's send would give it the two sentences naming no commit and no entry, though the record
-// holds both. The start executor names them from the record instead (workflow.ReviewerTask): the
+// holds both. The start executor names them from the record instead (workflow.RoundTask): the
 // commit the reviewer's row holds, or `none` where it holds none, and the entry the row stands at,
 // after the news, and the delivery says the task names its round, so its send adds no second pair
 // (supervise's Delivery.message).
@@ -113,6 +114,163 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 				t.Fatalf("the reviewer holds %+v, want a task of news alone that says it names its round", pending)
 			}
 			wantRoundLast(t, "the reviewer's news-only task", task, "", reviewround.Sentences(tc.reviewed, 3))
+		})
+	}
+}
+
+// reviewStepRole is the role of the review step these cases run: a role the deployment defines, of
+// the type review (plan.TypeReview).
+const reviewStepRole claim.Role = "critic"
+
+// reviewStep records the rig's root at step on a plan of one task, a, whose one step is the
+// critic's (reviewStepRole), of the type review, worked by agent q and running, as a step's start
+// writes it: the critic's claim is idle and was given entry 1, and its phases row names that claim
+// at that step, at entry 1, holding reviewed, the commit the step's newest run read
+// (record.PhaseRow.ReviewedHead), "" for none. The issue's own record and q's took version 4 of the
+// spec, and the change set from 4 to the approved 5 is recorded, so q is owed version 5. It answers
+// the critic's claim token.
+func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
+	r.t.Helper()
+	r.member(reconcileRoot, "", phase.Step)
+	token := r.stepToken(reviewStepRole)
+	r.inTx(func(tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting}
+		step := record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(reviewStepRole),
+			Type: planwords.TypeReview, Agent: "q"}
+		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		if err := r.records.MoveTask(r.ctx, tx, reconcileRoot, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
+			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+			string(token), reconcileRoot, string(reviewStepRole)); err != nil {
+			return err
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: reviewStepRole, Claim: token, StepTask: "a",
+			StepPlace: 1, Entry: 1, EntryTask: "Work the step.", EntryRaisedAt: time.Now().UTC(), ReviewedHead: reviewed})
+	})
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, "q", 4)
+	r.record(reconcilePair, "")
+	return token
+}
+
+// wantCommitSentenceLast fails the test unless task is own (where own is not empty) and a blank
+// line, then the news of the spec from version 4 to 5, and then sentence, the review step's one
+// sentence of its commit, once and last, where the step's prompt reads it, with no entry named.
+func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
+	t.Helper()
+	if !strings.HasSuffix(task, sentence) || strings.Count(task, reviewround.CommitLabel) != 1 || strings.Contains(task, reviewround.EntryLabel) {
+		t.Fatalf("%s = %q, want it to end with the step's one sentence %q, once, after the news, and to name no entry", what, task, sentence)
+	}
+	body := strings.TrimSuffix(task, sentence)
+	if own != "" && !strings.HasPrefix(body, own+"\n\n") {
+		t.Fatalf("%s = %q, want the start's own text, then a blank line, before the news", what, task)
+	}
+	if !strings.Contains(body, "version 5, since version 4, which your phase last took") || !strings.Contains(body, `"Design" changed`) {
+		t.Fatalf("%s = %q, want the spec's news from version 4 to 5 before the step's sentence", what, task)
+	}
+}
+
+// A task of a review step of a role the deployment defines ends with the daemon's one sentence of
+// the commit that step's newest run read (reviewround.CommitSentence), which the step reads as its
+// task's last. A phase start of such a step that carries news of the approved design, from a task
+// the queue named (record.SuperviseRequest.RoundNamed), is rendered with the news between the
+// start's own text and that sentence, at the start and at the send of the held task again
+// (renderNews), so the sentence stays last.
+//
+// Its control is Split reading the reviewer's two sentences alone, with its branch that reads the
+// one sentence removed: the render then keeps the task whole, the news comes after the sentence,
+// and the start's task fails wantCommitSentenceLast.
+func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	token := r.reviewStep(roundNewsHead)
+	issue := readIssue(t, r.pool, reconcileRoot)
+	const own = "Work step 1 (critic) of task a. Issue: LEGION-600. Phase: step."
+	sentence := reviewround.CommitSentence(roundNewsHead)
+
+	started, err := r.runner.newsForStart(r.ctx, *issue, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: reviewStepRole,
+		Phase: phase.Step, Generation: 1, Entry: 1, Task: own + sentence, RoundNamed: true}, token)
+	if err != nil {
+		t.Fatalf("compute the news of the review step's start: %v", err)
+	}
+	if !started.roundNamed || len(started.news) == 0 {
+		t.Fatalf("the review step's start carries %+v, want news, and its task marked as named", started)
+	}
+	wantCommitSentenceLast(t, "the review step's start task", started.task, own, sentence)
+
+	sender := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
+		dispatchProject: "LEGION", log: quietLogger()}
+	critic := supervise.Claim{Token: token, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot, Role: reviewStepRole}
+	resent, _, err := sender.designNews(r.ctx, critic, supervise.Delivery{ID: "outbox:3", Task: started.task, Phase: phase.Step,
+		Generation: 1, Entry: 1, News: started.news, RoundNamed: true})
+	if err != nil {
+		t.Fatalf("send the review step's held task again: %v", err)
+	}
+	wantCommitSentenceLast(t, "the review step's task sent again", resent, own, sentence)
+}
+
+// A start of a review step of a role the deployment defines queued for news alone carries no task,
+// so no queue named its sentence. The start executor names it from the record (workflow.RoundTask),
+// and the task is the news and then the commit the step's row holds, with nothing before the news,
+// so no line of it is that sentence standing alone; where the row holds no commit, the task is the
+// news alone. The delivery says the task is named either way, so its send adds nothing.
+//
+// Its control is Split reading the reviewer's two sentences alone, with its branch that reads the
+// one sentence removed: the render then keeps the named task, the sentence alone, whole, and the
+// task is that sentence on a line of its own, a blank line and the news, so the row with a reviewed
+// commit fails.
+func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		reviewed string
+	}{
+		{name: "a reviewed commit", reviewed: roundNewsHead},
+		{name: "no reviewed commit", reviewed: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newNewsReconcileRig(t)
+			r.reviewStep(tc.reviewed)
+			if err := r.reconcile(0); err != nil {
+				t.Fatalf("reconcile the tree's news: %v", err)
+			}
+			starts := r.newsStarts()
+			if got := startsTo(starts); len(got) != 1 || got[0] != reconcileRoot+"/critic@step" {
+				t.Fatalf("the news-only starts = %v, want the critic's", got)
+			}
+
+			machine := r.machine(reconcileRoot, reviewStepRole, supervise.StateIdle, "", 1)
+			if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
+				t.Fatalf("run the news-only start: %v", err)
+			}
+			task, _ := pendingNews(t, machine)
+			if pending := machine.Claim().Pending; !pending.NewsOnly || !pending.RoundNamed {
+				t.Fatalf("the critic holds %+v, want a task of news alone that says it is named", pending)
+			}
+			for _, line := range strings.Split(task, "\n") {
+				if strings.HasPrefix(line, " "+reviewround.CommitLabel) {
+					t.Fatalf("the critic's news-only task = %q has the line %q, want the step's sentence after the news, on no line of its own", task, line)
+				}
+			}
+			const news = "The approved design of " + reconcileRoot + " changed for " + reconcileRoot + ", which you hold in step:"
+			if !strings.HasPrefix(task, news) {
+				t.Fatalf("the critic's news-only task = %q, want it to begin with the news, %q", task, news)
+			}
+			if tc.reviewed == "" {
+				if strings.Contains(task, reviewround.CommitLabel) {
+					t.Fatalf("the critic's news-only task = %q, want the news alone: its row holds no commit", task)
+				}
+				return
+			}
+			wantCommitSentenceLast(t, "the critic's news-only task", task, "", reviewround.CommitSentence(tc.reviewed))
 		})
 	}
 }

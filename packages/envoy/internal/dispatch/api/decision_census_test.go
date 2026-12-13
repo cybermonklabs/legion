@@ -281,7 +281,7 @@ func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the ask's authored_by: %v", err)
 	}
-	_, bobHeld, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindPerson, "bob")
+	_, bobHeld, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindPerson, "bob")
 	if err != nil || marked || !bobHeld || len(authors) != 1 || authors[0].ToID != "bob" {
 		t.Fatalf("the ask's row names its node %t, bob holds a node %t (%v), and the ask states the authored_by %+v; want an unmarked row, bob's node and one authored_by to him",
 			marked, bobHeld, err, authors)

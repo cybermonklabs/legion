@@ -104,7 +104,7 @@ func committedLines() []committedLine {
 				admission := newAdmission(t, 3, log)
 				seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 				return "dispatch", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1", Kind: intake.DispatchArtifactApproved,
-					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}}, []intake.Handler{admission.engine, admission}
+					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice}, []intake.Handler{admission.engine, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return len(childrenFirstNotices(t, pool, cfRoot)) == 1 }},
 		// The orphan's key has Dispatch's shape, as every key the daemon records has (intake's
@@ -138,6 +138,7 @@ func committedLines() []committedLine {
 // reaches PostgreSQL: the transaction rolls back, the branch's write is not there, and no line
 // is. The same fact applied again commits: the write is there, and the line once.
 func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range committedLines() {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -167,7 +168,7 @@ func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(
 				t.Error("the rolled-back fact cleared the hold, want it held until a release commits")
 			}
 
-			if _, err := intake.ApplyFact(context.Background(), pool, source, "committed-line", fact, handlers...); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, source, "committed-line", fact, handlers...); err != nil {
 				t.Fatalf("the same fact applied again: %v", err)
 			}
 			if !tc.wrote(t, pool) {

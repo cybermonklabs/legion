@@ -4,15 +4,11 @@
 // binary's bundle, and `capability-report.test.ts` and `turn-outcome.test.ts` fake them, so only
 // an extension the real binary loads shows what they answer.
 //
-// It measures two things. The capability report through the production host
-// (`ompCapabilityHost`): the repository-extensions row is the one measured on the host's own
-// discovery, since its two members, `discoverExtensionPaths` and `loadSkills`, are the production
-// ones, and every other member answers at once with nothing, so no other row reaches a network, a
-// child command or the profile's MCP servers. And the host's cyber-policy classifier
-// (`isCyberPolicyRefusal` of `@oh-my-pi/pi-ai/error`), which `extensions/legion.ts` hands the
-// turn-outcome reporter: pi-legion's one runtime import of a pi-ai subpath, which a reporter that
-// cannot read it absorbs as a report with no `code` (`src/turn-outcome.ts`), so no other case
-// would see it fail.
+// It measures two things. The repository-extensions row of a capability report measured through
+// `probeHost`. And the host's cyber-policy classifier (`isCyberPolicyRefusal` of
+// `@oh-my-pi/pi-ai/error`), which `extensions/legion.ts` hands the turn-outcome reporter:
+// pi-legion's one runtime import of a pi-ai subpath, which a reporter that cannot read it absorbs
+// as a report with no `code` (`src/turn-outcome.ts`), so no other case would see it fail.
 import { rename, writeFile } from "node:fs/promises";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
@@ -69,8 +65,9 @@ export interface CapabilityProbeReport {
     | ProbeFailure;
 }
 
-/** The production host, with every member but the repository-extensions row's two answering
- *  nothing. */
+/** The host the probe measures through: the repository-extensions row is measured on the
+ *  production host's members (`ompCapabilityHost`), and every other member answers at once with
+ *  nothing, so no other row reaches a network, a child command or the profile's MCP servers. */
 function probeHost(): CapabilityHost {
   const real = ompCapabilityHost();
   return {
@@ -83,6 +80,8 @@ function probeHost(): CapabilityHost {
     },
     discoverExtensionPaths: real.discoverExtensionPaths,
     loadSkills: real.loadSkills,
+    namesIn: real.namesIn,
+    kindOf: real.kindOf,
     run: async () => ({ code: 0, stdout: "", stderr: "" }),
   };
 }

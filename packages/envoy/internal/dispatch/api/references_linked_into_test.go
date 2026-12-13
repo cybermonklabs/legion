@@ -171,7 +171,7 @@ func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing
 var linkedIntoReader = model.Actor{Kind: "user", ID: "alice", Proven: true}
 
 // closureRead reads the references of issue as the route reads them, refs.Closure for alice in a
-// transaction of its own on the issue's database, but with no budget (the route's boundedClosure),
+// transaction of its own on the issue's database, but with no budget (the route's inClosureRead),
 // so that the read runs to its end however long it takes, and answers the time refs.Closure took.
 // It fails t unless the read lists each of the issue's linking documents in linked_from.
 func closureRead(t *testing.T, issue linkedIntoIssue) time.Duration {
@@ -228,7 +228,10 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	served := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
 	})
-	handler, _, _, registered := newRegisteredTestServer(t, testServerOptions{store: served})
+	// The server reads an issue's references under production's bound, referencesClosureBound, in
+	// place of the test servers' own (testServerOptions' referencesBound):
+	// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks holds the route's reads to it.
+	handler, _, _, registered := newRegisteredTestServer(t, testServerOptions{store: served, referencesBound: referencesClosureBound})
 	var jit string
 	if err := served.Pool.QueryRow(ctx, `select current_setting('jit')`).Scan(&jit); err != nil || jit != "off" {
 		t.Fatalf("the server's sessions read jit = %q (%v), want off", jit, err)

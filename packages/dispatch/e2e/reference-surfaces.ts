@@ -19,7 +19,9 @@ import {
 import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { replyRowId } from "./inbox-threads";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
+import { clickWithRendererDiagnosis } from "./settled";
 
 /**
  * The one world every reference spec is walked across, and the surfaces it is read on.
@@ -291,6 +293,16 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
     }
   }
 
+  // The records the specs find by their words through the picker's search, each searchable
+  // before a spec types its words: search reads the search items, which the server fills from
+  // these writes a tick later. A key or a number is answered from the issues themselves.
+  await searchable("warm", "issue", target.key);
+  await searchable("Cross-project", "issue", other.key);
+  await searchable("notes", "document", document.artifact.id);
+  await searchable("warmed", "ask", targetAsk.id);
+  await searchable("halves", "comment", targetComment.id);
+  await searchable("noon", "message", targetMessage.id);
+
   return {
     acme,
     host,
@@ -483,7 +495,10 @@ export async function openMarginThread(
   project: string,
   rootId: string
 ): Promise<Locator> {
-  await (await collapsedMarginThread(page, project, rootId)).locator("blockquote").click();
+  await clickWithRendererDiagnosis(
+    "the margin thread preview",
+    (await collapsedMarginThread(page, project, rootId)).locator("blockquote")
+  );
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
   await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);

@@ -7,6 +7,8 @@
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createProofEditor } from "@legion/proof-editor";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -20,6 +22,7 @@ import {
   decodeUpdate,
   editUpdate,
   entityNames,
+  readBlockSchema,
 } from "./engine.ts";
 
 const usage = "usage: bun gen.ts [--check | --questions <file> [--answers <file>]]";
@@ -84,6 +87,73 @@ try {
 
 const { schema, readMarkdown } = await createMarkdownReader();
 const names = await entityNames();
+let spliceBlockNumber = 0;
+const engine = await createEngine(false, () => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
+// The live editor (`createProofEditor`) writes the markdown a `serialize` question asks for: its
+// serializer is the one a person's browser runs. It is built as
+// packages/proof-editor/tests/marks-editor.ts builds it, in the global happy-dom window, over a
+// Y.Doc of its own, with the block schema a browser's editor is built with, and each question
+// replaces its whole document through the editor's own import, `setDocumentJSON`. ProseMirror's
+// view reads the global `window`, which the corpus readings below do not read, so the fixtures
+// they make are the same with it installed.
+Object.assign(globalThis, { window: domWindow });
+const proofRoot = domDocument.body.appendChild(domDocument.createElement("div"));
+const proof = await createProofEditor(proofRoot as unknown as HTMLElement, {
+  blockSchema: readBlockSchema(),
+  heatMapMode: "hidden",
+  onMarkClick: () => {},
+  onMarkHover: () => {},
+  user: { color: "#0369a1", name: "alice" },
+  ydoc: new Y.Doc(),
+});
+function writeWithProofEditor(input: string) {
+  try {
+    proof.setDocumentJSON(JSON.parse(input));
+    return proof.getMarkdown();
+  } catch (error) {
+    return { err: String(error) };
+  }
+}
+// The headless engine (`createHeadlessProof`) writes the markdown a `serialize-headless` question
+// asks for: the writer each corpus fixture's rendered_by_milkdown comes from, here the splice
+// cases' engine, built as each file's is, with the block schema. It rebuilds the document's JSON
+// against its own schema through `documentFromJSON`, as compare-writers.ts does, since
+// `Schema.nodeFromJSON` refuses an attribute the readers write
+// (packages/proof-editor/src/document-json.ts).
+function writeWithHeadlessProof(input: string) {
+  try {
+    return engine.serializeMarkdown(documentFromJSON(engine.schema, JSON.parse(input)));
+  } catch (error) {
+    return { err: String(error) };
+  }
+}
+// A `named-markdown` question is the JSON text of `{"name": …, "markdown": …}`: a markdown a Go
+// test wrote, under the name a test of packages/proof-editor finds it by in this file. Its answer
+// is the engine's reading of the markdown, as a `markdown` question's is. namedMarkdown is the
+// markdown such an input holds, or undefined for an input that is not one.
+function namedMarkdown(input: string): string | undefined {
+  let question: unknown;
+  try {
+    question = JSON.parse(input);
+  } catch {
+    return undefined;
+  }
+  if (typeof question !== "object" || question === null || Array.isArray(question)) {
+    return undefined;
+  }
+  const { name, markdown, ...rest } = question as Record<string, unknown>;
+  if (typeof name !== "string" || typeof markdown !== "string" || Object.keys(rest).length > 0) {
+    return undefined;
+  }
+  return markdown;
+}
+function readNamedMarkdown(input: string) {
+  const markdown = namedMarkdown(input);
+  if (markdown === undefined) {
+    throw new Error(`invalid named-markdown question: ${input}`);
+  }
+  return readMarkdown(markdown);
+}
 const answerers = {
   decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
   edit: {
@@ -92,12 +162,16 @@ const answerers = {
   },
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
+  "named-markdown": { inputs: new Set<string>(), run: readNamedMarkdown },
+  serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
+  "serialize-headless": { inputs: new Set<string>(), run: writeWithHeadlessProof },
 };
 for (const { kind, input } of questions) {
   if (
     !Object.hasOwn(answerers, kind) ||
     typeof input !== "string" ||
-    (kind === "entity-names" && input !== "")
+    (kind === "entity-names" && input !== "") ||
+    (kind === "named-markdown" && namedMarkdown(input) === undefined)
   ) {
     throw new Error(`invalid engine question: ${JSON.stringify({ kind, input })}`);
   }
@@ -117,6 +191,7 @@ const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
 if (answersPath !== undefined) {
   writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${answersOut} (${answers.length} answers)`);
+  await proof.destroy();
   await domWindow.happyDOM.close();
   process.exit(0);
 }
@@ -141,9 +216,6 @@ for (const file of readdirSync(corpus)
     reading: readDocument(doc, domDocument),
   });
 }
-
-let spliceBlockNumber = 0;
-const engine = await createEngine(false, () => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
 
 // These are browser-oracle replaceRange cases. A single paragraph replacement
 // is sliced open to model Splice's inline paragraph replacement contract.
@@ -637,4 +709,5 @@ if (check) {
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);
 }
+await proof.destroy();
 await domWindow.happyDOM.close();

@@ -78,7 +78,7 @@ func FallBackEmailLinks(doc *Node) (tree *Node, changed bool, err error) {
 // rendering, for a caller that rendered doc already: it reads that rendering back rather than
 // rendering doc again.
 func FallBackEmailLinksRendered(doc *Node, rendering string) (tree *Node, changed bool, err error) {
-	read, err := readBackRendering(doc, rendering)
+	read, err := readStored(doc, rendering)
 	if err != nil {
 		return doc, false, err
 	}
@@ -273,15 +273,14 @@ func wholeLinksAdded(room, repaired *Node, links []EmailLink) []EmailLink {
 func eachLinkRun(nodes []*Node, visit func(from, to int, href string, run []*Node)) {
 	offset := 0
 	for index := 0; index < len(nodes); {
-		link := linkOf(nodes[index])
+		link := linkMarkOf(nodes[index])
 		end, next := offset+inlineLength(nodes[index]), index+1
-		for link != nil && next < len(nodes) && sameLink(link, linkOf(nodes[next])) {
+		for link != nil && next < len(nodes) && sameLink(link, linkMarkOf(nodes[next])) {
 			end += inlineLength(nodes[next])
 			next++
 		}
 		if link != nil {
-			href, _ := link.Attrs["href"].(string)
-			visit(offset, end, href, nodes[index:next])
+			visit(offset, end, attrsOf[LinkAttrs](link.Attrs.Core).Href.Value(), nodes[index:next])
 		}
 		offset, index = end, next
 	}
@@ -347,7 +346,7 @@ func readsBackJudge(next, back *Node) (bool, error) {
 func misreadJudge(stale func() (staleMisreads, error)) func(next, back *Node) (bool, error) {
 	return func(next, back *Node) (bool, error) {
 		left, err := misreadSince(next, back, nil, stale)
-		return left == "", err
+		return left.reason == "", err
 	}
 }
 
@@ -525,7 +524,8 @@ func notRefusal(err error) error {
 // nodes, with after's anchors laid over the same text (withReading). So an edit of a text stores
 // what an upload of the edited document's text stores (R1 of INFRA-4848).
 func FallBackMisread(before, after *Node, written func() (*Node, error)) (tree *Node, misread string, err error) {
-	return fallBackMisread(before, after, written, maxSpanCells)
+	tree, found, err := fallBackMisread(before, after, written, maxSpanCells)
+	return tree, found.reason, err
 }
 
 // FallBackMisreadWrite is FallBackMisread for a write into a document: the tree the write stores,
@@ -533,16 +533,18 @@ func FallBackMisread(before, after *Node, written func() (*Node, error)) (tree *
 // writes them. An insert checks its write with it once for each operation of a batch, and a batch
 // holds as many as a request carries, where a budget of span cells for each read-back would let
 // one batch spend two for every operation. An insert writes markdown, which carries no span,
-// between document-level blocks, so it changes no table, and every table reads back the same way
-// before and after it under the same block ids: a table that reads back otherwise does so in
-// both, and newMisread's filter of misreads before already held, which keys on the block id, sets
-// it aside either way. Spanless, a render writes no more than the cells the tables hold, and its
-// parse pads the rows a span leaves short on the read-back's own budget (ParseRendering). The
-// fallback's tiers, which run only where after newly reads back otherwise and its text holds an
-// `@`, read each tree they try as Render writes it, the rendering a write stores.
+// between blocks no table holds - the document's, a typed block's, a list item's, a blockquote's
+// or a list's children (ValidDocument.BlockBoundary, ValidDocument.ListBoundary) - so it changes
+// no table, and every table reads back the same way before and after it under the same block ids:
+// a table that reads back otherwise does so in both, and newMisread's filter of misreads before
+// already held, which keys on the block id, sets it aside either way. Spanless, a render writes no
+// more than the cells the tables hold, and its parse pads the rows a span leaves short on the
+// read-back's own budget (ParseRendering). The fallback's tiers, which run only where after newly
+// reads back otherwise and its text holds an `@`, read each tree they try as Render writes it, the
+// rendering a write stores.
 func FallBackMisreadWrite(before, after *Node, written func() (*Node, error)) (*Node, error) {
-	tree, misread, err := fallBackMisread(before, after, written, 0)
-	if err := refuseMisread(misread, nil, err); err != nil {
+	tree, found, err := fallBackMisread(before, after, written, 0)
+	if err := refuseMisread(found, nil, err); err != nil {
 		return nil, err
 	}
 	return tree, nil
@@ -555,34 +557,34 @@ func FallBackMisreadWrite(before, after *Node, written func() (*Node, error)) (*
 // the read-back the tier made of it; spanless, after is read back again as Render writes it for
 // the tiers, and each tree is read back again as newMisread reads it. A refusal of written's
 // reading leaves no second tier.
-func fallBackMisread(before, after *Node, written func() (*Node, error), spanCells int) (*Node, string, error) {
+func fallBackMisread(before, after *Node, written func() (*Node, error), spanCells int) (*Node, misread, error) {
 	stale := staleMisreadsOf(before, spanCells)
 	read, readErr := readBackWritten(after, spanCells)
 	if readErr != nil && !errors.Is(readErr, ErrSchema) {
-		return after, "", readErr
+		return after, misread{}, readErr
 	}
-	misread, err := misreadSince(after, read.Tree, readErr, stale)
-	if err != nil || misread == "" {
-		return after, misread, err
+	found, err := misreadSince(after, read.Tree, readErr, stale)
+	if err != nil || found.reason == "" {
+		return after, found, err
 	}
 	if !TextHoldsAt(after) {
-		return after, misread, nil
+		return after, found, nil
 	}
 	if spanCells != maxSpanCells {
 		read, readErr = readBackWritten(after, maxSpanCells)
 	}
 	switch {
 	case errors.Is(readErr, ErrSchema):
-		return after, misread, nil
+		return after, found, nil
 	case readErr != nil:
-		return after, "", readErr
+		return after, misread{}, readErr
 	}
 	judge := misreadJudge(stale)
 	done := judge
 	if spanCells != maxSpanCells {
 		done = func(next, _ *Node) (bool, error) {
 			left, err := newMisread(stale, next, spanCells)
-			return left == "", err
+			return left.reason == "", err
 		}
 	}
 	reading := func(*Node) (*Node, error) {
@@ -594,9 +596,9 @@ func fallBackMisread(before, after *Node, written func() (*Node, error), spanCel
 	}
 	fallen, tier, _, err := fallBack(after, read, reading, nil, done, judge)
 	if err != nil || tier == noFallback {
-		return after, misread, err
+		return after, found, err
 	}
-	return fallen, "", nil
+	return fallen, misread{}, nil
 }
 
 // writtenAsBase is markdown, a write's, read by the base reader (parseWriteAsBase), with the block
@@ -1189,7 +1191,7 @@ func linkPieces(align runAlignment, tree, back, base []*Node) []linkPiece {
 				}
 			}
 			node := cursors[reading].at(offset)
-			piece.links[reading] = linkOf(node)
+			piece.links[reading] = linkMarkOf(node)
 			end := cursors[reading].end
 			if reading == treeLink {
 				// The tree's node ends at end in the tree's text: in the prefix that is the
@@ -1255,8 +1257,8 @@ func linkGroups(pieces []linkPiece) [][2]int {
 	return groups
 }
 
-// linkOf is node's link mark, or nil where it holds none.
-func linkOf(node *Node) *Mark {
+// linkMarkOf is node's link mark, or nil where it holds none.
+func linkMarkOf(node *Node) *Mark {
 	for index := range node.Marks {
 		if node.Marks[index].Type == "link" {
 			return &node.Marks[index]
@@ -1271,7 +1273,7 @@ func sameLink(a, b *Mark) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return attrsEqual(a.Attrs, b.Attrs)
+	return markAttrsEqual(a.Attrs, b.Attrs)
 }
 
 // isEmailLink reports whether link is a link to a mailto: URL, its scheme in any case, as the email
@@ -1280,8 +1282,7 @@ func isEmailLink(link *Mark) bool {
 	if link == nil {
 		return false
 	}
-	href, _ := link.Attrs["href"].(string)
-	return mailtoHref(href)
+	return mailtoHref(attrsOf[LinkAttrs](link.Attrs.Core).Href.Value())
 }
 
 // withInline is node with each textblock inline names holding the inline nodes it maps to: a copy

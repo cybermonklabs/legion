@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // mutantVariable names the mutant TestStoreContractOnMutant's store carries; unset is "none".
@@ -21,18 +22,30 @@ const mutantVariable = "CONTRACT_MUTANT"
 // refPrefix is the reference store's prefix.
 const refPrefix = "ref/agent-secrets/"
 
+// refReadLag is the read lag the reference store declares (StoreRig.ReadLag): for that long after
+// a List, a Read answers what that List saw, as a store that keeps what it listed does.
+const refReadLag = time.Hour
+
 // refStore is the reference store of the contract's own test: the smallest store that keeps every
-// case, with one mutant at a time that breaks one of them. It holds each fixture by its full name.
+// case, with one mutant at a time that breaks one of them. It holds each fixture by its full name,
+// and keeps what its last List saw for its Reads, for refReadLag on its clock.
 type refStore struct {
 	mu      sync.Mutex
 	mutant  string
 	held    map[string]secretstoretest.Fixture
 	serial  int
 	version map[string]int
+	clock   *clocktest.Fake
+	// kept is held as the last List saw it, at keptAt.
+	kept   map[string]secretstoretest.Fixture
+	keptAt time.Time
 }
 
 func newRefStore(mutant string) *refStore {
-	return &refStore{mutant: mutant, held: map[string]secretstoretest.Fixture{}, version: map[string]int{}}
+	return &refStore{
+		mutant: mutant, held: map[string]secretstoretest.Fixture{}, version: map[string]int{},
+		clock: clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)),
+	}
 }
 
 func (s *refStore) put(f secretstoretest.Fixture) {
@@ -95,6 +108,7 @@ func (s *refStore) List(_ context.Context, prefix string, opts secretstore.ReadO
 		}
 		listings = append(listings, s.listing(id, opts))
 	}
+	s.kept, s.keptAt = maps.Clone(s.held), s.clock.Now()
 	return listings, nil
 }
 
@@ -117,6 +131,15 @@ func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadO
 	defer s.mu.Unlock()
 	_, id, _ := strings.Cut(source, ":")
 	held, ok := s.held[id]
+	// Within its read lag the store answers what its last List saw; the mutant trusts that a
+	// minute longer than the lag it declares.
+	trust := refReadLag
+	if s.mutant == "read-trust-past-lag" {
+		trust += time.Minute
+	}
+	if !s.keptAt.IsZero() && s.clock.Now().Sub(s.keptAt) < trust {
+		held, ok = s.kept[id]
+	}
 	if !ok || held.Value == "" || held.Deleted && !opts.IncludeDeleted && s.mutant != "reads-deleted" {
 		return "", secretstore.ErrNotFound
 	}
@@ -144,8 +167,10 @@ func TestStoreContractOnMutant(t *testing.T) {
 		s := newRefStore(mutant)
 		return secretstoretest.StoreRig{
 			Store: s, Prefix: refPrefix, OffKey: true, Unfilled: true,
-			Put:    func(_ *testing.T, f secretstoretest.Fixture) { s.put(f) },
-			Remove: func(_ *testing.T, slug string) { s.remove(slug) },
+			ReadLag: refReadLag,
+			Pass:    func(_ *testing.T, d time.Duration) { s.clock.Advance(d) },
+			Put:     func(_ *testing.T, f secretstoretest.Fixture) { s.put(f) },
+			Remove:  func(_ *testing.T, slug string) { s.remove(slug) },
 		}
 	})
 }
@@ -163,9 +188,15 @@ func TestStoreContractOnMutants(t *testing.T) {
 		"mint-source":       "no source starts with mint:",
 		"off-key-on":        "OnKey answers the agent-secrets key",
 		"describe-differs":  "Describe answers what List answers for one name",
+		// A store whose Reads trust what it listed a minute past the lag it declares: a removed
+		// secret's value is still read once the contract has waited the lag out.
+		"read-trust-past-lag": "Read of a source the store no longer holds is ErrNotFound",
 	} {
 		t.Run(mutant, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run", "^TestStoreContractOnMutant$", "-test.count=1")
+			// The child's deadline cuts a case's wait for a read to settle (settleBound) to
+			// seconds: the reference store's clock moves only by Pass, so a mutant read that
+			// never settles waits until the case gives up.
+			cmd := exec.Command(os.Args[0], "-test.run", "^TestStoreContractOnMutant$", "-test.count=1", "-test.timeout=40s")
 			cmd.Env = append(os.Environ(), mutantVariable+"="+mutant)
 			out, err := cmd.CombinedOutput()
 			if breaks == "" {

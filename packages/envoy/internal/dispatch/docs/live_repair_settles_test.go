@@ -151,7 +151,10 @@ const besideHeadingAndLists = "# Hello world\n\n- one\n- two\n\n1. first\n2. sec
 func editorAttributes(tree *pmdoc.Node) {
 	setHeadingID("hello-world")(tree)
 	labelOrderedListItems(tree)
-	tree.Children[1].Children[0].Attrs["spread"] = true
+	item := tree.Children[1].Children[0]
+	attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
+	attrs.Spread = pmdoc.Some(true)
+	item.Attrs.Core = attrs
 }
 
 // A person types, in a live document that holds a heading, a bullet list of two items and an

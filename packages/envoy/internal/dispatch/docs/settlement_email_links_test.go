@@ -38,11 +38,11 @@ var unwritableAddresses = []string{"b-_www.@example.com./bob-smith@example.com",
 // read back - its text holding no `@`, or holding an address the rule reads as written - settles as
 // before: no repair, and a version that takes the rendering of the settlement's read.
 //
-// The browser path's exception (R1 of INFRA-4848): each of the 11 shapes of the deep review's
+// The browser path's exception (R1 of INFRA-4848): each of the 9 shapes of the deep review's
 // generator main stores whose paste no repair reads back for (reviewshapes.UploadReadsAsBase and
 // reviewshapes.PasteReadsOtherwiseInLinks), pasted into a live room, is versioned as the room
 // holds it after the live repair (pmdoc.FallBackEmailLinks of the tree pasted): the version is
-// that tree's rendering, which reads back otherwise - in text or marks for the 10, in links alone
+// that tree's rendering, which reads back otherwise - in text or marks for the 8, in links alone
 // for 17586 - and the tree differs from the one an upload of the same text stores in links alone.
 func TestSettlementGivesALiveDocumentTheBaseEmailLinksItsOwnCannotBeWrittenAs(t *testing.T) {
 	t.Parallel()
@@ -291,7 +291,7 @@ func TestAnEditOfAnAddressTheRuleCannotWriteStoresTheBaseEmailLinks(t *testing.T
 				return err
 			}},
 			{name: "a rejected suggestion of the text before the later address", seed: "First.\n\n" + parted + "\n", edit: func(t *testing.T, service *Service, artifactID string) error {
-				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", " and ", pmdoc.Attrs{"id": "ins", "by": "user:bob", "kind": "insert"})
+				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", " and ", pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some("ins"), By: pmdoc.Some("user:bob"), Kind: pmdoc.Some("insert")}})
 				return joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"})
 			}},
 		} {

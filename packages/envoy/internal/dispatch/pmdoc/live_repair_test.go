@@ -53,7 +53,7 @@ func withEmailLinks(textblock *Node, links []EmailLink) *Node {
 			marks := slices.Clone(node.Marks)
 			for _, link := range links {
 				if link.From <= offset+from && offset+to <= link.To {
-					marks = append(marks, Mark{Type: "link", Attrs: Attrs{"href": link.Href}})
+					marks = append(marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(link.Href)}}})
 				}
 			}
 			sortMarks(marks)
@@ -70,7 +70,7 @@ func withEmailLinksOnly(textblock *Node) *Node {
 	var children []*Node
 	for _, node := range textblock.Children {
 		marks := node.Marks
-		if link := linkOf(node); link != nil && !isEmailLink(link) {
+		if link := linkMarkOf(node); link != nil && !isEmailLink(link) {
 			marks = withoutMark(slices.Clone(marks), "link")
 		}
 		if last := len(children) - 1; node.Type == "text" && last >= 0 && children[last].Type == "text" && marksEqual(sortedMarks(children[last].Marks), sortedMarks(marks)) {
@@ -113,10 +113,11 @@ func TestTheLiveRepairAddsNoLinkOnARunTheRuleLinksWhole(t *testing.T) {
 		edit         func(doc *Node)
 	}{
 		{name: "alone"},
-		{name: "after a heading with an id", before: "# Hello world\n\n", edit: func(doc *Node) { doc.Children[0].Attrs["id"] = "hello-world" }},
+		{name: "after a heading with an id", before: "# Hello world\n\n", edit: func(doc *Node) {
+			withCore(func(heading *HeadingAttrs) { heading.ID = Some("hello-world") })(doc.Children[0])
+		}},
 		{name: "after an ordered list item labelled 1.", before: "1. a\n\n", edit: func(doc *Node) {
-			item := doc.Children[0].Children[0]
-			item.Attrs["label"], item.Attrs["listType"] = "1.", "ordered"
+			withCore(func(item *ListItemAttrs) { item.Label, item.ListType = Some("1."), Some("ordered") })(doc.Children[0].Children[0])
 		}},
 	} {
 		doc, err := Parse(row.before + shape)
@@ -145,20 +146,19 @@ func TestTheLiveRepairAddsNoLinkOnARunTheRuleLinksWhole(t *testing.T) {
 			t.Errorf("%s: the live repair %s reads back otherwise where the room's tree did not: %q (%v)", row.name, inlineSummaries(tree), misread, err)
 		}
 	}
-	// Four pasted shapes main stores (review shapes 2560, 9031, 11419, 11990) each hold both a
-	// non-whole address whose rule tree has no spelling and a trailing-underscore run (`-@e.co_`,
-	// `.@www.e.co_`, `y@z.co_`) that neither R1's rule nor main links. The rule tree's failed first
-	// rendering escapes the trailing `_` without escaping `@`, so ReadBack(room) links that run
-	// whole (EmailLinksInText(room) reports Whole: true). Leaving that phantom link off lets the
-	// renderer escape `@`, so the repaired tree reads back as itself and equals both an upload and
-	// main's parseWriteAsBase.
+	// Two pasted shapes main stores (review shapes 2560, 11419) each hold both a non-whole address
+	// whose rule tree has no spelling and a trailing-underscore run (`-@e.co_`, `y@z.co_`) that
+	// neither R1's rule nor main links. The rule tree's failed first rendering escapes the trailing
+	// `_` without escaping `@`, so ReadBack(room) links that run whole (EmailLinksInText(room)
+	// reports Whole: true). Leaving that phantom link off lets the renderer escape `@`, so the
+	// repaired tree reads back as itself and equals both an upload and main's parseWriteAsBase.
+	// Shapes 9031 and 11990 held the same until main's renderer of RendererVersion 11 found a
+	// spelling of their rule trees, which now read back as written and take no repair.
 	for _, row := range []struct {
 		name, markdown, linked, plain string
 	}{
 		{"shape 2560", "> `x` \\-&#x2D;ftp://éx@y.co*@e.co_@d.cowww..!$_@a.b.c.test/x**(?(\\-@e.co_**\n", "_@a.b.c.test", "-@e.co_"},
-		{"shape 9031", "1. ;}www.b.c@a_b.c%c@d.co `y`/.,&period;@www.e.co_*]<br>#$@b&*\n", "c@d.co", ".@www.e.co_"},
 		{"shape 11419", "- a\n  - &amp;<http://a.b>ZZ@x_y.com%c@d.co_a@b.co+){&period;_www.@example.com. and y@z.co_\n", "c@d.co_a", "y@z.co_"},
-		{"shape 11990", "ref[^1]\n\n[^1]: [_e_}é&#45;@a.b.c.test&amp;c@d.co](http://l.k);agent-hosts_www.@e.c_o'c@d.co_q/;b.c@example.com. and y@z.co_\n", "c@d.co_q", "y@z.co_"},
 	} {
 		doc, err := Parse(row.markdown)
 		if err != nil {
@@ -256,13 +256,12 @@ func heldLinks(nodes []*Node) []heldLink {
 	var open *Mark
 	for _, node := range nodes {
 		length := inlineLength(node)
-		link := linkOf(node)
+		link := linkMarkOf(node)
 		switch {
 		case link != nil && open != nil && sameLink(link, open):
 			runs[len(runs)-1].to = offset + length
 		case link != nil:
-			href, _ := link.Attrs["href"].(string)
-			runs = append(runs, heldLink{from: offset, to: offset + length, href: href})
+			runs = append(runs, heldLink{from: offset, to: offset + length, href: attrsOf[LinkAttrs](link.Attrs.Core).Href.Value()})
 		}
 		open = link
 		offset += length
@@ -298,10 +297,9 @@ func liveContext(t *testing.T) *Node {
 	if err != nil {
 		t.Fatalf("Parse(%q): %v", markdown, err)
 	}
-	doc.Children[0].Attrs["id"] = "hello-world"
-	item := doc.Children[1].Children[0]
-	item.Attrs["label"], item.Attrs["listType"] = "1.", "ordered"
-	doc.Children[2].Children[0].Attrs["spread"] = true
+	withCore(func(heading *HeadingAttrs) { heading.ID = Some("hello-world") })(doc.Children[0])
+	withCore(func(item *ListItemAttrs) { item.Label, item.ListType = Some("1."), Some("ordered") })(doc.Children[1].Children[0])
+	setListSpread(doc.Children[2].Children[0], Some(true))
 	back, err := ReadBack(doc)
 	if err != nil {
 		t.Fatalf("read back the context: %v", err)
@@ -316,14 +314,15 @@ func liveContext(t *testing.T) *Node {
 // pasted as the engine reads it, which Go's Parse is held to (TestLinkifyReadsWhatTheEngineReads),
 // and repaired by the live path (FallBackEmailLinks), whose tree the settlement versions. For each
 // shape main stores, the tree reads back, but for the browser path's exception: in text or marks
-// only the 10 shapes whose upload stores the base reader's reading of the markdown
+// only the 8 shapes whose upload stores the base reader's reading of the markdown
 // (reviewshapes.UploadReadsAsBase), and in links alone only those, 17586
 // (reviewshapes.PasteReadsOtherwiseInLinks) and the third case, each shape whose upload takes the
 // fallback's last tier; and the tree is the tree an upload of the shape stores, but for those,
 // which differ from it in links alone. For each shape main refuses that Parse reads, the tree
-// reads back, or the shape is one of the 51 (reviewshapes.RefusedPasteReadsOtherwise: the 50 of
+// reads back, or the shape is one of the 11 (reviewshapes.RefusedPasteReadsOtherwise: of the 50 of
 // the pre-split commit and 2732, the architect's ruling of 2026-12-01,
-// dispatch://INFRA-4848/comment/426ca89f-4776-407b-8bfb-b1ab4f8f4560). For every
+// dispatch://INFRA-4848/comment/426ca89f-4776-407b-8bfb-b1ab4f8f4560, those main f9968659 still
+// refuses). For every
 // shape the repair changes links alone, and adds no link on a run R1's rule links whole, reading
 // the room's text as the repair leaves it (EmailLinksInText, addedLinks): no address the browser
 // editor would link itself once the person ends it. The same holds beside a heading with an
@@ -344,8 +343,8 @@ func TestTheLivePathStoresEveryReviewShapeAsTheRulingSays(t *testing.T) {
 	mainRefuses := set(reviewshapes.MainRefuses)
 	uploadReadsAsBase := set(reviewshapes.UploadReadsAsBase)
 	refusedReadsOtherwise := set(reviewshapes.RefusedPasteReadsOtherwise)
-	if len(refusedReadsOtherwise) != 51 {
-		t.Fatalf("reviewshapes.RefusedPasteReadsOtherwise names %d shapes, not 51", len(refusedReadsOtherwise))
+	if len(refusedReadsOtherwise) != 11 {
+		t.Fatalf("reviewshapes.RefusedPasteReadsOtherwise names %d shapes, not 11", len(refusedReadsOtherwise))
 	}
 	for index := range refusedReadsOtherwise {
 		if !mainRefuses[index] {
@@ -394,7 +393,7 @@ func TestTheLivePathStoresEveryReviewShapeAsTheRulingSays(t *testing.T) {
 		}
 		if mainRefuses[index] {
 			if reading != "" && !refusedReadsOtherwise[index] {
-				fail("shape %d, which main refuses: the live repair of %q is %s, which reads back otherwise %s, and the shape is none of the 51", index, shape.Markdown, inlineSummaries(live), reading)
+				fail("shape %d, which main refuses: the live repair of %q is %s, which reads back otherwise %s, and the shape is none of the 11", index, shape.Markdown, inlineSummaries(live), reading)
 			}
 			// 2732, the 51st, is bounded more narrowly (the architect's ruling of 2026-12-01,
 			// dispatch://INFRA-4848/comment/426ca89f-4776-407b-8bfb-b1ab4f8f4560): its paste may read

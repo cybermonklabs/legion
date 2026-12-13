@@ -11,22 +11,22 @@
  *   inline node that is not text alone, is refused as over an empty selection
  *   (`src/dispatch-action-bar.ts`'s `act`).
  * - Mod-Shift-z redoes the last undo, whichever undo history took it: in `local` mode
- *   prosemirror-history's, or y-prosemirror's undo manager's, which takes Mod-z once
- *   prosemirror-history has nothing left to undo; in `shared` mode (`src/shared-undo.ts`) the undo
- *   manager's first. With nothing left to redo, the redo key changes nothing in either mode
- *   (`src/redo-key.ts`).
+ *   prosemirror-history's, and in `shared` mode y-prosemirror's undo manager's. Each mode's Undo
+ *   and Redo keys are that one history's, which takes them before any keymap
+ *   (`withLocalUndoKeys` and `withSharedUndoKeys` of `src/shared-undo.ts`). With nothing left to
+ *   redo, the redo key changes nothing in either mode.
  */
 
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yUndoPluginKey, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import type { CreateProofEditorOptions, MarkAction } from "../src/lib";
 import { RECORD_MARK_TYPES } from "../src/record-mark-retype";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
-import { type MarksEditor, microtasks, texts, typeText, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, microtasks, texts, typeKeys, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 
 function inEditor(
@@ -160,11 +160,11 @@ test("Comment, Suggest and Ask over a selection holding an image or a footnote r
   );
 });
 
-test("Mod-Shift-z redoes the last undo, whichever undo history took it: a typed word undone through both histories is back after one Mod-Shift-z, in the editor and in the room", async () => {
+test("Mod-Shift-z redoes the last undo, whichever undo history took it: a typed word undone by prosemirror-history in local mode, and by the undo manager in shared mode, is back after one press of a redo key, in the editor and in the room", async () => {
   // prosemirror-history takes the undo of the word, and the redo key redoes it there.
   await inEditor("Write to:", ({ press, view }) => {
     placeCaret(view, view.state.doc.child(0).nodeSize - 1);
-    typeText(view, " word");
+    typeKeys(view, " word");
     press("Mod-z");
     expect(texts(view.state.doc), "prosemirror-history's undo").toEqual(["Write to:"]);
     press("Mod-Shift-z");
@@ -172,52 +172,51 @@ test("Mod-Shift-z redoes the last undo, whichever undo history took it: a typed 
       "Write to: word",
     ]);
   });
-  // Mod-z until the word is gone, through both histories: prosemirror-history's undo takes the
-  // word, and once it has nothing left to undo, the undo manager's undo takes the room's last
-  // change (that undo) and then the word. A person's keys come further apart than the undo
-  // manager's capture timeout (500 ms), so each key's change is an item of its own
-  // (`stopCapturing`). Mod-y, Milkdown's other redo key, redoes as Mod-Shift-z does, and so does
-  // Mod-Shift-z as key z, the keydown Playwright's ControlOrMeta+Shift+z makes in Chromium.
-  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z as key z", "Mod-y"] as const) {
-    await inEditor("Write to:", async ({ depths, press, view, ydoc }) => {
-      const undoManager = yUndoPluginKey.getState(view.state)?.undoManager;
-      if (undoManager === undefined) throw new Error("the editor holds no undo manager");
-      placeCaret(view, view.state.doc.child(0).nodeSize - 1);
-      typeText(view, " word");
-      undoManager.stopCapturing();
-      press("Mod-z");
-      expect(texts(view.state.doc), "prosemirror-history's undo").toEqual(["Write to:"]);
-      expect(depths().history, "prosemirror-history has nothing left to undo").toBe(0);
-      undoManager.stopCapturing();
-      press("Mod-z");
-      expect(texts(view.state.doc), "the undo manager's undo of that undo").toEqual([
-        "Write to: word",
-      ]);
-      undoManager.stopCapturing();
-      press("Mod-z");
-      expect(texts(view.state.doc), "the undo manager's undo of the word").toEqual(["Write to:"]);
-      press(redoKey);
-      expect(texts(view.state.doc), `${redoKey}, the redo of the undo manager's undo`).toEqual([
-        "Write to: word",
-      ]);
-      await microtasks();
-      const room = yXmlFragmentToProseMirrorRootNode(
-        ydoc.getXmlFragment("prosemirror"),
-        view.state.schema
+  // In local mode the undo manager records nothing (`connectWithLocalUndo`), so
+  // prosemirror-history takes every undo; in shared mode the undo manager takes every undo. Mod-y,
+  // Milkdown's other redo key, redoes as Mod-Shift-z does, and so does Mod-Shift-z with Caps Lock,
+  // the keydown Playwright's ControlOrMeta+Shift+z makes in Chromium.
+  for (const undo of ["local", "shared"] as const) {
+    for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z with Caps Lock", "Mod-y"] as const) {
+      await inEditor(
+        "Write to:",
+        async ({ press, redoDepths, view, ydoc }) => {
+          placeCaret(view, view.state.doc.child(0).nodeSize - 1);
+          typeKeys(view, " word");
+          press("Mod-z");
+          expect(texts(view.state.doc), `the ${undo} mode's undo of the word`).toEqual([
+            "Write to:",
+          ]);
+          expect(redoDepths(), `the history that took the ${undo} mode's undo`).toEqual(
+            undo === "local" ? { history: 1, yjs: 0 } : { history: 0, yjs: 1 }
+          );
+          press(redoKey);
+          expect(texts(view.state.doc), `${redoKey}, the redo of the ${undo} mode's undo`).toEqual([
+            "Write to: word",
+          ]);
+          await microtasks();
+          const room = yXmlFragmentToProseMirrorRootNode(
+            ydoc.getXmlFragment("prosemirror"),
+            view.state.schema
+          );
+          expect(texts(room), `the room after ${redoKey} in ${undo} mode`).toEqual([
+            "Write to: word",
+          ]);
+        },
+        { undo }
       );
-      expect(texts(room), `the room after ${redoKey}`).toEqual(["Write to: word"]);
-    });
+    }
   }
 });
 
 test("The redo key with nothing left to redo changes nothing: after the redo of a typed word's undo, a second and a third press leave the editor and the room as they were", async () => {
-  // Mod-Shift-z as key z is the keydown Playwright's ControlOrMeta+Shift+z makes in Chromium:
-  // where every command bound under Mod-Shift-z declines it, prosemirror-keymap looks the key up
-  // again without its Shift, as Mod-z, whose undo would take the word back out.
-  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z as key z", "Mod-y"] as const) {
+  // Mod-Shift-z with Caps Lock is the keydown Playwright's ControlOrMeta+Shift+z makes in
+  // Chromium: where every command bound under Mod-Shift-z declines it, prosemirror-keymap looks the
+  // key up again without its Shift, as Mod-z, whose undo would take the word back out.
+  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z with Caps Lock", "Mod-y"] as const) {
     await inEditor("Write to:", async ({ press, redoDepths, view, ydoc }) => {
       placeCaret(view, view.state.doc.child(0).nodeSize - 1);
-      typeText(view, " word");
+      typeKeys(view, " word");
       press("Mod-z");
       expect(texts(view.state.doc), "prosemirror-history's undo").toEqual(["Write to:"]);
       press(redoKey);
@@ -243,16 +242,17 @@ test("The redo key with nothing left to redo changes nothing: after the redo of 
 });
 
 test("In shared mode, the redo key with nothing left to redo changes nothing: after shared Undo's redo of a typed word's undo through Yjs, a second and a third press leave the editor and the room as they were", async () => {
-  // Shared Undo (`src/shared-undo.ts`) takes the keys from the view's own handleKeyDown, ahead of
-  // every keymap, so Mod-z undoes the word through Yjs and the first redo key redoes it there.
-  // With nothing left for Yjs to redo, the key must go on to the keymaps' redo commands, and never
-  // be looked up again without its Shift, as Mod-z, whose undo would take the word back out.
-  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z as key z", "Mod-y"] as const) {
+  // Shared Undo (`withSharedUndoKeys` of src/shared-undo.ts) takes the keys from the view's own
+  // keydown handler, ahead of every keymap, so Mod-z undoes the word through Yjs and the first redo
+  // key redoes it there. With nothing left for Yjs to redo, it still takes the key, which so never
+  // reaches a keymap that looks it up again without its Shift, as Mod-z, whose undo would take the
+  // word back out.
+  for (const redoKey of ["Mod-Shift-z", "Mod-Shift-z with Caps Lock", "Mod-y"] as const) {
     await inEditor(
       "Write to:",
       async ({ press, redoDepths, view, ydoc }) => {
         placeCaret(view, view.state.doc.child(0).nodeSize - 1);
-        typeText(view, " word");
+        typeKeys(view, " word");
         press("Mod-z");
         expect(texts(view.state.doc), "shared Undo's undo").toEqual(["Write to:"]);
         expect(redoDepths().yjs, "shared Undo's undo went through Yjs").toBe(1);

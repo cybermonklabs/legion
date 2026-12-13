@@ -37,6 +37,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { remarkContainerDirectives } from "../src/lib-remark-directive-plugin.js";
+import { withNullAlignmentsAsNone } from "../src/table-cell-alignment";
 import {
   emailLinksInText,
   OBJECT_REPLACEMENT,
@@ -83,14 +84,17 @@ function runsOf(doc: ProseMirrorNode): Run[] {
 
 type NodeJson = { type: string; attrs?: Record<string, unknown>; content?: NodeJson[] };
 
-/** `doc` as JSON without the block ids each parse mints afresh. */
+/** `doc` as JSON without the block ids each parse mints afresh, and with a table cell of a column
+ *  aligned nowhere as a Markdown load stores it: `"none"`, which the live editor's reader stores
+ *  where the headless engine's stores `null` (`withNullAlignmentsAsNone`,
+ *  src/table-cell-alignment.ts). */
 function tree(doc: ProseMirrorNode): NodeJson {
   const strip = (node: NodeJson): NodeJson => {
     const attrs = { ...node.attrs };
     delete attrs[BLOCK_ID_ATTR];
     return { ...node, attrs, content: node.content?.map(strip) };
   };
-  return strip(doc.toJSON() as NodeJson);
+  return strip(withNullAlignmentsAsNone(doc).toJSON() as NodeJson);
 }
 
 interface Row {

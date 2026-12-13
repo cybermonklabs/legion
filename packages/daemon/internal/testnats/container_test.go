@@ -1,88 +1,10 @@
 package testnats
 
 import (
-	"net"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
-
-// The fixture dials a published port on the machine of the daemon at the endpoint it reaches. A
-// daemon on this machine is dialled at loopback; one on another machine is dialled at its host.
-func TestTheDaemonHostFollowsTheEndpointsMachine(t *testing.T) {
-	local := dockerDaemon{dial: "127.0.0.1"}
-	for _, tc := range []struct {
-		name, endpoint string
-		want           dockerDaemon
-		address        string
-	}{
-		{"the default socket", "unix:///var/run/docker.sock", local, "127.0.0.1:32768"},
-		{"a rootless socket", "unix:///run/user/1000/docker.sock", local, "127.0.0.1:32768"},
-		{"a named pipe", "npipe:////./pipe/docker_engine", local, "127.0.0.1:32768"},
-		{"tcp to another machine", "tcp://10.1.2.3:2376", dockerDaemon{dial: "10.1.2.3"}, "10.1.2.3:32768"},
-		{"ssh to another machine", "ssh://builder@docker.example:22", dockerDaemon{dial: "docker.example"}, "docker.example:32768"},
-		{"an IPv6 host", "tcp://[fd00::1]:2376", dockerDaemon{dial: "fd00::1"}, "[fd00::1]:32768"},
-		{"localhost over tcp", "tcp://localhost:2375", local, "127.0.0.1:32768"},
-		{"a loopback address", "tcp://127.0.0.1:2375", local, "127.0.0.1:32768"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := daemonHost(tc.endpoint)
-			if err != nil {
-				t.Fatalf("daemonHost(%q) = %v", tc.endpoint, err)
-			}
-			if got != tc.want {
-				t.Errorf("daemonHost(%q) = %+v, want %+v", tc.endpoint, got, tc.want)
-			}
-			if address := net.JoinHostPort(got.dial, "32768"); address != tc.address {
-				t.Errorf("address = %q, want %q", address, tc.address)
-			}
-		})
-	}
-	for _, tc := range []struct{ name, endpoint, want string }{
-		{"an endpoint with no host", "tcp://:2375", "names no host"},
-		{"an endpoint of no scheme the CLI takes", "fd://", "is not unix://"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := daemonHost(tc.endpoint); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("daemonHost(%q) = %v, want an error containing %q", tc.endpoint, err, tc.want)
-			}
-		})
-	}
-}
-
-// TESTCONTAINERS_HOST_OVERRIDE names the host a published port is dialled at, as testcontainers-go
-// reads it, whatever machine the endpoint names: a developer container on the host's socket sets
-// it to the host as the container reaches it (the bridge gateway, host.docker.internal). Empty,
-// it changes nothing.
-func TestTheHostOverrideNamesTheHostAPublishedPortIsDialledAt(t *testing.T) {
-	local := dockerDaemon{dial: "127.0.0.1"}
-	remote := dockerDaemon{dial: "10.1.2.3"}
-	for _, tc := range []struct {
-		name, override string
-		daemon, want   dockerDaemon
-		address        string
-	}{
-		{"the bridge gateway over the host's socket", "172.17.0.1", local, dockerDaemon{dial: "172.17.0.1"}, "172.17.0.1:32768"},
-		{"a host name over the host's socket", "host.docker.internal", local, dockerDaemon{dial: "host.docker.internal"}, "host.docker.internal:32768"},
-		{"an IPv6 host over the host's socket", "fd00::1", local, dockerDaemon{dial: "fd00::1"}, "[fd00::1]:32768"},
-		{"another machine's daemon", "builder.example", remote, dockerDaemon{dial: "builder.example"}, "builder.example:32768"},
-		{"localhost", "localhost", local, dockerDaemon{dial: "localhost"}, "localhost:32768"},
-		{"a loopback address", "127.0.0.1", remote, local, "127.0.0.1:32768"},
-		{"no override", "", local, local, "127.0.0.1:32768"},
-		{"no override of another machine's daemon", "", remote, remote, "10.1.2.3:32768"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := withHostOverride(tc.daemon, tc.override)
-			if got != tc.want {
-				t.Errorf("withHostOverride(%+v, %q) = %+v, want %+v", tc.daemon, tc.override, got, tc.want)
-			}
-			if address := net.JoinHostPort(got.dial, "32768"); address != tc.address {
-				t.Errorf("address = %q, want %q", address, tc.address)
-			}
-		})
-	}
-}
 
 // The endpoint the fixture reaches is the one the docker CLI resolves, under every setting that
 // chooses it: DOCKER_HOST, DOCKER_CONTEXT, both at once in either local/remote combination, and

@@ -7,12 +7,17 @@ body: |-
   request's head, by the method of `.github/scripts/priority-conflicts.sh`: `clean`, `conflict`
   with the first 100 files git names and their count, `change_conflicts_base`, or `error`, each
   with the method's version. A stacked head whose lower layer is not one of its ancestors answers
-  `error`, the stack not up to date. `POST /v1/forward-merges` answers, for up to 64 pairs,
-  whether a head's new commits are only merges whose other parents the base holds, and `GET
+  `error`, the stack not up to date. `POST /v1/forward-merges` answers, for up to 64 pairs and
+  against the request's base, whether a head's new commits are only merges of that base, whichever
+  parent the base holds, that a clean re-merge of their parents writes again: a merge that resolved a
+  conflict or adds an edit answers false. Each answer also lists, in `conflict_merges`, every merge
+  of the base in the range that a clean re-merge of its parents does not write again or that has
+  more than two parents, and a forward-merge request moves none of the clone's base. `GET
   /livez` answers while it serves. It keeps a bare, blobless clone per repository. It probes
   for commits without a remote and then fetches the missing commits in one batch. It runs
-  nothing a pull request's tree names, keeps fetch tokens out of files, and repacks after every 256
-  fetches, comparisons and forward-merge answers. The `envoy-infra:gcp:Dispatch` input `mergeWindowImage`
+  nothing a pull request's tree names, keeps fetch tokens out of files, and after every 32768
+  fetches, comparisons and forward-merge answers runs a maintenance pass that rolls its small
+  packs into one. The `envoy-infra:gcp:Dispatch` input `mergeWindowImage`
   runs it beside Dispatch (`<hostname>-merge-window`, port 8780, reached from the app's pods
   alone, its clones on a 20Gi generic ephemeral volume) and gives the app
   `DISPATCH_MERGE_WINDOW_WORKER_URL`; unset, the component renders nothing new. The Envoy release

@@ -17,11 +17,11 @@
  * without HTML on the clipboard, each over a drawn selection (a caret, a drawn range, or the whole
  * document after Mod-a) and each as prosemirror-view's `doPaste` makes it, a drop from outside the
  * editor and a drag within it, the deletion of a drawn range, and undo and redo (Mod-z and
- * Mod-Shift-z, which reach prosemirror-history and y-prosemirror's undo manager: its undo once
- * history has nothing left to undo, and its redo while it took the last undo, `src/redo-key.ts`).
- * Each sequence starts from a document the headless engine reads from a drawn shape, or from an
- * empty one, as the room's first content, and draws from a generator of its own, seeded by the
- * seed and its index.
+ * Mod-Shift-z, which reach prosemirror-history in a `local` editor and y-prosemirror's undo manager
+ * in a `shared` one: each mode's Undo and Redo keys are that one history's, `withLocalUndoKeys` and
+ * `withSharedUndoKeys` of `src/shared-undo.ts`). Each sequence starts from a document the headless
+ * engine reads from a drawn shape, or from an empty one, as the room's first content, in an editor
+ * of a drawn mode, and draws from a generator of its own, seeded by the seed and its index.
  *
  * After each dispatch it checks the property in every word one of the dispatch's steps touched,
  * which it finds by its own reading of the steps, not the plugin's: each step's range mapped to the
@@ -37,9 +37,10 @@
  * unlinked run the rule links are every ended word of a textblock a step touched, but those wholly
  * inside the pasted text. After every dispatch no inline node that is no text holds a mark in the
  * editor's document (R4, `src/typed-leaf-marks.ts`). After a y-prosemirror undo or redo, once the
- * plugin's microtask has run, the room's Yjs document reads as the editor's document and the undo
- * and redo depths are as the undo left them. Every kind is drawn and counted, and a kind that ran
- * 0 times fails it. A failing sequence prints the seed, its index and its dispatches, and
+ * plugin's microtask has run, the room's Yjs document reads as the editor's document, each
+ * heading's derived `id` aside (`withoutHeadingIds`), and the undo and redo depths are as the undo
+ * left them. Every kind is drawn and counted, and a kind that ran 0 times fails it. A failing
+ * sequence prints the seed, its index and its dispatches, and
  * `TYPED_EMAIL_LINKS_SEQUENCES=<index>` replays it alone.
  *
  * Its default count is a run that takes at most 23 s, half of the package's per-test timeout
@@ -822,8 +823,7 @@ interface Made {
 
 /** Draws and makes one dispatch. Right after an undo, another undo is drawn three times in five
  *  and a redo one time in five, and right after a redo another redo three times in four, so that a
- *  run of undos empties prosemirror-history's stack and the next goes to y-prosemirror's undo
- *  manager, and a redo can follow it. */
+ *  run of undos empties the editor's history and a redo can follow it. */
 async function drawDispatch(
   draw: Draw,
   editor: MarksEditor,
@@ -948,6 +948,19 @@ interface SequenceFailure {
   readonly failures: string[];
 }
 
+/** `doc`'s JSON with each heading's `id` taken off: Milkdown derives it from the heading's text, and
+ *  a shared editor writes the one it derives as ySync applies an Undo or a Redo to the room with
+ *  its next batch, not with the step (`sharedUndoBatchPlugin`, src/shared-undo.ts). */
+function withoutHeadingIds(doc: ProseMirrorNode): unknown {
+  const strip = (node: NodeJson): NodeJson => {
+    const attrs = node.type === "heading" ? { ...node.attrs, id: undefined } : node.attrs;
+    return { ...node, attrs, content: node.content?.map(strip) };
+  };
+  return strip(doc.toJSON() as NodeJson);
+}
+
+type NodeJson = { type: string; attrs?: Record<string, unknown>; content?: NodeJson[] };
+
 async function runSequence(
   index: number,
   draw: Draw,
@@ -956,12 +969,15 @@ async function runSequence(
 ): Promise<SequenceFailure | null> {
   const shape = FULL ? REVIEW_SHAPES[index] : draw.pick(REVIEW_SHAPES);
   const empty = !FULL && draw.chance(1 / 8);
+  const undo = draw.chance(1 / 2) ? "shared" : "local";
   const markdown = empty || !(await engineReads(shape.markdown)) ? "" : shape.markdown;
   const characters = [...new Set([...shape.markdown.replace(/\s/g, ""), " ", ".", "-", "/", "@"])];
   const dispatches: string[] = [
-    empty
-      ? "start from an empty document"
-      : `start from shape ${shape.index}${markdown === "" ? ", which the engine refuses: an empty document" : ""}`,
+    `${
+      empty
+        ? "start from an empty document"
+        : `start from shape ${shape.index}${markdown === "" ? ", which the engine refuses: an empty document" : ""}`
+    } in a ${undo} editor`,
   ];
   draws.push(`sequence ${index}: ${dispatches[0]}`);
   const failures: string[] = [];
@@ -1036,7 +1052,10 @@ async function runSequence(
             ydoc.getXmlFragment("prosemirror"),
             view.state.schema
           );
-          if (!room.eq(view.state.doc))
+          if (
+            JSON.stringify(withoutHeadingIds(room)) !==
+            JSON.stringify(withoutHeadingIds(view.state.doc))
+          )
             failures.push(
               `after ${made.description}: the room's Yjs document does not read as the editor's document`
             );
@@ -1049,7 +1068,7 @@ async function runSequence(
         }
       }
     },
-    { blockSchema }
+    { blockSchema, undo }
   );
   return failures.length === 0 ? null : { index, dispatches, failures };
 }

@@ -11,7 +11,10 @@
  * mints afresh, and with the differences R3 keeps set aside, each named where it is set aside:
  * a heading's `id` and a list item's `label` and `listType` (`SET_ASIDE`), a soft line break,
  * which a paste puts in as a hard break, and a typed block's server attributes, which an upload
- * resets. No other attribute, and no node, text or mark, is set aside.
+ * resets. A table cell of a column aligned nowhere holds `"none"` in the live editor and `null` in
+ * the engine's reading, so both sides are compared as a Markdown load stores them
+ * (`withNullAlignmentsAsNone`, src/table-cell-alignment.ts). No other attribute, and no node, text
+ * or mark, is set aside.
  */
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -19,8 +22,9 @@ import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { accept, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
+import { withNullAlignmentsAsNone } from "../src/table-cell-alignment";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
-import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, typeKeys, withMarksEditor } from "./marks-editor";
 import {
   cellAt,
   cellPositions,
@@ -82,7 +86,8 @@ const SERVER_ATTRIBUTES: SetAside = Object.fromEntries(
 
 type NodeJson = { type: string; attrs?: Record<string, unknown>; content?: NodeJson[] };
 
-/** `doc` as JSON without its block ids, the `SET_ASIDE` attributes, and those `also` names. */
+/** `doc` as JSON, a column aligned nowhere as a Markdown load stores it, without its block ids,
+ *  the `SET_ASIDE` attributes, and those `also` names. */
 function comparable(doc: ProseMirrorNode, also: SetAside = {}): NodeJson {
   const strip = (node: NodeJson): NodeJson => {
     const attrs = { ...node.attrs };
@@ -92,7 +97,7 @@ function comparable(doc: ProseMirrorNode, also: SetAside = {}): NodeJson {
     }
     return { ...node, attrs, content: node.content?.map(strip) };
   };
-  return strip(doc.toJSON() as NodeJson);
+  return strip(withNullAlignmentsAsNone(doc).toJSON() as NodeJson);
 }
 
 /** Runs `run` in the editor Dispatch runs, with the document service's block schema, seeded with
@@ -168,7 +173,7 @@ for (const text of ENGINE_READINGS) {
 
 test("a pasted table keeps each column's alignment, the column aligned nowhere included", async () => {
   expect(columnAlignments(await pasted(ALIGNED_TABLE))).toEqual([
-    ["left", "center", "right", null],
+    ["left", "center", "right", "none"],
   ]);
 });
 
@@ -442,7 +447,7 @@ const WAYS_IN: readonly WayIn[] = [
     run: () =>
       inEditor("", ({ view }) => {
         withHTMLElementGlobal(() => pasteHtml(view, "", ALIGNED_TABLE, true));
-        expect(columnAlignments(view.state.doc)).toEqual([["left", "center", "right", null]]);
+        expect(columnAlignments(view.state.doc)).toEqual([["left", "center", "right", "none"]]);
       }),
   },
   {
@@ -460,7 +465,7 @@ const WAYS_IN: readonly WayIn[] = [
     readsThrough: "the input rules",
     run: () =>
       inEditor("", ({ view }) => {
-        typeText(view, LINK);
+        typeKeys(view, LINK);
         expect(blocks(view.state.doc)).toEqual([["paragraph", LINK]]);
         expect(linkTargets(view.state.doc)).toEqual([]);
       }),

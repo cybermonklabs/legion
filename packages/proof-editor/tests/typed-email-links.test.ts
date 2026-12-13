@@ -35,10 +35,12 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import type { DocumentJSON, DocumentMarkJSON } from "../src/lib";
+import type { CreateProofEditorOptions, DocumentJSON, DocumentMarkJSON } from "../src/lib";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
+import { EditorUndoManager } from "../src/shared-undo";
+import { typedEmailLinksKey } from "../src/typed-email-links";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
-import { type MarksEditor, microtasks, texts, typeText, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, microtasks, texts, typeKeys, withMarksEditor } from "./marks-editor";
 import {
   cellPositions,
   parseFromClipboard,
@@ -51,8 +53,25 @@ import { REVIEW_SHAPES } from "./review-shapes";
 
 const engine = createHeadlessProof({ blockSchema });
 
-function inEditor(markdown: string, run: (editor: MarksEditor) => void | Promise<void>) {
-  return withMarksEditor(markdown, run, { blockSchema });
+function inEditor(
+  markdown: string,
+  run: (editor: MarksEditor) => void | Promise<void>,
+  options: Partial<CreateProofEditorOptions> = {}
+) {
+  return withMarksEditor(markdown, run, { blockSchema, ...options });
+}
+
+/** An editor whose Undo and Redo are y-prosemirror's undo manager's, the one history that records
+ *  a person's edits in the room. */
+const SHARED: Partial<CreateProofEditorOptions> = { undo: "shared" };
+
+/** Closes the step of a shared editor's undo manager, as a person's keys further apart than its
+ *  capture timeout do: the manager keeps one step open across `stopCapturing`
+ *  (`EditorUndoManager`). */
+function closeSharedStep(view: EditorView): void {
+  const manager = yUndoPluginKey.getState(view.state)?.undoManager;
+  if (!(manager instanceof EditorUndoManager)) throw new Error("the editor has no shared undo");
+  manager.closeStep();
 }
 
 /** A link's text and its target. */
@@ -185,7 +204,7 @@ async function typedAtEnd(markdown: string, text: string): Promise<[Linked[], st
   let result: [Linked[], string[]] = [[], []];
   await inEditor(markdown, ({ view }) => {
     placeCaret(view, TextSelection.atEnd(view.state.doc).from);
-    typeText(view, text);
+    typeKeys(view, text);
     result = [linksOf(view.state.doc), texts(view.state.doc)];
   });
   return result;
@@ -212,7 +231,7 @@ test("row 2: typing past a dot after a linked address moves the link onto the wh
   for (const [address, typed, after, whole] of cases) {
     await inEditor(`Write to [${address}](mailto:${address})${after}`, ({ view }) => {
       placeCaret(view, at(view.state.doc, address, address.length));
-      typeText(view, typed);
+      typeKeys(view, typed);
       expect(linksOf(view.state.doc), `${typed} after ${address}${JSON.stringify(after)}`).toEqual([
         [whole, `mailto:${whole}`],
       ]);
@@ -234,7 +253,7 @@ test("row 3: an address pasted as HTML, pasted with Shift held over HTML and dro
   for (const [way, put] of ways) {
     await inEditor("Write to:", ({ view }) => {
       placeCaret(view, TextSelection.atEnd(view.state.doc).from);
-      typeText(view, " ");
+      typeKeys(view, " ");
       put(view);
       expect(texts(view.state.doc), way).toEqual([`Write to: ${ADDRESS} today`]);
       expect(linksOf(view.state.doc), way).toEqual([LINKED_ADDRESS]);
@@ -293,7 +312,7 @@ test("row 5: a stored link on part of an address in a heading stays when the doc
       [SERVICE_ACCOUNT, `mailto:${SERVICE_ACCOUNT}`],
     ]);
     placeCaret(view, at(view.state.doc, "agent-", "agent-".length));
-    typeText(view, "x");
+    typeKeys(view, "x");
     expect(linksOf(view.state.doc), "a person's edit of the word").toEqual([]);
   });
 });
@@ -309,12 +328,12 @@ test("row 6: text typed after, into and before a linked address, and a deletion 
   expect(om, "'om' after alice@example.c").toEqual([LINKED_ADDRESS]);
   await inEditor("Write to [alice@exmple.com](mailto:alice@exmple.com)", ({ view }) => {
     placeCaret(view, at(view.state.doc, "alice@ex", "alice@ex".length));
-    typeText(view, "a");
+    typeKeys(view, "a");
     expect(linksOf(view.state.doc), "an a typed into alice@exmple.com").toEqual([LINKED_ADDRESS]);
   });
   await inEditor(`Write to [${ADDRESS}](mailto:${ADDRESS})`, ({ view }) => {
     placeCaret(view, at(view.state.doc, ADDRESS));
-    typeText(view, "x");
+    typeKeys(view, "x");
     expect(linksOf(view.state.doc), "an x typed before the address").toEqual([
       [`x${ADDRESS}`, `mailto:x${ADDRESS}`],
     ]);
@@ -373,19 +392,19 @@ test("row 9: a link whose text was not its target's whole address keeps text typ
   const markdown = "[write to us](mailto:a@b.co) and [x@y.co](mailto:z@y.co) here\n\nOther block";
   await inEditor(markdown, ({ view }) => {
     placeCaret(view, at(view.state.doc, "write to us", "write to us".length));
-    typeText(view, "!");
+    typeKeys(view, "!");
     placeCaret(view, at(view.state.doc, "write", "write".length));
-    typeText(view, "X");
+    typeKeys(view, "X");
     placeCaret(view, at(view.state.doc, "x@y.co", "x@y.co".length));
-    typeText(view, "m");
+    typeKeys(view, "m");
     placeCaret(view, at(view.state.doc, "x@y.com", "x@".length));
-    typeText(view, "q");
+    typeKeys(view, "q");
     expect(linksOf(view.state.doc), "typed at their ends and inside them").toEqual([
       ["writeX to us!", "mailto:a@b.co"],
       ["x@qy.com", "mailto:z@y.co"],
     ]);
     placeCaret(view, TextSelection.atEnd(view.state.doc).from);
-    typeText(view, ` ${ADDRESS} and more`);
+    typeKeys(view, ` ${ADDRESS} and more`);
     expect(texts(view.state.doc)[1]).toBe(`Other block ${ADDRESS} and more`);
     expect(linksOf(view.state.doc), "an edit of another block").toEqual([
       ["writeX to us!", "mailto:a@b.co"],
@@ -398,7 +417,7 @@ test("row 9: a link whose text was not its target's whole address keeps text typ
 test("row 10: an address typed at the end of the document is plain until a line end ends it; one in a code span or after a path takes no link", async () => {
   await inEditor("Write to:", ({ press, view }) => {
     placeCaret(view, TextSelection.atEnd(view.state.doc).from);
-    typeText(view, ` ${ADDRESS}`);
+    typeKeys(view, ` ${ADDRESS}`);
     expect(linksOf(view.state.doc), "at the end of the document").toEqual([]);
     press("Enter");
     expect(texts(view.state.doc)).toEqual([`Write to: ${ADDRESS}`, ""]);
@@ -424,8 +443,9 @@ test("row 11: a link taken off a whole address by hand, with a space after it, i
  *  typed it, which no reader linked, then a peer's ` today` after it. */
 const UNENDED = `Write to ${ADDRESS}`;
 
-/** Sets up row 12's undo the plugin fixes in `editor`: the person's unended address, a peer's
- *  ` today` after it, the person's `x` in front of it, and a y-prosemirror undo of the `x`. */
+/** Sets up row 12's undo the plugin fixes in `editor`, a shared editor: the person's unended
+ *  address, a peer's ` today` after it, the person's `x` in front of it, and a y-prosemirror undo
+ *  of the `x`. */
 async function undoOfTheX({ handle, view, ydoc }: MarksEditor): Promise<void> {
   handle.setDocumentJSON((await unlinkedDoc(UNENDED, ADDRESS)).toJSON());
   expect(linksOf(view.state.doc), "the person's unended address").toEqual([]);
@@ -435,9 +455,9 @@ async function undoOfTheX({ handle, view, ydoc }: MarksEditor): Promise<void> {
   });
   expect(texts(view.state.doc), "the peer's today").toEqual([`${UNENDED} today`]);
   expect(linksOf(view.state.doc), "the peer's today").toEqual([]);
-  yUndoPluginKey.getState(view.state)?.undoManager.stopCapturing();
+  closeSharedStep(view);
   placeCaret(view, at(view.state.doc, ADDRESS));
-  typeText(view, "x");
+  typeKeys(view, "x");
   expect(linksOf(view.state.doc), "the person's x").toEqual([
     [`x${ADDRESS}`, `mailto:x${ADDRESS}`],
   ]);
@@ -448,8 +468,8 @@ test("row 12: an undo and a redo give back the address with its links as they st
   await inEditor("Write to:", ({ press, view }) => {
     placeCaret(view, TextSelection.atEnd(view.state.doc).from);
     const start = Date.now();
-    typeText(view, ` ${ADDRESS}`, start);
-    typeText(view, " ", start + 1000);
+    typeKeys(view, ` ${ADDRESS}`, start);
+    typeKeys(view, " ", start + 1000);
     expect(linksOf(view.state.doc), "the space typed").toEqual([LINKED_ADDRESS]);
     press("Mod-z");
     expect(texts(view.state.doc), "undo").toEqual([`Write to: ${ADDRESS}`]);
@@ -458,21 +478,27 @@ test("row 12: an undo and a redo give back the address with its links as they st
     expect(texts(view.state.doc), "redo").toEqual([`Write to: ${ADDRESS} `]);
     expect(linksOf(view.state.doc), "redo").toEqual([LINKED_ADDRESS]);
   });
-  await inEditor("Write to:", async ({ view, ydoc }) => {
-    placeCaret(view, TextSelection.atEnd(view.state.doc).from);
-    typeText(view, ` ${ADDRESS}`);
-    yUndoPluginKey.getState(view.state)?.undoManager.stopCapturing();
-    typeText(view, " ");
-    expect(linksOf(view.state.doc), "the space typed").toEqual([LINKED_ADDRESS]);
-    expect(yUndo(view.state)).toBe(true);
-    expect(texts(view.state.doc), "a y-prosemirror undo").toEqual([`Write to: ${ADDRESS}`]);
-    expect(linksOf(view.state.doc), "a y-prosemirror undo").toEqual([]);
-    expect(yRedo(view.state)).toBe(true);
-    expect(texts(view.state.doc), "a y-prosemirror redo").toEqual([`Write to: ${ADDRESS} `]);
-    expect(linksOf(view.state.doc), "a y-prosemirror redo").toEqual([LINKED_ADDRESS]);
-    await microtasks();
-    expect(linksOf(roomDoc(view, ydoc)), "the room after the redo").toEqual([LINKED_ADDRESS]);
-  });
+  // y-prosemirror's undo manager records a person's edits in a shared editor alone: a local one's
+  // records nothing (`connectWithLocalUndo`).
+  await inEditor(
+    "Write to:",
+    async ({ view, ydoc }) => {
+      placeCaret(view, TextSelection.atEnd(view.state.doc).from);
+      typeKeys(view, ` ${ADDRESS}`);
+      closeSharedStep(view);
+      typeKeys(view, " ");
+      expect(linksOf(view.state.doc), "the space typed").toEqual([LINKED_ADDRESS]);
+      expect(yUndo(view.state)).toBe(true);
+      expect(texts(view.state.doc), "a y-prosemirror undo").toEqual([`Write to: ${ADDRESS}`]);
+      expect(linksOf(view.state.doc), "a y-prosemirror undo").toEqual([]);
+      expect(yRedo(view.state)).toBe(true);
+      expect(texts(view.state.doc), "a y-prosemirror redo").toEqual([`Write to: ${ADDRESS} `]);
+      expect(linksOf(view.state.doc), "a y-prosemirror redo").toEqual([LINKED_ADDRESS]);
+      await microtasks();
+      expect(linksOf(roomDoc(view, ydoc)), "the room after the redo").toEqual([LINKED_ADDRESS]);
+    },
+    SHARED
+  );
   // The undo itself, in an editor with no plugin, as a client of an older release has: the
   // person's x and the link the person's transaction put on xalice@example.com go together, and
   // the address comes back with no link.
@@ -511,47 +537,60 @@ test("row 12: an undo and a redo give back the address with its links as they st
       bare.destroy();
     }
   });
-  await inEditor("", async (editor) => {
-    const { redoDepths, depths, view, ydoc } = editor;
-    await undoOfTheX(editor);
-    const left = { undo: depths(), redo: redoDepths() };
-    expect(texts(view.state.doc), "the undo the plugin fixes").toEqual([`${UNENDED} today`]);
-    expect(linksOf(view.state.doc), "the editor after the undo").toEqual([LINKED_ADDRESS]);
-    await microtasks();
-    expect(linksOf(roomDoc(view, ydoc)), "the room after the plugin's microtask").toEqual([
-      LINKED_ADDRESS,
-    ]);
-    expect(roomDoc(view, ydoc).eq(view.state.doc), "the room reads as the editor's document").toBe(
-      true
-    );
-    expect({ undo: depths(), redo: redoDepths() }, "the depths the undo left").toEqual(left);
-    expect(yRedo(view.state)).toBe(true);
-    expect(texts(view.state.doc), "the redo gives back the x").toEqual([
-      `Write to x${ADDRESS} today`,
-    ]);
-  });
-  await inEditor("", async (editor) => {
-    const { handle, view } = editor;
-    await undoOfTheX(editor);
-    let dispatched = 0;
-    const dispatch = view.dispatch.bind(view);
-    view.dispatch = (tr) => {
-      dispatched += 1;
-      dispatch(tr);
-    };
-    await handle.destroy();
-    await microtasks();
-    expect(dispatched, "no dispatch once the editor is destroyed").toBe(0);
-  });
-  await inEditor("", async (editor) => {
-    const { depths, handle, redoDepths, view, ydoc } = editor;
-    await undoOfTheX(editor);
-    handle.setMarkdown("Loaded.");
-    const left = { undo: depths(), redo: redoDepths() };
-    await microtasks();
-    expect(texts(roomDoc(view, ydoc)), "the room holds the load").toEqual(["Loaded."]);
-    expect({ undo: depths(), redo: redoDepths() }, "the depths the load left").toEqual(left);
-  });
+  await inEditor(
+    "",
+    async (editor) => {
+      const { redoDepths, depths, view, ydoc } = editor;
+      await undoOfTheX(editor);
+      const left = { undo: depths(), redo: redoDepths() };
+      expect(texts(view.state.doc), "the undo the plugin fixes").toEqual([`${UNENDED} today`]);
+      expect(linksOf(view.state.doc), "the editor after the undo").toEqual([LINKED_ADDRESS]);
+      await microtasks();
+      expect(linksOf(roomDoc(view, ydoc)), "the room after the plugin's microtask").toEqual([
+        LINKED_ADDRESS,
+      ]);
+      expect(
+        roomDoc(view, ydoc).eq(view.state.doc),
+        "the room reads as the editor's document"
+      ).toBe(true);
+      expect({ undo: depths(), redo: redoDepths() }, "the depths the undo left").toEqual(left);
+      expect(yRedo(view.state)).toBe(true);
+      expect(texts(view.state.doc), "the redo gives back the x").toEqual([
+        `Write to x${ADDRESS} today`,
+      ]);
+    },
+    SHARED
+  );
+  await inEditor(
+    "",
+    async (editor) => {
+      const { handle, view } = editor;
+      await undoOfTheX(editor);
+      let dispatched = 0;
+      const dispatch = view.dispatch.bind(view);
+      view.dispatch = (tr) => {
+        dispatched += 1;
+        dispatch(tr);
+      };
+      await handle.destroy();
+      await microtasks();
+      expect(dispatched, "no dispatch once the editor is destroyed").toBe(0);
+    },
+    SHARED
+  );
+  await inEditor(
+    "",
+    async (editor) => {
+      const { depths, handle, redoDepths, view, ydoc } = editor;
+      await undoOfTheX(editor);
+      handle.setMarkdown("Loaded.");
+      const left = { undo: depths(), redo: redoDepths() };
+      await microtasks();
+      expect(texts(roomDoc(view, ydoc)), "the room holds the load").toEqual(["Loaded."]);
+      expect({ undo: depths(), redo: redoDepths() }, "the depths the load left").toEqual(left);
+    },
+    SHARED
+  );
 });
 
 test("row 13: a load and a peer's change of a document with an ended plain address and a stored link on part of an address change no word, and a person's edit there does", async () => {
@@ -579,7 +618,7 @@ test("row 13: a load and a peer's change of a document with an ended plain addre
     ]);
     expect(linksOf(view.state.doc), "a peer's change").toEqual([stored]);
     placeCaret(view, at(view.state.doc, ADDRESS, ADDRESS.length));
-    typeText(view, " ");
+    typeKeys(view, " ");
     expect(linksOf(view.state.doc), "a person's space after the address").toEqual([
       LINKED_ADDRESS,
       stored,
@@ -603,7 +642,7 @@ test("row 14: a plain-text paste of each tester shape and of a Dispatch link put
       // The plugin is there: a person's line end after an address in the same editor links it.
       placeCaret(view, TextSelection.atEnd(view.state.doc).from);
       press("Enter");
-      typeText(view, ADDRESS);
+      typeKeys(view, ADDRESS);
       press("Enter");
       expect(linksOf(view.state.doc).at(-1), `a typed address after ${text}`).toEqual(
         LINKED_ADDRESS
@@ -651,7 +690,7 @@ test("row 15: inside a plain-text paste each link is the engine's reading, and t
   await inEditor("", ({ view }) => {
     pastePlainText(view, SHAPE_1190);
     placeCaret(view, at(view.state.doc, "x@y.co"));
-    typeText(view, "/");
+    typeKeys(view, "/");
     expect(
       linksOf(view.state.doc).filter(([linked]) => linked.includes("x@y.co")),
       "a / typed in front of the linked x@y.co"
@@ -746,7 +785,7 @@ test("row 16: an undo of typing whose fix took a link off throws nowhere and giv
       `Write: [${ADDRESS}](mailto:${ADDRESS})`,
       ({ press, view }) => {
         placeCaret(view, at(view.state.doc, ADDRESS));
-        typeText(view, "a/");
+        typeKeys(view, "a/");
         expect(linksOf(view.state.doc), "the typed a/ takes the link off").toEqual([]);
         expect(() => press("Mod-z"), `an undo, proofMarks ${proofMarks}`).not.toThrow();
         expect(texts(view.state.doc)).toEqual([`Write: ${ADDRESS}`]);
@@ -798,20 +837,37 @@ test("row 18: a plain-text paste whose link ProseMirror joins with a rule-shaped
 });
 
 test("row 19: a y-prosemirror undo whose own later syncs render the room over the fix keeps the fix, in the editor and in the room (the generated test's sequence 10208)", async () => {
-  await inEditor(REVIEW_SHAPES[10208].markdown, async ({ press, view, ydoc }) => {
-    placeCaret(view, 3);
-    press("Shift-Enter");
-    dropText(view, "www.a.bZ@x", 12);
-    dropText(view, "one\n\n- two@example.com", 4);
-    placeCaret(view, 7);
-    typeText(view, "]");
-    for (let undo = 0; undo < 5; undo += 1) {
-      press("Mod-z");
-      await microtasks();
-    }
-    expect(linksIn(view.state.doc, "one~x@y.co;-9é@b.."), "the editor").toEqual([]);
-    expect(linksIn(roomDoc(view, ydoc), "one~x@y.co;-9é@b.."), "the room").toEqual([]);
-  });
+  // A shared editor's undo manager records the person's edits, each a step of its own (a local
+  // one's records nothing). The undos take every edit back, and with the last the room gives back
+  // the stored link on x@y.co, which the person's drop had taken off, and which the fix takes off
+  // again.
+  const block = "~x@y.co;-9é@b..";
+  await inEditor(
+    REVIEW_SHAPES[10208].markdown,
+    async ({ press, view, ydoc }) => {
+      expect(linksIn(view.state.doc, block), "the stored link").toEqual([
+        ["x@y.co", "mailto:x@y.co"],
+      ]);
+      placeCaret(view, 3);
+      press("Shift-Enter");
+      closeSharedStep(view);
+      dropText(view, "www.a.bZ@x", 12);
+      closeSharedStep(view);
+      dropText(view, "one\n\n- two@example.com", 4);
+      closeSharedStep(view);
+      placeCaret(view, 7);
+      typeKeys(view, "]");
+      for (let undo = 0; undo < 5; undo += 1) {
+        press("Mod-z");
+        await microtasks();
+        expect(roomDoc(view, ydoc).eq(view.state.doc), `the room after undo ${undo}`).toBe(true);
+      }
+      expect(texts(view.state.doc), "every edit taken back").toEqual([block]);
+      expect(linksIn(view.state.doc, block), "the editor").toEqual([]);
+      expect(linksIn(roomDoc(view, ydoc), block), "the room").toEqual([]);
+    },
+    SHARED
+  );
 });
 
 test("row 20: a link the fix would put on that joins a link beside it with the same target is read with the joined link, as Go's reader reads it, and is not put on", async () => {
@@ -835,7 +891,7 @@ test("row 20: a link the fix would put on that joins a link beside it with the s
       ["!", "mailto:a@b.com"],
     ]);
     placeCaret(view, at(view.state.doc, "!"));
-    typeText(view, "m");
+    typeKeys(view, "m");
     const text = "Write to a@b.com! or www.example.com now";
     expect(texts(view.state.doc)).toEqual([text]);
     expect(linksIn(view.state.doc, text)).toEqual([["!", "mailto:a@b.com"]]);
@@ -857,7 +913,7 @@ function typeKeyByKey(editor: MarksEditor, markdown: string): void {
   placeCaret(view, 1);
   for (const character of markdown.endsWith("\n") ? markdown : `${markdown}\n`) {
     if (character === "\n") press("Enter");
-    else typeText(view, character);
+    else typeKeys(view, character);
   }
 }
 
@@ -1054,4 +1110,49 @@ test("row 25: a plain-text paste inside a link takes the link off each pasted ch
     ["write", "mailto:a@b.co"],
     [" to us", "mailto:a@b.co"],
   ]);
+});
+
+// y-prosemirror writes nothing to Yjs of a transaction appended to its own dispatch, so the fix the
+// plugin appends to a y-prosemirror undo reaches the room only through a later dispatch. In the
+// live editor another plugin's view often dispatches soon after; here no plugin but y-prosemirror's
+// and this one does, so the room holds the fix only through the plugin's own write.
+test("row 26: the fix of a y-prosemirror undo reaches the room with no other plugin to write it", async () => {
+  await inEditor("", async ({ view }) => {
+    const plugin = view.state.plugins.find(
+      (candidate) => candidate.spec.key === typedEmailLinksKey
+    );
+    if (plugin === undefined) throw new Error("the editor has no typed-email-links plugin");
+    const room = new Y.Doc();
+    prosemirrorToYXmlFragment(
+      await unlinkedDoc(UNENDED, ADDRESS),
+      room.getXmlFragment("prosemirror")
+    );
+    const bare = new EditorView(document.createElement("div"), {
+      state: EditorState.create({
+        schema: view.state.schema,
+        plugins: [ySyncPlugin(room.getXmlFragment("prosemirror")), yUndoPlugin(), plugin],
+      }),
+    });
+    try {
+      peerEdit(room, (fragment) => {
+        const text = blockText(fragment, 0);
+        text.insert(text.length, " today");
+      });
+      yUndoPluginKey.getState(bare.state)?.undoManager.stopCapturing();
+      placeCaret(bare, at(bare.state.doc, ADDRESS));
+      typeKeys(bare, "x");
+      expect(linksOf(bare.state.doc), "the person's x").toEqual([
+        [`x${ADDRESS}`, `mailto:x${ADDRESS}`],
+      ]);
+      expect(yUndo(bare.state)).toBe(true);
+      expect(texts(bare.state.doc), "the undo").toEqual([`${UNENDED} today`]);
+      expect(linksOf(bare.state.doc), "the editor after the undo").toEqual([LINKED_ADDRESS]);
+      await microtasks();
+      expect(linksOf(roomDoc(bare, room)), "the room after the plugin's microtask").toEqual([
+        LINKED_ADDRESS,
+      ]);
+    } finally {
+      bare.destroy();
+    }
+  });
 });

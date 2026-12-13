@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The Docker-free local load-test stack now requires native PostgreSQL 18 with its clients, vector, contrib btree_gin and pg_textsearch 1.5.1.
+  Setup checks the installation before it builds the harness.
+  The harness still owns its server processes, data and logs under LOADTEST_ROOT and does not modify the installation.
+  Existing PostgreSQL 16 roots remain unchanged.
+  Use a separate PostgreSQL 18 root and reseed, or logically dump and restore retained data into that separate root.
+time: 2026-12-08T20:15:11Z
+custom:
+    Issue: pr8162

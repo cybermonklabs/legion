@@ -234,7 +234,7 @@ var aliceActor = []byte(`{"kind":"user","id":"alice"}`)
 // through q: the write's own transaction, or the pool for an event that is a write of its own.
 // The sequence comes off the issue's own counter, as events.Append takes it, so the issue's next
 // event does not collide with this one. It answers the event's id.
-func recordIssueEvent(ctx context.Context, q Queryer, key, kind string, actor, payload []byte) (int64, error) {
+func recordIssueEvent(ctx context.Context, q store.Queryer, key, kind string, actor, payload []byte) (int64, error) {
 	var event int64
 	if err := q.QueryRow(ctx, `
 		with bumped as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)

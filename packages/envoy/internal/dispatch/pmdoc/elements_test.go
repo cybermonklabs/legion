@@ -79,7 +79,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, true, "", budget)
+				_, err := parseForWrite(markdown, nil, budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
@@ -182,13 +182,45 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 		{"tables with no body row", repeated("| a |\n| - |\n\n")},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			uploads := func(units int) bool {
 				_, err := ParseForWrite(shape.build(units), nil)
 				return !errors.Is(err, ErrTooManyElements)
 			}
-			low, high := 1, 1
-			for uploads(high) {
-				low, high = high, high*2
+			// Measure a few units to estimate the fixed cost and the cost per
+			// repeat. Only upload refusals decide the bracket and the boundary.
+			const sample = 4
+			a, b := MeasureDocument(shape.build(sample)), MeasureDocument(shape.build(2*sample))
+			if !a.Counted || !b.Counted || b.Elements <= a.Elements {
+				t.Fatalf("cannot estimate a repeat's weight from %d and %d units: %+v, %+v", sample, 2*sample, a, b)
+			}
+			const last = MaxDocumentElements + 1
+			guess := max(1, min(last-1, sample+(MaxDocumentElements-a.Elements)*sample/(b.Elements-a.Elements)))
+			var low, high int
+			if uploads(guess) {
+				low = guess
+				for step := 1; ; step *= 2 {
+					high = min(last, guess+step)
+					if !uploads(high) {
+						break
+					}
+					if high == last {
+						t.Fatalf("an upload of %d units still fits the element limit", high)
+					}
+					low = high
+				}
+			} else {
+				high = guess
+				for step := 1; ; step *= 2 {
+					low = max(1, guess-step)
+					if uploads(low) {
+						break
+					}
+					if low == 1 {
+						t.Fatal("an upload of one unit exceeds the element limit")
+					}
+					high = low
+				}
 			}
 			for high-low > 1 {
 				if middle := (low + high) / 2; uploads(middle) {
@@ -314,6 +346,29 @@ func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	}
 	if size := MeasureDocument(table); !size.TooHeavy() {
 		t.Fatalf("the table measures %+v, want it past the limit", size)
+	}
+}
+
+// A document that starts with a byte order mark measures the elements of the document without
+// it, as the upload's parse reads it past the mark: front matter behind the mark weighs nothing,
+// and the blocks behind it weigh what they weigh at the start. Its bytes are its own, the mark's
+// three among them. A second mark is text, so the front matter behind two marks is a heading and
+// its text, which weigh more.
+func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const frontMatter = "---\ntitle: x\n---\n\n# a\n"
+	for _, text := range []string{frontMatter, "# a\n\n- [x] b\n\n| h |\n| - |\n| c |\n"} {
+		plain := MeasureDocument(text)
+		markdown := "\ufeff" + text
+		want := DocumentSize{Bytes: len(text) + 3, Elements: plain.Elements, Counted: true}
+		if size := MeasureDocument(markdown); !plain.Counted || size != want {
+			t.Errorf("MeasureDocument(%q) = %+v, want %+v, the elements of %q (%+v) and the mark's bytes", markdown, size, want, text, plain)
+		}
+	}
+	plain := MeasureDocument(frontMatter)
+	twice := "\ufeff\ufeff" + frontMatter
+	if size := MeasureDocument(twice); !size.Counted || size.Elements <= plain.Elements || size.Bytes != len(twice) {
+		t.Errorf("MeasureDocument(%q) = %+v, want more elements than the %d of %q, the second mark's line no front matter", twice, size, plain.Elements, frontMatter)
 	}
 }
 

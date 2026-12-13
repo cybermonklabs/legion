@@ -1,7 +1,7 @@
 package pmdoc
 
 // The email-address shapes of the round 6 deep review of PR #4369 (INFRA-4224, finding 1), drawn by
-// reviewshapes at seed 4369 and bound 20,000. Main e4584fae stores 19,914 of the shapes;
+// reviewshapes at seed 4369 and bound 20,000. Main f9968659 stores 19,955 of the shapes;
 // TestWriteStoresEveryReviewShapeMainStores holds the write to every one main stores.
 
 import (
@@ -59,7 +59,7 @@ func checkedReviewShapes(t *testing.T) []reviewshapes.Shape {
 }
 
 // R4 (INFRA-4224) stores every text the base stores. The deep review's generator
-// (reviewshapes.Shapes) draws 20,000 shapes, and for each of the 19,914 main e4584fae stores (all
+// (reviewshapes.Shapes) draws 20,000 shapes, and for each of the 19,955 main f9968659 stores (all
 // but reviewshapes.MainRefuses), a write of it (ParseWritten, through parseWritten, which also answers
 // the tier of the fallback that gave the tree) is not refused, and the text it stores reads back
 // as the tree it stores: under the rule, or, for a tree of the fallback's last tier
@@ -176,9 +176,10 @@ func TestWriteStoresEveryReviewShapeMainStores(t *testing.T) {
 	}
 }
 
-// The fallback changes nothing but links in a text the base refuses (R1). Of the shapes main
-// e4584fae refuses (reviewshapes.MainRefuses), most read back otherwise in a way the base reads the
-// same: emphasis beside an address read back with its delimiters as text, or without its emphasis.
+// The fallback changes nothing but links in a text the base refuses (R1). Of the 86 shapes main
+// e4584fae refused, of which main f9968659 still refuses the 45 of reviewshapes.MainRefuses, most
+// read back otherwise in a way the base reads the same: emphasis beside an address read back with
+// its delimiters as text, or without its emphasis.
 // The live path's second tier took the base's reading of the rendering for the tree, so the
 // fallback of the rule's tree (FallBackEmailLinks of Parse) and an edit inserting the shape after
 // a paragraph (FallBackMisreadWrite) stored 46 of the 62 Parse reads with text no one wrote,

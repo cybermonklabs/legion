@@ -27,60 +27,55 @@ const (
 // made there too.
 const SHA256 = "6ee575d9ed1a807274b49e6563244328eac61da1cca5a2ddb19bf24ab3f0ab17"
 
-// MainRefuses are the indexes of the shapes main e4584fae refuses to store, 86 of the 20,000; main
-// stores every other one. They are main's own verdicts, the base's write itself: the review's
-// program took them on 2026-11-20, on a `git archive e4584fae` copy of packages/envoy, by calling
-// main's ParseForWrite(markdown, nil) on each row of the file PMDOC_REVIEW_SHAPES_OUT writes
-// (pmdoc's TestWriteStoresEveryReviewShapeMainStores) and listing each index where it answers an
-// error. INFRA-4848 took them again at main a234db15 and found the same 86, for an upload and for an
-// edit's insert. To take them again, write that file at this build and run the same call over its
-// rows at main.
+// MainRefuses are the indexes of the shapes main f9968659 refuses to store, 45 of the 20,000; main
+// stores every other one. They are main's own verdicts, the base's write itself: INFRA-4848 took
+// them on a `git archive f9968659` copy of packages/envoy by calling main's
+// ParseForWrite(markdown, nil) on each row of the file PMDOC_REVIEW_SHAPES_OUT writes (pmdoc's
+// TestWriteStoresEveryReviewShapeMainStores) and listing each index where it answers an error; the
+// same call at main a234db15 answers the 86 the review's program took at e4584fae. The 41 shapes
+// that left the list were moved by main's 622c93986feb (#8228, a document edit stores only text
+// that an upload of it accepts). To take them again, write that file at this build and run the
+// same call over its rows at main.
 var MainRefuses = []int{
-	172, 202, 377, 423, 912, 1283, 1391, 1762, 2001, 2140, 2313, 2732, 2882, 3005, 3194, 3243, 3359,
-	3731, 4038, 4062, 4292, 4546, 4726, 4871, 4985, 5092, 5274, 5475, 6153, 6185, 6617, 6914, 7187,
-	7526, 7714, 8318, 8827, 9021, 9116, 9309, 9343, 10332, 10668, 10792, 10940, 11431, 11753, 11854,
-	12023, 12092, 12221, 12308, 12682, 12699, 12834, 12993, 13053, 13056, 13346, 13852, 13901,
-	14115, 14507, 14914, 15033, 15662, 15796, 16216, 16731, 16739, 16953, 17601, 17878, 18118,
-	18304, 18346, 18503, 18532, 18556, 18861, 19100, 19303, 19636, 19640, 19851, 19968,
+	172, 912, 1762, 2732, 3005, 3194, 3359, 4062, 4292, 4546, 4726, 4871, 5092, 5274, 6617, 7714,
+	8318, 8827, 10792, 11753, 12023, 12092, 12221, 12682, 12993, 13346, 13852, 14115, 14914, 15033,
+	15662, 15796, 16216, 16731, 16739, 16953, 17601, 17878, 18118, 18503, 18532, 18861, 19303,
+	19640, 19851,
 }
 
-// UploadReadsAsBase are the indexes of the 10 shapes main stores whose upload stores the base
+// UploadReadsAsBase are the indexes of the 8 shapes main stores whose upload stores the base
 // reader's reading of the writer's markdown, the write path's second tier, since no tree the rule
-// reads of them, with the base's links or without, reads back: the 10 an edit's insert refused at
-// 8d2cff66 (INFRA-4224 round 12), which R1 of INFRA-4848 names. pmdoc's
-// TestTheSecondTierKeepsAnAnchorOverTheTextItCovers finds them again by the tier each upload takes.
-var UploadReadsAsBase = []int{1794, 4781, 6772, 9161, 9382, 11970, 15366, 17501, 17667, 19977}
+// reads of them, with the base's links or without, reads back. They are 8 of the 10 an edit's
+// insert refused at 8d2cff66 (INFRA-4224 round 12), which R1 of INFRA-4848 names: since main's
+// renderer of RendererVersion 11, the rule's own tree of the other two, 9382 and 11970, reads back,
+// and their upload stores it. pmdoc's TestTheSecondTierKeepsAnAnchorOverTheTextItCovers finds them
+// again by the tier each upload takes.
+var UploadReadsAsBase = []int{1794, 4781, 6772, 9161, 15366, 17501, 17667, 19977}
 
-// PasteReadsOtherwiseInLinks is the one shape main stores beside UploadReadsAsBase whose paste a
-// settlement at the pre-split commit 3a2b339b versioned so that the version reads back otherwise,
-// in links alone, as the third case does for an upload: R1 of INFRA-4848 names it with the 10 as
-// the browser path's exception.
+// PasteReadsOtherwiseInLinks is the one shape main stores beside the 10 R1 of INFRA-4848 names
+// whose paste a settlement at the pre-split commit 3a2b339b versioned so that the version reads
+// back otherwise, in links alone, as the third case does for an upload: R1 names it with the 10 as
+// the browser path's exception. Its upload is the write path's third case.
 const PasteReadsOtherwiseInLinks = 17586
 
-// RefusedPasteReadsOtherwise are the indexes of the 51 shapes of MainRefuses whose paste the
+// RefusedPasteReadsOtherwise are the indexes of the 11 shapes of MainRefuses whose paste the
 // browser path's exception may version so that the version reads back otherwise. A paste is in
 // the room before any settlement, so nothing refuses it: R1 of INFRA-4848 bounds the exception for
-// a text main refuses to these. 50 of them are those a settlement at the pre-split commit 3a2b339b
-// versioned so (the planner's probe of 2026-11-30,
+// a text main refuses to the 51 its planner and architect named. 50 of them are those a settlement
+// at the pre-split commit 3a2b339b versioned so (the planner's probe of 2026-11-30,
 // dispatch://INFRA-4848/comment/76fd43d4-1277-4577-9332-606a9fb21421). The 51st is 2732, whose
 // paste leaves ` _q@e.c_o` plain, a run R1's rule links whole reading the room's rendering, which
 // the live repair adds no link on: the architect's ruling of 2026-12-01,
-// dispatch://INFRA-4848/comment/426ca89f-4776-407b-8bfb-b1ab4f8f4560.
-var RefusedPasteReadsOtherwise = []int{
-	202, 377, 423, 1283, 1391, 2001, 2140, 2313, 2732, 2882, 3243, 3731, 4038, 4292, 4985, 5092,
-	5274, 5475, 6153, 6185, 6914, 7187, 8318, 9021, 9116, 9309, 9343, 10332, 10668, 10940, 11431,
-	11854, 12308, 12699, 12834, 13053, 13056, 13346, 13852, 13901, 14507, 16216, 17601, 18304,
-	18346, 18532, 18556, 19100, 19636, 19851, 19968,
-}
+// dispatch://INFRA-4848/comment/426ca89f-4776-407b-8bfb-b1ab4f8f4560. Taken again at main
+// f9968659, these are the 11 of the 51 main still refuses (MainRefuses); main stores the other 40,
+// which the rule for a shape main stores then holds, and the live path reads each of them back as
+// written.
+var RefusedPasteReadsOtherwise = []int{2732, 4292, 5092, 5274, 8318, 13346, 13852, 16216, 17601, 18532, 19851}
 
 // FallbackTexts are the texts of pmdoc's fallbackShapes table (pmdoc/linkify_test.go), which a
-// write stores only through a tier of the write path's fallback, each as main 1c7c8253 stores it.
+// write stores only through a tier of the write path's fallback, each as main f9968659 stores it.
 // pmdoc's TestLinkifyStoresWhatOnlyTheFallbackStores holds the two lists to each other.
 var FallbackTexts = []string{
-	"**projects/p/agent-hosts@example.com**_)_\n",
-	"Mail **a/b-c@example.com**_._\n",
-	"**serviceAccounts/agent-hosts@example.com**_,_ see\n",
-	"_a%b@example.com_**&**\n",
 	"*<http://example.com>*_%c@d.co_\n",
 	"[x@y.co](mailto:x@y.co)/www.-@example.com\n",
 	"> <a@b.co>/www.&#45;@c__.__c**o***\n",
@@ -89,9 +84,7 @@ var FallbackTexts = []string{
 	"- [x@y.co](mailto:x@y.co)/www.Z_@example-project.iam.gserviceaccount.*com.www*.q.com\n",
 	"<a@b.co>/www.9.&#45;@example-project.iam.gserviceaccount.[co](http://x.co)m/x\n",
 	"> `x` \\-&#x2D;ftp://éx@y.co*@e.co_@d.cowww..!$_@a.b.c.test/x**(?(\\-@e.co_**\n",
-	"1. ;}www.b.c@a_b.c%c@d.co `y`/.,&period;@www.e.co_*]<br>#$@b&*\n",
 	"- a\n  - &amp;<http://a.b>ZZ@x_y.com%c@d.co_a@b.co+){&period;_www.@example.com. and y@z.co_\n",
-	"ref[^1]\n\n[^1]: [_e_}é&#45;@a.b.c.test&amp;c@d.co](http://l.k);agent-hosts_www.@e.c_o'c@d.co_q/;b.c@example.com. and y@z.co_\n",
 }
 
 // Shape is one drawn shape: the name of the block it stands in, and its markdown.

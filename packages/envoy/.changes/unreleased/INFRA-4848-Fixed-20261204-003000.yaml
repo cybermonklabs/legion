@@ -28,12 +28,11 @@ body: |-
   by what it changes in the room's tree (so a heading's id or a list item's label stops none), and
   repairs at the next settlement a link it wrote that a keystroke left on part of an address, also
   across a restart (table `doc_live_repair_links`). The browser path's exception: a paste of one of
-  10 of the deep review's 19,914 generated shapes that the previous release stores (1794, 4781,
-  6772, 9161, 9382, 11970, 15366, 17501, 17667, 19977) can be versioned so that it reads back
-  otherwise in its text or marks, and 17586 in its links alone, and no other; of the 86 texts the
-  previous release refuses, a paste versions at most 51 so: 50 in their text, marks or links, and
-  2732 in its links alone, whose last address the engine leaves plain where a `*` splits it while
-  the room's rendering links it whole.
+  8 of the deep review's 19,955 generated shapes that the previous release stores (1794, 4781,
+  6772, 9161, 15366, 17501, 17667, 19977) can be versioned so that it reads back otherwise in its
+  text or marks, and 17586 in its links alone, and no other; of the 45 texts the previous release
+  refuses, a paste versions at most 11 so, among them 2732 in its links alone, whose last address
+  the engine leaves plain where a `*` splits it while the room's rendering links it whole.
 
   A comment or ask anchored by quote to a live block whose id contains U+0000 is still accepted
   without a pinned block id.
@@ -43,11 +42,9 @@ body: |-
   Dispatch link keep what the writer pasted; a pasted soft line break stays a hard break. A
   Dispatch link pasted as HTML takes its target from `data-dispatch-href`, then
   `data-dispatch-ref`, then `href`. A mark a person sets over a selection marks the text in it
-  alone, never a footnote reference or an image, as the readers store it, and `Mod-Shift-z` and
-  `Mod-y` redo the last undo whichever undo history took it and, with nothing left to redo, change
-  nothing.
+  alone, never a footnote reference or an image, as the readers store it.
 
-  The stored rendering's `RendererVersion` is 5 and the display tree's `DisplayTreeVersion` is 8.
+  The stored rendering's `RendererVersion` is 12 and the display tree's `DisplayTreeVersion` is 10.
 time: 2026-12-04T00:30:00Z
 custom:
   Issue: INFRA-4848

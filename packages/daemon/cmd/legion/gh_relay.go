@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -238,6 +239,11 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		ghBudgetResponse(w, err)
 		return
 	}
+	if err := ghRelayReplayable(upstream); err != nil {
+		reservation.finish(0)
+		r.failed(upstream, err)
+		panic(http.ErrAbortHandler)
+	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
 	if upstream.Context().Err() != nil {
 		reservation.finish(0)
@@ -311,6 +317,58 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
 	}
+}
+
+// 1 MiB holds a 65,536-character text body even after JSON escaping. Larger bodies, including
+// uploads and caller-supplied GraphQL requests, stream without replay.
+const ghRelayReplayBound = 1 << 20
+
+// The read's own error is not wrapped: it can quote a trailer line gh sent.
+var errGhRelayBodyUnread = errors.New("read gh's request body: it could not be read: its chunked framing or trailer is malformed, or the connection failed")
+
+// ghRelayReplayable reads a body of up to ghRelayReplayBound bytes whole and sets GetBody, so that
+// Go's HTTP/2 transport can send the request again after the server refused its stream
+// (REFUSED_STREAM) or closed the connection before processing it (GOAWAY). A longer body streams:
+// the bytes already read go first, then the rest. A request with no body is left as it is.
+func ghRelayReplayable(request *http.Request) error {
+	if request.Body == nil || request.Body == http.NoBody || request.ContentLength > ghRelayReplayBound {
+		return nil
+	}
+	var read []byte
+	var err error
+	if request.ContentLength > 0 {
+		read = make([]byte, request.ContentLength)
+		_, err = io.ReadFull(request.Body, read)
+	} else {
+		read, err = io.ReadAll(io.LimitReader(request.Body, ghRelayReplayBound+1))
+	}
+	if err != nil {
+		return errGhRelayBodyUnread
+	}
+	if len(read) > ghRelayReplayBound {
+		request.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(read), ghRelayStreamedBody{request.Body}), request.Body}
+		return nil
+	}
+	request.ContentLength = int64(len(read))
+	request.Body = io.NopCloser(bytes.NewReader(read))
+	request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(read)), nil }
+	return nil
+}
+
+// ghRelayStreamedBody is the rest of gh's body past ghRelayReplayBound, which the transport reads
+// as it sends it and whose read error it returns from RoundTrip. That error can quote a trailer
+// line gh sent, so any read error but io.EOF is errGhRelayBodyUnread.
+type ghRelayStreamedBody struct{ body io.Reader }
+
+func (b ghRelayStreamedBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if err != nil && err != io.EOF {
+		err = errGhRelayBodyUnread
+	}
+	return n, err
 }
 
 func ghRelayStripHopHeaders(header http.Header) {

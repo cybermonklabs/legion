@@ -5,22 +5,24 @@ import "slices"
 // DriftKind is one facet of a pod's configuration that PodDrift reads, and so one kind of reason a
 // running pod no longer matches what a pod made now would be built from. Each kind is declared
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
-// cannot, which breaks. The daemon opens an update round over a pod at once for a kind that breaks,
-// and for the one kind a start waits on (DriftKind.StartWaits): a role the pod was built without,
-// whose start or claim waits until the pod is replaced, or the task-branch adoption it was built
-// without, which a start on a task's own branch waits on the same way. It never opens one for any
-// other kind that drains: such a pod keeps working on its old configuration until a release of it
-// (the idle release, a close) replaces it, and the next pod is built from the configuration then.
-// A kind no declaration names breaks, since nothing shows its roles can keep working under it.
+// cannot, which breaks. Breaking drift can open an update round, and so can a kind a start waits on
+// (DriftKind.StartWaits) although it drains: a role the pod was built without, whose start or claim
+// waits until the pod is replaced; the task-branch adoption it was built without, which a start on a
+// task's own branch waits on the same way. Both normally use the opening limits. Any other kind
+// that drains leaves the pod on its old configuration until the usual release or close replaces
+// it, and the next pod is built from the configuration then. A kind no declaration names breaks,
+// since nothing shows its roles can keep working under it.
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
 // leakCheckDrift, accountDrift, driftedInPod and rolesDrift), one for a recorded shape that cannot
 // be read, one for the floor of the daemon contracts whose pods this daemon can still run roles
-// in, and one for the repository a pod was built from where the issue's record has left it, a
-// reason the daemon decides itself (internal/daemon's repositoryDrift). The exchange identity is
-// two kinds: the drift under which a launch into the pod is refused until a round replaces it, and
-// every other drift of it.
+// in, and two for reasons the daemon decides itself: one for the repository a pod was built from
+// where the issue's record has left it, and one for a pod made below the first contract whose shim
+// and launcher leave a workspace read's merged heads out where the issue's record names a merged
+// head (internal/daemon's repositoryDrift and mergedHeadsDrift). The exchange identity is two kinds:
+// the drift under which a launch into the pod is refused until a round replaces it, and every
+// other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -42,13 +44,14 @@ const (
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
+	DriftMergedHeads            DriftKind = "merged_heads"
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
 // reason that answers it. StartWaits is whether a start waits on drift of the kind: the pod cannot
-// run the start's role or, for a start on a task's own branch, lacks task-branch adoption, so the
-// daemon opens an update round over it at once although its roles keep working (Drains), and the
-// round's read of the workspace keeps a pod that holds work.
+// run the start's role or lacks task-branch adoption for a start on a task's own branch. Such drift
+// can open an update round although the pod's roles keep working (Drains); the sweep still applies
+// the opening limits, and the round's read of the workspace keeps a pod that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool
@@ -98,14 +101,17 @@ var driftDeclarations = []DriftDeclaration{
 		"pod can be shown to hold, so it starts without the rest and can still push and answer."},
 	{Kind: DriftEnrollment, Reason: "The secrets broker's enrollment is the token a role's agent-secrets " +
 		"calls carry, and the shim refuses to start a role without its token file."},
-	{Kind: DriftExchangeIdentity, Reason: "The pod carries no identity the exchange trades while the " +
-		"deployment sets dispatch_token_broker and names no dispatch_token_transition_file, so a " +
-		"launch of a role into it is refused until a round replaces it (ErrAwaitingPodRound), and a " +
-		"pod kept for work would leave a claim that waits on it with no way to run again."},
+	{Kind: DriftExchangeIdentity, Reason: "The pod carries no identity the exchange trades while a role " +
+		"launched into it would hold no credential without one: for Dispatch where the deployment " +
+		"sets dispatch_token_broker and names no dispatch_token_transition_file, or for the Envoy " +
+		"listener where the daemon holds no Envoy bearer (no envoy_token_file), whatever transition " +
+		"file Dispatch has. So a launch of a role into it is refused until a round replaces it " +
+		"(ErrAwaitingPodRound), and a pod kept for work would leave a claim that waits on it with no " +
+		"way to run again."},
 	{Kind: DriftExchangeIdentityServed, Drains: true, Reason: "Every other drift of the exchange identity leaves each role " +
-		"its Dispatch credential: a token of another lifetime still trades, and where the identity is " +
-		"missing and no launch is refused, a role keeps the credential it had or carries the " +
-		"transition token."},
+		"its Dispatch and its listener credential: a token of another lifetime still trades, and where " +
+		"the identity is missing and no launch is refused, a role keeps the credential it had, carries " +
+		"the Dispatch transition token, or carries the Envoy bearer."},
 	{Kind: DriftSessionStore, Reason: "The session store is where each role writes its conversation, so a " +
 		"pod on another store writes where the daemon no longer reads."},
 	{Kind: DriftGhOwner, Drains: true, Reason: "An owner the daemon newly serves and the pod lacks leaves only the gh calls " +
@@ -125,6 +131,11 @@ var driftDeclarations = []DriftDeclaration{
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
+	{Kind: DriftMergedHeads, Reason: "A pod made below the workspace-merged-heads entry runs a shim and a " +
+		"launcher that ignore the merged heads of the workspace-work frame for its whole life, so its " +
+		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
+		"does not hold, a commit no role's push can land, and that read keeps the pod for ever. Only a " +
+		"pod made on the current image reads the heads."},
 }
 
 // DriftDeclarations is every kind's declaration, in its declared order.
@@ -178,7 +189,8 @@ func (rs DriftReasons) Breaks() bool {
 // OpensRound is whether the reasons open an update round over the pod at once: a reason is of a
 // kind that breaks (Breaks), or of a kind a start waits on (DriftKind.StartWaits). A round that
 // only the second opens records no reason with the mark BreakingDrift, so its read of the
-// workspace keeps a pod that holds work.
+// workspace keeps a pod that holds work; a workspace check's decision to keep the pod may still
+// hold back such a round over nothing that breaks (internal/daemon's podKeepStands).
 func (rs DriftReasons) OpensRound() bool {
 	for _, r := range rs {
 		if !r.Kind.Drains() || r.Kind.StartWaits() {

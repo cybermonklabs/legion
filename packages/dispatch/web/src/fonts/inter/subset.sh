@@ -17,8 +17,8 @@
 #
 # The release's LICENSE.txt is this directory's LICENSE.txt, which the script compares, and
 # package.json is what `scripts/third-party-notices.ts` reads to list the typeface in the build's
-# THIRD_PARTY_NOTICES.txt. fonttools runs through uvx, pinned (skills/legion-worker/references/
-# tools.md); the instancer keeps the source's timestamp, so the same inputs write the same bytes.
+# THIRD_PARTY_NOTICES.txt. fonttools runs through uvx, pinned; the instancer keeps the source's
+# timestamp, so the same inputs write the same bytes.
 #
 # The cut is held to SUBSET_SHA256, the SHA-256 of the file committed beside this script: the
 # script writes it to its scratch directory, checks it, and moves it into place only when it is

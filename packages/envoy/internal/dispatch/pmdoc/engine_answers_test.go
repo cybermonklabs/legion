@@ -1,10 +1,14 @@
 package pmdoc
 
 // testdata/engine-answers.json holds the browser editor's answer to each question these tests ask:
-// markdown readings, decodes, one edit and the entity names, each beside its input. gen.ts writes
-// the fixture, and `bun run check` (envoy-go-build's "Check pmdoc fixtures are up to date" step)
-// fails when an answer is stale. No Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS
-// to record the questions for regeneration.
+// markdown readings, readings of a markdown a test names (named-markdown, whose input is the JSON
+// text of {"name": …, "markdown": …}, so that a test of packages/proof-editor finds a Go writing
+// by that name), decodes, one edit, the entity names, the markdown the live Proof
+// editor writes for a document's JSON (serialize) and the markdown its headless engine writes for
+// one (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
+// (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
+// Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for
+// regeneration.
 //
 // The generated sets' engine passes - the tens of thousands of shapes TestLinkifyStoresEveryGeneratedAddress,
 // TestLinkifyStoresEveryClassicSeedShape and, with PMDOC_REVIEW_SHAPES_FULL=1,
@@ -137,7 +141,7 @@ func answerEngineQuestionsFrom(t *testing.T, source engineAnswerSource, kind str
 // rows padded as Parse pads them.
 func engineReadings(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
-	return markdownReadings(t, markdowns, answerEngineQuestions(t, "markdown", markdowns...))
+	return engineTreeReadings(t, committedEngineAnswers, "markdown", markdowns)
 }
 
 // generatedEngineReadings is engineReadings for a generated set's engine pass, the set's subtest
@@ -157,21 +161,77 @@ func generatedEngineReadings(t *testing.T, markdowns []string) []*Node {
 		load:       generatedEngineAnswers,
 		regenerate: "bash gen/engine-answers.sh --generated " + path,
 	}
-	return markdownReadings(t, markdowns, answerEngineQuestionsFrom(t, source, "markdown", markdowns...))
+	return engineTreeReadings(t, source, "markdown", markdowns)
 }
 
-// markdownReadings is each markdown's reading from its engine answer.
-func markdownReadings(t *testing.T, markdowns []string, answers []json.RawMessage) []*Node {
+// engineNamedReadings reads the browser editor's answer for each markdown as engineReadings does,
+// asking it as a `named-markdown` question under the name of the same index: the JSON text of
+// {"name": …, "markdown": …}, `<`, `>` and `&` written as themselves as JSON.stringify writes them,
+// so that a test of packages/proof-editor finds the markdown by that name.
+func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	t.Helper()
-	readings := make([]*Node, len(markdowns))
-	for i, answer := range answers {
+	const kind = "named-markdown"
+	if len(names) != len(markdowns) {
+		t.Fatalf("engine %s questions: %d names for %d markdowns", kind, len(names), len(markdowns))
+	}
+	inputs := make([]string, len(markdowns))
+	for index, markdown := range markdowns {
+		input, err := exchangeJSON(struct {
+			Name     string `json:"name"`
+			Markdown string `json:"markdown"`
+		}{names[index], markdown})
+		if err != nil {
+			t.Fatalf("engine %s question %q: %v", kind, names[index], err)
+		}
+		inputs[index] = string(input)
+	}
+	return engineTreeReadings(t, committedEngineAnswers, kind, inputs)
+}
+
+// engineTreeReadings decodes the answer of kind source holds for each input as the document the
+// engine read, with short table body rows padded as Parse pads them, or nil where the engine
+// refused it.
+func engineTreeReadings(t *testing.T, source engineAnswerSource, kind string, inputs []string) []*Node {
+	t.Helper()
+	answers := answerEngineQuestionsFrom(t, source, kind, inputs...)
+	readings := make([]*Node, len(inputs))
+	for index, answer := range answers {
 		var reading diffReading
 		if err := json.Unmarshal(answer, &reading); err != nil {
-			t.Fatalf("engine markdown answer for %.80q: %v", markdowns[i], err)
+			t.Fatalf("engine %s answer for %.80q: %v", kind, inputs[index], err)
 		}
-		readings[i] = diffTree(&reading)
+		readings[index] = diffTree(&reading)
 	}
 	return readings
+}
+
+// engineWritings returns the engine's answer of kind for each document's JSON, which is the
+// markdown a writer writes for it.
+func engineWritings(t *testing.T, kind string, docs []string) []string {
+	t.Helper()
+	answers := answerEngineQuestions(t, kind, docs...)
+	written := make([]string, len(docs))
+	for index, answer := range answers {
+		if err := json.Unmarshal(answer, &written[index]); err != nil {
+			t.Fatalf("engine %s answer for %.80q is no markdown: %s", kind, docs[index], answer)
+		}
+	}
+	return written
+}
+
+// liveProofWritings returns the markdown the live Proof editor writes for each document's JSON:
+// the engine's `serialize` answer.
+func liveProofWritings(t *testing.T, docs []string) []string {
+	t.Helper()
+	return engineWritings(t, "serialize", docs)
+}
+
+// headlessProofWritings returns the markdown the Proof editor's headless engine
+// (`createHeadlessProof`, the writer of the fixtures' rendered_by_milkdown) writes for each
+// document's JSON: the engine's `serialize-headless` answer.
+func headlessProofWritings(t *testing.T, docs []string) []string {
+	t.Helper()
+	return engineWritings(t, "serialize-headless", docs)
 }
 
 // decodeWithYProsemirror returns the editor's reading of a Yjs update.

@@ -1,5 +1,17 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { focusManager, QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
+import {
+  focusManager,
+  type InfiniteData,
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
@@ -130,6 +142,56 @@ test("events during a fetch give exactly one more fetch, once it settles", async
     expect(detail.mostInFlight()).toBe(1);
   } finally {
     detail.stop();
+  }
+});
+
+// The Conversation appends older pages as each read settles. Such an append cannot answer an
+// event about a new root above its cursor: the first page still owes that event's refresh.
+test("an older-page fetch does not lose a new comment announced during the first page's read", async () => {
+  const client = newClient();
+  const key: QueryKey = ["comments", "CORE-1", "threads", { view: "conversation" }];
+  type Page = { readonly before: string | null; readonly comments: readonly string[] };
+  let newest = ["standing"];
+  const observer = new InfiniteQueryObserver<
+    Page,
+    Error,
+    InfiniteData<Page, string | null>,
+    QueryKey,
+    string | null
+  >(client, {
+    getNextPageParam: (page) => page.before ?? undefined,
+    initialPageParam: null,
+    queryFn: ({ pageParam }) => {
+      const answer: Page =
+        pageParam === null
+          ? { before: "older", comments: [...newest] }
+          : { before: null, comments: ["older"] };
+      const { promise, resolve } = Promise.withResolvers<Page>();
+      setTimeout(() => resolve(answer), 400);
+      return promise;
+    },
+    queryKey: key,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(100);
+    newest = ["new", "standing"];
+    refreshQueries(client, [{ queryKey: ["comments", "CORE-1"] }]);
+    await advance(300);
+    const nextPage = observer.fetchNextPage();
+    await advance(3_000);
+    await nextPage;
+
+    expect(observer.getCurrentResult().data?.pages.flatMap((page) => page.comments)).toEqual([
+      "new",
+      "standing",
+      "older",
+    ]);
+  } finally {
+    stop();
+    client.clear();
   }
 });
 
@@ -544,3 +606,98 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
     client.clear();
   }
 });
+
+/** What draws a hook under `queryClient`. */
+function under(queryClient: QueryClient): (props: { children: ReactNode }) => ReactNode {
+  return ({ children }) => createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+/** A rendered query under `["issue", name]` for each of `names`, made in that order, each of whose
+ *  fetches puts its name on `asked` and answers at once. */
+function askedQueries(
+  queryClient: QueryClient,
+  names: readonly string[],
+  asked: string[]
+): () => void {
+  const stops = names.map((name) =>
+    new QueryObserver(queryClient, {
+      queryFn: () => {
+        asked.push(name);
+        return name;
+      },
+      queryKey: ["issue", name],
+      retry: false,
+      staleTime: 30_000,
+    }).subscribe(() => {})
+  );
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+// A refresh's reads may be sent a few at a time, in the order it owes them, so the queries a
+// component reports on screen come first, however many the page made before them, and the rest
+// keep the order they were made in.
+test("the whole-cache refresh reads first the query a component reports on screen, made after 200 others", async () => {
+  const queryClient = newClient();
+  const asked: string[] = [];
+  const offScreen = Array.from({ length: 200 }, (_, index) => `CORE-${index + 1}`);
+  const stop = askedQueries(queryClient, [...offScreen, "CORE-seen"], asked);
+  const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+    wrapper: under(queryClient),
+  });
+  try {
+    await advance(2_000);
+    expect(asked.splice(0)).toEqual([...offScreen, "CORE-seen"]);
+
+    refreshQueries(queryClient);
+    await settle();
+
+    expect(asked).toEqual(["CORE-seen", ...offScreen]);
+  } finally {
+    card.unmount();
+    stop();
+  }
+});
+
+// A query whose component no longer stands on screen, or no longer reports it at all, is read
+// again in the order it was made.
+for (const left of ["off screen", "unmounted"] as const) {
+  test(`the whole-cache refresh reads a query in the order it was made again once its component is ${left}`, async () => {
+    const screen = installIntersectionObserver();
+    const queryClient = newClient();
+    const asked: string[] = [];
+    const before = ["CORE-1", "CORE-2", "CORE-3"];
+    const stop = askedQueries(queryClient, [...before, "CORE-seen"], asked);
+    const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+      wrapper: under(queryClient),
+    });
+    const element = document.createElement("div");
+    const unwatch = card.result.current[1](element);
+    let mounted = true;
+    try {
+      await advance(2_000);
+      asked.splice(0);
+      refreshQueries(queryClient);
+      await settle();
+      expect(asked.splice(0)).toEqual(["CORE-seen", ...before]);
+
+      await advance(2_000);
+      if (left === "off screen") {
+        act(() => screen.hide(element));
+      } else {
+        card.unmount();
+        mounted = false;
+      }
+      refreshQueries(queryClient);
+      await settle();
+
+      expect(asked).toEqual([...before, "CORE-seen"]);
+    } finally {
+      unwatch?.();
+      if (mounted) card.unmount();
+      stop();
+      screen.restore();
+    }
+  });
+}

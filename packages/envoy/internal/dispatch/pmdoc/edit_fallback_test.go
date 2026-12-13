@@ -37,7 +37,7 @@ type editedShape struct {
 }
 
 // of is edit of markdown, the paragraph holding a comment's anchor over its text where anchored,
-// which a replace and an accept carry over what they write as docs' do (AnchorMarksCovering).
+// which a replace and an accept carry over what they write as docs' do (MarksCovering's anchors).
 // rejected is a reason no part of the fallback where docs' edit refuses markdown before the
 // fallback judges it, such as blocks written over an anchored paragraph that hold no line of text
 // to carry the anchor (markBlockReplacement).
@@ -79,7 +79,8 @@ func (edit shapeEdit) of(markdown string, anchored bool) (edited editedShape, re
 	}
 	match := Range{From: 1, To: 1 + len("Start.")}
 	with := strings.TrimSuffix(markdown, "\n")
-	covering := slices.DeleteFunc(AnchorMarksCovering(before, match), func(mark Mark) bool { return mark.Type == "proofSuggestion" })
+	anchors, _ := MarksCovering(before, match)
+	covering := slices.DeleteFunc(anchors, func(mark Mark) bool { return mark.Type == "proofSuggestion" })
 	rule, err := ParseFragment(with, true, NewWriteBudget())
 	if err != nil {
 		return editedShape{}, "", err
@@ -187,8 +188,8 @@ func anchoredTextblock(node *Node) *Node {
 // edited document's text stores it: its rendering is that upload's. A shape main stores is never
 // refused; one main refuses (reviewshapes.MainRefuses) is refused, its parse included, or stored
 // as the upload stores it. Before the edit fallback took the writer's markdown, an insert refused
-// the 10 shapes whose upload takes the base reader's reading (reviewshapes.UploadReadsAsBase),
-// which no tree of the rule's reading stores.
+// the 10 shapes R1 names (8d2cff66), whose upload then took the base reader's reading, as 8 of them
+// still do (reviewshapes.UploadReadsAsBase), and which no tree of the rule's reading stored.
 func TestTheEditFallbackStoresEveryReviewShapeAsAnUploadDoes(t *testing.T) {
 	t.Parallel()
 	const shown = 40
@@ -249,7 +250,7 @@ func TestTheEditFallbackStoresEveryReviewShapeAsAnUploadDoes(t *testing.T) {
 }
 
 // The edit fallback's second tier keeps an anchor (R1, "dropping no comment anchor"). For each of
-// the 10 shapes main stores whose upload takes the base reader's reading
+// the 8 shapes main stores whose upload takes the base reader's reading
 // (reviewshapes.UploadReadsAsBase, found again here by the tier each upload takes), written by each
 // shapeEdit, a comment's anchor laid over the edited textblock's whole text, over a part of it the
 // misread is not in, and over a part that crosses the misread - the first run of characters whose
@@ -358,7 +359,7 @@ func firstMisreadTextblock(after, written *Node) (textblock *Node, from, to int)
 		}
 		ruleCursor, readCursor := textCursor{nodes: rule, index: -1}, textCursor{nodes: read, index: -1}
 		for at := range len(text) {
-			differs := !sameLink(linkOf(ruleCursor.at(at)), linkOf(readCursor.at(at)))
+			differs := !sameLink(linkMarkOf(ruleCursor.at(at)), linkMarkOf(readCursor.at(at)))
 			switch {
 			case differs && textblock == nil:
 				textblock, from, to = node, at, len(text)
@@ -389,7 +390,7 @@ func runeStart(textblock *Node, offset int) int {
 // commentOver is a copy of textblock with a comment's anchor, c1, over its text from from to to,
 // offsets into the text of its text nodes, which it splits where the anchor starts and ends.
 func commentOver(textblock *Node, from, to int) *Node {
-	comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:x"}}
+	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:x")}}}
 	out := &Node{Type: textblock.Type, Attrs: textblock.Attrs}
 	offset := 0
 	for _, node := range textblock.Children {
@@ -428,4 +429,45 @@ func withNode(tree, old, replacement *Node) *Node {
 		}
 	}
 	return tree
+}
+
+// An edit's stored text is judged as an upload of it is (RefuseMisreadStored, docs' judgeStored),
+// so an edit the edit fallback stores through its third tier is stored, as an upload of the same
+// text stores R1's third case, review shape 17586 (reviewshapes.PasteReadsOtherwiseInLinks): the
+// rule reads the stored text back with one link fewer than the stored tree, and the base reader
+// reads it back as that tree. Any other difference in the textblock is still refused: the same
+// text with a letter gone, which both readers read back without it.
+func TestTheStoredTextJudgeTakesAnEditOfTheThirdCaseAsItsUploadTakesIt(t *testing.T) {
+	t.Parallel()
+	markdown := reviewshapes.Shapes()[reviewshapes.PasteReadsOtherwiseInLinks].Markdown
+	if _, _, tier, err := parseWritten(markdown, nil); err != nil || tier != baseStoredTier {
+		t.Fatalf("an upload of %q takes tier %d (%v), not the third: the test proves nothing", markdown, tier, err)
+	}
+	for _, edit := range shapeEdits {
+		for _, anchored := range []bool{false, true} {
+			if anchored && edit.insert {
+				continue
+			}
+			edited, rejection, err := edit.of(markdown, anchored)
+			if err != nil || rejection != "" {
+				t.Fatalf("%s of %q (anchored %t): %v %s", edit.name, markdown, anchored, err, rejection)
+			}
+			stored, err := FallBackMisreadWrite(edited.before, edited.after, edited.written)
+			if err != nil {
+				t.Fatalf("%s of %q (anchored %t) is refused: %v", edited.name, markdown, anchored, err)
+			}
+			rendering, previous := mustRender(t, stored), mustRender(t, edited.before)
+			if reading, _, err := storedMisread(stored, rendering); err != nil || reading.difference == "" {
+				t.Fatalf("%s of %q (anchored %t) stores %q, which the rule reads back as the stored tree (%v): the test proves nothing", edited.name, markdown, anchored, rendering, err)
+			}
+			verdict, err := RefuseMisreadStored(edited.before, previous, stored, rendering)
+			if err != nil || verdict.Refusal != nil || len(verdict.Excused) > 0 {
+				t.Errorf("%s of %q (anchored %t) stores %q, judged %v (excused %+v, %v), where an upload of the same text stores it", edited.name, markdown, anchored, rendering, verdict.Refusal, verdict.Excused, err)
+			}
+			drifted := strings.Replace(rendering, "agent-hosts", "agent-host", 1)
+			if verdict, err := RefuseMisreadStored(edited.before, previous, stored, drifted); err != nil || verdict.Refusal == nil {
+				t.Errorf("%s of %q (anchored %t): the stored tree written as %q, a letter short, is judged %v (%v), want a refusal", edited.name, markdown, anchored, drifted, verdict.Refusal, err)
+			}
+		}
+	}
 }
