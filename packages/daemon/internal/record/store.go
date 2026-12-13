@@ -424,7 +424,8 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // StandsAt), it is read from the plan rows as they stand when the issue is written
 // (pods.StepRoleSQL over the key, $1, and the generation, $7), which a move of the task wrote
 // first, and it is empty at every other phase. So each write records in the column the role of
-// the step the issue stands at as that write left it.
+// the step the issue stands at as that write left it, and the next write compares against the
+// role this one served (observedIssueColumns).
 //
 // gateway_class_seq is the fencing counter of the issue's gateway-class mark. It is named nowhere
 // in the insert column list, so every newly recorded issue starts at the column's default 1. In the
@@ -3770,8 +3771,9 @@ func runStatements(where, phases string) []string {
 		// promotion writes again. The counts go with the rounds: the new generation counts its
 		// moves back from nothing, and the cap mark goes with them, so the architect is told again
 		// at the new generation's own first crossing of the cap. The commit the daemon recorded for
-		// the reviewer's own review goes with the decision: the new generation's first review reads
-		// the whole change.
+		// the reviewer's own review goes with the decision, and so does the commit a review step of a
+		// role the deployment defines read (the workflow's recordStepReview): the new generation's
+		// first review reads the whole change.
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
 			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
@@ -6102,8 +6104,8 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // admission cap counts the issues the daemon has started, and this row is the delivery that puts one to work, so
 // it is where the cap is applied. The store repeats this last rule (its slotWaitingStart, which
 // TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this one), so the idle release
-// keeps no pod for such a start; what the start means for a backstop is the store's
-// PodRecords.WaitsForItsSlot's to say. Supervise rows need no other such rule: a stop names the
+// keeps no pod for such a start; what the start means for a backstop is the workflow's
+// podBackstopDue's to say, by Issue.HoldsQueued. Supervise rows need no other such rule: a stop names the
 // run it ends through the claim's own record of the newest start run against it
 // (claims.last_start_row), so ordering them here would buy nothing that survives a retry the
 // runtime delayed. And a state row ($7 is the state lane's kinds) waits while an unfinished state
@@ -6167,7 +6169,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and
-// its claims and then acts on what it read — a start launches the role the issue's phase names, a
+// its claims and then acts on what it read — a start launches the role of the issue's phase, or of its running step at step, a
 // suspend stops the roles a start launched, a workspace removal takes the workspace they used — and
 // they were written to run one after another, each in the state its predecessor leaves (OutboxLane).
 // A lifecycle lane runs its rows that way on its own, but a lane is one daemon's: with the rule in
@@ -6593,9 +6595,8 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
 // on a task's own branch, by a daemon whose shim cannot adopt that branch
 // (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
-// oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names,
-// else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, the row's task
-// branch, "" for the issue's own, and when its wait began: the oldest awaits_pod_since of its rows
+// oldest row, each with the claim and slot it acts on (claim.ResolveSlot), its task branch
+// ("" for the issue's own), and when its wait began: the oldest awaits_pod_since of its rows
 // that wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that
 // ends in the wait and keeps it at each later one, so it is the moment the wait began; a row's
 // created_at is not, since a start may begin to wait long after its row was queued. It is the
@@ -6621,14 +6622,9 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		if start.Token, err = (SuperviseRequest{Role: start.Role, Claim: claim.Token(claimed)}).ClaimOf(token, issue); err != nil {
+		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		slot, ok := start.Token.Slot()
-		if !ok {
-			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: the claim %s a start of %s acts on names no slot", project, start.Token, issue)
-		}
-		start.Slot = slot
 		// The rows come ordered by id; the starts that resolve to one (role, claim, branch) — an
 		// unnamed start and one naming the role's own token among them — are merged here, at the
 		// oldest row's place and the earliest wait, so this loop is the one statement of the
@@ -7387,6 +7383,8 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
 		c.serving_retro_run, c.serving_check_look, c.serving_check_opened_at,
+		c.session, c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
+		c.work_revision, c.completed_phase_revision,
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0), d.queued_at, d.confirmed_at,
 		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
 		coalesce(d.retro_run, 0)
@@ -7425,6 +7423,8 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
+			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
+			&held.WorkRevision, &held.CompletedPhase.Revision,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
 			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)

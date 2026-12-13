@@ -17,8 +17,9 @@
 # internal/intake/testdata/dispatch-resolved/resolved-only.json, rewritten to the run's issues;
 # (5) a launch held at either of its two holds while its record changes ends with the changed
 # mark; (6) a Sandbox Suspended between its launch's template and its passes takes a promotion and
-# starts no pod; (7) a restart over the same store mends three templates an earlier release, or
-# a person, left wrong within 2 minutes of its first /readyz 200; (8) a ValidatingAdmissionPolicy
+# starts no pod; (7) after the proof removes both label and counter from the P0 and controller
+# templates and adds a stale high label to a P1 template, a same-store restart repairs all three
+# within 2 minutes of its first /readyz 200; (8) a ValidatingAdmissionPolicy
 # that refuses the write leaves the pod unlabelled until it goes. The driver then reads the end:
 # no pod, Sandbox, container or volume claim replaced, no update round, the label on no other
 # object, and one line of the daemon's for each write of the mark; and control (d): a P0 pod it

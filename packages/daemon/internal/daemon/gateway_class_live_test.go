@@ -710,10 +710,8 @@ func (r *markLive) caseSuspended(t *testing.T) {
 	r.awaitRunning(t, name)
 }
 
-// caseRestart is case 7: with the daemon stopped, the proof takes the label off the templates of a
-// P0 issue's Sandbox and of the controller's, and puts it on a running P1 issue's, leaving each
-// counter as it was; the daemon started again over the same store puts the two back and takes the
-// third off within 2 minutes of its first /readyz 200.
+// Missing counters model templates from a release before gateway-class marking; the P1 template
+// separately exercises repair of a stale high label.
 func (r *markLive) caseRestart(t *testing.T) {
 	p0, p1 := r.sandboxOf(t, r.key(issueHolder)), r.sandboxOf(t, r.key(issueOwn))
 	controller := r.controllerSandbox()
@@ -727,12 +725,13 @@ func (r *markLive) caseRestart(t *testing.T) {
 	}
 	stopped := r.stopDaemon(t)
 	path := "/spec/podTemplate/metadata/labels/" + strings.ReplaceAll(gatewayLiveLabel, "/", "~1")
+	counterPath := "/spec/podTemplate/metadata/annotations/" + strings.ReplaceAll(gatewayLiveSeq, "/", "~1")
 	for _, edit := range []struct {
 		name string
 		ops  string
 	}{
-		{p0, `[{"op":"remove","path":"` + path + `"}]`},
-		{controller, `[{"op":"remove","path":"` + path + `"}]`},
+		{p0, `[{"op":"remove","path":"` + path + `"},{"op":"remove","path":"` + counterPath + `"}]`},
+		{controller, `[{"op":"remove","path":"` + path + `"},{"op":"remove","path":"` + counterPath + `"}]`},
 		{p1, `[{"op":"add","path":"` + path + `","value":"high"}]`},
 	} {
 		before := r.sandbox(t, edit.name)
@@ -741,6 +740,14 @@ func (r *markLive) caseRestart(t *testing.T) {
 			t.Fatalf("patch Sandbox %s's template as an earlier release left it: %v", edit.name, err)
 		}
 		after := sandboxEvent(watch.Modified, patched)
+		if edit.name != p1 {
+			_, counted, err := unstructured.NestedString(patched.Object, "spec", "podTemplate", "metadata", "annotations", gatewayLiveSeq)
+			if err != nil || after.Labelled || counted {
+				t.Fatalf("case 7 wants Sandbox %s's template without the label or counter before restart: label present %t, counter present %t, read error %v",
+					edit.name, after.Labelled, counted, err)
+			}
+			r.observe("case=7 counterless sandbox=%s uid=%s label_present=%t counter_present=%t", edit.name, after.UID, after.Labelled, counted)
+		}
 		r.mu.Lock()
 		r.edits[edit.name] = append(r.edits[edit.name], after.markState())
 		r.mu.Unlock()
