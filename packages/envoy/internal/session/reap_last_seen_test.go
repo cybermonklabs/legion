@@ -318,6 +318,37 @@ func TestADeleteThatLosesAfterTheKnownWriteLeavesTheEntry(t *testing.T) {
 	r.requireHeartbeat(t, r.heartbeat)
 }
 
+// Another listener's delete of the session that lands while the reaper writes the session's last
+// heartbeat into its known record (SessionReaper.Known, the delete's beforeDelete) is a delete this
+// registry did not make: OnDelete reports it, so a consumer sweep keeps the consumer's name for its
+// retry, and the reaper's delete, fenced on the revision it judged, takes nothing away.
+func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t *testing.T) {
+	t.Parallel()
+	r := newReapHeartbeatRig(t, false)
+	deletes := &lapseRecorder{}
+	t.Cleanup(r.registry.OnDelete(deletes.record))
+	changes, _ := watchSessionChanges(t, r.registry)
+	var deleted atomic.Bool
+	r.knownWrites.beforeHead = func() error {
+		if deleted.CompareAndSwap(false, true) {
+			if err := r.entries.Delete("ses_reap_heartbeat"); err != nil {
+				t.Fatalf("another listener's delete of the entry: %v", err)
+			}
+			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_reap_heartbeat" && !c.live }, "the copy's removal of the entry another listener deleted")
+		}
+		return nil
+	}
+	if got := r.reap(t); got != 0 {
+		t.Errorf("reaped %d entries, want 0: another listener deleted the entry first", got)
+	}
+	if !deleted.Load() {
+		t.Fatal("the reaper wrote no known record, so no delete landed during that write")
+	}
+	if got := deletes.read(); !slices.Equal(got, []string{"ses_reap_heartbeat"}) {
+		t.Errorf("OnDelete reported %v, want [ses_reap_heartbeat]: another listener's delete during the reaper's known-record write", got)
+	}
+}
+
 func TestTheReapKnownWriteIsCountedForEachBucketWriteWhenItIsSent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

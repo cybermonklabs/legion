@@ -473,9 +473,9 @@ type SessionRegistry struct {
 	changed []string
 	lapsed  []string
 	deleted []string
-	// ownDeletes counts, by session, the deletes of this registry's own in flight, from before
-	// each one's first bucket call until it has fixed the copy or returned any other way
-	// (beginOwnDeleteLocked, endOwnDelete). Guarded by r.mu.
+	// ownDeletes counts, by session, the deletes of this registry's own in flight, from before the
+	// bucket call that can send each one's delete until it has fixed the copy or returned any other
+	// way (beginOwnDeleteLocked, endOwnDelete). Guarded by r.mu.
 	ownDeletes map[string]int
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
