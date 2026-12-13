@@ -28,6 +28,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import {
+  acceptedAsUserTurn,
   capabilityLabel,
   deliveryMode,
   MODE_LABELS,
@@ -38,8 +39,8 @@ import {
   DeliveryRetry,
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -81,7 +82,7 @@ function BroadcastRecipientRow({
   liveAgents: readonly Agent[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(recipient.session_id);
   const queryClient = useQueryClient();
   // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
   // names it, and the row's accessible name is the same name as text.
@@ -105,6 +106,7 @@ function BroadcastRecipientRow({
     recipient.message.target
   );
   const latest = attempts.at(-1);
+  const accepted = acceptedAsUserTurn(attempts);
   // A pending attempt nobody has come back to. The server frees a claim after a minute
   // (`model.DeliveryClaimFreeSQL`), and it judges the claim; this reads the attempt's own
   // timestamp, which is never later than the claim, so at worst the retry is offered a moment
@@ -132,11 +134,11 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          retryRow={answeredBy === undefined && latest.state === "failed"}
+          retryRow={answeredBy === undefined && !accepted && latest.state === "failed"}
           targetName={recipientAgent}
         />
       )}
-      {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state === "failed" ? (
+      {answeredBy !== undefined || accepted ? null : latest?.state === "failed" ? (
         // A failure is settled news: the same-mode retry, which `DeliveryRetry` offers on the
         // attempt's own `isSafeRetry`, and, since nothing is outstanding, the mode-change sends too.
         <DeliveryRetry
@@ -192,7 +194,7 @@ function BroadcastRecipientRow({
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const excluded = exclusionsFromState(useNavigationState());
-  const { agents, current } = useAgents(true, true);
+  const { agents, current } = useAgentRows();
   const broadcast = useQuery(broadcastQuery(id));
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;

@@ -478,10 +478,15 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // graph's comment and message nodes and their blocks' nodes (refs/graph.go,
 // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
 // candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
-// stands behind all of them and no read of a deleted post can answer a mark of another shape.
-// Both are nil for a post that stands, the time is answered in UTC as every other time a read
-// answers is, and an author that deleted the post is read as the actor it was stored as. A mark
-// with no actor stored (deleted_by null, which no delete of this build writes) is the time alone.
+// stands behind all of them and no read of a deleted post can answer a mark of another shape. A
+// deleted document's mark, the same two columns of its artifacts row, is read through it too: the
+// row itself (docs.ScanArtifact), the document an ask's write would write
+// (api.askDocument.deletedError), a reference's document (api.loadArtifactsByRefKey), an issue
+// summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
+// the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
+// time is answered in UTC as every other time a read answers is, and an author that deleted the
+// post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
+// no delete of this build writes) is the time alone.
 func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 	if at == nil {
 		return nil, nil, nil
@@ -1554,6 +1559,12 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
+	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
+	// when, and the actor that deleted it. Both are set together and cleared together by its
+	// restore (artifact_deletions_deleted_together), and a live document carries neither, so its JSON is
+	// what it was before documents were deleted.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
 	// is in no list of its issue's or its project's documents, plays no role, and its approval no
 	// longer stands, while its row, its versions and its address stay readable. No JSON body
@@ -2627,6 +2638,16 @@ type AskEventPayload struct {
 	Ask
 	ReferenceChangesPayload
 	Restored bool `json:"restored,omitempty"`
+	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
+	// that no one is told of: on a closed issue, the delete of a document rewrites each ask the
+	// close withdrew to document_deleted, and the restore rewrites each such ask back to
+	// withdrawn (api's withdrawDocumentAsks and restoreDocumentAsks). The ask was closed before
+	// the event and stays closed after it; the event is appended so that the read at a past time
+	// (asof's ask shadow) reads the resolution the live read does. Such an event wakes no route,
+	// claimant or author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's
+	// follower routes), and the Legion daemon reads no close from it, while the event log and the
+	// event feed carry it as they carry every event. No other event sets it.
+	Quiet bool `json:"quiet,omitempty"`
 	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
 	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
 	// transaction (events.ThreadLogins), so a viewer knows whether their Inbox can have moved;
@@ -2671,7 +2692,9 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 // answer's text names, each once and in the order the text names them, read by the rules of a
 // comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
-// as it sends it to a follower (outbox.addAnswerParties). Only a person's answer records them
+// as it sends it to a follower (outbox.addAnswerParties), and every copy carries the list, the
+// outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
+// its size: outbox's standInWholeFields). Only a person's answer records them
 // (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
 // not one an approve-only token makes, so the review route's answer of an approval request, a
 // settlement's restored answer and a carried approval tell no party their text names. Absent when
@@ -3176,6 +3199,17 @@ const AskResolutionDeclined = "declined"
 // (docs) read it, and api imports docs, so docs cannot import api.
 const AskResolutionWithdrawn = "withdrawn"
 
+// AskResolutionDocumentDeleted is the AskResolution kind the delete of a document records on each
+// ask it withdraws: the document's open block asks and its open approval requests, and on a closed
+// issue the asks of the document its close withdrew (AskResolutionWithdrawn). Only the server
+// writes it, so the kind alone tells which asks the delete withdrew, apart from the close's: the
+// document's restore opens every ask resolved so (on a closed issue it makes each withdrawn,
+// for the reopen), the issue's reopen and the ask repair, which read AskResolutionWithdrawn alone,
+// leave them closed, and a settlement takes none as the source of a copy. It is a constant of this
+// package for the reason AskResolutionWithdrawn is: the delete and the restore (api) and the
+// settlement and the approval carry (docs) read it.
+const AskResolutionDocumentDeleted = "document_deleted"
+
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
 // answer: the four sentences the asking agent reads to decide what to do next.
 const DeclineDispatchWords = "The person chose not to answer this question. " +
@@ -3252,6 +3286,16 @@ const (
 	DeliveryStateQueued  = "queued"
 	DeliveryStateFailed  = "failed"
 )
+
+// Native transcript evidence, independent of a delivery's state, error, reply or withdrawal.
+const (
+	WriteReceiptPending     = "pending"
+	WriteReceiptWritten     = "written"
+	WriteReceiptUnconfirmed = "unconfirmed"
+)
+
+// WriteReceipts are the native-write receipts a message delivery attempt may hold.
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten, WriteReceiptUnconfirmed}
 
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
@@ -4089,6 +4133,15 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// WriteReceipt is absent for legacy accepts. A new host reserves an attempt as pending,
+	// confirms a native transcript write as written, or leaves an unconfirmed outcome once gone.
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// WriteReceiptExpiredAt is when Dispatch itself failed the attempt because its session was
+	// gone with neither a native write receipt nor a stored reply. A host failure, a stored reply
+	// or a positive receipt stored later clears it, so a failed attempt without it is the host's
+	// own outcome. Absent when no expiry stands.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
@@ -4205,8 +4258,13 @@ type MessageDeliveryEventPayload struct {
 	State string `json:"state"`
 	// Duplicate reports that the stream already held this message, so the recipient gained
 	// nothing from this attempt. Absent means false.
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Duplicate    bool       `json:"duplicate,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// WriteReceiptExpiredAt is the attempt's MessageDelivery.WriteReceiptExpiredAt as the write
+	// that appended this receipt left it.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the
@@ -4221,7 +4279,8 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
-// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
+// MessageWithdrawnEventPayload is message.withdrawn on the attempt to SessionID that the Stop's
+// answer names, or, where it names none, the newest attempt to SessionID at the press.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`
@@ -4566,11 +4625,14 @@ type ArtifactReferences struct {
 //
 // DeletedAt and DeletedBy mark a comment or a message its author deleted, as the reads of the
 // post itself carry them (Comment, Message): the body is cleared, so the node carries no text and
-// the edge naming it no excerpt at all, and the mark is what tells a reader why. Nil on a post
-// that stands and on every node of another kind, none of which a delete marks. EditedAt is the
-// time the author of a comment or a message last edited it, nil on a post never edited and on
-// every node of another kind. A block of a comment or a message carries its post's EditedAt and
-// mark too, so a block quoted from a corrected post says so.
+// the edge naming it no excerpt at all, and the mark is what tells a reader why. They mark an
+// artifact node too, a document its delete marked (Artifact's DeletedAt and DeletedBy): the node
+// keeps its name and its references, no block of it resolves until its restore, and the mark is
+// what tells a reader why. Nil on a post that stands, on a live document and on every node of
+// another kind, none of which a delete marks. EditedAt is the time the author of a comment or a
+// message last edited it, nil on a post never edited and on every node of another kind. A block of
+// a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
+// corrected post says so.
 type GraphNode struct {
 	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`

@@ -762,7 +762,8 @@
         "--config=twobuild",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
       ],
       "tag": "twobuild",
       "executor": {
@@ -1255,6 +1256,8 @@
             "//packages/envoy/scripts/approve:bun_test",
             "//packages/envoy/scripts:all",
             "-//packages/envoy/scripts:callout_check_stack_test",
+            "-//packages/envoy/scripts:count_filters",
+            "-//packages/envoy/scripts:count_filters_typecheck",
             "-//packages/envoy/scripts:database_skips_test",
             "-//packages/envoy/scripts:dispatch_first_rollout_build",
             "-//packages/envoy/scripts:dispatch_previous_build",
@@ -1364,6 +1367,7 @@
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/store:store_test",
             "//packages/envoy/internal/session:session_test",
+            "//packages/envoy/internal/session:session_stale_bound_ten_runs_then_package_test",
             "//packages/envoy/internal/kvwatch/...",
             "//packages/envoy/natscred:natscred_test",
             "//packages/envoy/internal/testnats:testnats_test",
@@ -1550,6 +1554,8 @@
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",
+            "//packages/envoy/scripts:count_filters_typecheck",
+            "//packages/envoy/scripts:count_filters",
             "//.github/ci/jobs:envoy-session-stall_steps"
           ]
         }
@@ -1848,7 +1854,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,300,3600"],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-shared.yaml",
         "job": "pi-shared",
@@ -1863,6 +1869,16 @@
             "//packages/pi-shared:typecheck",
             "//packages/pi-shared:bun_test",
             "//packages/pi-shared:bun_test_jj_attribution",
+            "//packages/claude-envoy:bun_test_orders_claude_0",
+            "//packages/claude-envoy:bun_test_orders_claude_1",
+            "//packages/claude-envoy:bun_test_orders_claude_2",
+            "//packages/claude-envoy:bun_test_orders_claude_3",
+            "//packages/claude-envoy:bun_test_orders_claude_4",
+            "//packages/claude-envoy:bun_test_orders_claude_5",
+            "//packages/claude-envoy:bun_test_orders_codex_0",
+            "//packages/pi-shared:bun_test_models_claude",
+            "//packages/pi-shared:bun_test_models_codex",
+            "//packages/pi-shared:bun_test_models_pi",
             "//.github/ci/jobs:pi-shared_steps"
           ]
         }
@@ -2112,6 +2128,10 @@
             "//scripts/sessions:lint",
             "//scripts/sessions:typecheck",
             "//scripts/e2e/lib:typecheck",
+            "//packages/pi-envoy:bun_test_orders_pi_0",
+            "//packages/pi-envoy:bun_test_orders_pi_1",
+            "//packages/pi-envoy:bun_test_orders_pi_2",
+            "//packages/pi-envoy:bun_test_orders_pi_3",
             "//.github/ci/jobs:tooling-checks_steps"
           ]
         }

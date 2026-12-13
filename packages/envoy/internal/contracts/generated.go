@@ -445,6 +445,7 @@ var DispatchEventTypes = []string{
 	"artifact.human_edited",
 	"artifact.removed",
 	"artifact.renamed",
+	"artifact.restored",
 	"artifact.version",
 	"ask.anchor_refreshed",
 	"ask.answered",
@@ -651,6 +652,18 @@ const ProjectNameMax = 80
 // close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
+
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
+// of the document its page read: the page carries a lower count of deletes than the document's
+// own, so it read the document before a delete that has committed since, or the room it joined is
+// stale, loaded before such a delete or holding an update the gate refused. The server sends them
+// in place of any sync when the socket's admission finds the count lower, and on a socket that
+// has joined a room when its token arrives. The page stops the provider, drops its copy of the
+// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
+// reading of it cannot drift apart.
+const DocumentDeletedCloseCode = 4410
+const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
@@ -886,6 +899,12 @@ const (
 // that arrangement, so the pane's refresh and the listener's window cannot drift apart.
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
+
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = 3600000 * time.Millisecond
 
 // SessionClaimStale is the claim-staleness duration the Legion daemon reads through
 // sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
@@ -1131,6 +1150,7 @@ const (
 	AgentStreamTurnIDChars           = 200
 	AgentStreamStopReasonChars       = 200
 	AgentStreamWithdrawnMessages     = 100
+	AgentStreamWithdrawnAttemptMax   = 2147483647
 )
 
 func AgentStreamFramesSubject(sessionID string) string {

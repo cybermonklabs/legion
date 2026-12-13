@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Envelope } from "@legion/contracts"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyTarget } from "@legion/envoy-client/delivery"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json"
 import { deliveryIdentity } from "../src/channel-topics"
@@ -49,7 +49,7 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
     const notifier = new FakeNotifier()
     // The session's answer to a delivery on Dispatch, recorded rather than posted: a frame
     // written as a card is answered by nobody here.
-    const replies: DispatchDelivery[] = []
+    const replies: DeliveryReplyTarget[] = []
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, "/tmp"),
       notifier,

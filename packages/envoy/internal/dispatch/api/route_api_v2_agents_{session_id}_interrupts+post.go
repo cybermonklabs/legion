@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -12,13 +13,13 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
-			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
-			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
-			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, " +
-			"timeout or unreadable, respectively: no_responder when no session listened, so nothing stopped, " +
-			"timeout when the session did not answer in time, and unreadable when it answered with a frame the " +
-			"route cannot read. On timeout, the turn may still stop, and the live view says so for timeout and " +
-			"unreadable alike. While serving, Dispatch " +
+			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the messages " +
+			"whose withdrawals are recorded, possibly empty. A cannot_stop answer includes the session's reason. A " +
+			"session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause " +
+			"no_responder, timeout or unreadable, respectively: no_responder when no session listened, so nothing " +
+			"stopped, timeout when the session did not answer in time, and unreadable when it answered with a " +
+			"frame the route cannot read. On timeout, the turn may still stop, and the live view says so for " +
+			"timeout and unreadable alike. While serving, Dispatch " +
 			"accepts valid late answers for up to one minute after the timeout, without changing the HTTP answer, " +
 			"and records their withdrawals. Shutdown cancels late collection and recording. An unconfigured or " +
 			"failed relay is 503 STREAM_UNAVAILABLE." +
@@ -30,10 +31,30 @@ var _ = declareRow(func(s *server) routeRow {
 			"that Dispatch admitted keeps that reply window during a graceful shutdown. Stop and replay do not " +
 			"wait for the NATS connection lock or for the cleanup of the reply subscription past their own " +
 			"deadlines.\n\n" +
-			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the session " +
-			"reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and messages " +
-			"with no attempt to that session. Each new withdrawal marks the newest attempt to that session that " +
-			"existed when Stop was pressed, and appends one quiet message.withdrawn receipt. A retry made after " +
+			"withdrawn lists the messages whose withdrawal is recorded on an attempt to that session, in the order " +
+			"the session reported them and without duplicates, so a message two of whose attempts were withdrawn " +
+			"is named once. Dispatch skips malformed IDs, unknown messages and messages with no attempt to that " +
+			"session. Dispatch also skips an attempt already answered with a reply or a command outcome: it " +
+			"records no withdrawal of that attempt and leaves its message out of withdrawn unless a withdrawal " +
+			"of another of the message's attempts is recorded. The Stop locks the attempt's row as it reads it, " +
+			"the row a session's reply locks while it decides, so of a reply and a Stop the first to commit is " +
+			"the Send's outcome. The session's stopped answer may name the attempt of each withdrawal in " +
+			"withdrawn_attempts, a list as long as its withdrawn whose i-th entry is the attempt of the i-th " +
+			"message: a whole number from 1 to " + strconv.Itoa(contracts.AgentStreamWithdrawnAttemptMax) +
+			", or null where the session does not know which attempt " +
+			"of that message it withdrew. Any other value of withdrawn_attempts, a list of another length among " +
+			"them, makes the answer unreadable, and so does the field on either of the other two outcomes. With " +
+			"it, each new withdrawal marks exactly the named attempt, where that attempt is to that session and " +
+			"existed when Stop was pressed, and skips any other, so a session that withdrew a restored older " +
+			"attempt leaves the message's newer attempt unmarked; one answer may name two attempts of one " +
+			"message, and a repeated pair of message and attempt counts once. A null entry marks the newest " +
+			"attempt of its message to that session that existed when Stop was pressed, as an answer without " +
+			"the field does, and every other entry still marks the attempt it names; an attempt that a null " +
+			"entry and a named entry both reach counts once. Without it, as a plugin built before the field " +
+			"answers, each new withdrawal marks the newest attempt to that session that existed when Stop was " +
+			"pressed, and a repeated message counts once; a Dispatch built before the field reads it as an " +
+			"extension and applies that rule. Each new withdrawal appends one quiet message.withdrawn receipt. " +
+			"A retry made after " +
 			"the press stays unmarked, for an answer in time and for a late one. The press time is the " +
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +

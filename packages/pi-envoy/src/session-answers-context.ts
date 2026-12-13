@@ -30,8 +30,17 @@ import {
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
+import {
+  COMMAND_RECEIPT_ENTRY,
+  type CommandOutcome,
+  type CommandReceipt,
+  commandAddressKey,
+  parseCommandReceipt,
+  savedCommandOutcome,
+} from "./dispatch-command-receipts";
+import { NATIVE_WRITE_RECEIPT_ENTRY, parseNativeWriteReceipt } from "./native-write-receipts";
 import { withdrawnMessages } from "./stop-withdrawn";
-import { newInputMessages, type SessionTakes } from "./untaken-messages";
+import { newInputMessages, type SessionTakes, takeEntryMessages } from "./untaken-messages";
 
 /** The requests a copy of this extension already decided the list for: the messages array the
  *  host hands each `context` handler of one request in turn, which a handler that returns nothing
@@ -358,6 +367,81 @@ function withoutPlacedLists(
     anchor = messageKey(message);
   }
   return clean;
+}
+
+/** Whether each attempt of each message among the session's `entries` reached it.
+ *
+ *  An attempt did where its latest saved native write receipt (`NATIVE_WRITE_RECEIPT_ENTRY`) says
+ *  the session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host.
+ *  A command submits no message, so once Pi has handed a command to the host and posted its reply,
+ *  the plugin cancels that receipt (`NativeWriteReceipts.cancel`, in `runTypedInput`). An attempt
+ *  that was a command is then read by its command receipts (`COMMAND_RECEIPT_ENTRY`), whose
+ *  outcome is the latest one they saved (`savedCommandOutcome`): a reply the session posts at once
+ *  saves it on the `reply-pending` receipt before the `answered` one, and a recovered reply on the
+ *  `answered` one. An attempt whose outcome is `not_sent` did not reach the session, whatever its
+ *  native receipt says: Pi never handed that command to the host, so nothing cancelled the
+ *  receipt its accept saved `accepted`. An attempt whose latest command receipt says Dispatch
+ *  holds its reply (`answered`) and whose outcome is `ran` or `refused` reached the session. A
+ *  command with no outcome yet counts by its native receipt alone, and so does one whose final
+ *  reply named none: the take the session recorded once Dispatch held that reply proves it reached
+ *  the session (`stopWithdrawn`). */
+function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, boolean>> {
+  const held = new Map<string, Map<number, boolean>>();
+  const attemptsOf = (messageId: string): Map<number, boolean> => {
+    const attempts = held.get(messageId) ?? new Map<number, boolean>();
+    held.set(messageId, attempts);
+    return attempts;
+  };
+  for (const data of customEntries(entries, NATIVE_WRITE_RECEIPT_ENTRY)) {
+    const record = parseNativeWriteReceipt(data);
+    if (record === undefined) continue;
+    const { state } = record;
+    const taken = state === "written" || state === "confirmed" || state === "accepted";
+    attemptsOf(record.message_id).set(record.attempt, taken);
+  }
+  /** The latest command receipt of each attempt (`last`), and the latest outcome its receipts
+   *  saved (`outcome`, `savedCommandOutcome`), which a receipt that saved none carries forward. */
+  const commands = new Map<
+    string,
+    { readonly last: CommandReceipt; readonly outcome: CommandOutcome | undefined }
+  >();
+  for (const data of customEntries(entries, COMMAND_RECEIPT_ENTRY)) {
+    const command = parseCommandReceipt(data);
+    if (command === undefined) continue;
+    const key = commandAddressKey(command);
+    const outcome = savedCommandOutcome(command) ?? commands.get(key)?.outcome;
+    commands.set(key, { last: command, outcome });
+  }
+  for (const { last, outcome } of commands.values()) {
+    if (outcome === "not_sent") {
+      attemptsOf(last.message_id).set(last.attempt, false);
+    } else if (last.state === "answered" && (outcome === "ran" || outcome === "refused")) {
+      attemptsOf(last.message_id).set(last.attempt, true);
+    }
+  }
+  return held;
+}
+
+/** The messages a Stop withdrew among the session's `entries` that every automatic reference list
+ *  leaves out (`withdrawnMessages`). A message stays listed where a take entry recorded in
+ *  `entries` names it (`takeEntryMessages`), as a BTW's answer or a command's final reply that
+ *  names no outcome leaves one, or where the saved receipts of an attempt of it the Stop did not
+ *  withdraw say it reached the session (`receiptsReached`). `withdrawnMessages` asks of a message
+ *  only while it is still withdrawn, so the take entries and the receipts are read at its first
+ *  question, from the same `entries`, which nothing changes in between: a branch with no Stop
+ *  entry reads none. */
+function stopWithdrawn(entries: readonly unknown[]): ReadonlySet<string> {
+  let taken: ReadonlySet<string> | undefined;
+  let held: Map<string, Map<number, boolean>> | undefined;
+  return withdrawnMessages(entries, (messageId, withdrawn) => {
+    taken ??= takeEntryMessages(entries);
+    if (taken.has(messageId)) return true;
+    held ??= receiptsReached(entries);
+    for (const [attempt, reached] of held.get(messageId) ?? []) {
+      if (reached && !withdrawn.has(attempt)) return true;
+    }
+    return false;
+  });
 }
 
 /** A structured list with only Stop-withdrawn message items removed. All other kinds and ids,
@@ -859,7 +943,7 @@ function decide(
   const stripped = withoutPlacedLists(messages, all);
   const conversation = stripped ?? messages;
   const branch = older.alongOlder || stripped !== undefined ? ownRecords(all) : all;
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? all);
+  const withdrawn = stopWithdrawn(request.withdrawals?.() ?? all);
   let current = carried;
   if (
     withdrawn.size > 0 &&
@@ -1171,7 +1255,7 @@ async function placedLegacy(
   if (text === undefined || !added) return undefined;
   const clean = messages.slice(0, -1);
   const reason = sessionAnswersReadLineFailure(text);
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []);
+  const withdrawn = stopWithdrawn(request.withdrawals?.() ?? request.branch() ?? []);
   let snapshot: SessionAnswersSnapshot | undefined;
   if (isList(text)) {
     try {

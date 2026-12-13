@@ -80,6 +80,7 @@ import type {
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
+  MessageDelivery,
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
@@ -730,6 +731,12 @@ export interface DocumentRead extends AsOfRead {
 /** A read that learns any cut its answer names (`Dispatch-As-Of`) and any fields it left out, and
  *  never sends an `as_of` of its own (`readRoute`, whose URL is `path` alone). */
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
+
+/** What a list of an owner's documents asks beside its cut: `includeDeleted` lists each deleted
+ *  document too, with its mark (`include_deleted=true`), which a default list leaves out. */
+export interface ArtifactListOptions {
+  readonly includeDeleted?: boolean;
+}
 
 /**
  * A read of the present that learns the cut its answer was given at: undefined for an answer of
@@ -2159,11 +2166,16 @@ export class DispatchClient {
 
   /** `GET /api/v1/issues/{key}/artifacts`: every document and file the issue holds, each with
    *  its versions, which is what `dispatch artifact` reads to refuse a name the issue already
-   *  holds. */
-  async listIssueArtifacts(issue: string, read: AsOfRead = {}): Promise<Artifact[]> {
+   *  holds. A deleted document is left out, unless `includeDeleted` asks for it
+   *  (`include_deleted=true`): it is then listed with its mark, `deleted_at` and `deleted_by`. */
+  async listIssueArtifacts(
+    issue: string,
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
+  ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
-      undefined,
+      includeDeleted ? { include_deleted: "true" } : undefined,
       read
     );
   }
@@ -2219,14 +2231,21 @@ export class DispatchClient {
     return answer.markdown;
   }
 
+  /** `GET /api/v1/projects/{key}/artifacts`: the project's documents and files, its own alone
+   *  where `unlinked`. A deleted document is left out, unless `includeDeleted` asks for it, as
+   *  `listIssueArtifacts` lists one. */
   async listProjectArtifacts(
     project: string,
     unlinked = false,
-    read: AsOfRead = {}
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
   ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "projects", project, "artifacts"],
-      unlinked ? { unlinked: "true" } : undefined,
+      {
+        ...(unlinked ? { unlinked: "true" } : {}),
+        ...(includeDeleted ? { include_deleted: "true" } : {}),
+      },
       read
     );
   }
@@ -3194,13 +3213,15 @@ export class DispatchClient {
    * a conversation Dispatch keeps without one - and the server settles the delivery attempt
    * with the reply it inserts. `followUp` asks to post more once the attempt is answered
    * (`?follow_up=true`); without it an answered attempt hands back its stored reply and posts
-   * nothing. The result's `duplicate` says the route posted nothing.
+   * nothing. The result's `duplicate` says the route posted nothing. An attempt a Stop withdrew
+   * before the reply takes none: Dispatch stores nothing and answers the attempt as it stands, a
+   * `MessageDelivery` and no message.
    */
   async messageReply(
     id: string,
     input: MessageReplyInput,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<WithWriteRecipients<MessageReplyResult>> {
+  ): Promise<WithWriteRecipients<MessageReplyResult | MessageDelivery>> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "reply"],
@@ -3302,25 +3323,68 @@ export class DispatchClient {
    *  message's stored body, which is what it injects. Dispatch allows one acceptance per message,
    *  of a person's own direct Send or Aside to this session (no issue, no broadcast), of its
    *  latest attempt, which a person asked for within the last minute and which did not fail; any
-   *  refusal throws a `DispatchServiceError` naming the check. Optional timing is only for logs.
-   *  If `beforeFirstSend` throws after the credential is ready, no POST is sent. Once the POST
-   *  starts, its keyed retries proceed. */
+   *  refusal throws a `DispatchServiceError` naming the check. `writeReceipt: "required"` requests
+   *  native confirmation; a repeat returns this session's existing acceptance and its settled flag.
+   *  Optional timing is only for logs. If `beforeFirstSend` throws after the credential is ready,
+   *  no POST is sent. Once the POST starts, its keyed retries proceed. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
     input: { readonly actor: Actor },
-    beforeFirstSend?: () => void,
-    timing?: {
-      readonly envoy_stored_at: string;
-      readonly plugin_receipt_to_accept_ms: number;
-    }
+    options: {
+      readonly beforeFirstSend?: (() => void) | undefined;
+      readonly writeReceipt?: "required";
+      readonly timing?:
+        | {
+            readonly envoy_stored_at: string;
+            readonly plugin_receipt_to_accept_ms: number;
+          }
+        | undefined;
+    } = {}
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? input : { ...input, ...timing },
-      { beforeFirstSend }
+      options.timing === undefined ? input : { ...input, ...options.timing },
+      {
+        beforeFirstSend: options.beforeFirstSend,
+        query:
+          options.writeReceipt === undefined ? undefined : { write_receipt: options.writeReceipt },
+      }
+    );
+  }
+
+  /** `POST /api/v1/messages/{id}/deliveries/{attempt}/recover`: read only this session's
+   *  existing acceptance. Never falls back to accept: an old server's 404 must not spend a
+   *  previously handled but unaccepted frame. The guard runs after credential trade, before POST. */
+  async recoverMessageDelivery(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor },
+    options: { readonly beforeFirstSend?: (() => void) | undefined } = {}
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "recover"],
+      WRITE_ROWS.recoverMessageDelivery,
+      input,
+      options
+    );
+  }
+
+  /** `POST /api/v1/messages/{id}/deliveries/{attempt}/written`: confirm positive native
+   *  transcript evidence, without replacing a stored reply, host failure or withdrawal. */
+  async confirmMessageDeliveryWritten(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "written"],
+      WRITE_ROWS.confirmMessageDeliveryWritten,
+      input
     );
   }
 
@@ -3341,6 +3405,34 @@ export class DispatchClient {
 
   async getArtifact(id: string, read: DocumentRead = {}): Promise<Artifact> {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
+  }
+
+  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
+   *  `actor`. Dispatch keeps its rows and answers 204 with no body, or the write's recipients where
+   *  it answers them, and a second delete answers the same and changes nothing, so the mark is read
+   *  from `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
+  async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "DELETE",
+      ["api", "v1", "artifacts", id],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
+   *  answers the document as the restore left it; a live document is answered as it is. */
+  async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "restores"],
+      WRITE_ROWS.restoreArtifact,
+      { actor }
+    );
   }
 
   /** The live document's text (`#liveText`), or with `version` that version as Dispatch's JSON of

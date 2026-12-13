@@ -53,4 +53,4 @@ export function parseFrameJSON(text: string): unknown {
 
 // With the `u` flag a whole surrogate pair is one code point, so only a half standing alone is in
 // the category Cs (surrogate).
-const LONE_SURROGATE = /\p{Cs}/gu;
+export const LONE_SURROGATE = /\p{Cs}/gu;

@@ -373,18 +373,18 @@ means carrying the patch to the new version.
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
-accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
-`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+accepted, first subscribed and closed; a real natsd and listener on loopback, with the copied
+key-value buckets provisioned by `fixturebuckets` before the listener starts (`monitorUrl` is
+natsd's monitoring port); and
 `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
 `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
 each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
 poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
-A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
-its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
-that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll` calls the
-`stop` it answers, which aborts a start still running and stops a stack that started, so a
-`beforeAll` the guard cut off leaves nothing running.
+A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build,
+provisioning or wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps
+a start with that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll`
+calls the `stop` it answers, which aborts a start still running and stops a stack that started,
+so a `beforeAll` the guard cut off leaves nothing running.
 The stack's listener answers `consumer`, so the scenario checks consumer delivery across the
 freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject again
 (`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent during the
@@ -400,19 +400,22 @@ target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall`
 session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
 the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
 command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
-natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
-`listener` built from this checkout (from `packages/envoy`,
-`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
-and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
-step before its Bazel step, which passes the variable to each target it runs
-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
-that builds the two itself can take longer under load than the guard leaves it.
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory containing `natsd`,
+`fixturebuckets` and `listener` as regular files. Build them from this checkout in `packages/envoy`:
+
+```bash
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+```
+
+The `envoy-session-stall` job builds them once before its Bazel step, which passes the directory
+to each target it runs (`--test_env=LEGION_ENVOY_STACK_BIN`). Each stack provisions its own natsd
+and builds nothing. A start refuses a relative directory or a binary that is not a regular file.
+Run the stall commands above with `LEGION_ENVOY_STACK_BIN=<dir>` to use the same setup.
+Without it, each stack builds its own binaries in its scratch directory, which can take longer
+under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
@@ -448,6 +451,11 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts \
   src/__tests__/retired-document-read.live.test.ts
 ```
+
+The launcher's default is trusted `X-Dispatch-User` header identity.
+`identity: "cookie-dev-signin"` instead enables real cookies, loopback-only dev sign-in and insecure cookies for its plain HTTP origin, as the count-filters HTTP driver needs.
+Use its `readDatabase` method to read the isolated database without exposing its DSN.
+`binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
 both a PostgreSQL and a Go.
@@ -2217,7 +2225,7 @@ Known-kind document and picture rendering stays unchanged.
 A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
 It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
 It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
-So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
+So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, not those of the project's other documents, which the list answered.
 It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
 It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
 It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
@@ -2798,3 +2806,28 @@ output names the ask, its issue, the person and the session Dispatch recorded, a
 the text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
 (`gatedWrite`, `src/askgate-marker.ts`), as for a comment; `dispatch api` refuses a POST to the
 answer route in such a session and names `dispatch answer`.
+
+## Accepted user-turn write receipts
+
+`acceptMessageDelivery(id, attempt, {actor}, {writeReceipt: "required", beforeFirstSend?, timing?})` sends the deployed JSON body.
+`timing`, the relay frame's `envoy_stored_at` and the plugin's `plugin_receipt_to_accept_ms`, joins that body for Dispatch's logs only; a frame's first accept sends it, and recovery sends none.
+The options object requests native write confirmation with the declared `write_receipt=required` query parameter.
+Omitting that option keeps legacy acceptance.
+`recoverMessageDelivery(id, attempt, {actor}, {beforeFirstSend?})` reads an existing acceptance by the same session through `POST .../recover`; it cannot spend an unaccepted attempt.
+`confirmMessageDeliveryWritten(id, attempt, {actor})` records positive native transcript evidence through `POST .../written`, not queue success.
+The guard runs after credential trade and before the first acceptance or recovery POST.
+
+The optional response fields are `write_receipt` (`pending`, `written`, or `unconfirmed`) and `written_at`.
+An acceptance or recovery also returns optional `answered=true` for a stored reply, host failure or explicit withdrawal.
+Hosts must not inject that attempt as another turn.
+Old server responses without these fields remain valid.
+An old server ignores the added required-accept parameter and retains its previous acceptance behavior; the new recovery and confirmation endpoints return 404 and never fall back to accept.
+The client validates receipt values when a server supplies them.
+A stored reply, host failure or withdrawal stays authoritative over receipt recovery and expiry without erasing independent receipt evidence.
+
+`dispatch message --in-reply-to <id>` reads the message's conversation before posting a direct reply.
+It names the replying session's attempt of that message: the one it accepted that no Stop withdrew, else its latest that no Stop withdrew, else its latest, never an attempt to another session.
+So a later attempt a Stop withdrew, or a retry's card to the same session, does not take a reply to the attempt the session runs as its turn.
+If the read supplies no such attempt, the command names attempt 1, with `follow_up`: where attempt 1 is withdrawn or another session's, Dispatch answers that reply on the replying session's later attempt by the same rule.
+A reply whose named attempt a Stop withdrew posts nothing, except one the attempt-1 rule above moves to an attempt no Stop withdrew, and the command reports that result.
+

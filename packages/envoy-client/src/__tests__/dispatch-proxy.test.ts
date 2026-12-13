@@ -2496,6 +2496,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   agentMessage: "send-to-agent",
   artifact: "artifact",
   projectArtifact: "artifact",
+  deleteArtifact: "artifact-delete",
+  restoreArtifact: "artifact-restore",
   // `dispatch artifact` checks an inline text before it uploads the text.
   markdownRoundTrip: "artifact",
   // And a Markdown `--path` file's bytes, the same check of a file.
@@ -2543,6 +2545,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   sendRoute: "comment",
   // No named command sends these requests, so `dispatch api --method` is the one to use.
   acceptMessageDelivery: "api",
+  recoverMessageDelivery: "api",
+  confirmMessageDeliveryWritten: "api",
   nameArtifactVersion: "api",
 };
 

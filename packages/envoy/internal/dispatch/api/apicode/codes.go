@@ -146,18 +146,28 @@ var (
 	AnchorOrphaned                     = both("ANCHOR_ORPHANED", http.StatusConflict)
 	// AnsweredAskKept refuses a document write by a credential with no person scope that would
 	// drop or retype the block of an answered ask (docs.ErrAnsweredAskKept).
-	AnsweredAskKept                = both("ANSWERED_ASK_KEPT", http.StatusConflict)
-	ApprovalWaitsOnHuman           = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
-	ApproverMeOnly                 = both("APPROVER_ME_ONLY", http.StatusBadRequest)
-	ArtifactAgentOwned             = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	ArtifactInput                  = both("ARTIFACT_INPUT", http.StatusBadRequest)
-	ArtifactKindMismatch           = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
-	ArtifactLinked                 = both("ARTIFACT_LINKED", http.StatusBadRequest)
-	ArtifactNameTaken              = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	AnsweredAskKept      = both("ANSWERED_ASK_KEPT", http.StatusConflict)
+	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
+	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
+	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
+	// ArtifactDeleted refuses a read or a write of a document its delete marked: every route keyed
+	// by the document answers it but for its events, comments, asks, reviews, check results and
+	// references, and so does an upload under its name or its slug. Its body names who deleted the
+	// document and when (deleted_at, deleted_by) beside the code and the message, which names the
+	// document, who deleted it and when, and says how it comes back (dispatch artifact-restore).
+	// The answer carries Cache-Control: no-store, since a browser may keep a 410 that carries no
+	// cache header and read a restored document as deleted. The document websocket's counterpart
+	// is DOCUMENT_DELETED_CLOSE_CODE (4410).
+	ArtifactDeleted      = both("ARTIFACT_DELETED", http.StatusGone)
+	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
+	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
+	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
+	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	// ArtifactNotDeletable refuses the delete of an issue's primary document and of a document
+	// that plays a role, naming which.
+	ArtifactNotDeletable           = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
 	ArtifactNotFound               = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	ArtifactNotUntouched           = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
 	ArtifactPrimary                = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
-	ArtifactProjectDocument        = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
 	ArtifactReferenceAmbiguous     = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
 	ArtifactRoleName               = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
 	AskAnswerChanged               = both("ASK_ANSWER_CHANGED", http.StatusConflict)
@@ -836,6 +846,11 @@ var (
 var (
 	// APIV1Ended is a /api/v1 path once the deployment's end of /api/v1 has passed (R3.4).
 	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
+
+	// RecoverNoAcceptance means the calling session has no stored acceptance of the attempt
+	// named by POST /api/v1/messages/{id}/deliveries/{attempt}/recover.
+	// Another accepted attempt remains AcceptAlreadyAccepted.
+	RecoverNoAcceptance = v1Only("RECOVER_NO_ACCEPTANCE", http.StatusConflict)
 
 	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
 	// /api/v2 stands at main's freeze

@@ -41,6 +41,8 @@ import {
   DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
   DOCUMENT_CLIENT_ID_PARAMETER,
   DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
+  DOCUMENT_DELETED_CLOSE_CODE,
+  DOCUMENT_DELETED_CLOSE_REASON,
   DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
@@ -166,6 +168,7 @@ import {
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
   SESSION_CLAIM_STALE_MS,
+  SESSION_GONE_HORIZON_MS,
   SESSION_HEARTBEAT_MS,
   SESSION_LIVE_WINDOW_MS,
 } from "../src/envoy-session";
@@ -923,6 +926,18 @@ const ProjectNameMax = ${PROJECT_NAME_MAX}
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
 
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
+// of the document its page read: the page carries a lower count of deletes than the document's
+// own, so it read the document before a delete that has committed since, or the room it joined is
+// stale, loaded before such a delete or holding an update the gate refused. The server sends them
+// in place of any sync when the socket's admission finds the count lower, and on a socket that
+// has joined a room when its token arrives. The page stops the provider, drops its copy of the
+// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
+// reading of it cannot drift apart.
+const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
+const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASON)}
+
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
 // close a browser whose update the document refuses. DocumentBusyCloseCode, 4503, is transient:
@@ -1146,6 +1161,12 @@ ${goNamedValues("HistoricalTreeMember", HISTORICAL_TREE_MEMBER_CLASSES)}
 // that arrangement, so the pane's refresh and the listener's window cannot drift apart.
 const SessionHeartbeat = ${SESSION_HEARTBEAT_MS} * time.Millisecond
 const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
+
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = ${SESSION_GONE_HORIZON_MS} * time.Millisecond
 
 // SessionClaimStale is the claim-staleness duration the Legion daemon reads through
 // sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
@@ -1391,6 +1412,7 @@ const (
 	AgentStreamTurnIDChars = ${AGENT_STREAM_LIMITS.turnIdChars}
 	AgentStreamStopReasonChars = ${AGENT_STREAM_LIMITS.stopReasonChars}
 	AgentStreamWithdrawnMessages = ${AGENT_STREAM_LIMITS.withdrawnMessages}
+	AgentStreamWithdrawnAttemptMax = ${AGENT_STREAM_LIMITS.withdrawnAttemptMax}
 )
 
 func AgentStreamFramesSubject(sessionID string) string {

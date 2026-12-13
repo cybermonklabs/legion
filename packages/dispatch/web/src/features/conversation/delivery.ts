@@ -1,4 +1,4 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDelivery, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentPart } from "../refs/AgentName";
+import { sessionOfAddress } from "../refs/party-mention";
 import type { PostDeletion } from "../refs/post-marks";
 
 /**
@@ -170,24 +171,132 @@ export interface DeliveryOutcome {
   /** ISO-8601, as both `MessageDelivery.created_at` and `CommentDelivery.created_at` carry it. */
   readonly createdAt: string;
   readonly duplicate?: boolean;
-  /** The session the attempt went to answered it with an error instead of a reply (a BTW whose
-   *  side turn failed, a frame the host refused), as `rowAnsweredWithError` reads it off the
-   *  attempt. Absent means it did not. */
+  readonly error?: MessageDelivery["error"];
+  readonly acceptedAs?: MessageDelivery["accepted_as"];
+  readonly writeReceipt?: MessageDelivery["write_receipt"];
+  /** When Dispatch itself failed the attempt because its session was gone with neither a native
+   *  write receipt nor a stored reply. Absent on every other attempt, and once a host failure, a
+   *  stored reply or a positive receipt has replaced that outcome. */
+  readonly writeReceiptExpiredAt?: MessageDelivery["write_receipt_expired_at"];
+  /** Whether a legacy attempt's envelope records the session's own error reply.
+   *  Receipt-aware failures cannot identify whether the host or the listener wrote them. */
   readonly answeredWithError?: boolean;
+  readonly replyId?: MessageDelivery["reply_id"];
+  readonly withdrawnAt?: MessageDelivery["withdrawn_at"];
 }
 
-/**
- * Whether an attempt row records its session's error answer. Dispatch writes an envelope id only
- * for a send the listener accepted (`sendResolvedDelivery`), and every failure Dispatch records
- * itself leaves it null, so a failed row that carries one was failed by the session's own error
- * reply after Dispatch recorded the send. A session that refuses the frame before Dispatch
- * records the send leaves a row no different from a failed send, which a row cannot tell apart.
- */
+/** Legacy failed rows use the envelope-based error interpretation for outcomes and retry guidance.
+ *  Receipt-aware failures do not identify their writer: an old listener can fail an accepted
+ *  attempt too. */
 export function rowAnsweredWithError(row: {
   readonly state: string;
   readonly envelope_id: string | null;
+  readonly write_receipt?: MessageDelivery["write_receipt"];
 }): boolean {
-  return row.state === "failed" && row.envelope_id !== null;
+  return row.state === "failed" && row.envelope_id !== null && row.write_receipt == null;
+}
+
+/** A message's delivery attempt as the delivery rules read it (`attemptOutcome`, `isSafeRetry`,
+ *  `failureGuidance`): how it stands, its receipt evidence and the error stored on it. Every
+ *  surface that draws a message's attempts maps the row here, so each reads the same facts. */
+export function deliveryOutcome(
+  row: MessageDelivery
+): DeliveryOutcome & Pick<MessageDelivery, "error"> {
+  return {
+    // Acceptance reserves the message; only its receipt or stored reply proves delivery.
+    acceptedAs: row.accepted_as,
+    answeredWithError: rowAnsweredWithError(row),
+    createdAt: row.created_at,
+    duplicate: row.duplicate,
+    error: row.error,
+    replyId: row.reply_id,
+    state: deliveryOutcomeState(row.state),
+    withdrawnAt: row.withdrawn_at,
+    writeReceipt: row.write_receipt,
+    writeReceiptExpiredAt: row.write_receipt_expired_at,
+  };
+}
+
+/** The latest attempt's outcome, not the reservation that prevents retrying the same message.
+ *  A stored reply wins. An envelope-backed legacy error reply or a receipt-aware non-expiry
+ *  failure wins over withdrawal and legacy acceptance. The receipt-aware failure does not prove
+ *  which writer stored it. Otherwise a withdrawal wins over a positive native receipt and
+ *  everything below it. Without a withdrawal, a positive native receipt keeps its precedence
+ *  over failure. Dispatch's own expiry reads unconfirmed with its late-arrival warning, then
+ *  comes waiting for the session. A failure stored after the expiry clears that fact, so it is
+ *  told from the expiry by the fact, never by its words. Missing receipts otherwise retain the
+ *  older protocol's acceptance precedence. */
+export type AttemptOutcome =
+  | "none"
+  | "withdrawn"
+  | "answered"
+  | "legacy-accepted"
+  | "written"
+  | "pending"
+  | "unconfirmed"
+  | "refused"
+  | "sending"
+  | "queued"
+  | "sent";
+
+export function attemptOutcome(
+  latest:
+    | Pick<
+        DeliveryOutcome,
+        | "state"
+        | "error"
+        | "acceptedAs"
+        | "answeredWithError"
+        | "writeReceipt"
+        | "writeReceiptExpiredAt"
+        | "replyId"
+        | "withdrawnAt"
+      >
+    | undefined
+): AttemptOutcome {
+  if (latest === undefined) return "none";
+  if (latest.replyId != null) return "answered";
+  if (
+    latest.state === "failed" &&
+    latest.error != null &&
+    latest.writeReceiptExpiredAt == null &&
+    (latest.writeReceipt != null || latest.answeredWithError === true) &&
+    (latest.withdrawnAt != null || latest.writeReceipt !== "written")
+  )
+    return "refused";
+  if (latest.withdrawnAt != null) return "withdrawn";
+  if (latest.writeReceipt === "written") return "written";
+  // With no receipt or envelope-backed error reply, the older plugin's acceptance still means
+  // delivered: a later listener failure cannot undo the session's claim that it took the Send.
+  if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";
+  if (latest.writeReceiptExpiredAt != null) return "unconfirmed";
+  if (latest.state === "failed") return "refused";
+  if (latest.writeReceipt === "pending") return "pending";
+  if (latest.state === "queued") return "queued";
+  if (latest.state === "pending") return "sending";
+  return "sent";
+}
+
+/** Acceptance reserves the stored message, so neither Retry nor a mode change can send it again.
+ *  It does not prove a native write. As with its outcome, only the latest attempt decides. */
+export function acceptedAsUserTurn(
+  attempts: readonly Pick<DeliveryOutcome, "acceptedAs">[]
+): boolean {
+  return attempts.at(-1)?.acceptedAs === "user_turn";
+}
+
+/** A confirmed native write, without claiming that the session stored an answer. */
+export const nativeWrittenText = "Delivered to the session's conversation.";
+
+/** Presentation text for native outcomes, shared by cards, Inbox and the live transcript.
+ *  A new Send is a new stored message, not a Retry of an accepted one. */
+export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
+  if (outcome === "written") return nativeWrittenText;
+  if (outcome === "pending")
+    return "Waiting for the session to confirm a transcript write or store a reply.";
+  if (outcome === "unconfirmed")
+    return "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still arrive if the session resumes. You can send a new message, including to a new session; if this session resumes, both messages may arrive.";
+  return undefined;
 }
 
 /**
@@ -237,9 +346,10 @@ function insideDuplicateWindow(createdAt: string, now: number): boolean {
  */
 export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()): boolean {
   return (
-    attempt.state === "failed" &&
+    attemptOutcome(attempt) === "refused" &&
     attempt.duplicate !== true &&
     attempt.answeredWithError !== true &&
+    attempt.writeReceipt == null &&
     insideDuplicateWindow(attempt.createdAt, now)
   );
 }
@@ -318,6 +428,14 @@ export function keptForRoleParts(role: AgentPart): AgentPart[] {
  *  (`queuedParts`), where `recipient` is that session. */
 export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPart[] {
   return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
+}
+
+/** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
+ *  by `AgentName`; a role address stays text. */
+export function targetPart(target: string | null): AgentPart {
+  if (target === null) return "agent";
+  const sessionId = sessionOfAddress(target);
+  return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
 }
 
 /**

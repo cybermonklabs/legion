@@ -66,9 +66,9 @@ type writersRig struct {
 	arrived chan struct{}
 	release func()
 	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
-	// comment whose held send the settle settles, the ask the follower follows, the targeted message
-	// the session's reply answers, and the untouched document the removal removes.
-	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
+	// comment whose held send the settle settles, the ask the follower follows, and the targeted
+	// message the session's reply answers.
+	issue, spec, notes, notesSlug, mentioned, ask, message string
 }
 
 func newWritersRig(t *testing.T) *writersRig {
@@ -378,15 +378,16 @@ func (r *writersRig) requireNeedsAppended(t *testing.T, after int64, issue strin
 // spec, an issue created waiting on another, a dependency added to an issue, one replaced and an
 // issue's dependencies cleared, an upload and an edit of a document, a comment on the issue and
 // one anchored to the document mentioning a session whose send is held, that send's settle, a
-// reply to a mention whose send was refused, a targeted message's delivery, an ask a session
-// opens, a follow of it, the spec's approval request renewed on a retry and handed back, a
-// settlement opening an ask a session wrote as a block, and the tick indexing a version a build
-// without the block index wrote. The comment path's drives name the sites the path runs in turn
-// (comment): the path itself, which writes the comment's node before its row (queueCommentRow)
-// and its tuples under its event (queueCommentCreated), and who wrote it. Each drive of an issue's
-// dependency list creates in its Ready the issues it needs, and reads back the sign of each needs
-// tuple it appended (requireNeedsAppended): a create and an add assert alone, a replacement
-// retracts the target it drops and asserts the one it adds, and a clear retracts alone.
+// reply to a mention whose send was refused, a targeted message's delivery, a late native write
+// receipt of a direct Send Dispatch expired, an ask a session opens, a follow of it, the spec's
+// approval request renewed on a retry and handed back, a settlement opening an ask a session wrote
+// as a block, and the tick indexing a version a build without the block index wrote. The comment
+// path's drives name the sites the path runs in turn (comment): the path itself, which writes the
+// comment's node before its row (queueCommentRow) and its tuples under its event
+// (queueCommentCreated), and who wrote it. Each drive of an issue's dependency list creates in its
+// Ready the issues it needs, and reads back the sign of each needs tuple it appended
+// (requireNeedsAppended): a create and an add assert alone, a replacement retracts the target it
+// drops and asserts the one it adds, and a clear retracts alone.
 //
 // The drives of a run's writes and of the reasoning kinds run right after the tick's, in this
 // order: a run of the command bar alice asks, a run an older pod recorded that a pass of the
@@ -399,6 +400,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
 	ctx := context.Background()
+	// written is the direct Send whose expired attempt the late receipt's drive confirms.
+	var written string
 	comment := func(name string, sites ...string) []string {
 		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
 	}
@@ -616,6 +619,32 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
 		},
 	}, {
+		// A direct Send to the message's session, whose attempt is left as Dispatch's own expiry
+		// leaves it (reconcileWriteReceipt), pinned to a session no write recorded: the late native
+		// write receipt moves it to sent and records that session's node under its receipt.
+		Name: "api/message_write_receipts.go#writtenDelivery", Database: r.database,
+		Sites: []string{"api/message_write_receipts.go#writtenDelivery", "graphstore/people.go#QueueSessionRecorded"},
+		Ready: func(t *testing.T) {
+			written = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/agents/"+messageSession+"/messages", map[string]any{
+				"body": "Was this written?", "delivery": "steer",
+			}, "alice", http.StatusCreated)).ID
+			r.settledAttempts(t, "message", written, model.DeliveryStateSent)
+			if _, err := r.database.Pool.Exec(ctx, `
+				update message_deliveries
+				set session_id = 'ses_written', accepted_at = now(), accepted_as = 'user_turn', state = 'failed',
+					error = 'Not delivered: the session ended without confirming a transcript write.',
+					write_receipt = 'unconfirmed', write_receipt_expired_at = now()
+				where message_id = $1::uuid and attempt = 1
+			`, written); err != nil {
+				t.Fatalf("leave the Send's attempt expired: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/messages/"+written+"/deliveries/1/written",
+				map[string]any{"actor": sessionActor("ses_written")}, "", http.StatusOK)
+		},
+		Counts: sessionNodeCounted,
+	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
 		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
 		Name: "api/asks.go#openAsk", Database: r.database,
@@ -626,31 +655,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "", http.StatusCreated)).ID
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
-	}, {
-		// The removal of an untouched document of the issue, made just before by typing a title,
-		// with alice's trade-off lens on it: its node stated gone, which the term artifact_removed
-		// counts, and the lens, stale once the row it recorded is deleted, stated gone in the
-		// removal's own write of the stale lenses on the document (refs.StaleLensesOn), whose state
-		// tuple the term lens counts.
-		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
-		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
-		Ready: func(t *testing.T) {
-			removable := decoded[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts",
-				map[string]any{"name": "scratch.md"}, "alice", http.StatusCreated)).Artifact
-			r.removable = removable.ID
-			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/lenses", map[string]any{
-				"on": "dispatch://" + r.issue + "/artifact/" + removable.Slug, "kind": "trade-off",
-			}, "alice", http.StatusCreated)
-		},
-		Drive: func(t *testing.T) {
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
-		},
-		Counts: map[graphcensus.StoredKind][]string{
-			{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"},
-			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
-		},
 	}, {
 		// The follower route's follow of that ask (asks.Follow), whose node it moves onto the
 		// event it appends after it.

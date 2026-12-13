@@ -48,9 +48,7 @@ ARTIFACT_KIND_MISMATCH 400
 ARTIFACT_LINKED 400
 ARTIFACT_NAME_TAKEN 409
 ARTIFACT_NOT_FOUND 404
-ARTIFACT_NOT_UNTOUCHED 409
 ARTIFACT_PRIMARY 400
-ARTIFACT_PROJECT_DOCUMENT 400
 ARTIFACT_REFERENCE_AMBIGUOUS 400
 ARTIFACT_ROLE_NAME 400
 ASK_ANSWERED 409
@@ -281,8 +279,10 @@ WAIT_INPUT 400
 # Added on main after c8a44f97.
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
+ARTIFACT_DELETED 410 # #6573, delete and restore a document of an issue or a project, and a read of a deleted one answers who deleted it and when
 ARTIFACT_EXPIRED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ARTIFACT_MISSING 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
+ARTIFACT_NOT_DELETABLE 409 # #6573, delete and restore a document of an issue or a project, and the delete refuses the primary document and a role document
 ARTIFACT_NOT_ITS_DIGEST 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ARTIFACT_NOT_THE_RUNS 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ARTIFACT_SHAPE_REFUSED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
@@ -349,6 +349,7 @@ PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title 
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READER_WORDS_FORBIDDEN 403 # a person reads their own recorded words alone
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
+RECOVER_NO_ACCEPTANCE 409 # #7226, recovery found no acceptance of this attempt by this session
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else

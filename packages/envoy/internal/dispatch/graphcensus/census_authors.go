@@ -330,21 +330,20 @@ func storedOwners(authors string) string {
 // every session that wrote a decision, a reading or an ask the store names an author of
 // (storedAuthors).
 //
-// A comment mention's attempt is read twice for the same reason: as its row, and as the
-// comment.delivery receipt its settle appends in the transaction that records the session
-// (api's completeCommentDelivery), from which the outbox records that session as well
-// (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
-// keeps its state and its session id in the log whatever becomes of either, so a session only a
-// mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its
+// A delivery attempt is read twice: as its row and as the taken comment.delivery or
+// message.delivery receipt its settle appends when it records the session
+// (api's completeCommentDelivery and completeMessageDelivery). The outbox also records the
+// session a comment mention reached (outbox.mentionReached). The receipt keeps the reached
+// state and session id whatever becomes of the attempt or its post, including a later failure,
+// so that session still owes its node. A fallback copy's row carries no foreign key to its
 // comment, and it holds its session as the attempt's receipt does.
 //
-// R14 is exact about which attempt is a delivery: an attempt the listener took is one, and a
-// pending or failed one is not. So this binds the two states that mean it
-// (model.DeliveryTakenStatesSQL), on an attempt's row and on its receipt alike, the test the
-// writers bind too (graphstore.QueueReached, outbox.mentionReached): an attempt still pending has
-// reached nobody yet and a failed one never will, and counting either here would hold the store to
-// a node no writer is meant to have written. A queued attempt later answered is read by the same
-// test before and after, so the flip to sent owes no node the settle did not already write.
+// R14 counts an attempt as taken only in the two states that mean it
+// (model.DeliveryTakenStatesSQL), on its current row or on any receipt, the same test the
+// writers bind too (graphstore.QueueReached, outbox.mentionReached). A pending attempt or a
+// failed receipt alone proves no reach, but a later failure cannot undo the taken receipt's
+// evidence. A queued attempt later answered is read by the same test before and after, so the
+// flip to sent owes no node the settle did not already write.
 //
 // Only the comments the store holds name a session here (commentWriters), for the reason
 // commentWriterPeople binds the same: a comment left out of the store records no author at all.
@@ -382,12 +381,12 @@ func recordedSessions(authors string) string {
 		union all
 		select f.session_id, null, f.since from ask_followers f
 		union all
-		select case when e.type in ('ask.follower_added', 'comment.delivery') then e.payload->>'session_id'
+		select case when e.type in ('ask.follower_added', 'comment.delivery', 'message.delivery') then e.payload->>'session_id'
 		            when e.payload->'author'->>'kind' = 'session' then e.payload->'author'->>'id' end,
 		       e.id, e.created_at
 		from events e
 		where e.type in ('ask.follower_added', 'ask.opened')
-		   or (e.type = 'comment.delivery' and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
+		   or (e.type in ('comment.delivery', 'message.delivery') and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + `)
 		union all
 		select stored.id, null, stored.at from ` + authors + ` where stored.kind = '` + graphstore.KindSession + `'
 	) sessions

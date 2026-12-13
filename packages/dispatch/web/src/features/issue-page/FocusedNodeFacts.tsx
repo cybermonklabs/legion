@@ -27,6 +27,7 @@ import { markdownText } from "../ask-body/ask-text";
 import {
   type DeliveryOutcome,
   deliveryMode,
+  deliveryOutcome,
   deliveryOutcomeState,
   duplicateText,
   failureGuidance,
@@ -102,7 +103,7 @@ export function FocusedNodeFacts({
   node: FocusedNode;
   state: UserState | undefined;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(node.author);
   const section = useRef<HTMLElement>(null);
   const askId = node.item?.kind === "ask" ? node.item.id : undefined;
   // The session that asked the question the reader is on, whose copy handles stand behind its
@@ -440,15 +441,11 @@ function ItemControls({
       const mode = deliveryMode(row.delivery) ?? "steer";
       const target = message?.target ?? undefined;
       return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
+        ...deliveryOutcome(row),
         key: `${row.message_id}:${index}`,
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
         recipient: recipient(row.session_id, undefined, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
-        state: deliveryOutcomeState(row.state),
         surface: "card" as const,
       };
     }),

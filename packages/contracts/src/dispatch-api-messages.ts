@@ -52,14 +52,23 @@ export const messageDeliveryFields = {
    */
   requested_by: ActorSchema.nullable().optional(),
   /**
-   * The attempt's session took the message as its user's own turn
-   * (`POST /api/v1/messages/{id}/deliveries/{attempt}/accept`), and when. At most one attempt of
-   * a message is ever accepted; null on every other attempt, absent from a Dispatch older than the
-   * fields. The session said it took the message, so this outranks a `failed` state the send
-   * recorded afterwards.
+   * The session reserved this attempt as its user's turn, and when. At most one attempt of
+   * a message is accepted. Null on other attempts and absent from older servers.
+   * Legacy accepts retain their previous acceptance precedence. Receipt-aware accepts need
+   * a native write receipt or a stored reply before acceptance alone means delivered.
    */
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
+  /** Absent on legacy accepts. Acceptance reserves the attempt; only a native write confirms it.
+   *  Unconfirmed records that the session went away without a write receipt or stored reply.
+   *  A later reply, host failure or withdrawal changes its own outcome fields, not this evidence. */
+  write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullable().optional(),
+  written_at: z.string().nullable().optional(),
+  /** When Dispatch itself failed this attempt because its session was gone with neither a native
+   *  write receipt nor a stored reply. A host failure, stored reply or native write receipt stored
+   *  later clears it, so a failed attempt without it is the host's own outcome. Absent when no
+   *  expiry stands, and from older servers. */
+  write_receipt_expired_at: z.string().nullable().optional(),
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`
    *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
@@ -173,6 +182,9 @@ export const messageDeliveryEventPayloadFields = {
    *  false. */
   duplicate: z.boolean().optional(),
   error: z.string().optional(),
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
 };
 
 export const WrittenMessageDeliveryEventPayloadSchema = z
@@ -194,6 +206,9 @@ export const MessageDeliveryEventPayloadSchema = z.object({
   state: messageDeliveryEventPayloadFields.state.optional(),
   duplicate: messageDeliveryEventPayloadFields.duplicate,
   error: messageDeliveryEventPayloadFields.error,
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
 });
 
 /** `message.accepted`: the session an attempt went to took the message as its user's own turn.

@@ -67,6 +67,9 @@ export const AGENT_STREAM_LIMITS = {
   stopReasonChars: 200,
   /** Dispatch message ids in a stopped answer. */
   withdrawnMessages: 100,
+  /** The highest attempt a stopped answer's `withdrawn_attempts` names: Dispatch keeps an
+   *  attempt in a Postgres `integer` column. */
+  withdrawnAttemptMax: 2_147_483_647,
 } as const;
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
@@ -411,11 +414,37 @@ export type AgentStreamInterrupt = {
   readonly turnId: string;
 };
 
-/** A stop answer on the request's reply subject. It does not repeat the turn id. */
+/**
+ * A stop answer on the request's reply subject. It does not repeat the turn id.
+ *
+ * A stopped answer may carry `withdrawn_attempts`, parallel to `withdrawn`: its i-th entry is
+ * the attempt of the i-th message the session withdrew, which Dispatch withdraws exactly, or
+ * `null` where the session does not know which attempt of that message it withdrew, for which
+ * Dispatch withdraws the message's newest attempt to the session at the press while every other
+ * entry keeps its attempt. An answer without it, as a plugin built before it sends, has
+ * Dispatch withdraw each message's newest attempt to the session at the press; a Dispatch built
+ * before it reads it as an extension and does the same. The field is forbidden on the other two
+ * outcomes, as `withdrawn` is.
+ */
 export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
-  | { readonly outcome: "stopped"; readonly withdrawn: string[]; readonly reason?: never }
-  | { readonly outcome: "nothing_to_stop"; readonly withdrawn?: never; readonly reason?: never }
-  | { readonly outcome: "cannot_stop"; readonly withdrawn?: never; readonly reason: string }
+  | {
+      readonly outcome: "stopped";
+      readonly withdrawn: string[];
+      readonly withdrawn_attempts?: (number | null)[];
+      readonly reason?: never;
+    }
+  | {
+      readonly outcome: "nothing_to_stop";
+      readonly withdrawn?: never;
+      readonly withdrawn_attempts?: never;
+      readonly reason?: never;
+    }
+  | {
+      readonly outcome: "cannot_stop";
+      readonly withdrawn?: never;
+      readonly withdrawn_attempts?: never;
+      readonly reason: string;
+    }
 );
 
 function isWireObject(value: unknown): value is Record<string, unknown> {
@@ -478,16 +507,42 @@ function isWithdrawnMessageList(value: unknown): value is string[] {
   return true;
 }
 
+// One entry for each withdrawn message, each a whole number from 1 to withdrawnAttemptMax or null
+// for an attempt the session does not know, as Go's parseWithdrawnAttempts reads them.
+function isWithdrawnAttemptList(value: unknown, length: number): value is (number | null)[] {
+  if (!Array.isArray(value) || value.length !== length) return false;
+  for (const attempt of value) {
+    if (attempt === null) continue;
+    if (
+      typeof attempt !== "number" ||
+      !Number.isInteger(attempt) ||
+      attempt < 1 ||
+      attempt > AGENT_STREAM_LIMITS.withdrawnAttemptMax
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isInterruptAnswer(value: unknown): value is AgentStreamInterruptAnswer {
   if (!isWireObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL) return false;
   switch (value["outcome"]) {
-    case "stopped":
-      return !("reason" in value) && isWithdrawnMessageList(value["withdrawn"]);
+    case "stopped": {
+      const withdrawn = value["withdrawn"];
+      return (
+        !("reason" in value) &&
+        isWithdrawnMessageList(withdrawn) &&
+        (!("withdrawn_attempts" in value) ||
+          isWithdrawnAttemptList(value["withdrawn_attempts"], withdrawn.length))
+      );
+    }
     case "nothing_to_stop":
-      return !("withdrawn" in value) && !("reason" in value);
+      return !("withdrawn" in value) && !("withdrawn_attempts" in value) && !("reason" in value);
     case "cannot_stop":
       return (
         !("withdrawn" in value) &&
+        !("withdrawn_attempts" in value) &&
         isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars)
       );
     default:

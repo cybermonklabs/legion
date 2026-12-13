@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
@@ -12,6 +13,7 @@ import type {
   Comment,
   IssueDetails,
   Message,
+  MessageDelivery,
   MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
@@ -67,6 +69,13 @@ const test = (name: string, body: () => Promise<void>): void =>
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
+}
+
+function listed(agents: Agent[]): void {
+  restores.push(
+    spyOn(api, "listAgents").mockResolvedValue(agents),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(agents))
+  );
 }
 
 const session: Agent = {
@@ -267,7 +276,7 @@ test("a thread opened at its first unread message is the page's own move", async
 });
 
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -299,7 +308,7 @@ test("an Agent row's card draws the message, the session's reply and the compose
 });
 
 function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -338,6 +347,219 @@ test("a reply the session took as a user turn says so and links the live view", 
   expect(note.textContent).toBe("Taken as a turn of the live conversation.");
   const live = screen.getByRole("link", { name: "Live view" });
   expect(live.getAttribute("href")).toBe("/agents/planner/live");
+  expect(screen.queryByText(/Not delivered:/)).toBeNull();
+});
+
+for (const [receipt, earlierWritten] of [
+  ["pending", false],
+  ["unconfirmed", false],
+  ["written", false],
+  ["pending", true],
+  ["unconfirmed", true],
+] as const) {
+  test(`Inbox shows a native ${receipt} outcome without inventing a transcript write${earlierWritten ? " despite an earlier written attempt" : ""}`, async () => {
+    const latest: MessageDelivery = {
+      accepted_as: "user_turn",
+      accepted_at: "2026-10-12T01:00:05Z",
+      attempt: earlierWritten ? 2 : 1,
+      created_at: "2026-10-12T01:00:01Z",
+      delivery: "steer",
+      duplicate: false,
+      envelope_id: "envelope-1",
+      error: receipt === "unconfirmed" ? "not confirmed" : null,
+      message_id: "message-1",
+      reply_id: null,
+      requested_by: null,
+      session_id: "planner",
+      state: receipt === "unconfirmed" ? "failed" : "sent",
+      write_receipt: receipt,
+      ...(receipt === "unconfirmed" ? { write_receipt_expired_at: "2026-10-12T02:00:05Z" } : {}),
+    };
+    spy("listAgents", [session]);
+    spy("listAgentMessages", [
+      {
+        message: message("message-1", "Have a look at the build", {
+          deliveries: [
+            ...(earlierWritten
+              ? [
+                  {
+                    ...latest,
+                    attempt: 1,
+                    state: "sent",
+                    error: null,
+                    write_receipt: "written",
+                    write_receipt_expired_at: undefined,
+                  } as const,
+                ]
+              : []),
+            latest,
+          ],
+        }),
+        replies: [],
+      } satisfies MessageRead,
+    ]);
+    renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    const body = await screen.findByTestId("inbox-thread-agent");
+    if (receipt === "written") {
+      expect(await within(body).findByTestId("agent-reply-accepted")).toBeInTheDocument();
+    } else {
+      await within(body).findByText(
+        receipt === "pending" ? /Waiting for the session to confirm/ : /Not delivered:/
+      );
+      expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
+    }
+    if (receipt === "unconfirmed") {
+      expect(body).toHaveTextContent(/may still arrive if the session resumes/);
+      expect(body).not.toHaveTextContent(/session answered with an error/i);
+      expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull();
+    }
+  });
+}
+
+test("Inbox shows a failed no-envelope pending receipt instead of Waiting and keeps the new-message composer", async () => {
+  const error = "The session did not answer the listener.";
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: [
+          {
+            ...messageDeliveryFields(),
+            accepted_as: "user_turn",
+            attempt: 1,
+            created_at: "2026-10-12T01:00:01Z",
+            delivery: "steer",
+            envelope_id: null,
+            error,
+            message_id: "message-1",
+            reply_id: null,
+            session_id: "planner",
+            state: "failed",
+            write_receipt: "pending",
+          },
+        ],
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const body = await screen.findByTestId("inbox-thread-agent");
+  expect(await within(body).findByText(/^Failed:/)).toHaveTextContent(error);
+  expect(within(body).queryByText(/Waiting for|Delivered to/)).toBeNull();
+  expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
+  expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull();
+});
+
+// Dispatch reads a message with every attempt it has. A message to a role reaches whichever
+// session holds the role, so once the role passes from the planner to the reviewer, a Retry adds
+// an attempt that names the reviewer. Each session's Agent row reads its own latest attempt.
+for (const reader of ["planner", "reviewer"] as const) {
+  test(`the ${reader}'s Agent row reads its own attempt of a role's message the reviewer took over`, async () => {
+    const error = "no live session reviewer";
+    const attempt = {
+      ...messageDeliveryFields(),
+      delivery: "steer",
+      message_id: "message-1",
+      reply_id: null,
+    } as const;
+    spy("listAgents", [session, { ...session, session_id: "reviewer", title: "Reviewer" }]);
+    spy("listAgentMessages", [
+      {
+        message: message("message-1", "Have a look at the build", {
+          deliveries: [
+            {
+              ...attempt,
+              attempt: 1,
+              created_at: "2026-10-12T01:00:01Z",
+              envelope_id: "envelope-1",
+              error: null,
+              session_id: "planner",
+              state: "sent",
+            },
+            {
+              ...attempt,
+              attempt: 2,
+              created_at: "2026-10-12T01:05:01Z",
+              envelope_id: null,
+              error,
+              session_id: "reviewer",
+              state: "failed",
+            },
+          ],
+          target: "role:planner",
+        }),
+        replies: [],
+      } satisfies MessageRead,
+    ]);
+    renderCard(
+      reader === "planner"
+        ? plannerAgentRow({ unread_reply_ids: [] })
+        : agentRow("message-1", {
+            ref: "/agents/reviewer/live",
+            session: { id: "reviewer", name: "Reviewer" },
+            subject: "Have a look at the build",
+            unread_reply_ids: [],
+          })
+    );
+    const body = await screen.findByTestId("inbox-thread-agent");
+    await waitFor(() => expect(body.textContent).toContain("Have a look at the build"));
+    if (reader === "planner") {
+      expect(body).not.toHaveTextContent(error);
+      expect(within(body).queryByText(/^Failed:/)).toBeNull();
+    } else {
+      expect(within(body).getByText(/^Failed:/)).toHaveTextContent(error);
+    }
+  });
+}
+
+// An attempt of a role's message that the listener kept for the role recorded no session, so its
+// line names the role's address, not the session whose Agent row draws it; the session's own
+// later attempt still heads the status.
+test("an Agent row names the role for an earlier attempt kept for it, not its own session", async () => {
+  const error = "no live session planner";
+  const attempt = {
+    ...messageDeliveryFields(),
+    delivery: "steer",
+    message_id: "message-1",
+    reply_id: null,
+  } as const;
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: [
+          {
+            ...attempt,
+            attempt: 1,
+            created_at: "2026-10-12T01:00:01Z",
+            envelope_id: "envelope-1",
+            error: null,
+            session_id: "",
+            state: "queued",
+          },
+          {
+            ...attempt,
+            attempt: 2,
+            created_at: "2026-10-12T01:05:01Z",
+            envelope_id: null,
+            error,
+            session_id: "planner",
+            state: "failed",
+          },
+        ],
+        target: "role:planner",
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const body = await screen.findByTestId("inbox-thread-agent");
+  expect(await within(body).findByText(/^Failed:/)).toHaveTextContent(error);
+  expect(
+    within(body).getByText(
+      /^Attempt 1: Kept for role:planner: the role's next session gets it if one takes the role within one hour$/
+    )
+  ).toBeTruthy();
 });
 
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
@@ -356,7 +578,7 @@ test("a session the live list no longer holds says so and offers no composer", a
   // The reply is read as soon as the ended note shows, and only a loaded engine has drawn it by
   // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
-  spy("listAgents", []);
+  listed([]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -378,7 +600,7 @@ test("a session the live list no longer holds says so and offers no composer", a
 });
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
-  spy("listAgents", [{ ...session, capabilities: [] }]);
+  listed([{ ...session, capabilities: [] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -394,7 +616,7 @@ test("a listed session that advertises no delivery mode warns above its composer
 // A list that holds only capabilities that are no delivery mode takes no message either, and the
 // warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
-  spy("listAgents", [{ ...session, capabilities: ["future-capability"] }]);
+  listed([{ ...session, capabilities: ["future-capability"] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -525,7 +747,7 @@ test("a comment thread on a project document heads each turn with the document's
 });
 
 test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -652,7 +874,7 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(thread).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
   cleanup();
 
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -744,7 +966,7 @@ function cardOf(id: string): HTMLElement {
 // no refusal, no pending turn, no Retry that would send it as a reply there - and the refused
 // card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy(
     "listAgentMessages",
     ["1", "2"].map(
@@ -823,7 +1045,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", { pending: [] });
-  spy("listAgents", [session]);
+  listed([session]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },
     { message: message("message-2", "Question two"), replies: [] },
@@ -899,7 +1121,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
 // refusal has no Retry there, and the box says what it can do: Discard, to write a reply to the
 // newer message - never "reply to that message again", which it offers no way to do.
 test("an Agent card whose thread moves on under a refused reply says what its box can do", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   const answer = (id: string, body: string, at: string) =>
     message(id, body, {
       author: { id: "planner", kind: "session" },
@@ -939,7 +1161,7 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
 });
 
 test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Which checks have you read?"),

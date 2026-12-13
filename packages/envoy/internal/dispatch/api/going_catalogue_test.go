@@ -33,7 +33,6 @@ import (
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
-	"DELETE /api/v1/artifacts/{id}",
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
@@ -129,6 +128,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/me/inbox/read-by-type",
 	"POST /api/v1/messages/{id}/deliveries",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/recover",
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/written",
 	"POST /api/v1/priorities",
 	"POST /api/v1/projects/{key}/architecture-source/sync",
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
@@ -729,6 +730,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
 // row that names no Successor has
 // no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
+// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
+// row whose successor is its own /api/v2 mount;
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
@@ -743,6 +746,13 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		declared[name] = true
 		if row.Successor.Method != "" {
 			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
+		}
+	}
+	for _, row := range served.routeRows() {
+		if row.Versions == bothVersions {
+			name := row.Method + " /api/v1" + row.Pattern
+			declared[name] = true
+			successors[name] = row.Method + " /api/v2" + row.Pattern
 		}
 	}
 	awaiting := readAwaitingV2Routes(t)

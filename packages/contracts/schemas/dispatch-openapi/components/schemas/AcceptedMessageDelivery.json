@@ -13,6 +13,9 @@
         "string"
       ]
     },
+    "answered": {
+      "type": "boolean"
+    },
     "attempt": {
       "type": "integer"
     },
@@ -70,8 +73,24 @@
       "format": "date-time",
       "type": "string"
     },
+    "write_receipt": {
+      "enum": [
+        "pending",
+        "written",
+        "unconfirmed"
+      ],
+      "type": "string"
+    },
+    "write_receipt_expired_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
+    },
+    "written_at": {
+      "format": "date-time",
+      "type": "string"
     }
   },
   "required": [

@@ -1,6 +1,7 @@
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { dispatchMessageId } from "./codex-message-id"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -23,6 +24,18 @@ export type CodexTranscriptEvent =
       readonly at: number
     }
   | { readonly kind: "user"; readonly id: string; readonly text: string; readonly at: number }
+  | {
+      readonly kind: "native-user"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+    }
+  | {
+      readonly kind: "hook-context"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+    }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
   | { readonly kind: "reasoning"; readonly id: string; readonly text: string; readonly at: number }
   | {
@@ -83,7 +96,15 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
   } catch {
     return []
   }
-  const line = record(parsed)
+  return transcriptEventsFromValue(parsed, now)
+}
+
+/** Maps a decoded rollout line; callers decide whether malformed JSON is an error. */
+export function transcriptEventsFromValue(
+  value: unknown,
+  now: number = Date.now(),
+): CodexTranscriptEvent[] {
+  const line = record(value)
   const payload = record(line?.["payload"])
   if (line === undefined || payload === undefined) return []
   const at = lineTime(line, now)
@@ -116,6 +137,34 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
       return [{ at, effort, kind: "settings", model }]
     }
     case "response_item": {
+      if (kind === "message" && payload["role"] === "developer") {
+        const metadata = record(payload["internal_chat_message_metadata_passthrough"])
+        const kinds = metadata?.["content_item_kinds"]
+        if (Array.isArray(kinds) && kinds.includes("hooks.additional_context")) {
+          return [
+            {
+              at,
+              kind: "hook-context",
+              id: text(payload["id"]) ?? `hook-${at}`,
+              text: contentText(payload["content"]),
+            },
+          ]
+        }
+      }
+      if (kind === "message" && payload["role"] === "user") {
+        const metadata = record(payload["internal_chat_message_metadata_passthrough"])
+        const kinds = metadata?.["content_item_kinds"]
+        const id = text(payload["id"])
+        const prompt = contentText(payload["content"])
+        if (
+          id !== undefined &&
+          Array.isArray(kinds) &&
+          kinds.includes("user.text") &&
+          dispatchMessageId(prompt) !== undefined
+        ) {
+          return [{ at, id, kind: "native-user", text: prompt }]
+        }
+      }
       if (kind === "message" && payload["role"] === "assistant") {
         const id = text(payload["id"]) ?? `assistant-${at}`
         return [{ at, id, kind: "assistant", text: contentText(payload["content"]) }]
@@ -155,9 +204,9 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
 
 export interface TranscriptFollower {
   stop(): void
-  readonly caughtUp: boolean
-  /** Calls once after the initial read or stop. The returned function cancels the call. */
-  onCaughtUp(callback: () => void): () => void
+  /** Reads through a size snapshot taken after this call, even when another read is in flight.
+   *  A missing file waits for a later poll. Stop releases pending reads without reading more. */
+  read(signal?: AbortSignal): Promise<void>
 }
 
 const TRANSCRIPT_POLL_MS = 500
@@ -182,17 +231,16 @@ export function followTranscript(
   let reading = false
   let again = false
   let watcher: FSWatcher | undefined
-  let caughtUp = false
-  const catchUpCallbacks = new Set<() => void>()
-  let decoder = new TextDecoder()
-  const finishCatchUp = (): void => {
-    if (caughtUp) return
-    caughtUp = true
-    for (const callback of catchUpCallbacks) {
-      catchUpCallbacks.delete(callback)
-      callback()
+  let requested = 0
+  const readers = new Map<number, () => void>()
+  const finishRead = (through: number): void => {
+    for (const [request, resolve] of readers) {
+      if (request > through) break
+      readers.delete(request)
+      resolve()
     }
   }
+  let decoder = new TextDecoder()
 
   const read = async (): Promise<void> => {
     if (stopped) return
@@ -204,6 +252,9 @@ export function followTranscript(
     try {
       do {
         again = false
+        // A request made after this pass starts needs another pass: this one's size snapshot
+        // may already be stale, even while its lines or its file close are still being awaited.
+        const through = requested
         let handle: Awaited<ReturnType<typeof open>> | undefined
         try {
           handle = await open(path, "r")
@@ -234,7 +285,7 @@ export function followTranscript(
               newline = partial.indexOf("\n")
             }
           }
-          finishCatchUp()
+          finishRead(through)
         } finally {
           await handle.close()
         }
@@ -258,24 +309,25 @@ export function followTranscript(
   timer.unref?.()
   void read()
   return {
-    get caughtUp() {
-      return caughtUp
-    },
-    onCaughtUp: (callback) => {
-      if (caughtUp) {
-        callback()
-        return () => undefined
+    read: (signal) => {
+      if (signal?.aborted) return Promise.reject(signal.reason)
+      if (stopped) return Promise.resolve()
+      const request = ++requested
+      const result = Promise.withResolvers<void>()
+      const abort = (): void => {
+        readers.delete(request)
+        result.reject(signal?.reason)
       }
-      catchUpCallbacks.add(callback)
-      return () => {
-        catchUpCallbacks.delete(callback)
-      }
+      readers.set(request, result.resolve)
+      signal?.addEventListener("abort", abort, { once: true })
+      void read()
+      return result.promise.finally(() => signal?.removeEventListener("abort", abort))
     },
     stop: () => {
       stopped = true
       clearInterval(timer)
       watcher?.close()
-      finishCatchUp()
+      finishRead(requested)
     },
   }
 }
