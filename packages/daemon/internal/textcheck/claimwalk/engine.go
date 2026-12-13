@@ -51,26 +51,23 @@ func walkTablesSSA(root string, tables []string, methods ...string) ([]*tableWal
 		relations[i] = newTableRelation(table)
 		walks[i] = &tableWalk{table: table, relation: relations[i]}
 	}
+	var declarations []Declaration
+	var calls []Call
 	err := eachSourceTarget(root, func(program *sourceProgram) error {
 		reader := newSSAValueReader(program)
 		reader.relations = relations
 		reader.findDirectives()
 		uses := newSSASourceUses(program)
-		declarations := program.methodDeclarations()
-		calls := program.namedCalls(methods)
-		for _, walk := range walks {
-			for _, declaration := range declarations {
-				if !slices.Contains(walk.output.Declarations, declaration) {
-					walk.output.Declarations = append(walk.output.Declarations, declaration)
-				}
-			}
-			for _, call := range calls {
-				if !slices.Contains(walk.output.Calls, call) {
-					walk.output.Calls = append(walk.output.Calls, call)
-				}
+		for _, declaration := range program.methodDeclarations() {
+			if !slices.Contains(declarations, declaration) {
+				declarations = append(declarations, declaration)
 			}
 		}
-		reads := make([]bool, len(walks))
+		for _, call := range program.namedCalls(methods) {
+			if !slices.Contains(calls, call) {
+				calls = append(calls, call)
+			}
+		}
 		for _, send := range program.sends() {
 			if send.reason != "" {
 				return program.sendError(send.call, send.reason)
@@ -95,8 +92,9 @@ func walkTablesSSA(root string, tables []string, methods ...string) ([]*tableWal
 				if alternative.data.migration != "" {
 					statement := program.statementAt(call)
 					statement.Text = "{" + alternative.data.migration + ".SQL}"
+					migration := ssaStatement{statement, program.program.Fset.Position(program.callPosition(call)), true}
 					for _, walk := range walks {
-						walk.found = append(walk.found, ssaStatement{statement, program.program.Fset.Position(program.callPosition(call)), true})
+						walk.found = append(walk.found, migration)
 					}
 					continue
 				}
@@ -104,10 +102,14 @@ func walkTablesSSA(root string, tables []string, methods ...string) ([]*tableWal
 				if !known {
 					return program.sendError(call, "a text that reads {"+alternative.data.label+"}: "+alternative.data.reason)
 				}
-				for i, walk := range walks {
-					var err error
-					if reads[i], err = walk.relation.readsTable(text); err != nil {
+				var reading []*tableWalk
+				for _, walk := range walks {
+					reads, err := walk.relation.readsTable(text)
+					if err != nil {
 						return program.sendError(call, err.Error())
+					}
+					if reads {
+						reading = append(reading, walk)
 					}
 				}
 				// The walk read the whole text and judged it, so each constant and
@@ -116,14 +118,14 @@ func walkTablesSSA(root string, tables []string, methods ...string) ([]*tableWal
 				uses.calls[call] = true
 				uses.consume(alternative.data)
 				uses.consumePassed(alternative.passed)
-				for i, walk := range walks {
-					if !reads[i] {
-						continue
-					}
-					statement := program.statementAt(call)
-					statement.Text = flatten(rendered(text))
-					position := program.callPosition(call)
-					walk.found = append(walk.found, ssaStatement{statement, program.program.Fset.Position(position), false})
+				if len(reading) == 0 {
+					continue
+				}
+				statement := program.statementAt(call)
+				statement.Text = flatten(rendered(text))
+				read := ssaStatement{statement, program.program.Fset.Position(program.callPosition(call)), false}
+				for _, walk := range reading {
+					walk.found = append(walk.found, read)
 				}
 			}
 		}
@@ -146,11 +148,14 @@ func walkTablesSSA(root string, tables []string, methods ...string) ([]*tableWal
 			reader.relations = []*tableRelation{walk.relation}
 			walk.unreadUses = append(walk.unreadUses, uses.unread(walk.relation, reader)...)
 		}
-		reader.relations = relations
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	for _, walk := range walks {
+		walk.output.Declarations = slices.Clone(declarations)
+		walk.output.Calls = slices.Clone(calls)
 	}
 	return walks, nil
 }

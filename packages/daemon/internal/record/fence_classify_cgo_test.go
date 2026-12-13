@@ -48,7 +48,7 @@ func isProjectRead(text string) (bool, error) {
 	if with, ok := selected["withClause"].(map[string]any); ok && with["recursive"] == true {
 		return true, nil
 	}
-	keys := statementKeysOf(selected)
+	keys := statementKeysWithin(selected, nil)
 	return !keys.column && !(keys.repo && keys.repoPart), nil
 }
 
@@ -63,12 +63,6 @@ func (k statementKeys) and(other statementKeys) statementKeys {
 
 func (k statementKeys) or(other statementKeys) statementKeys {
 	return statementKeys{k.column && other.column, k.repo && other.repo, k.repoPart && other.repoPart}
-}
-
-// statementKeysOf is the keys that bind node, a parse tree (statementKeysWithin, with no WITH
-// query known).
-func statementKeysOf(node any) statementKeys {
-	return statementKeysWithin(node, nil)
 }
 
 // statementKeysWithin is the keys that bind node, a parse tree, where ctes are the keys of each
