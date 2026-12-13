@@ -990,7 +990,7 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	rig.narrowAgentCapture(t)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
-	topicAck := make(chan error, 1)
+	topicAck := make(chan topicAnswer, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
 
 	// Drive the deadline while the scan is waiting for the stream's answer.
@@ -999,7 +999,7 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	outbox := holding(t, deps)
 	done := make(chan struct{})
 	go func() { defer close(done); outbox.scan(ctx, unfenced{}) }()
-	awaitTopicAck(t, topicAck)
+	awaitTopicAck(t, topicAck, contracts.DispatchIssueSubject("TT", "T-1", event.Type))
 	expireForwardAck(t, ack)
 	testwait.Receive(t, "the scan after its forward acknowledgement deadline", done)
 
@@ -1021,10 +1021,18 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 // clock drives both topic acknowledgements and the forward, but only the forward should time out.
 // Expired with the forward, the project copy fails as not acknowledged ("timeout waiting for
 // ack"), and its event keeps the owner's topic family unreached while it backs off, which holds
-// every later event of that owner behind it (planChains).
+// every later event of that owner behind it (planChains). IssueEventKey tells the legacy copy:
+// it reads the rig's keys (T-1) in the old form, which CanonicalTopic does not, since T is no
+// project key.
 type reportTopicAck struct {
 	Publisher
-	result chan<- error
+	result chan<- topicAnswer
+}
+
+// topicAnswer is the stream's answer to one send reportTopicAck relays, with the send's topic.
+type topicAnswer struct {
+	topic string
+	err   error
 }
 
 func (p reportTopicAck) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -1033,12 +1041,12 @@ func (p reportTopicAck) WindowUntil(deadline func() time.Time) bus.Sender {
 
 type reportedTopicWindow struct {
 	bus.Sender
-	result chan<- error
+	result chan<- topicAnswer
 }
 
 func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := w.Sender.PublishAsync(item)
-	if _, legacy := contracts.CanonicalTopic(item.Topic); legacy {
+	if _, legacy, _ := contracts.IssueEventKey(item.Topic); legacy {
 		return answer
 	}
 	relayed := make(chan error, 1)
@@ -1046,17 +1054,23 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 		err := <-answer
 		relayed <- err
 		select {
-		case w.result <- err:
+		case w.result <- topicAnswer{topic: item.Topic, err: err}:
 		default:
 		}
 	}()
 	return relayed
 }
 
-func awaitTopicAck(t *testing.T, result <-chan error) {
+// awaitTopicAck waits for the answer reportTopicAck relays and fails unless it is projectTopic's:
+// any earlier send's answer leaves the project copy's acknowledgement racing the forward's deadline.
+func awaitTopicAck(t *testing.T, result <-chan topicAnswer, projectTopic string) {
 	t.Helper()
-	if err := testwait.Receive(t, "the stream acknowledging both issue subjects before the forward's deadline", result); err != nil {
-		t.Fatalf("publish to the issue subjects: %v", err)
+	answer := testwait.Receive(t, "the stream acknowledging both issue subjects before the forward's deadline", result)
+	if answer.topic != projectTopic {
+		t.Fatalf("the wait ended on the stream's answer to %s, want its answer to %s, the issue subject sent last", answer.topic, projectTopic)
+	}
+	if answer.err != nil {
+		t.Fatalf("publish to the issue subjects: %v", answer.err)
 	}
 }
 

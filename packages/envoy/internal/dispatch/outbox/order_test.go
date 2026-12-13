@@ -290,16 +290,16 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
 		})
 	}
-	topicAck := make(chan error, 1)
+	topic := contracts.LegacyDispatchIssueSubject("T-1", first.Type)
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
+	topicAck := make(chan topicAnswer, 1)
 	publisher := reportTopicAck{Publisher: rig.client, result: topicAck}
 	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roles.Windows{Now: roleRigNow})
 	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, func() {
-		awaitTopicAck(t, topicAck)
+		awaitTopicAck(t, topicAck, projectTopic)
 		expireForwardAck(t, ack)
 	})
 	defer stop()
-	topic := contracts.LegacyDispatchIssueSubject("T-1", first.Type)
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
 	// A first event left owing the project subject holds the later events behind it on the topic
 	// family (reportTopicAck), so the wait below would read stream snapshots until the binary's
 	// give-up moment and fail inside a snapshot read; this check names that state at once.
