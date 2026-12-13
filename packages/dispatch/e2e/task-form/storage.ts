@@ -150,9 +150,13 @@ interface TaskBoxQuote {
   /** The words of the chosen item's first paragraph. */
   first: string;
   positive: boolean;
-  /** The quote, absent where a refused quote has no finder text to name: no box quote can select
-   *  the item then, under any reading of it. */
+  /** The quote, absent where a refused quote has nothing to name (unquotable): no box quote can
+   *  select the item then, under any reading of it. */
   quote?: string;
+  /** What a refused task form's quote names where its first paragraph holds only the comment. */
+  quoted?: string;
+  /** Why a refused quote is absent: the record's label and reason. */
+  unquotable?: { label: string; reason: string };
   selected: boolean;
   word: string;
   withText: string;
@@ -182,14 +186,18 @@ function finderText(block: Node): string {
 }
 
 /** A row's task-box quote. A quote that must select names a task by its words, or a plain item by
- *  its literal box. A quote that must be refused names, after a box, the text the finder reads
- *  where the chosen item's own text stands, so that only a reading of that text as the item's task
- *  could select it: the item's own text, else that of the first block after it that holds any. A
- *  task's box is its state, not text, so a box that text holds is literal and stays in it, after
- *  the selector the finder takes the quote's first box as. The text stops before its first
- *  backtick or `**`, which the finder reads as an inline delimiter and, left open, refuses the
- *  quote for (pmdoc's UnbalancedInlineMark) rather than miss it. With no list item, the quote
- *  names the document's first such text. Where no block holds any, there is no quote. */
+ *  its literal box. A quote that must be refused names, after a box, the text the finder reads in
+ *  the chosen item's first paragraph: the finder matches a box quote only inside a list item's first
+ *  paragraph (listItemQuoteMatches), so only a reading of that item as a task could select it. A
+ *  plain item whose first paragraph holds no text the finder reads, and a document with no list
+ *  item, have no quote: no box quote can select either. A task form's first paragraph holds only
+ *  the comment, whose value the finder never matches, so its quote names the text of the first block
+ *  after it that holds any: only a reading that put that block's text in the task's first paragraph
+ *  could select it. Where no block holds any, it has no quote. A task's box is its state, not
+ *  text, so a box that text holds is literal and stays in it, after the selector the finder takes
+ *  the quote's first box as. The text stops before its first backtick or `**`, which the finder
+ *  reads as an inline delimiter and, left open, refuses the quote for (pmdoc's
+ *  UnbalancedInlineMark) rather than miss it. */
 export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   const candidates: { node: Node; path: number[]; prefix: string }[] = [];
   // Every node in document order, with the finder's text of each.
@@ -230,10 +238,11 @@ export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   const isTask = typeof chosen?.node.attrs?.checked === "boolean";
   const box = chosen?.node.attrs?.checked === false ? "[ ]" : "[x]";
   let own = chosen === undefined ? "" : finderText(at(chosen.node, [0]));
-  if (own === "") {
-    const opening =
-      chosen === undefined ? -1 : order.findIndex(({ node }) => node === at(chosen.node, [0]));
+  let nextBlock = false;
+  if (own === "" && chosen !== undefined && isTask) {
+    const opening = order.findIndex(({ node }) => node === at(chosen.node, [0]));
     own = order.slice(opening + 1).find(({ text }) => text !== "")?.text ?? "";
+    nextBlock = own !== "";
   }
   const word = `TASKFORM_${entry.name.replaceAll(/[^A-Za-z0-9]/g, "_")}`;
   const selected = positive !== undefined || literal !== undefined;
@@ -247,13 +256,56 @@ export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   // A measured miss quotes its item's text as written, which the grammar cannot write at the
   // start of a paragraph (TestTaskBoxQuotesAgree's taskBoxQuoteMisses).
   let quote: string | undefined = `${prefix}${box} ${own}`;
+  let unquotable: { label: string; reason: string } | undefined;
   if (!selected && !recordedMiss) {
     own = own.trimEnd();
     quote = own === "" ? undefined : `${prefix}${box} ${own}`;
+    if (quote === undefined) unquotable = unquotableReason(chosen, isTask, order);
   }
   if (positive === undefined && literal !== undefined) quote = `${prefix}${first.slice(0, 3)}`;
   const withText = selected ? `${prefix}${isTask ? `${box} ` : ""}${word}` : word;
-  return { chosen, first, positive: positive !== undefined, quote, selected, word, withText };
+  return {
+    chosen,
+    first,
+    positive: positive !== undefined,
+    quote,
+    quoted:
+      quote !== undefined && nextBlock && !selected
+        ? "the text of the first block after the task form's first paragraph, which holds only the comment: only a reading that put that block's text in the task's first paragraph could select it"
+        : undefined,
+    selected,
+    unquotable,
+    word,
+    withText,
+  };
+}
+
+/** Why a refused row has no quote: the label and reason its record names. */
+function unquotableReason(
+  chosen: { node: Node } | undefined,
+  isTask: boolean,
+  order: readonly { text: string }[]
+): { label: string; reason: string } {
+  const unmatched = "(it never matches an html node's value)";
+  if (chosen === undefined && order.every(({ text }) => text === "")) {
+    return {
+      label: "no finder text to quote",
+      reason: `the document holds no list item and no text the quote finder reads ${unmatched}, so no box quote can select anything, and no FIND is sent`,
+    };
+  }
+  if (chosen === undefined) {
+    return {
+      label: "no list item to quote",
+      reason:
+        "the document holds no list item, and the quote finder matches a box quote only inside a list item's first paragraph (pmdoc's listItemQuoteMatches), so no box quote can select anything, and no FIND is sent",
+    };
+  }
+  return {
+    label: "no finder text to quote",
+    reason: isTask
+      ? `the task's first paragraph and every block after it hold no text the quote finder reads ${unmatched}, so no box quote can select the task under any classification, and no FIND is sent`
+      : `the item's first paragraph holds no text the quote finder reads ${unmatched}, and the finder matches a box quote only inside a list item's first paragraph (pmdoc's listItemQuoteMatches), so no box quote can select it under any classification, and no FIND is sent`,
+  };
 }
 
 /** A quote edit is real: either one new version changes just its selected first paragraph,
@@ -265,15 +317,15 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
   const beforeDurable = await durableReading(id);
   const tree = before.markdown_tree as Node;
   expectFormReading(tree, entry);
-  const { chosen, first, positive, quote, selected, word, withText } = taskBoxQuote(entry);
+  const { chosen, first, positive, quote, quoted, selected, unquotable, word, withText } =
+    taskBoxQuote(entry);
   if (quote === undefined) {
     record.reads.task_box = {
       before,
       before_durable: beforeDurable,
       before_version: beforeVersion,
-      not_applicable: "no finder text to quote",
-      reason:
-        "the item and every block after it hold no text the quote finder reads (it never matches an html node's value), so no box quote can select the item under any classification, and no FIND is sent",
+      not_applicable: unquotable?.label,
+      reason: unquotable?.reason,
       selected,
     };
     return;
@@ -298,6 +350,7 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
     before_durable: beforeDurable,
     before_version: beforeVersion,
     quote,
+    quoted,
     selected,
     stored,
     stored_tree: durable,
