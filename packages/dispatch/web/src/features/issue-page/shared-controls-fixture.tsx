@@ -98,7 +98,6 @@ export const FOCUS_VARIANTS: readonly string[] = [
   "has-focus-visible",
 ];
 
-
 /** The CSS system colours (CSS Color 4). Under forced colours the system draws every colour, so
  *  a `forced-colors:` utility whose value is one of these is no colour off the page's palette;
  *  a `forced-colors:` utility with any other value is judged as any other utility is. */

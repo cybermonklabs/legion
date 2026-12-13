@@ -16,16 +16,16 @@ import { useFollowing } from "./slots/following";
  *  The panel stays page-owned; this operation only attaches its existing stage. */
 export interface MarginRegistration {
   readonly documentUp: boolean;
-  readonly panelHost: (host: HTMLElement) => void | (() => void);
+  readonly panelHost: (host: HTMLElement) => (() => void) | undefined;
   readonly words: PageWords;
 }
 
 const MarginRegistrationContext = createContext<MarginRegistration | undefined>(undefined);
 
 /** Registration cleanup releases only the registration that made it. */
-const MarginRegistry = createContext<(registration: MarginRegistration) => void | (() => void)>(
-  () => {}
-);
+const MarginRegistry = createContext<
+  (registration: MarginRegistration) => (() => void) | undefined
+>(() => undefined);
 
 /** Whether the shell's margin has a column of its own at this width that draws what the page
  *  put in the slot. False outside the provider, and false while the margin is collapsed to its

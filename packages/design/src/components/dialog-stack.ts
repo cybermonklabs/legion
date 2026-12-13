@@ -9,7 +9,11 @@ type DialogOwnership = {
 const openDialogs = new Map<HTMLElement, DialogOwnership>();
 
 function isAncestor(outer: HTMLElement, inner: HTMLElement): boolean {
-  for (let current: HTMLElement | null | undefined = inner; current; current = openDialogs.get(current)?.parent?.()) {
+  for (
+    let current: HTMLElement | null | undefined = inner;
+    current;
+    current = openDialogs.get(current)?.parent?.()
+  ) {
     if (current === outer || outer.contains(current)) return true;
   }
   return false;
@@ -28,7 +32,10 @@ export function dialogOpen(): boolean {
 }
 
 /** React ownership survives the library's portals; DOM containment alone does not. */
-export function registerOpenDialog(container: HTMLElement, ownership: DialogOwnership = {}): () => void {
+export function registerOpenDialog(
+  container: HTMLElement,
+  ownership: DialogOwnership = {}
+): () => void {
   const returnTo = tellPanelsDialogOpens(container, ownership.panel?.());
   if (returnTo) ownership.returnTo?.(returnTo);
   openDialogs.set(container, ownership);

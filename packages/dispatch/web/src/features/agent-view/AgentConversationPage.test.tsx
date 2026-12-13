@@ -28,9 +28,9 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { jump, onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

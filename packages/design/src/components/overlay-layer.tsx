@@ -1,4 +1,12 @@
-import { createContext, type ReactNode, type RefObject, useCallback, useContext, useLayoutEffect, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { DIALOG_RETURN_ATTRIBUTE } from "./dialog-stack";
 import { firstFocusableIn } from "./focus-place";
 import { dialogOwnsFocus } from "./panel-nesting";
@@ -40,7 +48,10 @@ const focusReturns = new WeakMap<OverlayFinalFocus, OverlayReturn>();
 const liveReturns = new Set<OverlayReturn>();
 
 /** The library owns focus; this registry only links a disappearing opener to its return place. */
-export function registerOverlayReturn(element: HTMLElement, finalFocus: OverlayFinalFocus): () => void {
+export function registerOverlayReturn(
+  element: HTMLElement,
+  finalFocus: OverlayFinalFocus
+): () => void {
   const place = focusReturns.get(finalFocus);
   if (!place) return () => {};
   place.element = element;
@@ -61,7 +72,9 @@ export function setOverlayReturnTarget(finalFocus: OverlayFinalFocus, target: HT
 }
 
 function usable(target: HTMLElement | null | undefined): target is HTMLElement {
-  return target !== null && target !== undefined && target.isConnected && !target.closest("[hidden]");
+  return (
+    target !== null && target !== undefined && target.isConnected && !target.closest("[hidden]")
+  );
 }
 
 export function useOverlayFinalFocus(
@@ -70,7 +83,13 @@ export function useOverlayFinalFocus(
   parent?: RefObject<HTMLElement | null> | null
 ): OverlayFinalFocus {
   const wasOpen = useRef(false);
-  const place = useRef<OverlayReturn>({ open, invoker: null, successor: null, element: null, resolve: () => undefined });
+  const place = useRef<OverlayReturn>({
+    open,
+    invoker: null,
+    successor: null,
+    element: null,
+    resolve: () => undefined,
+  });
   const resolved = useRef<{ target: ReturnTarget } | null>(null);
   const own = place.current;
   own.open = open;
@@ -92,22 +111,24 @@ export function useOverlayFinalFocus(
   own.resolve = () => {
     if (resolved.current) return resolved.current.target;
     const explicit = restoreFocusTo?.();
-    let target: ReturnTarget = undefined;
+    let target: ReturnTarget;
     const parentPlace = parent?.current ? popupReturns.get(parent.current) : undefined;
     if (explicit === false) target = false;
-    else if (explicit instanceof HTMLElement && usable(explicit)) target = explicit;
-    else if (parentPlace?.open && usable(parent?.current)) {
+    else if (explicit instanceof HTMLElement && usable(explicit)) {
+      own.handoff = true;
+      target = explicit;
+    } else if (parentPlace?.open && usable(parent?.current)) {
       target =
         usable(own.invoker) && dialogOwnsFocus(parent.current, own.invoker)
           ? own.invoker
-          : firstFocusableIn(parent.current, () => true) ?? parent.current;
+          : (firstFocusableIn(parent.current, () => true) ?? parent.current);
     } else if (own.inherited && !own.inherited.open) target = own.inherited.resolve();
     else if (parentPlace && !parentPlace.open) target = parentPlace.resolve();
     else if (usable(parent?.current)) {
       target =
         usable(own.invoker) && dialogOwnsFocus(parent.current, own.invoker)
           ? own.invoker
-          : firstFocusableIn(parent.current, () => true) ?? parent.current;
+          : (firstFocusableIn(parent.current, () => true) ?? parent.current);
     } else if (usable(own.invoker) && own.invoker !== document.body) target = own.invoker;
     else if (usable(own.successor)) target = own.successor;
     resolved.current = { target };
@@ -125,7 +146,14 @@ export function useOverlayFinalFocus(
   const finalFocus = useCallback<OverlayFinalFocus>(() => {
     const target = own.resolve();
     for (const other of liveReturns) {
-      if (other !== own && other.open && other.element !== null && other.element !== parent?.current && dialogOwnsFocus(other.element, document.activeElement)) return false;
+      if (
+        other !== own &&
+        other.open &&
+        other.element !== null &&
+        other.element !== parent?.current &&
+        dialogOwnsFocus(other.element, document.activeElement)
+      )
+        return false;
     }
     if (target === false) return false;
     if (target && (target !== own.invoker || own.handoff)) return target;

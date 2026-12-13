@@ -16,7 +16,7 @@ import { inboxQuery } from "../api/queries";
 import type { AskSnooze } from "../api/types";
 import { SnoozeWrites } from "../features/inbox/ask-snooze-fixture";
 import { issueAsk } from "../features/inbox/inbox-fixture";
-import { PhoneReadingView, type PhoneMore } from "../features/inbox/PhoneReadingView";
+import { type PhoneMore, PhoneReadingView } from "../features/inbox/PhoneReadingView";
 import { PaneHead } from "../features/inbox/reading-view-slots";
 import { SnoozeControl } from "../features/inbox/SnoozeControl";
 import { writesOf } from "../features/writes/write-store";
@@ -26,31 +26,76 @@ function MoreOnAPage() {
   const [searching, setSearching] = useState(false);
   const more = useRef<PhoneMore | null>(null);
   const row = issueAsk();
-  useKeymap("global", [{ effect: "moves the reader", id: "search", inEditable: true, keys: "$mod+k", label: "Search", run: () => setSearching(true) }]);
-  return <>
-    <button type="button">Outside</button>
-    <PhoneReadingView itemControlsHost={null} more={more} onBack={() => {}} row={{ kind: "ask", ask: row }} selectionShown={false} steps={{ next: undefined, previous: undefined }} viewRef={() => {}}>
-      <PaneHead>
-        <input aria-label="More words" />
-        <SnoozeControl askId={row.id} label="CORE-1" snoozedUntil={null} />
-        <button type="button" onClick={() => setAsking(true)}>Request changes</button>
-        <Dialog open={asking} onOpenChange={setAsking}>
-          <DialogPopup aria-label="Request changes"><input aria-label="Request changes words" /></DialogPopup>
-        </Dialog>
-      </PaneHead>
-      <div data-testid="inbox-pane-scroller"><p>Reading body</p></div>
-    </PhoneReadingView>
-    <Dialog open={searching} onOpenChange={setSearching}>
-      <DialogPopup aria-label="Search"><input aria-label="Search words" /></DialogPopup>
-    </Dialog>
-  </>;
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search",
+      run: () => setSearching(true),
+    },
+  ]);
+  return (
+    <>
+      <button type="button">Outside</button>
+      <PhoneReadingView
+        itemControlsHost={null}
+        more={more}
+        onBack={() => {}}
+        row={{ kind: "ask", ask: row }}
+        selectionShown={false}
+        steps={{ next: undefined, previous: undefined }}
+        viewRef={() => {}}
+      >
+        <PaneHead>
+          <input aria-label="More words" />
+          <SnoozeControl askId={row.id} label="CORE-1" snoozedUntil={null} />
+          <button type="button" onClick={() => setAsking(true)}>
+            Request changes
+          </button>
+          <Dialog open={asking} onOpenChange={setAsking}>
+            <DialogPopup aria-label="Request changes">
+              <input aria-label="Request changes words" />
+            </DialogPopup>
+          </Dialog>
+        </PaneHead>
+        <div data-testid="inbox-pane-scroller">
+          <p>Reading body</p>
+        </div>
+      </PhoneReadingView>
+      <Dialog open={searching} onOpenChange={setSearching}>
+        <DialogPopup aria-label="Search">
+          <input aria-label="Search words" />
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
 }
 
 function drawMore() {
   const client = signedInClient();
   client.setQueryData(inboxQuery().queryKey, [issueAsk()]);
-  const view = render(<MemoryRouter><QueryClientProvider client={client}><KeymapProvider><SnoozeWrites><MoreOnAPage /></SnoozeWrites></KeymapProvider></QueryClientProvider></MemoryRouter>);
-  return { view, client, close: () => { view.unmount(); writesOf(client).clear(); client.clear(); } };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <SnoozeWrites>
+            <MoreOnAPage />
+          </SnoozeWrites>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    view,
+    client,
+    close: () => {
+      view.unmount();
+      writesOf(client).clear();
+      client.clear();
+    },
+  };
 }
 
 test("an Escape that ends an IME composition, marked or sent with keyCode 229, leaves PhoneReadingView More open", async () => {
@@ -64,15 +109,20 @@ test("an Escape that ends an IME composition, marked or sent with keyCode 229, l
     await user.click(trigger);
     const field = screen.getByRole("textbox", { name: "More words" });
     await user.click(field);
-    pressAsInputMethod(field, "Escape", { beforePlain: () => {
-      expect(screen.getByRole("dialog", { name: "More" })).toBeVisible();
-      expect(field).toHaveFocus();
-      expect(behind).toHaveLength(2);
-    } });
+    pressAsInputMethod(field, "Escape", {
+      beforePlain: () => {
+        expect(screen.getByRole("dialog", { name: "More" })).toBeVisible();
+        expect(field).toHaveFocus();
+        expect(behind).toHaveLength(2);
+      },
+    });
     expect(screen.queryByRole("dialog", { name: "More" })).toBeNull();
     expect(trigger).toHaveFocus();
     expect(behind).toHaveLength(2);
-  } finally { window.removeEventListener("keydown", hearBehind); view.close(); }
+  } finally {
+    window.removeEventListener("keydown", hearBehind);
+    view.close();
+  }
 });
 
 test("a press in More's real portalled Snooze list keeps More open and an outside press after list closure closes More", async () => {
@@ -92,7 +142,9 @@ test("a press in More's real portalled Snooze list keeps More open and an outsid
     expect(more).toBeVisible();
     fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
     expect(screen.queryByRole("dialog", { name: "More" })).toBeNull();
-  } finally { view.close(); }
+  } finally {
+    view.close();
+  }
 });
 
 test("an unrelated modal closes More and its Snooze list before Escape closes only that modal and returns to More's trigger", async () => {
@@ -121,7 +173,9 @@ test("an unrelated modal closes More and its Snooze list before Escape closes on
       expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
       expect(trigger).toHaveFocus();
     }
-  } finally { view.close(); }
+  } finally {
+    view.close();
+  }
 });
 
 test("a modal opened from More keeps More open and Escape returns only from the modal to its own control", async () => {
@@ -141,14 +195,18 @@ test("a modal opened from More keeps More open and Escape returns only from the 
     expect(screen.queryByRole("dialog", { name: "Request changes" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "More" })).toBe(more);
     expect(request).toHaveFocus();
-  } finally { view.close(); }
+  } finally {
+    view.close();
+  }
 });
 
 test("a refused Snooze pick keeps More and its real Retry visible and Retry repeats the same write", async () => {
   const user = userEvent.setup();
   const first = Promise.withResolvers<AskSnooze>();
   const second = Promise.withResolvers<AskSnooze>();
-  const snoozed = answerAskSnoozes().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const snoozed = answerAskSnoozes()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
   const view = drawMore();
   try {
     await user.click(screen.getByRole("button", { name: "More" }));
@@ -159,8 +217,14 @@ test("a refused Snooze pick keeps More and its real Retry visible and Retry repe
     expect(snoozed.mock.calls[0]?.[1]).toEqual({ snoozed_until: expect.any(String) });
     expect(screen.queryByRole("combobox", { name: "Search snooze times" })).toBeNull();
     expect(more).toBeVisible();
-    await act(async () => { first.reject(new ApiError(400, { code: "SNOOZE_INPUT", error: "this ask cannot be snoozed" })); });
-    await waitFor(() => expect(within(more).getByRole("alert")).toHaveTextContent("this ask cannot be snoozed"));
+    await act(async () => {
+      first.reject(
+        new ApiError(400, { code: "SNOOZE_INPUT", error: "this ask cannot be snoozed" })
+      );
+    });
+    await waitFor(() =>
+      expect(within(more).getByRole("alert")).toHaveTextContent("this ask cannot be snoozed")
+    );
     await user.click(within(more).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
     expect(snoozed.mock.calls.map(([id, body]) => [id, body])).toEqual([
@@ -169,8 +233,13 @@ test("a refused Snooze pick keeps More and its real Retry visible and Retry repe
     ]);
     const until = snoozed.mock.calls[0]?.[1].snoozed_until;
     if (until === undefined) throw new Error("The Snooze pick sent no return time");
-    await act(async () => { second.resolve({ snoozed_until: until }); });
+    await act(async () => {
+      second.resolve({ snoozed_until: until });
+    });
     await waitFor(() => expect(within(more).queryByRole("alert")).toBeNull());
     expect(more).toBeVisible();
-  } finally { view.close(); snoozed.mockRestore(); }
+  } finally {
+    view.close();
+    snoozed.mockRestore();
+  }
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "@legion/design/shell/keymap";
-import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -13,7 +13,12 @@ declare module "@legion/design/shell/keymap" {
 }
 function Sheet({ onClose }: { onClose: () => void }) {
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
       <DialogPopup aria-label="Sample dialog">
         <button type="button">Inside</button>
       </DialogPopup>

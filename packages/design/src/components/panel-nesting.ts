@@ -23,7 +23,10 @@ const openingHeard = new Set<(dialog: HTMLElement) => HTMLElement | undefined>()
 const dialogOrigins = new WeakMap<HTMLElement, Element>();
 
 /** Opening notifications precede Base UI's initial focus, so closed panels return to their trigger. */
-export function tellPanelsDialogOpens(dialog: HTMLElement, origin?: Element | null): HTMLElement | undefined {
+export function tellPanelsDialogOpens(
+  dialog: HTMLElement,
+  origin?: Element | null
+): HTMLElement | undefined {
   if (origin) dialogOrigins.set(dialog, origin);
   let returnTo: HTMLElement | undefined;
   for (const hear of [...openingHeard]) {
@@ -78,7 +81,10 @@ function staysOpenUnder(panel: HTMLElement, dialog: HTMLElement): boolean {
   const own = openPanels.get(panel);
   for (const [other, { anchor, inner }] of openPanels) {
     const origin = dialogOrigins.get(dialog);
-    const owns = other.contains(dialog) || (origin !== undefined && other.contains(origin)) || dialog.contains(anchor());
+    const owns =
+      other.contains(dialog) ||
+      (origin !== undefined && other.contains(origin)) ||
+      dialog.contains(anchor());
     if (owns && (other === panel || inner.has(panel) || own?.inner.has(other) === true)) {
       return true;
     }
@@ -111,7 +117,8 @@ export function closeUnderDialogs(
     stop();
     const active = document.activeElement;
     const anchor = readAnchor();
-    const returnTo = focusInPanel(panel, inner, active) && anchor instanceof HTMLElement ? anchor : undefined;
+    const returnTo =
+      focusInPanel(panel, inner, active) && anchor instanceof HTMLElement ? anchor : undefined;
     returnTo?.focus({ preventScroll: true });
     close();
     return returnTo;
@@ -122,4 +129,3 @@ export function closeUnderDialogs(
     stopCounting();
   };
 }
-

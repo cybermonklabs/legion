@@ -24,12 +24,30 @@ function DialogOnAPage({ children, label }: { children: ReactNode; label: string
 function ProjectList() {
   const [open, setOpen] = useState(false);
   const [project, setProject] = useState<string>();
-  return <MultiSelect emptyMessage="No projects" label="Project" mode="single" onOpenChange={setOpen} onPick={setProject} open={open} options={["ACME", "LEGION"]} searchLabel="Search projects" value={project} />;
+  return (
+    <MultiSelect
+      emptyMessage="No projects"
+      label="Project"
+      mode="single"
+      onOpenChange={setOpen}
+      onPick={setProject}
+      open={open}
+      options={["ACME", "LEGION"]}
+      searchLabel="Search projects"
+      value={project}
+    />
+  );
 }
 
 test("a modal leaves focus and drafts in the search box of its own portalled MultiSelect", async () => {
   const user = userEvent.setup();
-  const view = render(<KeymapProvider><DialogOnAPage label="New issue"><ProjectList /></DialogOnAPage></KeymapProvider>);
+  const view = render(
+    <KeymapProvider>
+      <DialogOnAPage label="New issue">
+        <ProjectList />
+      </DialogOnAPage>
+    </KeymapProvider>
+  );
   try {
     const opener = screen.getByRole("button", { name: "Open New issue" });
     await user.click(opener);
@@ -50,17 +68,35 @@ test("a modal leaves focus and drafts in the search box of its own portalled Mul
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "New issue" })).toBeNull();
     expect(opener).toHaveFocus();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 function AutofocusedStatusList() {
   const [open, setOpen] = useState(true);
-  return <PanelTrigger label="Status" open={open} onOpenChange={setOpen}>{() => <><button type="button">Todo</button>{/* biome-ignore lint/a11y/noAutofocus: tests a search field that takes focus while its portal mounts. */}<input aria-label="Status words" autoFocus /></>}</PanelTrigger>;
+  return (
+    <PanelTrigger label="Status" open={open} onOpenChange={setOpen}>
+      {() => (
+        <>
+          <button type="button">Todo</button>
+          {/* biome-ignore lint/a11y/noAutofocus: tests a search field that takes focus while its portal mounts. */}
+          <input aria-label="Status words" autoFocus />
+        </>
+      )}
+    </PanelTrigger>
+  );
 }
 
 test("a modal opened with its own list keeps the list's autofocused field and closes it before the modal", async () => {
   const user = userEvent.setup();
-  const view = render(<KeymapProvider><DialogOnAPage label="Sheet"><AutofocusedStatusList /></DialogOnAPage></KeymapProvider>);
+  const view = render(
+    <KeymapProvider>
+      <DialogOnAPage label="Sheet">
+        <AutofocusedStatusList />
+      </DialogOnAPage>
+    </KeymapProvider>
+  );
   try {
     await user.click(screen.getByRole("button", { name: "Open Sheet" }));
     const sheet = screen.getByRole("dialog", { name: "Sheet" });
@@ -73,18 +109,46 @@ test("a modal opened with its own list keeps the list's autofocused field and cl
     expect(screen.queryByRole("dialog", { name: "Status" })).toBeNull();
     expect(screen.getByRole("button", { name: "Status" })).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Sheet" })).toBe(sheet);
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 function NestedPairWithAList() {
   const [outer, setOuter] = useState(false);
   const [inner, setInner] = useState(false);
-  return <><button type="button" onClick={() => { setOuter(true); setInner(true); }}>Open the pair</button><Dialog open={outer} onOpenChange={setOuter}><DialogPopup aria-label="Outer"><button type="button">First control of Outer</button><Dialog open={inner} onOpenChange={setInner}><DialogPopup aria-label="Inner"><AutofocusedStatusList /></DialogPopup></Dialog></DialogPopup></Dialog></>;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setOuter(true);
+          setInner(true);
+        }}
+      >
+        Open the pair
+      </button>
+      <Dialog open={outer} onOpenChange={setOuter}>
+        <DialogPopup aria-label="Outer">
+          <button type="button">First control of Outer</button>
+          <Dialog open={inner} onOpenChange={setInner}>
+            <DialogPopup aria-label="Inner">
+              <AutofocusedStatusList />
+            </DialogPopup>
+          </Dialog>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
 }
 
 test("a nested modal pair opened with its inner list returns focus through the list, inner and outer", async () => {
   const user = userEvent.setup();
-  const view = render(<KeymapProvider><NestedPairWithAList /></KeymapProvider>);
+  const view = render(
+    <KeymapProvider>
+      <NestedPairWithAList />
+    </KeymapProvider>
+  );
   try {
     const opener = screen.getByRole("button", { name: "Open the pair" });
     await user.click(opener);
@@ -99,18 +163,37 @@ test("a nested modal pair opened with its inner list returns focus through the l
     expect(screen.getByRole("button", { name: "First control of Outer" })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(opener).toHaveFocus();
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 function FilterWithStatus() {
   const [filter, setFilter] = useState(false);
   const [status, setStatus] = useState(false);
-  return <PanelTrigger label="Filter" open={filter} onOpenChange={setFilter}>{() => <><button type="button">Author</button><PanelTrigger label="Status" open={status} onOpenChange={setStatus}>{() => <button type="button">Todo</button>}</PanelTrigger></>}</PanelTrigger>;
+  return (
+    <PanelTrigger label="Filter" open={filter} onOpenChange={setFilter}>
+      {() => (
+        <>
+          <button type="button">Author</button>
+          <PanelTrigger label="Status" open={status} onOpenChange={setStatus}>
+            {() => <button type="button">Todo</button>}
+          </PanelTrigger>
+        </>
+      )}
+    </PanelTrigger>
+  );
 }
 
 test("a modal keeps focus in a list opened from its own panel and each Escape closes only that owner", async () => {
   const user = userEvent.setup();
-  const view = render(<KeymapProvider><DialogOnAPage label="Palette"><FilterWithStatus /></DialogOnAPage></KeymapProvider>);
+  const view = render(
+    <KeymapProvider>
+      <DialogOnAPage label="Palette">
+        <FilterWithStatus />
+      </DialogOnAPage>
+    </KeymapProvider>
+  );
   try {
     await user.click(screen.getByRole("button", { name: "Open Palette" }));
     const palette = screen.getByRole("dialog", { name: "Palette" });
@@ -130,16 +213,31 @@ test("a modal keeps focus in a list opened from its own panel and each Escape cl
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Palette" })).toBe(palette);
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });
 
 function DetailsPopover() {
-  return <Popover><PopoverTrigger>Details</PopoverTrigger><PopoverPopup aria-label="Details"><button type="button">Edit details</button></PopoverPopup></Popover>;
+  return (
+    <Popover>
+      <PopoverTrigger>Details</PopoverTrigger>
+      <PopoverPopup aria-label="Details">
+        <button type="button">Edit details</button>
+      </PopoverPopup>
+    </Popover>
+  );
 }
 
 test("a modal keeps focus in a trigger-owned portalled popover until that popover closes", async () => {
   const user = userEvent.setup();
-  const view = render(<KeymapProvider><DialogOnAPage label="Card"><DetailsPopover /></DialogOnAPage></KeymapProvider>);
+  const view = render(
+    <KeymapProvider>
+      <DialogOnAPage label="Card">
+        <DetailsPopover />
+      </DialogOnAPage>
+    </KeymapProvider>
+  );
   try {
     await user.click(screen.getByRole("button", { name: "Open Card" }));
     const card = screen.getByRole("dialog", { name: "Card" });
@@ -151,5 +249,7 @@ test("a modal keeps focus in a trigger-owned portalled popover until that popove
     expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
     expect(screen.getByRole("button", { name: "Details" })).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Card" })).toBe(card);
-  } finally { view.unmount(); }
+  } finally {
+    view.unmount();
+  }
 });

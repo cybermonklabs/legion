@@ -1,6 +1,6 @@
 import { Button } from "@legion/design";
-import { type HoldPanel } from "@legion/design/components/panel-nesting";
 import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/components/Popover";
+import type { HoldPanel } from "@legion/design/components/panel-nesting";
 import { placeInView, putTheBoxAt } from "@legion/design/shell/readers-place";
 import { canvasText, card } from "@legion/design/theme/shell-classes";
 import {
@@ -267,49 +267,49 @@ export function PhoneReadingView({
   );
   return (
     <Popover open={menuOpen} onOpenChange={onMenuOpenChange}>
-    <div
-      className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
-      data-inbox-reading-row={id}
-      data-testid="inbox-reading-view"
-      ref={viewRef}
-    >
-      {selectionShown ? null : (
-        <div
-          className={`absolute inset-x-0 top-0 z-popup flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
-          data-inbox-reading-bar=""
-          data-inbox-strip-hidden={stripHidden ? "" : undefined}
-        >
-          <PhoneBackButton onBack={onBack} />
-          <ReadingViewTitle row={row} />
-          <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
-          {itemControls}
-        </div>
-      )}
-      {selectionShown && itemControlsHost !== null
-        ? createPortal(itemControls, itemControlsHost)
-        : null}
-      <PopoverPopup
-        align="end"
-        anchor={triggerRef}
-        aria-label="More"
-        className={`w-[calc(100vw-var(--space-4))] max-h-[calc(100dvh-var(--size-touch-target))] overflow-y-auto rounded-card border p-3 shadow-lg ${card}`}
-        closeOnOutsidePointerDown
-        data-inbox-more-menu=""
-        id={menuId}
-        initialFocus={false}
-        keepMounted
-        scrollOnFocus
-        sideOffset={0}
-      >
-        <ReadingViewMenuSlot onMount={menuRef} />
-      </PopoverPopup>
       <div
-        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-[var(--size-touch-target)]"}`}
-        ref={body}
+        className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
+        data-inbox-reading-row={id}
+        data-testid="inbox-reading-view"
+        ref={viewRef}
       >
-        <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
+        {selectionShown ? null : (
+          <div
+            className={`absolute inset-x-0 top-0 z-popup flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+            data-inbox-reading-bar=""
+            data-inbox-strip-hidden={stripHidden ? "" : undefined}
+          >
+            <PhoneBackButton onBack={onBack} />
+            <ReadingViewTitle row={row} />
+            <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+            {itemControls}
+          </div>
+        )}
+        {selectionShown && itemControlsHost !== null
+          ? createPortal(itemControls, itemControlsHost)
+          : null}
+        <PopoverPopup
+          align="end"
+          anchor={triggerRef}
+          aria-label="More"
+          className={`w-[calc(100vw-var(--space-4))] max-h-[calc(100dvh-var(--size-touch-target))] overflow-y-auto rounded-card border p-3 shadow-lg ${card}`}
+          closeOnOutsidePointerDown
+          data-inbox-more-menu=""
+          id={menuId}
+          initialFocus={false}
+          keepMounted
+          scrollOnFocus
+          sideOffset={0}
+        >
+          <ReadingViewMenuSlot onMount={menuRef} />
+        </PopoverPopup>
+        <div
+          className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-[var(--size-touch-target)]"}`}
+          ref={body}
+        >
+          <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
+        </div>
       </div>
-    </div>
     </Popover>
   );
 }

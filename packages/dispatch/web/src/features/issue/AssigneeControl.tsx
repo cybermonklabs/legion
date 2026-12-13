@@ -132,7 +132,7 @@ export function AssigneeControl({
                 // hidden from the trigger's name, which a browser would read its drawn letter in.
                 <span
                   aria-hidden="true"
-                  className={`inline-grid size-5 shrink-0 place-items-center rounded-full type-meta font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
+                  className="inline-grid size-5 shrink-0 place-items-center rounded-full bg-surface type-meta font-semibold text-text-muted before:content-[attr(data-initial)]"
                   data-initial={assignee.charAt(0).toUpperCase()}
                 />
               )}

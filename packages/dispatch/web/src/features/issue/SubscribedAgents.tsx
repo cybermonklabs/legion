@@ -10,12 +10,6 @@ import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/Sess
 import { Timestamp } from "../refs/Timestamp";
 import { UnsubscribeDialog } from "./UnsubscribeDialog";
 
-/** A session's chip and its remove control inside `NoTooltips`, in the new issue page's colours,
- *  on `SessionChip`'s shapes: the page's label chip, and muted words that turn the failed red
- *  under the pointer, as `main`'s turn the danger red. */
-const PAGE_SESSION_CHIP = "flex items-center gap-2 rounded-full border-border bg-surface px-3 py-1 type-body text-text-muted";
-const PAGE_SESSION_REMOVE = "font-medium text-text-muted hover:text-danger disabled:cursor-not-allowed disabled:opacity-50";
-
 export interface SubscribedAgentsProps {
   onUnsubscribe: (sessionId: string) => void;
   /** The issue key, or `<project>/<slug>` for a project document — named in the confirm
@@ -63,15 +57,11 @@ export function SubscribedAgents({
 
   return (
     <section aria-label="Subscribed agents" className="mt-2">
-      <h2
-        className="type-body font-semibold text-text-muted"
-      >
-        Subscribed agents
-      </h2>
+      <h2 className="type-body font-semibold text-text-muted">Subscribed agents</h2>
       <ul className="mt-2 flex flex-wrap gap-2">
         {subscribers.map((subscriber) => (
           <li
-            className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
+            className={sessionChipClassName}
             data-details-property={`subscriber:${subscriber.session_id}`}
             key={subscriber.session_id}
           >
@@ -100,7 +90,7 @@ export function SubscribedAgents({
             >
               <Button
                 variant="ghost"
-                className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
+                className={sessionRemoveButtonClassName}
                 disabled={!subscriber.removable}
                 onClick={() => setConfirming(subscriber)}
                 type="button"

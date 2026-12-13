@@ -1156,7 +1156,8 @@ function BarRow({
           const href = one.route === undefined ? undefined : referenceHref(one.route);
           // The box draws its border and padding once. Its link stretches over that whole box,
           // so pressing an edge follows the statement rather than focusing the containing row.
-          const look = "min-w-0 rounded-control border border-border px-2 type-meta font-semibold text-text [overflow-wrap:anywhere]";
+          const look =
+            "min-w-0 rounded-control border border-border px-2 type-meta font-semibold text-text [overflow-wrap:anywhere]";
           return href === undefined ? (
             <span className={look} data-plan-serve="" key={one.key} {...authorText}>
               {one.line}

@@ -135,8 +135,12 @@ test.each([
 ] as const)("inside NoTooltips a pressed %s urgency keeps its state and label", (label, tone) => {
   const view = render(
     <NoTooltips>
-      <Chip onClick={() => {}} selected tone={tone}>{label}</Chip>
-      <Chip onClick={() => {}} selected>Mine</Chip>
+      <Chip onClick={() => {}} selected tone={tone}>
+        {label}
+      </Chip>
+      <Chip onClick={() => {}} selected>
+        Mine
+      </Chip>
     </NoTooltips>
   );
   try {
@@ -150,7 +154,9 @@ test.each([
 test("inside NoTooltips a wrapping chip keeps its words whole at rest and pressed", () => {
   const pill = (selected: boolean) => (
     <NoTooltips>
-      <Chip onClick={() => {}} selected={selected} wraps>All</Chip>
+      <Chip onClick={() => {}} selected={selected} wraps>
+        All
+      </Chip>
     </NoTooltips>
   );
   const view = render(pill(false));
@@ -170,7 +176,9 @@ test("inside NoTooltips a wrapping chip keeps its words whole at rest and presse
 test("inside NoTooltips a pressed wrapping Blocking chip keeps its label and selected state", () => {
   const view = render(
     <NoTooltips>
-      <Chip onClick={() => {}} selected tone="blocking" wraps>Blocking</Chip>
+      <Chip onClick={() => {}} selected tone="blocking" wraps>
+        Blocking
+      </Chip>
     </NoTooltips>
   );
   try {
@@ -186,8 +194,12 @@ test("inside NoTooltips a pressed wrapping Blocking chip keeps its label and sel
 test("inside NoTooltips an unselected warning keeps the warning ink on wrapping and ordinary chips", () => {
   const view = render(
     <NoTooltips>
-      <Chip onClick={() => {}} selected={false} warns wraps>Planner</Chip>
-      <Chip onClick={() => {}} selected={false} warns>Reviewer</Chip>
+      <Chip onClick={() => {}} selected={false} warns wraps>
+        Planner
+      </Chip>
+      <Chip onClick={() => {}} selected={false} warns>
+        Reviewer
+      </Chip>
     </NoTooltips>
   );
   try {
@@ -205,7 +217,11 @@ test("inside NoTooltips a chip keeps its size and palette without exposing a tit
     ["comfortable", "min-h-11 px-3 py-2"],
     ["compact", "min-h-11 px-2 py-1 md:min-h-8"],
   ] as const) {
-    const chip = <Chip onClick={() => {}} size={size} title="Mine">Mine</Chip>;
+    const chip = (
+      <Chip onClick={() => {}} size={size} title="Mine">
+        Mine
+      </Chip>
+    );
     const outside = render(chip);
     let classes: string[];
     try {

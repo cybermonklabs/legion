@@ -1452,11 +1452,12 @@ describe("local helper function class returns", () => {
   test("arbitrary colour returned by a local function called in className is counted without flagging branch conditions", () => {
     const result = census({
       "tone.tsx": [
-        'function stateTone(state: string): string {',
+        "function stateTone(state: string): string {",
         '  if (state === "p-5") return "text-success";',
         '  return state === "failed" ? "text-[#c10007]" : "text-text-muted";',
         "}",
-        'export const Probe = ({ state }: { state: string }) => <span className={`size-3 ${stateTone(state)}`} />;',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literal this is.
+        "export const Probe = ({ state }: { state: string }) => <span className={`size-3 ${stateTone(state)}`} />;",
       ].join("\n"),
     });
     expect(result.items).toEqual([

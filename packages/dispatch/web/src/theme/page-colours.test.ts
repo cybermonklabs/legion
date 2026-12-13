@@ -56,9 +56,7 @@ function differences(
   const holders = blocks.map(tokenDeclarations).filter((declarations) => declarations.length > 0);
   if (holders.length === 0 && expected.size === 0) return [];
   if (holders.length === 0) {
-    return [
-      `styles.css has no ${blockName} block that declares a --color-icon-rail token`,
-    ];
+    return [`styles.css has no ${blockName} block that declares a --color-icon-rail token`];
   }
   const problems: string[] = [];
   if (holders.length > 1) {

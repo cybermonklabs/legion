@@ -6,6 +6,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@legion/design/components/Dialog";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/components/Menu";
 import {
   OverlayModalProvider,
@@ -21,7 +22,6 @@ import {
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "@legion/design/shell/keymap";
-import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { LAYERS } from "@legion/design/theme/tokens";

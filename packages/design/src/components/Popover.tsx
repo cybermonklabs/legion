@@ -17,14 +17,21 @@ import { hearPresses } from "../shell/hear-presses";
 import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { dialogOpenWithin } from "./dialog-stack";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
-import { type OverlayFinalFocus, registerOverlayReturn, useOverlayFinalFocus, usePopupLayerClass } from "./overlay-layer";
-import { type PanelDismissal, type PanelPlacement, placePanel, scrollToShow, shownSpan, uncoveredSpan } from "./panel-geometry";
 import {
-  closeUnderDialogs,
-  EnclosingPanel,
-  type HoldPanel,
-  type OpenPanel,
-} from "./panel-nesting";
+  type OverlayFinalFocus,
+  registerOverlayReturn,
+  useOverlayFinalFocus,
+  usePopupLayerClass,
+} from "./overlay-layer";
+import {
+  type PanelDismissal,
+  type PanelPlacement,
+  placePanel,
+  scrollToShow,
+  shownSpan,
+  uncoveredSpan,
+} from "./panel-geometry";
+import { closeUnderDialogs, EnclosingPanel, type HoldPanel, type OpenPanel } from "./panel-nesting";
 import { buttonClassName, POPUP_SURFACE_CLASS } from "./recipes";
 
 const PopoverFocusContext = createContext<OverlayFinalFocus>(() => true);
@@ -49,7 +56,10 @@ export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails & {
   panelDismissal?: PanelDismissal;
 };
 
-export type PopoverProps<Payload = unknown> = Omit<BasePopover.Root.Props<Payload>, "onOpenChange"> & {
+export type PopoverProps<Payload = unknown> = Omit<
+  BasePopover.Root.Props<Payload>,
+  "onOpenChange"
+> & {
   restoreFocusTo?: () => HTMLElement | false | null | undefined;
   onOpenChange?: (open: boolean, details: PopoverChangeEventDetails) => void;
 };
@@ -113,44 +123,58 @@ export function Popover<Payload = unknown>({
       <PopoverFocusContext.Provider value={finalFocus}>
         <PopoverCloseContext.Provider value={closePopover}>
           <PopoverReturnContext.Provider value={baseFinalFocus}>
-          <BasePopover.Root
-            {...props}
-            actionsRef={actions}
-            open={open}
-            onOpenChange={(next, details) => {
-              if (details.event instanceof KeyboardEvent && inputMethodKey(details.event)) {
-                details.cancel();
-                details.allowPropagation();
-                return;
-              }
-              if (!next && (details.reason === "escape-key" || details.reason === "outside-press" || details.reason === "focus-out") && dialogOpenWithin([popup.current])) {
-                details.cancel();
-                details.allowPropagation();
-                return;
-              }
-              const outsideEvent = !next ? outsideEventRef.current : null;
-              outsideEventRef.current = null;
-              const panelDismissal = !next
-                ? dismissalRef.current ?? (details.reason === "escape-key" ? "escape" : details.reason === "outside-press" ? "press" : undefined)
-                : undefined;
-              dismissalRef.current = undefined;
-              const reported: PopoverChangeEventDetails = Object.assign(details,
-                outsideEvent ? { reason: "outside-press", event: outsideEvent, panelDismissal } as const : { panelDismissal }
-              );
-              onOpenChange?.(next, reported);
-              // Base UI dismisses the leaf first, even after focus has moved back to its
-              // parent. A target-owned panel can decline that Escape; let the enclosing
-              // popover that contains its target close through Base UI's public action.
-              if (
-                reported.reason === "escape-key" &&
-                reported.isCanceled &&
-                reported.isPropagationAllowed
-              ) {
-                enclosing?.closeForEscape(reported.event.target);
-              }
-              if (!reported.isCanceled && controlledOpen === undefined) setOpen(next);
-            }}
-          />
+            <BasePopover.Root
+              {...props}
+              actionsRef={actions}
+              open={open}
+              onOpenChange={(next, details) => {
+                if (details.event instanceof KeyboardEvent && inputMethodKey(details.event)) {
+                  details.cancel();
+                  details.allowPropagation();
+                  return;
+                }
+                if (
+                  !next &&
+                  (details.reason === "escape-key" ||
+                    details.reason === "outside-press" ||
+                    details.reason === "focus-out") &&
+                  dialogOpenWithin([popup.current])
+                ) {
+                  details.cancel();
+                  details.allowPropagation();
+                  return;
+                }
+                const outsideEvent = !next ? outsideEventRef.current : null;
+                outsideEventRef.current = null;
+                const panelDismissal = !next
+                  ? (dismissalRef.current ??
+                    (details.reason === "escape-key"
+                      ? "escape"
+                      : details.reason === "outside-press"
+                        ? "press"
+                        : undefined))
+                  : undefined;
+                dismissalRef.current = undefined;
+                const reported: PopoverChangeEventDetails = Object.assign(
+                  details,
+                  outsideEvent
+                    ? ({ reason: "outside-press", event: outsideEvent, panelDismissal } as const)
+                    : { panelDismissal }
+                );
+                onOpenChange?.(next, reported);
+                // Base UI dismisses the leaf first, even after focus has moved back to its
+                // parent. A target-owned panel can decline that Escape; let the enclosing
+                // popover that contains its target close through Base UI's public action.
+                if (
+                  reported.reason === "escape-key" &&
+                  reported.isCanceled &&
+                  reported.isPropagationAllowed
+                ) {
+                  enclosing?.closeForEscape(reported.event.target);
+                }
+                if (!reported.isCanceled && controlledOpen === undefined) setOpen(next);
+              }}
+            />
           </PopoverReturnContext.Provider>
         </PopoverCloseContext.Provider>
       </PopoverFocusContext.Provider>
@@ -259,14 +283,18 @@ export function PopoverPopup({
     inner,
   }));
   const hold = useMemo<HoldPanel>(
-    () => Object.assign((panel: HTMLElement) => {
-      inner.add(panel);
-      const release = enclosing?.(panel);
-      return () => {
-        inner.delete(panel);
-        release?.();
-      };
-    }, { element: () => popupRef?.current ?? null }),
+    () =>
+      Object.assign(
+        (panel: HTMLElement) => {
+          inner.add(panel);
+          const release = enclosing?.(panel);
+          return () => {
+            inner.delete(panel);
+            release?.();
+          };
+        },
+        { element: () => popupRef?.current ?? null }
+      ),
     [enclosing, inner, popupRef]
   );
   const [popupElement, setPopupElement] = useState<HTMLDivElement | null>(null);
@@ -308,9 +336,22 @@ export function PopoverPopup({
         return;
       }
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      const next = placePanel(element, popupElement, !hasScrolled.current, heightCapRem === undefined ? undefined : heightCapRem * rem, sideOffset);
+      const next = placePanel(
+        element,
+        popupElement,
+        !hasScrolled.current,
+        heightCapRem === undefined ? undefined : heightCapRem * rem,
+        sideOffset
+      );
       hasScrolled.current = true;
-      setPlacement((previous) => previous !== null && previous.side === next.side && previous.maxHeight === next.maxHeight && previous.top === next.top ? previous : next);
+      setPlacement((previous) =>
+        previous !== null &&
+        previous.side === next.side &&
+        previous.maxHeight === next.maxHeight &&
+        previous.top === next.top
+          ? previous
+          : next
+      );
     };
     const onScroll = (event: Event) => {
       const target = event.target;
@@ -417,7 +458,11 @@ export function PopoverPopup({
         sideOffset={sideOffset}
         alignOffset={alignOffset}
         collisionPadding={8}
-        collisionAvoidance={placement ? { side: "none", align: "shift", fallbackAxisSide: "none" } : collisionAvoidance}
+        collisionAvoidance={
+          placement
+            ? { side: "none", align: "shift", fallbackAxisSide: "none" }
+            : collisionAvoidance
+        }
         anchor={anchor}
         className={layer}
       >
@@ -469,10 +514,16 @@ export function PopoverPopup({
           initialFocus={keepFocus ? false : initialFocus}
           finalFocus={finalFocus}
           className={[POPUP_SURFACE_CLASS, layer, className].filter(Boolean).join(" ")}
-          style={placement ? (state) => ({
-            ...(typeof props.style === "function" ? props.style(state) : props.style),
-            maxHeight: placement.maxHeight ?? (heightCapRem === undefined ? undefined : `${heightCapRem}rem`),
-          }) : props.style}
+          style={
+            placement
+              ? (state) => ({
+                  ...(typeof props.style === "function" ? props.style(state) : props.style),
+                  maxHeight:
+                    placement.maxHeight ??
+                    (heightCapRem === undefined ? undefined : `${heightCapRem}rem`),
+                })
+              : props.style
+          }
         >
           <EnclosingPanel.Provider value={hold}>{children}</EnclosingPanel.Provider>
         </BasePopover.Popup>

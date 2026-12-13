@@ -28,7 +28,7 @@ export function Radio<Value = string>({
     <span className="inline-flex items-center gap-2 type-body text-text [@media(any-pointer:coarse)]:min-h-[var(--size-checkbox-touch-row)]">
       <BaseRadio.Root
         {...props}
-        render={<button />}
+        render={<button type="button" />}
         nativeButton
         id={controlId}
         aria-labelledby={[labelledBy, labelId].filter(Boolean).join(" ")}

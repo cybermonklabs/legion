@@ -855,11 +855,7 @@ export function DecisionsFilterBody({
                 >
                   {DECISIONS_WORDS.parts[part]}
                 </span>
-                <span
-                  className="type-meta text-text-muted"
-                  data-decisions-count=""
-                  {...authorText}
-                >
+                <span className="type-meta text-text-muted" data-decisions-count="" {...authorText}>
                   {entries.length}
                 </span>
               </div>

@@ -61,7 +61,8 @@ const TONES = {
   page: {
     cancel: "border-border bg-surface text-text-muted",
     count: "text-text-muted",
-    decline: "bg-primary text-on-primary refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted",
+    decline:
+      "bg-primary text-on-primary refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted",
     dialog: "border-border bg-surface",
     explained: "text-text-muted",
     failed: "text-danger",

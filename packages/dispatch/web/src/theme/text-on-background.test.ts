@@ -79,7 +79,10 @@ test("a template-literal export of the theme's modules of classes is classified 
     dark: "sheet-text-muted-dark",
     light: "sheet-text-muted-light",
   });
-  expect(bgComposites.get("primaryButton")).toEqual({ dark: "sheet-primary", light: "sheet-primary" });
+  expect(bgComposites.get("primaryButton")).toEqual({
+    dark: "sheet-primary",
+    light: "sheet-primary",
+  });
   expect(textComposites.get("primaryButton")).toEqual({ dark: "white", light: "white" });
 
   // Shared muted aliases have the same registered pair; primary fill and the fixed-dark rail do not.

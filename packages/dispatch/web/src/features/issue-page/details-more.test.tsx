@@ -8,11 +8,11 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { dialogOpen } from "@legion/design/components/dialog-stack";
 import { abortOnReaderAct } from "@legion/design/components/reader-acts";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { useKeymapScope } from "@legion/design/shell/keymap";
 import { focusPageMain } from "@legion/design/shell/roving";
-import { dialogOpen } from "@legion/design/components/dialog-stack";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { nextFrame } from "@legion/design/testing/frames";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";

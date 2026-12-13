@@ -152,15 +152,20 @@ test("foundation header inventory matches census:ui and AskCard state transition
         });
 
         await page.goto("/");
-        const question = page.getByText(questionText).first();
+        const card = page.locator("article[data-ask-card]", { hasText: questionText }).first();
+        if ((await card.count()) === 0) {
+          const rowTrigger = page.getByText(questionText).first();
+          await expect(rowTrigger).toBeVisible();
+          await rowTrigger.click();
+        }
+        await expect(card).toBeVisible();
+        const question = card.getByText(questionText).first();
         await expect(question).toBeVisible();
-        const card = question.locator("xpath=ancestor::article[1]");
         const option = card.getByRole("radio", { name: /Holds still/ }).first();
         await expect(option).toBeVisible();
         await option.click();
         const answerButton = card.getByRole("button", { name: /^Answer$/ }).first();
         await expect(answerButton).toBeVisible();
-
         const beforeQuestion = await readBox(question, `${width}px idle question`);
         const beforeButton = await readBox(answerButton, `${width}px idle Answer button`);
 

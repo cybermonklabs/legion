@@ -198,6 +198,7 @@ function AgentStateMark({
         aria-label={tooltips ? words.labels[state] : reading}
         className={STATE_MARK_CLASS[state]}
         role="img"
+        tabIndex={tooltips ? 0 : undefined}
       />
     </Tooltip>
   );

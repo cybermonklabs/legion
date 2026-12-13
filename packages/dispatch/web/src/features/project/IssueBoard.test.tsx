@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { appKeymap } from "@legion/design/shell/keymap";
-import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { controlBar } from "@legion/design/testing/chips-line";
 import { realClock, settle, tick } from "@legion/design/testing/fake-clock";
 import { afterFrameAndTasks } from "@legion/design/testing/frames";

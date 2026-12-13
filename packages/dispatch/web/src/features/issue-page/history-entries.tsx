@@ -341,11 +341,7 @@ function HandoffParts({
   const isPinned = recorded !== undefined && pinned(recorded);
   return (
     <>
-      <Row
-        className="min-w-40 flex-1 break-words"
-        data-handoff-line={handoff.id}
-        sizing="content"
-      >
+      <Row className="min-w-40 flex-1 break-words" data-handoff-line={handoff.id} sizing="content">
         <Timestamp at={handoff.created_at} className={TIME} />
         <span className={AUTHOR}>
           <AgentName actor={handoff.author} inline />
@@ -571,11 +567,7 @@ function BlockName({ block }: { block: HistoryBlock }): ReactNode {
       {block.path === undefined ? (
         <span {...marks}>{words}</span>
       ) : (
-        <Link
-          className={`dispatch-inline-link ${ROW_LINK} text-text`}
-          to={block.path}
-          {...marks}
-        >
+        <Link className={`dispatch-inline-link ${ROW_LINK} text-text`} to={block.path} {...marks}>
           {words}
         </Link>
       )}

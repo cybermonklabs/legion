@@ -782,11 +782,13 @@ const BODY =
   "mx-auto mt-2 mb-8 flex w-full max-w-7xl min-w-0 flex-col px-3 min-[761px]:mt-6 min-[761px]:px-6";
 
 /** One card frame above 760 px; below it each row has its own frame and an 8 px gap. */
-const TABLE = "flex min-w-0 flex-col gap-2 border-border min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-card min-[761px]:border min-[761px]:bg-bg";
+const TABLE =
+  "flex min-w-0 flex-col gap-2 border-border min-[761px]:gap-0 min-[761px]:overflow-hidden min-[761px]:rounded-card min-[761px]:border min-[761px]:bg-bg";
 
 /** One row of the table: from 761 px up a band of the frame with a rule under it but the last;
  *  at 760 px and below a card of its own, 1 px round it with 8 px corners (`.vcard`). */
-const ROW = "rounded-card border border-border bg-bg min-[761px]:rounded-none min-[761px]:border-x-0 min-[761px]:border-t-0 min-[761px]:last:border-b-0";
+const ROW =
+  "rounded-card border border-border bg-bg min-[761px]:rounded-none min-[761px]:border-x-0 min-[761px]:border-t-0 min-[761px]:last:border-b-0";
 
 /** The statement column and the rest, as the prototype's table divides them from 761 px up
  *  (38% and the rest); at 760 px and below one column, where each statement is a card and its

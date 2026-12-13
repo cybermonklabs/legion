@@ -15,7 +15,6 @@ import {
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButton,
-  textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -64,7 +63,8 @@ import { useAskRewrite } from "./useAskRewrite";
 
 const TOOLTIP_FREE = {
   action: "border-border text-text-muted",
-  filled: "bg-primary text-on-primary refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted",
+  filled:
+    "bg-primary text-on-primary refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted",
   ink: "text-text",
   link: "text-accent",
   prose:
@@ -879,7 +879,9 @@ export function AskBody({
         )}
       </AskHeader>
       {isApproval && documentLink ? (
-        <p className={`mt-1 type-body ${tooltips ? `${linkText} ${linkHoverText}` : TOOLTIP_FREE.link}`}>
+        <p
+          className={`mt-1 type-body ${tooltips ? `${linkText} ${linkHoverText}` : TOOLTIP_FREE.link}`}
+        >
           <AskApprovalLink ask={displayedAsk} marks={marks} />
         </p>
       ) : null}

@@ -18,7 +18,6 @@ import {
   useKeymapScope,
 } from "../shell/keymap";
 import { isInnermostDialog, registerOpenDialog } from "./dialog-stack";
-import { EnclosingPanel } from "./panel-nesting";
 import {
   type OverlayFinalFocus,
   OverlayModalProvider,
@@ -26,6 +25,7 @@ import {
   setOverlayReturnTarget,
   useOverlayFinalFocus,
 } from "./overlay-layer";
+import { EnclosingPanel } from "./panel-nesting";
 import { buttonClassName, DIALOG_BACKDROP_CLASS, DIALOG_FRAME_CLASS } from "./recipes";
 
 const DialogContext = createContext<{
@@ -35,7 +35,14 @@ const DialogContext = createContext<{
   finalFocus: OverlayFinalFocus;
   popup: RefObject<HTMLDivElement | null>;
   parent: RefObject<HTMLDivElement | null> | null;
-}>({ modal: true, open: false, maskPageKeys: true, finalFocus: () => true, popup: { current: null }, parent: null });
+}>({
+  modal: true,
+  open: false,
+  maskPageKeys: true,
+  finalFocus: () => true,
+  popup: { current: null },
+  parent: null,
+});
 
 export type DialogProps<Payload = unknown> = Omit<BaseDialog.Root.Props<Payload>, "modal"> & {
   modal?: boolean;

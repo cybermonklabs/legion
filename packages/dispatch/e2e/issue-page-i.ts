@@ -271,11 +271,7 @@ export function outlineGeometry(page: Page): Promise<OutlineGeometry> {
         width: box.width,
         height: box.height,
       };
-      if (
-        !Object.values(value).every(Number.isFinite) ||
-        box.width <= 0 ||
-        box.height <= 0
-      ) {
+      if (!Object.values(value).every(Number.isFinite) || box.width <= 0 || box.height <= 0) {
         throw new Error(`${label}: empty or non-finite geometry`);
       }
       return value;

@@ -350,9 +350,22 @@ export const iconRailActive =
   "bg-icon-rail-active text-on-accent shadow-[inset_3px_0_0_var(--color-icon-rail-accent)]";
 export const iconRailAccentBg = "bg-icon-rail-accent";
 registerText("icon rail text", FEATURE_COLORS["icon-rail-text"], FEATURE_COLORS["icon-rail"]);
-registerText("icon rail current entry", THEME_COLORS["on-accent"], FEATURE_COLORS["icon-rail-active"]);
-registerText("icon rail text on hover", FEATURE_COLORS["icon-rail-text"], FEATURE_COLORS["icon-rail-active"]);
-registerText("icon rail accent", FEATURE_COLORS["icon-rail-accent"], FEATURE_COLORS["icon-rail"], 3);
+registerText(
+  "icon rail current entry",
+  THEME_COLORS["on-accent"],
+  FEATURE_COLORS["icon-rail-active"]
+);
+registerText(
+  "icon rail text on hover",
+  FEATURE_COLORS["icon-rail-text"],
+  FEATURE_COLORS["icon-rail-active"]
+);
+registerText(
+  "icon rail accent",
+  FEATURE_COLORS["icon-rail-accent"],
+  FEATURE_COLORS["icon-rail"],
+  3
+);
 /** The darker backdrop a picture opened at full size sits on (`picture-lightbox.ts`). */
 export const backdrop80 = "bg-backdrop/80";
 /** The Details drawer's scrim uses the prototype's translucent ink in both schemes. */

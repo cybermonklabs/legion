@@ -93,7 +93,6 @@ import {
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
 
-
 // ---------------------------------------------------------------------------------------------
 // Drawing a control on either side of `NoTooltips`
 // ---------------------------------------------------------------------------------------------
@@ -3479,4 +3478,3 @@ test("inside NoTooltips every value a shared control draws can wrap", async () =
   // A walk that found no value would pass with nothing read.
   expect(read).toBeGreaterThan(EVERY_MOUNT.length);
 });
-

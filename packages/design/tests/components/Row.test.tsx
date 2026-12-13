@@ -98,7 +98,7 @@ test("the indent stops after six levels", () => {
 });
 
 test("below 900 px the status and attribution stand under the words", () => {
-  expect(rule(".design-row-frame")).toEqual({
+  expect(rule('.design-row-frame:not([data-row-sizing="content"])')).toEqual({
     "container-type": "inline-size",
     "container-name": "item-row",
   });

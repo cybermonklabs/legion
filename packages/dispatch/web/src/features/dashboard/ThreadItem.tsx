@@ -154,11 +154,7 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   if (page === "outline" && own !== null) {
     const record = buildIssuePath({ key: own[1] ?? "", kind: "threads", record: own[2] ?? "" });
     return (
-      <Link
-        className="type-meta font-medium text-text-muted underline"
-        to={record}
-        {...pageChrome}
-      >
+      <Link className="type-meta font-medium text-text-muted underline" to={record} {...pageChrome}>
         {DASHBOARD_WORDS.thread_link}
       </Link>
     );
@@ -195,7 +191,6 @@ const noReturn = (): void => {};
 function ReplyThread({
   closed,
   issueKey,
-  palette,
   parentKind,
   readQuery,
   replies,
@@ -204,7 +199,6 @@ function ReplyThread({
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   /** What the root is, which names each entry's source, the reply's parent and the address. */
   parentKind: "comment" | "message";
   /** The thread's own read (`commentQuery`, `messageQuery`), which a sent reply reads again. */
@@ -291,13 +285,11 @@ function ReplyThread({
 function CommentThread({
   closed,
   issueKey,
-  palette,
   row,
   viewer,
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
@@ -308,7 +300,6 @@ function CommentThread({
     <ReplyThread
       closed={closed}
       issueKey={issueKey}
-      palette={palette}
       parentKind="comment"
       readQuery={commentQuery(root.id)}
       replies={unreadEntries(row, read.replies ?? [], viewer)}
@@ -320,13 +311,11 @@ function CommentThread({
 function MessageThread({
   closed,
   issueKey,
-  palette,
   row,
   viewer,
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
@@ -342,7 +331,6 @@ function MessageThread({
     <ReplyThread
       closed={closed}
       issueKey={issueKey}
-      palette={palette}
       parentKind="message"
       readQuery={messageQuery(issueKey, root.id)}
       replies={unreadEntries(row, all, viewer)}
@@ -454,25 +442,9 @@ export function ThreadItem({
     case "ask":
       return <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
     case "comment":
-      return (
-        <CommentThread
-          closed={closed}
-          issueKey={issueKey}
-          palette={palette}
-          row={row}
-          viewer={viewer}
-        />
-      );
+      return <CommentThread closed={closed} issueKey={issueKey} row={row} viewer={viewer} />;
     case "message":
-      return (
-        <MessageThread
-          closed={closed}
-          issueKey={issueKey}
-          palette={palette}
-          row={row}
-          viewer={viewer}
-        />
-      );
+      return <MessageThread closed={closed} issueKey={issueKey} row={row} viewer={viewer} />;
     default:
       return null;
   }

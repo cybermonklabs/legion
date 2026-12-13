@@ -23,7 +23,11 @@ function Trigger() {
 test("hover waits for the delay, then names the tooltip ID without losing an existing description", () =>
   onFakeClock(async () => {
     const user = userOnFakeClock();
-    const view = render(<TooltipsProvider><Trigger /></TooltipsProvider>);
+    const view = render(
+      <TooltipsProvider>
+        <Trigger />
+      </TooltipsProvider>
+    );
     try {
       const trigger = screen.getByRole("button", { name: "Time" });
       expect(trigger).toHaveAttribute("aria-describedby", "existing-description");

@@ -947,7 +947,10 @@ test("every property with a value is visible in Details at every width @phone", 
     const propertyName = detailsRow(page, PROPERTY_LABELS.parent).locator(":scope > :first-child");
     await propertyName.scrollIntoViewIfNeeded();
     expect(
-      rgbMatches((await readElementPaint(propertyName)).text, canonicalRoleRgb("text-muted", scheme)),
+      rgbMatches(
+        (await readElementPaint(propertyName)).text,
+        canonicalRoleRgb("text-muted", scheme)
+      ),
       "Details' property name uses secondary text"
     ).toBe(true);
     const chip = await detailsRow(page, PROPERTY_LABELS.labels)

@@ -215,12 +215,7 @@ export function SplitButton({
           <div className="flex flex-col gap-1" data-ask-menu="">
             {shown.map((group, index) => (
               <div className="flex flex-col gap-1" key={group[0]?.id ?? index}>
-                {index === 0 ? null : (
-                  <div
-                    aria-hidden="true"
-                    className="mx-1 h-px bg-border"
-                  />
-                )}
+                {index === 0 ? null : <div aria-hidden="true" className="mx-1 h-px bg-border" />}
                 {group.map((item) => {
                   // Inside `NoTooltips` why a refused item cannot run is its description, said
                   // after its name, in place of its tooltip.
@@ -244,9 +239,7 @@ export function SplitButton({
                       title={tooltips ? item.refused : undefined}
                     >
                       <span {...wordsMark}>{item.label}</span>
-                      <kbd
-                        className="min-w-5 rounded-control bg-surface-hover px-1 text-center font-mono type-meta font-medium text-text-muted group-aria-disabled:opacity-50"
-                      >
+                      <kbd className="min-w-5 rounded-control bg-surface-hover px-1 text-center font-mono type-meta font-medium text-text-muted group-aria-disabled:opacity-50">
                         {item.hotkey}
                       </kbd>
                       {described ? (

@@ -284,7 +284,6 @@ export function ApprovalSteps({
    *  speaks for. */
   versions?: ApprovalVersions;
 }): ReactNode {
-  const page = usePageWords();
   const contents = layout === "contents";
   return (
     // The list takes the header row's full width and wraps within itself: three steps, their
@@ -309,11 +308,7 @@ export function ApprovalSteps({
             data-approval-step={entry.step}
             key={entry.step}
           >
-            <span
-              className="type-meta font-medium text-text-muted"
-            >
-              {entry.label}
-            </span>
+            <span className="type-meta font-medium text-text-muted">{entry.label}</span>
             <StepState
               actions={actions}
               actionsOn={actionsOn}

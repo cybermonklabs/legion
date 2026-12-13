@@ -80,11 +80,7 @@ export function NewThread({
   return (
     <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
       <div className="flex min-w-0 flex-col gap-2">
-        <span
-          className="type-body font-medium text-text"
-          id={`${listId}-name`}
-          {...pageChrome}
-        >
+        <span className="type-body font-medium text-text" id={`${listId}-name`} {...pageChrome}>
           {THREADS_WORDS.chooser}
         </span>
         <SearchBox

@@ -563,7 +563,8 @@ function RepositoryBox({
     );
   // Inside `NoTooltips` the line is the ink in a row of Details (the prototype's `.frow .fv`) and
   // the muted grey elsewhere (its `#hdr-props`).
-  const lineText = page === null ? textSecondaryOnSurface : inDetails ? "text-text" : "text-text-muted";
+  const lineText =
+    page === null ? textSecondaryOnSurface : inDetails ? "text-text" : "text-text-muted";
   const restore = () => {
     setDraft(null);
     setRefused(false);
@@ -835,11 +836,7 @@ function RepositoryBox({
         </span>
       )}
       {refused ? (
-        <p
-          className={dangerText}
-          role="alert"
-          {...page?.pageChrome}
-        >
+        <p className={dangerText} role="alert" {...page?.pageChrome}>
           {NOT_OWNER_NAME}
         </p>
       ) : null}

@@ -22,11 +22,7 @@ const pillTones: Record<PillTone, string> = {
 export const pillShapeClassName =
   "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap";
 
-export function pillClassName(
-  tone: PillTone,
-  wraps = false,
-  wrapped = false
-): string {
+export function pillClassName(tone: PillTone, wraps = false, wrapped = false): string {
   const shape = wraps
     ? `inline-flex min-w-0 max-w-full flex-wrap items-center ${wrapped ? "rounded-lg" : "rounded-full"} px-2 py-1 text-xs font-medium [overflow-wrap:anywhere]`
     : pillShapeClassName;
@@ -86,10 +82,7 @@ export function Pill({
   const wraps = !useTooltips();
   const { ref, wrapped } = usePillWrapped(wraps);
   return (
-    <span
-      className={`${pillClassName(tone, wraps, wrapped)} ${className ?? ""}`}
-      ref={ref}
-    >
+    <span className={`${pillClassName(tone, wraps, wrapped)} ${className ?? ""}`} ref={ref}>
       {children}
     </span>
   );
@@ -108,10 +101,7 @@ export function LabelPill({
 export function StatusPill({ children }: { children: ReactNode }): ReactNode {
   return (
     <Pill className="gap-1.5 font-semibold tracking-wide uppercase" tone="status">
-      <span
-        aria-hidden="true"
-        className={`size-1.5 rounded-full ${statusPillDot}`}
-      />
+      <span aria-hidden="true" className={`size-1.5 rounded-full ${statusPillDot}`} />
       {children}
     </Pill>
   );

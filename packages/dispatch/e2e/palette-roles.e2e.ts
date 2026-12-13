@@ -330,7 +330,9 @@ test("DecisionActions Change form and shared field paint canonical roles and con
               `${at}: ${name} text contrast`
             ).toBeGreaterThanOrEqual(TEXT_CONTRAST_MIN);
             if (name === "quote words") {
-              expect(paint.borderWidthLeft, `${at}: decorative quote rule exists`).toBeGreaterThan(0);
+              expect(paint.borderWidthLeft, `${at}: decorative quote rule exists`).toBeGreaterThan(
+                0
+              );
               expect(
                 rgbMatches(paint.borderLeft, canonicalRoleRgb("border", scheme)),
                 `${at}: decorative quote rule uses border`
@@ -366,10 +368,7 @@ test("DecisionActions Change form and shared field paint canonical roles and con
               ? (await readElementPaint(button.locator(".."))).background
               : paint.background;
             expect(
-              wcagContrast(
-                primary ? paint.background : paint.borderTop,
-                boundaryGround
-              ),
+              wcagContrast(primary ? paint.background : paint.borderTop, boundaryGround),
               `${at}: ${name} boundary contrast`
             ).toBeGreaterThanOrEqual(SHAPE_CONTRAST_MIN);
           }
@@ -407,7 +406,10 @@ test("DecisionActions Change form and shared field paint canonical roles and con
           const focusedPaint = await readElementPaint(field);
           const fieldGround = await readElementPaint(field.locator(".."));
           expect(focusedPaint.outlineStyle, `${at}: keyboard focus outline is drawn`).toBe("solid");
-          expect(focusedPaint.outlineWidth, `${at}: keyboard focus outline width`).toBeGreaterThanOrEqual(2);
+          expect(
+            focusedPaint.outlineWidth,
+            `${at}: keyboard focus outline width`
+          ).toBeGreaterThanOrEqual(2);
           expect(
             rgbMatches(focusedPaint.outline, canonicalRoleRgb("accent", scheme)),
             `${at}: keyboard focus outline uses accent`
@@ -462,11 +464,12 @@ test("the sticky identity header paints its lower edge and soft shadow at the ex
                 canvas.height = 1;
                 const parser = canvas.getContext("2d", { willReadFrequently: true });
                 if (parser === null) throw new Error("the shadow sample has no colour parser");
-                const shadows = (style.boxShadow === "none"
-                  ? []
-                  : style.boxShadow.split(/,(?![^(]*\))/u)
+                const shadows = (
+                  style.boxShadow === "none" ? [] : style.boxShadow.split(/,(?![^(]*\))/u)
                 ).flatMap((shadow) => {
-                  const colour = shadow.match(/(?:rgba?\([^)]*\)|color\([^)]*\)|oklch\([^)]*\))/u)?.[0];
+                  const colour = shadow.match(
+                    /(?:rgba?\([^)]*\)|color\([^)]*\)|oklch\([^)]*\))/u
+                  )?.[0];
                   if (colour === undefined || !CSS.supports("color", colour)) {
                     throw new Error(`unsupported shadow colour: ${shadow}`);
                   }
@@ -474,7 +477,9 @@ test("the sticky identity header paints its lower edge and soft shadow at the ex
                   parser.fillStyle = colour;
                   parser.fillRect(0, 0, 1, 1);
                   if (parser.getImageData(0, 0, 1, 1).data[3] === 0) return [];
-                  return [[...shadow.matchAll(/(-?\d+(?:\.\d+)?)px/gu)].map((part) => Number(part[1]))];
+                  return [
+                    [...shadow.matchAll(/(-?\d+(?:\.\d+)?)px/gu)].map((part) => Number(part[1])),
+                  ];
                 });
                 return {
                   sticky: style.position === "sticky",
@@ -490,7 +495,10 @@ test("the sticky identity header paints its lower edge and soft shadow at the ex
             hasBackgroundImage: false,
             hasMaskImage: false,
             shadows: condensed
-              ? [[0, 1, 0, 0], [0, 8, 24, 0]]
+              ? [
+                  [0, 1, 0, 0],
+                  [0, 8, 24, 0],
+                ]
               : edged
                 ? [[0, 1, 0, 0]]
                 : [],
@@ -537,9 +545,10 @@ test("the sticky identity header paints its lower edge and soft shadow at the ex
           }
         }
         if (edged) {
-          expect(borderPixels, `${at}: canonical border pixels draw the lower edge`).toBeGreaterThanOrEqual(
-            clip.width / 2
-          );
+          expect(
+            borderPixels,
+            `${at}: canonical border pixels draw the lower edge`
+          ).toBeGreaterThanOrEqual(clip.width / 2);
           expect(changedRows[0], `${at}: the lower edge changes actual pixels`).toBeGreaterThan(0);
         } else {
           expect(changedRows, `${at}: no painted sticky edge`).toEqual(
@@ -548,7 +557,10 @@ test("the sticky identity header paints its lower edge and soft shadow at the ex
         }
         const belowEdge = changedRows.slice(2).reduce((sum, count) => sum + count, 0);
         if (condensed) {
-          expect(belowEdge, `${at}: the soft shadow paints below the one-pixel edge`).toBeGreaterThan(0);
+          expect(
+            belowEdge,
+            `${at}: the soft shadow paints below the one-pixel edge`
+          ).toBeGreaterThan(0);
         } else {
           expect(belowEdge, `${at}: no soft shadow below the edge`).toBe(0);
         }

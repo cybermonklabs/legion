@@ -881,10 +881,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           // A pointer tick never scrolls the list through native scroll anchoring.
           style={{ overflowAnchor: single ? undefined : "none" }}
         >
-          <div
-            className="sticky top-0 border-b border-border bg-surface p-2"
-            ref={attachHead}
-          >
+          <div className="sticky top-0 border-b border-border bg-surface p-2" ref={attachHead}>
             <FieldControl
               aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
               aria-autocomplete="list"
@@ -958,9 +955,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 >
                   {rowWords(isSelected, label)}
                   {detail === undefined ? null : (
-                    <span
-                      className="shrink-0 type-meta tabular-nums text-text-muted"
-                    >
+                    <span className="shrink-0 type-meta tabular-nums text-text-muted">
                       {detail}
                     </span>
                   )}
@@ -968,9 +963,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               );
             })}
             {showsEmpty ? (
-              <p className="px-3 py-2 type-body text-text-muted">
-                {emptyMessage}
-              </p>
+              <p className="px-3 py-2 type-body text-text-muted">{emptyMessage}</p>
             ) : null}
             {createValue === undefined ? null : (
               <Button
@@ -1001,10 +994,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             </p>
           )}
           {props.mode === "single" || !drawsFoot ? null : (
-            <div
-              className="sticky bottom-0 border-t border-border bg-surface p-2"
-              ref={footRef}
-            >
+            <div className="sticky bottom-0 border-t border-border bg-surface p-2" ref={footRef}>
               <Button
                 className="min-h-11 w-full rounded-control bg-surface-hover px-3 py-2 type-body font-medium text-text"
                 disabled={disabled}

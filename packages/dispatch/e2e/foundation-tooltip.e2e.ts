@@ -160,9 +160,10 @@ async function expectTooltipOnHoverAndFocus(
   expect(words.length, `${label}: tooltip holds words`).toBeGreaterThan(0);
 
   await page.mouse.move(0, 0);
-  await expect(page.getByRole("tooltip"), `${label}: tooltip closes after pointer leaves`).toHaveCount(
-    0
-  );
+  await expect(
+    page.getByRole("tooltip"),
+    `${label}: tooltip closes after pointer leaves`
+  ).toHaveCount(0);
 
   await trigger.focus();
   await expect(tooltip, `${label}: keyboard focus opens role="tooltip"`).toBeVisible();
@@ -193,7 +194,10 @@ async function expectNoTooltipInsideIssuePage(
     `${label}: issue page suppresses pointer tooltip`
   ).toHaveCount(0);
 
-  if ((await trigger.getAttribute("tabindex")) !== null || (await trigger.evaluate((el) => el.tabIndex >= 0))) {
+  if (
+    (await trigger.getAttribute("tabindex")) !== null ||
+    (await trigger.evaluate((el) => el.tabIndex >= 0))
+  ) {
     await trigger.focus();
     await page.waitForTimeout(200);
     await expect(
@@ -226,7 +230,9 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
     question: "Should tooltips stay suppressed inside the issue page?",
     options: [{ label: "Yes" }, { label: "No" }],
   });
-  await createComment(issue.key, { body: "Comment to exercise conversation and timestamp tooltips." });
+  await createComment(issue.key, {
+    body: "Comment to exercise conversation and timestamp tooltips.",
+  });
   const session = {
     ...listedSession("tooltip-live-session", "Tooltip live agent"),
     capabilities: ["steer", "btw", "aside"],
@@ -270,10 +276,17 @@ test("foundation Tooltip exposes role and aria-describedby on hover and focus, c
       await gotoIssue(page, `/issues/${issue.key}/conversation?issue_page=new`);
       await expectOpeningLanded(page);
       const issueTime = page.locator("[data-issue-page] time").first();
-      await expect(issueTime, "IssuePage must render a timestamp inside [data-issue-page]").toBeVisible();
+      await expect(
+        issueTime,
+        "IssuePage must render a timestamp inside [data-issue-page]"
+      ).toBeVisible();
       await expectNoTooltipInsideIssuePage(page, issueTime, "IssuePage Timestamp");
       const accessible = await issueTime.evaluate(
-        (el) => el.getAttribute("aria-label") || el.getAttribute("aria-description") || el.textContent || ""
+        (el) =>
+          el.getAttribute("aria-label") ||
+          el.getAttribute("aria-description") ||
+          el.textContent ||
+          ""
       );
       expect(
         accessible.trim().length,

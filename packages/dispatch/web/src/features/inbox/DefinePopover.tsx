@@ -481,10 +481,7 @@ export function DefinePopover({
             <p
               className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : TOOLTIP_FREE.quiet}`}
             >
-              <span
-                aria-hidden="true"
-                className={`size-1.5 shrink-0 rounded-full ${liveDotBg}`}
-              />
+              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${liveDotBg}`} />
               {tooltips ? (
                 agentText.sessionShown(agent.session, undefined)
               ) : (

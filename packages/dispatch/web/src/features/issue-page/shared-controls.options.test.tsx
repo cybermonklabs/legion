@@ -1178,22 +1178,86 @@ function claimShape(chip: Element): string[] {
   return reading;
 }
 
-const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, readonly string[]>>>> = {
-  inside: {
-    held: [PROPERTY_LABELS.claim, `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
-    lapsed: [PROPERTY_LABELS.claim, `holder:${GONE_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.not_running],
-    unchecked: [PROPERTY_LABELS.claim, `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.unchecked],
-    free: [PROPERTY_LABELS.claim, `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.unresponsive, ` ${CONTROL_LABELS.unresponsive_since} `, `time:${CLAIM_HEARD_AT}`, `, ${CONTROL_LABELS.takeable_now}`],
-    waiting: [PROPERTY_LABELS.claim, `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", CONTROL_LABELS.unresponsive, ` ${CONTROL_LABELS.unresponsive_since} `, `time:${CLAIM_HEARD_AT}`, `, ${CONTROL_LABELS.takeable} `, `time:${CLAIM_FREE_FROM}`],
-  },
-  outside: {
-    held: ["Claimed by", `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
-    lapsed: ["Claimed by", `holder:${GONE_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", "not running"],
-    unchecked: ["Claimed by", `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
-    free: ["Claimed by", `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", "unresponsive", " since ", `time:${CLAIM_HEARD_AT}`, ", takeable now"],
-    waiting: ["Claimed by", `holder:${STALLED_SESSION}`, "·", `time:${CLAIMED_AT}`, "·", "unresponsive", " since ", `time:${CLAIM_HEARD_AT}`, ", takeable ", `time:${CLAIM_FREE_FROM}`],
-  },
-};
+const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, readonly string[]>>>> =
+  {
+    inside: {
+      held: [PROPERTY_LABELS.claim, `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
+      lapsed: [
+        PROPERTY_LABELS.claim,
+        `holder:${GONE_SESSION}`,
+        "·",
+        `time:${CLAIMED_AT}`,
+        "·",
+        CONTROL_LABELS.not_running,
+      ],
+      unchecked: [
+        PROPERTY_LABELS.claim,
+        `holder:${LIVE_SESSION}`,
+        "·",
+        `time:${CLAIMED_AT}`,
+        "·",
+        CONTROL_LABELS.unchecked,
+      ],
+      free: [
+        PROPERTY_LABELS.claim,
+        `holder:${STALLED_SESSION}`,
+        "·",
+        `time:${CLAIMED_AT}`,
+        "·",
+        CONTROL_LABELS.unresponsive,
+        ` ${CONTROL_LABELS.unresponsive_since} `,
+        `time:${CLAIM_HEARD_AT}`,
+        `, ${CONTROL_LABELS.takeable_now}`,
+      ],
+      waiting: [
+        PROPERTY_LABELS.claim,
+        `holder:${STALLED_SESSION}`,
+        "·",
+        `time:${CLAIMED_AT}`,
+        "·",
+        CONTROL_LABELS.unresponsive,
+        ` ${CONTROL_LABELS.unresponsive_since} `,
+        `time:${CLAIM_HEARD_AT}`,
+        `, ${CONTROL_LABELS.takeable} `,
+        `time:${CLAIM_FREE_FROM}`,
+      ],
+    },
+    outside: {
+      held: ["Claimed by", `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
+      lapsed: [
+        "Claimed by",
+        `holder:${GONE_SESSION}`,
+        "·",
+        `time:${CLAIMED_AT}`,
+        "·",
+        "not running",
+      ],
+      unchecked: ["Claimed by", `holder:${LIVE_SESSION}`, "·", `time:${CLAIMED_AT}`],
+      free: [
+        "Claimed by",
+        `holder:${STALLED_SESSION}`,
+        "·",
+        `time:${CLAIMED_AT}`,
+        "·",
+        "unresponsive",
+        " since ",
+        `time:${CLAIM_HEARD_AT}`,
+        ", takeable now",
+      ],
+      waiting: [
+        "Claimed by",
+        `holder:${STALLED_SESSION}`,
+        "·",
+        `time:${CLAIMED_AT}`,
+        "·",
+        "unresponsive",
+        " since ",
+        `time:${CLAIM_HEARD_AT}`,
+        ", takeable ",
+        `time:${CLAIM_FREE_FROM}`,
+      ],
+    },
+  };
 
 /** The display tokens that make an element a flex or grid box, whose items each keep a line of
  *  their own when they do not fit. */
@@ -1839,7 +1903,12 @@ function EscapeSheet({
   onClose: () => void;
 }): ReactNode {
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
       <DialogPopup aria-label="Details">{children}</DialogPopup>
     </Dialog>
   );
@@ -3361,7 +3430,6 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
       surface
     );
     try {
-      const scope = within(view.container);
       const { requestChanges } = await sendChangeRequest(user, view, createArtifactReview, reason);
       const box = within(document.body).getByRole("dialog", { name: "Request changes" });
       const dialog = within(box);
@@ -3418,7 +3486,6 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
       surface
     );
     try {
-      const scope = within(view.container);
       const { approve, requestChanges } = await sendChangeRequest(
         user,
         view,
@@ -4317,7 +4384,9 @@ test("the route and parent editors focus their named field and retain keyboard-v
       expect(box).toHaveAccessibleName(label);
       expect(box).toHaveClass("focus-visible:outline-2", "focus-visible:outline-accent");
       expect(scope.getByRole("button", { name: saveLabel })).toHaveClass("focus-visible:outline-2");
-      expect(scope.getByRole("button", { name: CONTROL_LABELS.cancel })).toHaveClass("focus-visible:outline-2");
+      expect(scope.getByRole("button", { name: CONTROL_LABELS.cancel })).toHaveClass(
+        "focus-visible:outline-2"
+      );
       if (field === "route") {
         await user.clear(box);
         await user.type(box, "nobody");

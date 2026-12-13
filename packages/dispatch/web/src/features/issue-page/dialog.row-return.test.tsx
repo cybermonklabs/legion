@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
@@ -9,7 +9,12 @@ import { useEffect, useState } from "react";
 /** The search palette's stand-in: a dialog drawn beside the page, outside every row. */
 function Palette({ onClose }: { onClose: () => void }) {
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
       <DialogPopup aria-label="Search">
         <button type="button">Search</button>
       </DialogPopup>
@@ -21,7 +26,12 @@ function Palette({ onClose }: { onClose: () => void }) {
  *  one handler, as the navigation sheet's Search and New issue do (`app.tsx`). */
 function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => void }) {
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
       <DialogPopup aria-label="Sheet">
         <button onClick={onSearch} type="button">
           Open search
@@ -189,9 +199,24 @@ for (const levels of [2, 3]) {
               }}
             >
               The row
-              {withinRow ? <button type="button" onClick={() => { setOuter(true); setMiddle(levels === 3); setInner(true); }}>Open chain</button> : null}
+              {withinRow ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOuter(true);
+                    setMiddle(levels === 3);
+                    setInner(true);
+                  }}
+                >
+                  Open chain
+                </button>
+              ) : null}
             </div>
-            <Dialog open={outer} onOpenChange={setOuter} restoreFocusTo={veto ? () => false : undefined}>
+            <Dialog
+              open={outer}
+              onOpenChange={setOuter}
+              restoreFocusTo={veto ? () => false : undefined}
+            >
               <DialogPopup aria-label="Outer">
                 <button type="button">Outer control</button>
                 {levels === 3 ? (
@@ -201,13 +226,19 @@ for (const levels of [2, 3]) {
                       {innerDialog}
                     </DialogPopup>
                   </Dialog>
-                ) : innerDialog}
+                ) : (
+                  innerDialog
+                )}
               </DialogPopup>
             </Dialog>
           </>
         );
       }
-      const view = render(<KeymapProvider><PageWithPair /></KeymapProvider>);
+      const view = render(
+        <KeymapProvider>
+          <PageWithPair />
+        </KeymapProvider>
+      );
       try {
         await user.tab();
         await user.tab();
@@ -215,7 +246,9 @@ for (const levels of [2, 3]) {
         expect(screen.queryByRole("button", { name: "Open chain" })).toBeNull();
         expect(screen.getByRole("button", { name: "Inner control" })).toHaveFocus();
         await user.keyboard("{Escape}");
-        expect(screen.getByRole("button", { name: levels === 3 ? "Middle control" : "Outer control" })).toHaveFocus();
+        expect(
+          screen.getByRole("button", { name: levels === 3 ? "Middle control" : "Outer control" })
+        ).toHaveFocus();
         if (levels === 3) {
           await user.keyboard("{Escape}");
           expect(screen.getByRole("button", { name: "Outer control" })).toHaveFocus();

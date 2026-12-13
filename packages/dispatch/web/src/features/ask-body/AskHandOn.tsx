@@ -212,9 +212,7 @@ function HandOnControl({
   // their width; the trigger still covers the badge however many lines it takes
   // (`badgeSelectPageTrigger`).
   return (
-    <div
-      className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 type-meta text-text-muted"
-    >
+    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 type-meta text-text-muted">
       {/* The wrapper is the tap target with the focus ring, and the badge inside it is the
           list's trigger. */}
       <span

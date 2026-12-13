@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
-import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "@legion/design/testing/input-method-keys";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";

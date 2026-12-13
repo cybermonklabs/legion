@@ -101,9 +101,6 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["status-ink", "sky-950"],
 ];
 
-/** All shared roles remain in the build, including roles that no class names yet. */
-const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set(Object.keys(classes.THEME_COLORS));
-
 /** Dispatch tokens whose light value stays in `@theme` rather than `@theme static`. */
 const NON_STATIC_FEATURE_TOKENS: ReadonlySet<string> = new Set([
   "icon-rail",
@@ -274,7 +271,11 @@ const RULE_READINGS: readonly (readonly [selector: string, property: string, val
     "var(--color-mark-comment-active-line)",
   ],
   [".dispatch-doc .mark-compose-anchor", "background-color", "var(--color-mark-compose-bg)"],
-  [".dispatch-doc .mark-compose-anchor", "border-bottom", "2px dashed var(--color-mark-compose-line)"],
+  [
+    ".dispatch-doc .mark-compose-anchor",
+    "border-bottom",
+    "2px dashed var(--color-mark-compose-line)",
+  ],
   [".dispatch-doc .mark-insert", "background-color", "var(--color-mark-insert-bg)"],
   [".dispatch-doc .mark-insert", "border-bottom", "2px solid var(--color-mark-insert)"],
   [".dispatch-doc .mark-delete", "background-color", "var(--color-mark-delete-bg)"],

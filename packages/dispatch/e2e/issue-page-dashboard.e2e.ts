@@ -1096,7 +1096,10 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
 });
 
 /** Canonical sheet bytes, not this page's own variables, are the palette oracle. */
-function offPalette(page: Page, scheme: PaletteScheme): Promise<{ items: string[]; off: string[] }> {
+function offPalette(
+  page: Page,
+  scheme: PaletteScheme
+): Promise<{ items: string[]; off: string[] }> {
   const region = issuePage(page).locator("[data-dashboard]");
   return region.evaluate((root, palette) => {
     const canvas = document.createElement("canvas");
@@ -1121,7 +1124,8 @@ function offPalette(page: Page, scheme: PaletteScheme): Promise<{ items: string[
         "left border": style.borderLeftColor,
       };
       for (const [what, value] of Object.entries(colours)) {
-        if (!CSS.supports("color", value)) throw new Error(`Unparseable Dashboard colour: ${value}`);
+        if (!CSS.supports("color", value))
+          throw new Error(`Unparseable Dashboard colour: ${value}`);
         context.clearRect(0, 0, 1, 1);
         context.fillStyle = value;
         context.fillRect(0, 0, 1, 1);
@@ -1132,7 +1136,8 @@ function offPalette(page: Page, scheme: PaletteScheme): Promise<{ items: string[
           palette.some((colour) =>
             colour.every((channel, index) => Math.abs(channel - (rgba[index] ?? -999)) <= 3)
           )
-        ) continue;
+        )
+          continue;
         off.push(
           `${item?.getAttribute("data-testid") ?? "Dashboard"} <${element.localName}> "${words}": ${what} ${value}`
         );

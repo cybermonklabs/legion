@@ -43,8 +43,11 @@ export function uncoveredSpan(panel: Element, control: Element): Span {
 /** A clipped list must leave one real option visible between its sticky search and foot. */
 function leastHeight(panel: HTMLElement): number {
   const { paddingBottom, paddingTop } = getComputedStyle(panel);
-  let least = panel.offsetHeight - panel.clientHeight +
-    (Number.parseFloat(paddingTop) || 0) + (Number.parseFloat(paddingBottom) || 0);
+  let least =
+    panel.offsetHeight -
+    panel.clientHeight +
+    (Number.parseFloat(paddingTop) || 0) +
+    (Number.parseFloat(paddingBottom) || 0);
   const stuck: Element[] = [];
   for (const child of panel.children) {
     if (stuckSide(child) === null) continue;
@@ -66,9 +69,10 @@ function moveAnchor(anchor: HTMLElement, by: number): void {
       const shown = page ? { bottom: window.innerHeight, top: 0 } : uncoveredSpan(box, anchor);
       const at = anchor.getBoundingClientRect();
       const scrolled = whereTheReaderIs(scroller);
-      const step = left > 0
-        ? Math.min(left, box.scrollHeight - box.clientHeight - scrolled, at.top - shown.top)
-        : Math.max(left, -scrolled, at.bottom - shown.bottom);
+      const step =
+        left > 0
+          ? Math.min(left, box.scrollHeight - box.clientHeight - scrolled, at.top - shown.top)
+          : Math.max(left, -scrolled, at.bottom - shown.bottom);
       if (Math.sign(step) === Math.sign(left)) {
         moveTheBox(scroller, step);
         left -= at.top - anchor.getBoundingClientRect().top;
@@ -96,15 +100,23 @@ export function placePanel(
   const placed = (at: DOMRect, floor: number): { short: number; spot: PanelPlacement } => {
     const below = window.innerHeight - 8 - (at.bottom + sideOffset);
     const above = at.top - sideOffset - 8;
-    if (height <= below) return { short: 0, spot: { side: "bottom", top: Math.max(8, at.bottom + sideOffset) } };
+    if (height <= below)
+      return { short: 0, spot: { side: "bottom", top: Math.max(8, at.bottom + sideOffset) } };
     if (below >= above) {
       const room = Math.max(below, 0);
       const maxHeight = Math.max(room, floor);
-      return { short: maxHeight - room, spot: { side: "bottom", maxHeight, top: Math.max(8, at.bottom + sideOffset) } };
+      return {
+        short: maxHeight - room,
+        spot: { side: "bottom", maxHeight, top: Math.max(8, at.bottom + sideOffset) },
+      };
     }
-    if (height <= above) return { short: 0, spot: { side: "top", top: at.top - sideOffset - height } };
+    if (height <= above)
+      return { short: 0, spot: { side: "top", top: at.top - sideOffset - height } };
     const maxHeight = Math.max(Math.max(above, 0), floor);
-    return { short: above - maxHeight, spot: { side: "top", maxHeight, top: Math.max(8, at.top - sideOffset - maxHeight) } };
+    return {
+      short: above - maxHeight,
+      spot: { side: "top", maxHeight, top: Math.max(8, at.top - sideOffset - maxHeight) },
+    };
   };
   const at = anchor.getBoundingClientRect();
   let { spot } = placed(at, Number.NEGATIVE_INFINITY);

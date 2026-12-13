@@ -870,9 +870,7 @@ export function IssueMarginPanel({
               that nothing references the issue. Otherwise it reads the rows the list shows once
               the list has been read. */}
           {issue.referenced_by_count === 0 ? (
-            <span
-              className="inline-flex min-h-11 items-center type-body text-text-muted md:min-h-0"
-            >
+            <span className="inline-flex min-h-11 items-center type-body text-text-muted md:min-h-0">
               {referencedByControlName(0)}
             </span>
           ) : (

@@ -2,6 +2,7 @@ import { Button } from "@legion/design/components/Button";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { armHandOff } from "@legion/design/components/focus-place";
 import { armBarFor } from "@legion/design/components/narrow-bar";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import {
   appKeymap,
@@ -10,7 +11,6 @@ import {
   useKeymap,
 } from "@legion/design/shell/keymap";
 import { focusPageMain } from "@legion/design/shell/roving";
-import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,

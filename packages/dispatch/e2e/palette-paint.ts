@@ -42,11 +42,7 @@ export function wcagContrast(one: RgbTriple, two: RgbTriple): number {
 }
 
 /** True when every RGB channel is within `tolerance` (default 3/255 for sRGB/OKLCH rounding). */
-export function rgbMatches(
-  actual: readonly number[],
-  expected: RgbTriple,
-  tolerance = 3
-): boolean {
+export function rgbMatches(actual: readonly number[], expected: RgbTriple, tolerance = 3): boolean {
   return [0, 1, 2].every(
     (index) => Math.abs((actual[index] ?? -999) - expected[index]) <= tolerance
   );
@@ -150,9 +146,7 @@ export async function readElementPaint(element: Locator): Promise<SampledElement
     }
     const ancestorSet = new Set(ancestors);
     const nonAncestorsBelow = belowStack.filter((el) => !ancestorSet.has(el)).reverse();
-    const sampledStyles = [...nonAncestorsBelow, ...ancestors].map((el) =>
-      getComputedStyle(el)
-    );
+    const sampledStyles = [...nonAncestorsBelow, ...ancestors].map((el) => getComputedStyle(el));
 
     let backdrop: RgbTriple = rootBg;
     for (const el of nonAncestorsBelow) {

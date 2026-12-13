@@ -28,7 +28,6 @@ import { blockNodeId, checkStanding } from "../web/src/features/issue-page/state
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
   claimIssue,
@@ -125,8 +124,8 @@ import {
   idsOf,
   keysListLines,
   nodeBodies,
-  onScreen,
   type OutlineGeometry,
+  onScreen,
   outlineGeometry,
   outlineRows,
   pageStatus,
@@ -949,10 +948,7 @@ const TREE_VISUAL_DEPTH_CAP = 6;
 const ROW_PLACE_GAP = 8;
 const GEOMETRY_ROUNDING = 1;
 
-function expectOutlineGeometry(
-  reading: OutlineGeometry,
-  width: number
-): void {
+function expectOutlineGeometry(reading: OutlineGeometry, width: number): void {
   expect(reading.width).toBe(width);
   expect(reading.rows.length, "the outline draws no measured rows").toBeGreaterThan(0);
   const controlSize = reading.coarsePointer ? 36 : 28;
@@ -3116,7 +3112,7 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
 });
 
 /** Reads that the outline holds no row the focus left any more, `after` something: no body is
- *  drawn, no row draws its acts and no row has the focused look (`pageFocusedRow`), each of which
+ *  drawn, no row draws its acts and no row has the focused look (`data-selected`), each of which
  *  the row kept while it was held (the architect's ruling on a press, as amended). */
 async function expectRowLetGo(page: Page, after: string): Promise<void> {
   await expect(nodeBodies(page), `a row's body is still drawn after ${after}`).toHaveCount(0);
@@ -3125,12 +3121,9 @@ async function expectRowLetGo(page: Page, after: string): Promise<void> {
     `a row still draws its acts after ${after}`
   ).toHaveCount(0);
   expect(
-    await nodeRows(page)
-      .locator("[data-node-card]")
-      .evaluateAll(
-        (cards, look) => cards.filter((card) => card.className.includes(look)).length,
-        pageFocusedRow
-      ),
+    await nodeRows(page).evaluateAll(
+      (rows) => rows.filter((row) => row.getAttribute("data-selected") === "true").length
+    ),
     `a row still looks focused after ${after}`
   ).toBe(0);
 }
@@ -5615,17 +5608,20 @@ test("tree levels 6, 7 and 8 keep model depth while horizontal indent reaches it
         const boundaries = thread.filter((row) => row.level >= 6);
         expect(boundaries.map((row) => row.level)).toEqual([6, 7, 8, 9]);
         const indents = boundaries.map((row) => row.fold.left - row.grid.left);
-        expect(indents.map(Math.round), `${width} px: independent approved indent boundaries`).toEqual(
-          [140, 168, 168, 168]
-        );
+        expect(
+          indents.map(Math.round),
+          `${width} px: independent approved indent boundaries`
+        ).toEqual([140, 168, 168, 168]);
         expect(Math.abs((indents[1] ?? NaN) - (indents[0] ?? NaN) - 28)).toBeLessThanOrEqual(1);
         expect(Math.abs((indents[2] ?? NaN) - (indents[1] ?? NaN))).toBeLessThanOrEqual(1);
-        expect(boundaries.some((row) => row.own), "the boundary fixture includes own-word insets").toBe(
-          true
-        );
-        expect(boundaries.some((row) => !row.own), "the boundary fixture includes plain words").toBe(
-          true
-        );
+        expect(
+          boundaries.some((row) => row.own),
+          "the boundary fixture includes own-word insets"
+        ).toBe(true);
+        expect(
+          boundaries.some((row) => !row.own),
+          "the boundary fixture includes plain words"
+        ).toBe(true);
         for (const row of boundaries) {
           const fixedSlots = row.fold.width + ROW_PLACE_GAP + row.mark.width + ROW_PLACE_GAP;
           expect(
@@ -5638,7 +5634,10 @@ test("tree levels 6, 7 and 8 keep model depth while horizontal indent reaches it
           ).toBeLessThanOrEqual(1);
           const ownInset = row.wordsContentLeft - row.words.left;
           if (row.own) {
-            expect(ownInset, `${width} px: level ${row.level} has a separate own-word inset`).toBeGreaterThan(0);
+            expect(
+              ownInset,
+              `${width} px: level ${row.level} has a separate own-word inset`
+            ).toBeGreaterThan(0);
           } else {
             expect(ownInset, `${width} px: level ${row.level} has no own-word inset`).toBe(0);
           }

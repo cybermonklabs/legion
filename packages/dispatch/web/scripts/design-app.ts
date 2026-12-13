@@ -34,10 +34,7 @@ export const designApp: DesignApp = {
   testRoots: [join(import.meta.dir, "../../e2e")],
   stylesheet: join(source, "styles.css"),
   assetRoots: [join(import.meta.dir, "../public")],
-  classModules: [
-    join(source, "theme/shell-classes.ts"),
-    join(source, "theme/classes.ts"),
-  ],
+  classModules: [join(source, "theme/shell-classes.ts"), join(source, "theme/classes.ts")],
   builtDir: join(import.meta.dir, "../dist"),
   functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
   headerCards: [
@@ -421,11 +418,12 @@ export const designApp: DesignApp = {
       "kind",
       "status",
     ]),
-    header("OtherRow", "features/issue-page/verification-filter/VerificationFilterBody.tsx", "row", [
-      "issue",
-      "kind",
-      "status",
-    ]),
+    header(
+      "OtherRow",
+      "features/issue-page/verification-filter/VerificationFilterBody.tsx",
+      "row",
+      ["issue", "kind", "status"]
+    ),
     header("ClaimChip", "features/issue/ClaimChip.tsx", "row", ["who", "time", "status"]),
     header("SubscribedAgents", "features/issue/SubscribedAgents.tsx", "row", [
       "who",

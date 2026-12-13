@@ -3470,8 +3470,7 @@ test("an issue with no pull request draws no link", async () => {
 const LOWER_LINE = "shadow-[0_1px_0_var(--color-border)]";
 
 /** The class the title block draws that line and the soft shadow under it with. */
-const LINE_AND_SOFT_SHADOW =
-  "shadow-[0_1px_0_var(--color-border),var(--shadow-popup)]";
+const LINE_AND_SOFT_SHADOW = "shadow-[0_1px_0_var(--color-border),var(--shadow-popup)]";
 
 /** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function placePage(y: number): void {

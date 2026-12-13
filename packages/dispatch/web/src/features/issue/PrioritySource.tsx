@@ -23,10 +23,7 @@ export function PrioritySource({
   if (from === null) return null;
   const reference = buildDispatchReference({ key: from, kind: "issue" });
   return (
-    <span
-      className={`${className} text-text-muted`}
-      {...page?.pageChrome}
-    >
+    <span className={`${className} text-text-muted`} {...page?.pageChrome}>
       {" · "}
       {page?.CONTROL_LABELS.priority_from ?? "from"}{" "}
       {page === null ? (

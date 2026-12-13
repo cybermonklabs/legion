@@ -328,11 +328,7 @@ export function IssueComponentsLine({
         </ComponentPicker>
       )}
       {write.error === null ? null : (
-        <span
-          className={`${value} type-meta ${dangerText}`}
-          role="alert"
-          {...page?.authorText}
-        >
+        <span className={`${value} type-meta ${dangerText}`} role="alert" {...page?.authorText}>
           {write.error}
         </span>
       )}

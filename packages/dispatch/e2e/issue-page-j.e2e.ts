@@ -22,7 +22,6 @@ import {
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
-import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
   createAsk,
@@ -2509,11 +2508,11 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
       rowMore(comment),
       "the comment's row cuts its words behind more while it holds the focus"
     ).toHaveCount(0);
-    // The row draws the focused look (`pageFocusedRow`) in the render that draws it with the
+    // The row draws the focused look (`data-selected`) in the render that draws it with the
     // focus, so its going is the sign that the row has drawn itself again without the focus:
     // the DOM focus leaves it first, and a read taken then sees the row as it was drawn with it.
     const looksFocused = () =>
-      comment.evaluate((row, look) => row.className.includes(look), pageFocusedRow);
+      comment.evaluate((row) => row.getAttribute("data-selected") === "true");
     expect(await looksFocused(), "the comment's focused row does not look focused").toBe(true);
     // ArrowUp takes the focus to the row above the comment's, a statement of the view.
     await page.keyboard.press("ArrowUp");

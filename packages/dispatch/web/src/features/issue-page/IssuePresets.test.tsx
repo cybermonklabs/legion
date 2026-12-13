@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
-import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -284,7 +284,9 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
     await user.click(opener);
     expect(dialog(), "the press drew no dialog").not.toBeNull();
     expect(viewMenu(), "the menu stayed open under the dialog").toBeNull();
-    expect(dialog()?.contains(document.activeElement), "the dialog left the focus behind it").toBe(true);
+    expect(dialog()?.contains(document.activeElement), "the dialog left the focus behind it").toBe(
+      true
+    );
     await user.keyboard("{Escape}");
     expect(dialog(), "Escape immediately after opening left the dialog open").toBeNull();
     expect(viewMenu(), "that Escape opened the menu again").toBeNull();

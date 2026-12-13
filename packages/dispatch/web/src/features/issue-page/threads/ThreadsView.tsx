@@ -1,6 +1,6 @@
 import { Button } from "@legion/design";
-import { useKeymap } from "@legion/design/shell/keymap";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
+import { useKeymap } from "@legion/design/shell/keymap";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
