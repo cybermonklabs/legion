@@ -56,7 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Authorities: []authorityRule{askWaitingOnMeAuthority, askMarkAuthority},
 		Refusals: listRefusals(
-			actingSessionMismatchRefusal, assigneeNotSignedInRefusal, refPrefixAmbiguousRefusal,
+			actingSessionMismatchRefusal, assigneeNotSignedInRefusal, refPrefixAmbiguousRefusal, documentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
 		),
 	}

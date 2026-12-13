@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -232,7 +231,7 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 		h.github.encode(w, map[string]any{"type": "file", "path": contracts.CIResultsPath, "size": len(runsWorkflow), "encoding": "base64",
 			"content": base64.StdEncoding.EncodeToString([]byte(runsWorkflow))})
 	})
-	h.reconciler.CIResults = delivery.NewCIResults(h.pool, h.reconciler.GitHub, refs.Renames{})
+	h.reconciler.CIResults = delivery.NewCIResults(h.pool, h.reconciler.GitHub)
 	return g
 }
 
@@ -914,7 +913,7 @@ func (h *harness) restart() {
 	h.t.Helper()
 	fresh := h.replica()
 	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
-	fresh.CIResults = delivery.NewCIResults(h.pool, fresh.GitHub, refs.Renames{})
+	fresh.CIResults = delivery.NewCIResults(h.pool, fresh.GitHub)
 	h.reconciler = fresh
 }
 
@@ -1047,7 +1046,7 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 			runs.addAt(8002, "completed", start.Add(time.Minute))
 			row.unread(h, runs)
 			// The intake's reader, as newIntake builds it: on the same pool and App client.
-			intake := delivery.NewCIResults(h.pool, h.reconciler.GitHub, refs.Renames{})
+			intake := delivery.NewCIResults(h.pool, h.reconciler.GitHub)
 			read, err := intake.Read(h.ctx, "CIR1", specresults.RunKey{Repository: rowRepository, RunID: 8002, Attempt: 1})
 			if row.pending && (err != nil || read.Outcome != delivery.CIRunPending) || !row.pending && err == nil {
 				t.Fatalf("the intake's read of run 8002 = %+v, %v; want %s", read, err, row.name)

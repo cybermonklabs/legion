@@ -18,8 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: specFormRead{}},
 		IDs:   v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, artifactNotDocumentRefusal, noSettledVersionRefusal,
-			versionMissingRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
+			noSettledVersionRefusal, versionMissingRefusal,
 		},
 	}
 })
