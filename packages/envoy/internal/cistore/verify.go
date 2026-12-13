@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -221,7 +222,8 @@ type verifyRequest struct {
 // requestVerify writes the verify request of head for generation and claimID and answers the
 // revision the write got. It is a put, never a compare-and-swap: every write gets a revision past
 // every earlier one, which is all a request needs, and a request another listener wrote for the
-// head is served by the same read.
+// head is served by the same read. The put is sent under ctx (bus.KeyValue.PutWithin), as every
+// write kvCall leaves running when ctx ends is.
 func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64, claimID string) (uint64, error) {
 	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation, ClaimID: claimID})
 	if err != nil {
@@ -229,18 +231,19 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 	}
 	kv := s.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Put(key, buf) })
+	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
 }
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
 // at revision, the summary loop's own: a request written since is another listener's, or a later
-// one, and stays.
+// one, and stays. The delete is sent under the RecordWait it waits within
+// (bus.KeyValue.DeleteWithin).
 func (s *Store) dropRequest(key string, revision uint64) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(verifyKeyPrefix+"."+key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteWithin(ctx, verifyKeyPrefix+"."+key, jetstream.LastRevision(revision))
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.logger.Warn("checks verify request not deleted", slog.String("key", key), slog.Uint64("request", revision), slog.String("error", err.Error()))
@@ -263,9 +266,9 @@ func (s *Store) leaderRequest(ctx context.Context, key string) (nats.KeyValueEnt
 // gone. A request another listener wrote since is held too, and an answer to it reaches the older
 // one; a request Dispatch deleted, or one the bucket's MaxAge expired, is not.
 func (s *Store) requestHeld(key string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	_, err := s.leaderRequest(ctx, key)
+	_, err := s.leaderRequest(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
@@ -374,13 +377,13 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // it holds it at, the episode it asks for, and the identity of the stream it was read in: what an
 // answer to it carries (MarkVerified). It lists them from the process's one watch of them
 // (VerifyWatch), which the first listing makes and every later one reads, within ctx and
-// RecordWait. A listing waits, within both, for any read of the bucket whole under way to follow
-// it: the watch's first read, or one a repair or a re-read began. If the listing cannot read a
-// copy that follows the stream within those bounds, it returns an error, not a partial list.
-// The watch follows the bucket a moment behind its writes, so a request written as a listing
-// runs may be listed only by the next one.
+// RecordWait on the writer's clock. A listing waits, within both, for any read of the bucket whole
+// under way to follow it: the watch's first read, or one a repair or a re-read began. If the listing
+// cannot read a copy that follows the stream within those bounds, it returns an error, not a
+// partial list. The watch follows the bucket a moment behind its writes, so a request written as a
+// listing runs may be listed only by the next one.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	return w.requests.list(ctx, w.store.kv())
 }
@@ -394,12 +397,12 @@ func IsStreamChanged(err error) bool {
 	return errors.Is(err, errStreamChanged)
 }
 
-// checkStream reads the stream kv's bucket is held in, within ctx and RecordWait, and refuses it
-// (errStreamChanged) where its identity (streamIdentity) is not stream, the one the caller read a
-// verify request or a stop in (MarkVerified, RetireVerify, ClearVerifyStop). It answers the
-// stream as it read it.
-func checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
-	read, cancel := context.WithTimeout(ctx, RecordWait)
+// checkStream reads the stream kv's bucket is held in, within ctx and RecordWait on the writer's
+// clock, and refuses it (errStreamChanged) where its identity (streamIdentity) is not stream, the
+// one the caller read a verify request or a stop in (MarkVerified, RetireVerify, ClearVerifyStop).
+// It answers the stream as it read it.
+func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
+	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	state, err := kv.ReadStreamState(read)
 	if err != nil {
@@ -426,7 +429,7 @@ func checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.Stream
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
 // record.
 func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	if _, err := checkStream(ctx, w.store.kv(), stream); err != nil {
+	if _, err := w.checkStream(ctx, w.store.kv(), stream); err != nil {
 		return false, err
 	}
 	return w.store.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", func(st *State) bool {
@@ -447,12 +450,13 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 // the caller answered or gave up. A request written since is a newer one, which the delete leaves
 // for the next read, and a request already gone is no error. A request it deleted, or found gone,
 // leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
-// marker brings the watch nothing that would take it out.
+// marker brings the watch nothing that would take it out. The delete is sent under ctx
+// (bus.KeyValue.DeleteWithin).
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
@@ -507,7 +511,7 @@ const (
 func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
 	kv := w.store.kv()
 	// The stream's MaxAge is the bucket's TTL, read in the same read as its identity.
-	stream, err := checkStream(ctx, kv, request.Stream)
+	stream, err := w.checkStream(ctx, kv, request.Stream)
 	if err != nil {
 		return RetirementRefused, 0, err
 	}
@@ -598,14 +602,14 @@ func stoppedAt(st State, now int64) bool {
 // false with no error.
 func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
 	kv := w.store.kv()
-	if _, err := checkStream(ctx, kv, stream); err != nil {
+	if _, err := w.checkStream(ctx, kv, stream); err != nil {
 		return false, err
 	}
 	if stop.Revision == 0 || stop.VerifyStopped == "" {
 		return false, nil
 	}
 	key := Key(head.Owner, head.Repo, head.Number, head.SHA)
-	read, cancel := context.WithTimeout(ctx, RecordWait)
+	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	entry, err := kv.GetFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -708,7 +712,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // the head meanwhile. A request written or found is never written again under its claim
 // (checkVerify).
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	revision, err := z.store.episodeRequest(ctx, key, wait.generation, wait.claimID)
 	if err != nil {

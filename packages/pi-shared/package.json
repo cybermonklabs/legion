@@ -9,6 +9,14 @@
       "types": "./src/interface.ts",
       "bun": "./src/interface.ts"
     },
+    "./custom-entry": {
+      "types": "./src/custom-entry.ts",
+      "bun": "./src/custom-entry.ts"
+    },
+    "./context-request": {
+      "types": "./src/context-request.ts",
+      "bun": "./src/context-request.ts"
+    },
     "./injected-user-turns": {
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
@@ -85,10 +93,6 @@
       "types": "./src/claim-first-turn-bound.ts",
       "bun": "./src/claim-first-turn-bound.ts"
     },
-    "./task-values": {
-      "types": "./src/task-values.ts",
-      "bun": "./src/task-values.ts"
-    },
     "./phase-stall": {
       "types": "./src/phase-stall.ts",
       "bun": "./src/phase-stall.ts"
@@ -117,9 +121,17 @@
       "types": "./src/provider-refusal.ts",
       "bun": "./src/provider-refusal.ts"
     },
+    "./role-skills": {
+      "types": "./src/role-skills.ts",
+      "bun": "./src/role-skills.ts"
+    },
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
+    },
+    "./update-answered": {
+      "types": "./src/update-answered.ts",
+      "bun": "./src/update-answered.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
@@ -148,6 +160,10 @@
     "./test/skills-guard": {
       "types": "./test/skills-guard.ts",
       "bun": "./test/skills-guard.ts"
+    },
+    "./test/test-paths": {
+      "types": "./test/test-paths.ts",
+      "bun": "./test/test-paths.ts"
     }
   },
   "//": [

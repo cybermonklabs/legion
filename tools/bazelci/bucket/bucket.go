@@ -1,6 +1,6 @@
-// Package bucket is the Bazel remote cache's bucket as the upload job writes it and the daily
-// comparison reads it: the layout of its objects, the interface the upload writes through, the
-// tries around each call (retry.go), and Amazon S3's implementation of that interface (s3.go). The
+// Package bucket is the Bazel remote cache's bucket as the upload job writes it: the layout of
+// its objects, the interface the upload writes through, the tries around each call (retry.go),
+// and Amazon S3's implementation of that interface (s3.go). The
 // bucket's lifecycle rules, and the one reading of when they expire an object, are
 // tools/bazelci/bytehours'. bucketfake is the stand-in every test of the upload runs against.
 //
@@ -18,15 +18,16 @@
 //   - cas/<h2>/<hash>: the blob whose SHA-256 is <hash>;
 //   - index/v1/<input key>/<hash>/<run>-<attempt>-<invocation>-<shard>.json: one index row of an
 //     executed test spawn (the input key execlog.InputKey computes, its action digest, the status,
-//     the target and shard, the run, the attempt, the job, the invocation and the head commit),
-//     which the daily comparison lists by input key;
+//     the target and shard, the run, the attempt, the job, the invocation and the head commit);
 //   - uploads/<run>-<attempt>: the marker the upload of a run's attempt writes last.
 //
 // Each object the upload writes carries the metadata legion-kind (pass, failure, blob, row or
 // marker), legion-run and legion-attempt, which HeadObject reads back: with the object listing,
 // which carries no metadata, that is the bucket's write log. A pass entry, the index row of a pass
-// and each blob carry the tag legion-expire=yes, which the bucket's lifecycle rules match; a
-// failure entry, the index row of a failure and a marker carry none, so no rule deletes them.
+// and each blob carry the tag legion-expire=yes; a failure entry, the index row of a failure and a
+// marker carry none. The bucket's lifecycle rules delete each object under ac/, cas/ and scratch/
+// by its prefix alone, whatever its tags, and an object under index/ only where it carries that
+// tag, so in the shared namespace no rule deletes the index row of a failure or a marker.
 //
 // # The writes
 //
@@ -79,8 +80,8 @@ const (
 	MetaAttempt = "legion-attempt"
 )
 
-// ExpireTag is the tag key the bucket's lifecycle rules match, with the value "yes"
-// (bytehours/lifecycle.json).
+// ExpireTag is the tag key the bucket's index/ lifecycle rule matches, with the value "yes"
+// (bytehours/lifecycle.json); the ac/, cas/ and scratch/ rules match no tag.
 const ExpireTag = "legion-expire"
 
 // Meta is what a write sets beside an object's bytes.
@@ -88,7 +89,8 @@ type Meta struct {
 	Kind    Kind
 	Run     int64
 	Attempt int
-	// Expire tags the object legion-expire=yes, so a lifecycle rule deletes it.
+	// Expire tags the object legion-expire=yes, which the index/ lifecycle rule requires of a row
+	// it deletes.
 	Expire bool
 }
 

@@ -246,10 +246,10 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// The per-issue read lists the open pull request on the issue's branch through
-// githubrest.Client.OpenPullRequestOn, which takes a listed pull request only when its head is in
+// The per-issue read lists the open pull requests on the issue's branch through
+// githubrest.Client.OpenPullRequestsOn, which takes a listed pull request only when its head is in
 // its own base repository (its fork matrix is githubrest's
-// TestOpenPullRequestOnTakesOnlyAHeadInItsOwnBaseRepository). A fork's pull request on the
+// TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository). A fork's pull request on the
 // issue's branch, listed alone, records nothing.
 func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
 	t.Parallel()
@@ -558,7 +558,7 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := readRuntime(pool, api, log)
 	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeState,
+		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeStateOf,
 		ReadBaseMergeStates: w.queueBaseMergeStates}, log)
 	w.handlers, w.reviewAppLogin = []intake.Handler{w.engine}, reviewAppLogin
 	return w

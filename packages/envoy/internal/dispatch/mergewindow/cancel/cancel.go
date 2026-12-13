@@ -65,6 +65,9 @@ const (
 	Destroyed       Action = "destroyed"
 )
 
+// Actions are the merge-group actions an event records.
+var Actions = []Action{ChecksRequested, Destroyed}
+
 // Outcome is what a pass decided of an event (Decide). A repeated delivery opens an event decided
 // OutcomeFailed or OutcomeHandedOff again, and leaves every other decision as it stands
 // (RecordEvent).
@@ -102,6 +105,9 @@ const (
 	// attempting, so whether GitHub took the request is not known.
 	CallUnknown CallState = "unknown"
 )
+
+// CallStates are the states a force-cancel's row may hold.
+var CallStates = []CallState{CallAttempting, CallAnswered, CallUnknown}
 
 // ErrNotOwner is the refusal of a write whose owner token no longer holds the event: another pass
 // took it over, or it was released or decided. Renew and RecordAttempt also answer it for a claim

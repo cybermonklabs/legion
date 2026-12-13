@@ -68,7 +68,8 @@ import (
 // has not ended), but for a fork's run under workflow_run, which it skips.
 //
 // Each pass entry, blob and row of a pass carries the tag legion-expire=yes, which the bucket's
-// lifecycle rules match; a failure entry, its row and the marker carry none. A dispatched run of a
+// index/ lifecycle rule requires of a row it deletes; a failure entry, its row and the marker
+// carry none, and the ac/, cas/ and scratch/ rules delete by prefix alone. A dispatched run of a
 // scratch/ branch writes into the scratch/ namespace; every other run into the shared one. A
 // fork's run writes nothing. A run named for main whose head commit is no commit of
 // refs/heads/main, such as a run of a tag named main, takes what a run of a branch's own code
@@ -289,12 +290,11 @@ func (b *bucketFlags) missing() bool {
 }
 
 // openBucket is the S3 client of the bucket b names, signed with the credentials
-// aws-actions/configure-aws-credentials leaves in the environment for the job's role (the
-// writer's for the upload, the reader's for the daily comparison), and the close of its request
-// record. The client sends each request through s3record's Transport, which records it where it
-// leaves the job, with its method and the bytes of its answer, for the reading of the cache's
-// cost (bazel-replay costs). It is the one place that builds the bucket's client: the upload and
-// the daily comparison reach the bucket through the bucket.Bucket it answers alone.
+// aws-actions/configure-aws-credentials leaves in the environment for the upload job's role,
+// and the close of its request record. The client sends each request through s3record's Transport,
+// which records it where it leaves the job, with its method and the bytes of its answer, for the
+// reading of the cache's cost (bazel-replay costs). The upload reaches the bucket through the
+// bucket.Bucket this function answers.
 func openBucket(b bucketFlags) (bucket.Bucket, func() error, error) {
 	creds, err := bucket.EnvironmentCredentials()
 	if err != nil {

@@ -19,15 +19,22 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
+// splitSides is what the steps after the merge read besides the merge: the entries each split of
+// T(B) and of T(H) wrote, for the settle rules; the whole shared file each map with a joiner split
+// there, for the whole-file merge; and U, the target commit.
 type splitSides struct {
-	base, branch transform.SplitEntries
+	base, branch           transform.SplitEntries
+	baseJoins, branchJoins transform.SplitJoins
+	upstream               string
 }
 
-// afterMerge are the steps a kind's own file of this package registers from its init, run in
-// order on the one merge-tree result before anything is written (file_split's settle rules).
-// Each returns the result to write and may print what it changed; a step that settles every
-// conflicted path returns Clean true and no Stages.
-var afterMerge []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, entries splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error)
+// afterMerge are the steps run in this order on the one merge-tree result, after the whole-file
+// merge of a file_split map whose entry boundaries moved (whole.go) and before anything is
+// written: file_split's settle rules (settle.go). Each returns the result to write and may print
+// what it changed; a step that settles every conflicted path returns Clean true and no Stages.
+var afterMerge = []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error){
+	settle,
+}
 
 // Options is one carry: the checkout (Dir, default the working directory), the target U (default
 // main as the remote has it), an explicit merge base for a branch whose parent squash-merged
@@ -104,13 +111,19 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", gitx.Short(base), gitx.Short(upstream), target, strings.Join(result.Moves, ", "))
 	}
 
-	entries := splitSides{base: transform.SplitEntries{}, branch: transform.SplitEntries{}}
+	sides := splitSides{
+		base: transform.SplitEntries{}, branch: transform.SplitEntries{},
+		baseJoins: transform.SplitJoins{}, branchJoins: transform.SplitJoins{},
+		upstream: upstream,
+	}
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
-		if baseSide, err = transform.Compose(transform.WithSplitEntries(ctx, entries.base), r, base+"^{tree}", moves); err != nil {
+		baseCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.base), sides.baseJoins)
+		if baseSide, err = transform.Compose(baseCtx, r, base+"^{tree}", moves); err != nil {
 			return result, baseTransformRefusal(ctx, co, base, head, upstream, target, o, err)
 		}
-		if headSide, err = transform.Compose(transform.WithSplitEntries(ctx, entries.branch), r, head+"^{tree}", moves); err != nil {
+		headCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.branch), sides.branchJoins)
+		if headSide, err = transform.Compose(headCtx, r, head+"^{tree}", moves); err != nil {
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
 		}
 	}
@@ -121,8 +134,12 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	if err != nil {
 		return result, err
 	}
+	merged, unsplit, err := mergeWhole(ctx, r, moves, sides, merged, stdout)
+	if err != nil {
+		return result, err
+	}
 	for _, step := range afterMerge {
-		if merged, err = step(ctx, r, moves, entries, merged, stdout); err != nil {
+		if merged, err = step(ctx, r, moves, sides, merged, stdout); err != nil {
 			return result, err
 		}
 	}
@@ -139,7 +156,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		}
 		return result, nil
 	}
-	m.Stages = merged.Stages
+	m.Stages, m.Unsplit = merged.Stages, unsplit
 	if err := co.WriteConflict(ctx, m); err != nil {
 		return result, err
 	}

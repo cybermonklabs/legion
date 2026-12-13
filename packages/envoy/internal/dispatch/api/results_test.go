@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -98,14 +101,14 @@ const (
 )
 
 type recordedResult struct {
-	Result model.CheckResult `json:"result"`
-	Line   string            `json:"line"`
+	Result displaymodel.CheckResult `json:"result"`
+	Line   string                   `json:"line"`
 }
 
 type issueResults struct {
-	Issue                  string             `json:"issue"`
-	VerificationArtifactID string             `json:"verification_artifact_id"`
-	Checks                 []model.CheckBlock `json:"checks"`
+	Issue                  string                    `json:"issue"`
+	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	Checks                 []displaymodel.CheckBlock `json:"checks"`
 }
 
 // resultBody is a well-formed record body with the given check and verdict. It states a negative
@@ -200,7 +203,7 @@ func readResults(t *testing.T, handler http.Handler, issue string) issueResults 
 }
 
 // checkOf is the check of the read with that block id.
-func checkOf(t *testing.T, read issueResults, blockID string) model.CheckBlock {
+func checkOf(t *testing.T, read issueResults, blockID string) displaymodel.CheckBlock {
 	t.Helper()
 	for _, check := range read.Checks {
 		if check.BlockID == blockID {
@@ -208,7 +211,7 @@ func checkOf(t *testing.T, read issueResults, blockID string) model.CheckBlock {
 		}
 	}
 	t.Fatalf("the read holds no check %s: %+v", blockID, read.Checks)
-	return model.CheckBlock{}
+	return displaymodel.CheckBlock{}
 }
 
 // writeHead stores one pull request head row directly, as the intake's write of a
@@ -369,6 +372,37 @@ func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 	}
 }
 
+func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
+	t.Parallel()
+	handler, db, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "RESROLE", "Result role", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", twoChecks)
+	const role, session = "qa2", "ses-qa2"
+	holdRole(t, handler, issue.Key, role, session)
+	body := resultBody("k1", "pass", headCommit, map[string]any{
+		"role": role, "actor": map[string]any{"kind": "session", "id": session},
+	})
+	recorded := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record a result naming %s: status=%d body=%s", role, recorded.Code, recorded.Body.String())
+	}
+	id := decodeBody[recordedResult](t, recorded).Result.ID
+	var storedRole string
+	if err := db.Pool.QueryRow(t.Context(), `select role from check_results where id = $1`, id).Scan(&storedRole); err != nil {
+		t.Fatalf("read the stored result role: %v", err)
+	}
+	if storedRole != role {
+		t.Fatalf("stored role = %q, want %q", storedRole, role)
+	}
+
+	body["role"] = "Qa"
+	refused := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "RESULT_INPUT" {
+		t.Fatalf("record a result naming Qa: status=%d body=%s, want 400 RESULT_INPUT", refused.Code, refused.Body.String())
+	}
+}
+
 // A result is recorded against a check of the issue's own Verification document and against a
 // check of an ancestor's; the event goes on the check's issue either way, and the answer carries
 // the pull-request body line. An id neither holds is refused, and one two of them share is
@@ -469,7 +503,7 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	if len(results) != 3 {
 		t.Fatalf("k1's results = %+v, want the three recorded", results)
 	}
-	for position, want := range []model.CheckResult{last.Result, earlier.Result, near.Result} {
+	for position, want := range []displaymodel.CheckResult{last.Result, earlier.Result, near.Result} {
 		if results[position].ID != want.ID {
 			t.Fatalf("results[%d] = %s recorded at %s, want %s recorded at %s: the read answers newest first",
 				position, results[position].ID, results[position].CreatedAt, want.ID, want.CreatedAt)
@@ -596,7 +630,7 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 }
 
 // resultRead is one result of one check as the read answered it.
-func resultRead(t *testing.T, read issueResults, blockID, resultID string) model.CheckResult {
+func resultRead(t *testing.T, read issueResults, blockID, resultID string) displaymodel.CheckResult {
 	t.Helper()
 	for _, result := range checkOf(t, read, blockID).Results {
 		if result.ID == resultID {
@@ -604,7 +638,7 @@ func resultRead(t *testing.T, read issueResults, blockID, resultID string) model
 		}
 	}
 	t.Fatalf("check %s holds no result %s", blockID, resultID)
-	return model.CheckResult{}
+	return displaymodel.CheckResult{}
 }
 
 // standsAt asserts the two facts the surface states apart for one result, and answers where
@@ -749,7 +783,7 @@ const noDeletedBranch = ""
 // The deleted branch is named here rather than answered by `compare`, whose answer is
 // GitHub's compare `status`, because a 404 is a different shape of answer: it says nothing at
 // all about the commit, and the client reads it as a repository it cannot see
-// (delivery.Branches.CommitOnBranch, which holds the pair off for five minutes and answers
+// (delivery.Branches.ApplyCommitOnBranch, which holds the pair off for five minutes and answers
 // unknown meanwhile). It is a variant rather than a widening of the signature above for the
 // reason that one is a variant of resultsGitHubHolding: every call site of that one is about
 // a GitHub holding every branch it is asked about.
@@ -1206,6 +1240,14 @@ const rateLimitWait = time.Minute
 // repository, so the row it writes is attributed to no issue.
 func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler, *store.Store) {
 	t.Helper()
+	handler, database, _ := linkedRepositoriesGitHubWith(t, linked, testServerOptions{})
+	return handler, database
+}
+
+// linkedRepositoriesGitHubWith shares the repository-keyed GitHub fixture with document
+// persistence and browser-peer tests; no response is simulated by the Dispatch handler.
+func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options testServerOptions) (http.Handler, *store.Store, Deps) {
+	t.Helper()
 	pemText := fixtureAppPEM(t)
 	linked.stateReads, linked.readThroughs, linked.compares = map[string]int{}, map[string]int{}, map[string]int{}
 	mux := http.NewServeMux()
@@ -1339,11 +1381,10 @@ func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler,
 		linked.served = append(linked.served, r.Method+" "+r.URL.Path)
 		linked.mu.Unlock()
 	}})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
-	})
-	return handler, database
+	options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+	options.githubAPIBase = upstream
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	return handler, database, deps
 }
 
 // An issue whose work spans two repositories links the pull request of the second one, and a
@@ -1743,9 +1784,9 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 // carries one result commit already. With no merge, it asks no branch-commit question.
 func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, _ := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		if base == "main" && head == mergeCommit {
 			return "behind"
 		}
@@ -1755,7 +1796,7 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	onTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil)))
 	offTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
-	before := calls
+	before := calls.Load()
 	if before != 0 {
 		t.Fatalf("recording a result made %d compare calls, want none", before)
 	}
@@ -1763,11 +1804,11 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	comparedNothing(t, read, "k2", model.ReasonNotMerged, model.PassStandsNo)
 	standsAt(t, read, "k2", onTrunk.Result.ID, "a trunk result before this work merged", model.CommitOtherCommit, false)
 	standsAt(t, read, "k2", offTrunk.Result.ID, "an unmerged-branch result before this work merged", model.CommitOtherCommit, false)
-	if spent := calls - before; spent != 0 {
+	if spent := calls.Load() - before; spent != 0 {
 		t.Fatalf("an issue without a merge asked %d branch questions, want none", spent)
 	}
 	readResults(t, handler, issue.Key)
-	if spent := calls - before; spent != 0 {
+	if spent := calls.Load() - before; spent != 0 {
 		t.Fatalf("a second read without a merge asked %d branch questions, want none", spent)
 	}
 }
@@ -1785,9 +1826,9 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 // default-branch check the integration branch's yes.
 func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		if base == "integration/x" && head == integrationCommit {
 			return "behind"
 		}
@@ -1827,10 +1868,10 @@ func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	}
 	// Each of the three questions is stored under the branch it asked about — a yes for good,
 	// a no for five minutes — so a second read inside them spends no compare call at all.
-	before := calls
+	before := calls.Load()
 	readResults(t, handler, issue.Key)
-	if calls != before {
-		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", calls-before)
+	if spent := calls.Load() - before; spent != 0 {
+		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", spent)
 	}
 }
 
@@ -1979,9 +2020,9 @@ func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T
 // keyed by the branch to keep.
 func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		switch {
 		case base == "integration/x" && head == integrationCommit:
 			return "behind"
@@ -2017,10 +2058,10 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 		"a default-branch result at a commit only the integration branch holds", model.CommitOtherCommit, false)
 	// Every question is stored under the branch it asked about — a yes for good, a no for five
 	// minutes — so a second read inside them spends no compare call at all.
-	before := calls
+	before := calls.Load()
 	readResults(t, handler, issue.Key)
-	if calls != before {
-		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", calls-before)
+	if spent := calls.Load() - before; spent != 0 {
+		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", spent)
 	}
 }
 
@@ -2030,9 +2071,9 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 // delivery resolved, so the check names that branch once and the walk asks about it once.
 func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		if base == "main" && head == mergeCommit {
 			return "behind"
 		}
@@ -2045,7 +2086,7 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	landed := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil)))
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
-	before := calls
+	before := calls.Load()
 	read := readResults(t, handler, issue.Key)
 	standsAt(t, read, "k2", landed.Result.ID,
 		"an after-merge result of an issue merged into the trunk, at a commit the trunk carries",
@@ -2053,7 +2094,7 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	standsAt(t, read, "k2", stray.Result.ID,
 		"an after-merge result of an issue merged into the trunk, at a commit no branch carries",
 		model.CommitOtherCommit, false)
-	if spent := calls - before; spent != 2 {
+	if spent := calls.Load() - before; spent != 2 {
 		t.Fatalf("one read of two result commits made %d compare calls, want one for each commit", spent)
 	}
 }
@@ -2226,7 +2267,7 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	recordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
 	// The answer a compare read of the merged branch left behind before the App key went
 	// away: that branch does not carry this commit. It is read before any call to GitHub, so
-	// the walk ends on it rather than on a read nobody can make (delivery.CommitOnBranch).
+	// the walk ends on it rather than on a read nobody can make (delivery.Branches.ApplyCommitOnBranch).
 	writeBranchAnswer(t, database, "acme/widgets", "integration/x", strayCommit, false)
 
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
@@ -2267,10 +2308,10 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 // second read spends the base branch's call and no other.
 func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	t.Parallel()
-	compares := 0
+	var compares atomic.Int64
 	handler, database := resultsGitHubAnswering(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(base, _ string) (int, string) {
-			compares++
+			compares.Add(1)
 			if base == "integration/x" {
 				return http.StatusInternalServerError, ""
 			}
@@ -2282,7 +2323,7 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
-	before := compares
+	before := compares.Load()
 	read := readResults(t, handler, issue.Key)
 	stands := standsAt(t, read, "k2", stray.Result.ID,
 		"an after-merge result whose base branch GitHub failed on", model.CommitUnknown, false)
@@ -2293,14 +2334,14 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown {
 		t.Fatalf("the check answers pass_stands %+v, want unknown", stood)
 	}
-	if spent := compares - before; spent != 2 {
+	if spent := compares.Load() - before; spent != 2 {
 		t.Fatalf("the first read made %d compare calls, want one for the base branch and one for the trunk", spent)
 	}
 
-	before = compares
+	before = compares.Load()
 	read = readResults(t, handler, issue.Key)
 	standsAt(t, read, "k2", stray.Result.ID, "the same result read again", model.CommitUnknown, false)
-	if spent := compares - before; spent != 1 {
+	if spent := compares.Load() - before; spent != 1 {
 		t.Fatalf("the second read made %d compare calls, want the base branch's own: a failure holds nothing, and the trunk's no is stored", spent)
 	}
 }
@@ -2410,8 +2451,11 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2469,14 +2513,13 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			title, repo, headCommit, repo)
 	})
-	// The title names a candidate held to acme/gadgets, so the read-through keeps it without
-	// paging the commit messages, the fifth source; the handler answers an empty page for a read
-	// that asks anyway.
+	// The read-through checks commit trailers before accepting a title mention. The empty
+	// commit page leaves the title's first held candidate in place.
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2534,7 +2577,7 @@ func TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead(t *test
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	database, renames := renamedRepositoryStore(t, "RENM", "oldco/gadgets", "acme/gadgets")
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -2634,20 +2677,20 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	var childKey string
-	var askedParent, askedChild bool
+	var askedParent, askedChild atomic.Bool
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("repo") != "gadgets" {
-			askedParent = true
+			askedParent.Store(true)
 			fmt.Fprint(w, `[]`)
 			return
 		}
-		askedChild = true
+		askedChild.Store(true)
 		fmt.Fprintf(w, `[{"number":31,"title":%q,"body":"","html_url":"https://github.com/acme/gadgets/pull/31",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
 			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
 	})
 	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
@@ -2667,10 +2710,10 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, child.Key, resultBody("k1", "pass", headCommit, nil)))
 
-	if !askedParent {
+	if !askedParent.Load() {
 		t.Fatalf("the read-through never asked the repository the check's issue resolves to")
 	}
-	if askedChild {
+	if askedChild.Load() {
 		t.Fatalf("the read-through asked the recording issue's own repository, which R4 rules out")
 	}
 	var stored int
@@ -3840,7 +3883,7 @@ func ciUnconcludedLineOf(blockID, run, ciCase string) string {
 }
 
 // assertCI asserts what the read says of a check CI proves: its run, state, case and line.
-func assertCI(t *testing.T, check model.CheckBlock, run, state, ciCase, line string) {
+func assertCI(t *testing.T, check displaymodel.CheckBlock, run, state, ciCase, line string) {
 	t.Helper()
 	if check.CI == nil {
 		t.Fatalf("check %s carries no ci, want state %s (%s)", check.BlockID, state, ciCase)
@@ -3853,7 +3896,7 @@ func assertCI(t *testing.T, check model.CheckBlock, run, state, ciCase, line str
 
 // assertDerived asserts that the check's one result is the one derived from run id, which
 // concluded conclusion at sha, and that it stands at the head it was read at.
-func assertDerived(t *testing.T, check model.CheckBlock, id int64, run, conclusion, verdict, sha string) model.CheckResult {
+func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, conclusion, verdict, sha string) displaymodel.CheckResult {
 	t.Helper()
 	if len(check.Results) != 1 {
 		t.Fatalf("check %s holds %+v, want the one result derived from run %d", check.BlockID, check.Results, id)
@@ -3930,9 +3973,9 @@ func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 			} else {
 				assertCI(t, check, ciCheckRun, test.state, test.ciCase, ciVerdictLineOf("c1", ciCheckRun, test.state, head))
 				assertDerived(t, check, test.run, ciCheckRun, test.ciCase, test.state, head)
-				wantStands := model.CheckPassStands{Answer: model.PassStandsNo}
+				wantStands := displaymodel.CheckPassStands{Answer: model.PassStandsNo}
 				if test.state == model.CIStatePass {
-					wantStands = model.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"ci"}}
+					wantStands = displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: []string{"ci"}}
 				}
 				if check.PassStands.Answer != wantStands.Answer || !slices.Equal(check.PassStands.Roles, wantStands.Roles) {
 					t.Fatalf("c1 pass_stands = %+v, want %+v", check.PassStands, wantStands)
@@ -3948,7 +3991,7 @@ func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 // assertUnread asserts that a check CI proves reads as GitHub unread, with each of words in its
 // detail and no token, and holds no result and a pass standing that is not known: a failed read
 // is neither a pass nor a fail.
-func assertUnread(t *testing.T, check model.CheckBlock, words ...string) {
+func assertUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) {
 	t.Helper()
 	assertCI(t, check, ciCheckRun, model.CIStateUnread, "github_unreadable",
 		ciUnconcludedLineOf(check.BlockID, ciCheckRun, "github_unreadable"))

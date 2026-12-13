@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -50,7 +51,7 @@ var ErrNoSettings = errors.New("delivery settings are not configured")
 
 // GetSettings reads the one delivery_settings row in q (the pool, or a transaction a read of
 // several statements holds), or ErrNoSettings when none has been written yet.
-func GetSettings(ctx context.Context, q Querier) (DeliverySettings, error) {
+func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error) {
 	settings, err := ScanSettings(q.QueryRow(ctx, `select `+SettingsColumns+` from delivery_settings where singleton`))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -476,8 +477,8 @@ var pullRequestsWaitingAtQuery = `
 func shippingJobs(repo, jobNames, applyStep string) string {
 	return `from delivery_runs r
 			join delivery_run_jobs j on j.repo = r.repo and j.run_id = r.run_id and j.name = any(` + jobNames + `)
-			where r.repo = ` + repo + ` and r.kind = 'deploy' and r.head_branch = 'main' and j.conclusion = 'success'
-				and (` + applyStep + `::text is null or j.apply_step is distinct from ` + applyStep + ` or j.apply_step_conclusion = 'success')`
+			where r.repo = ` + repo + ` and r.kind = 'deploy' and r.head_branch = 'main' and j.conclusion in (` + passingJobConclusionsSQL + `)
+				and (` + applyStep + `::text is null or j.apply_step is distinct from ` + applyStep + ` or j.apply_step_conclusion in (` + passingJobConclusionsSQL + `))`
 }
 
 // firstShipCompletion is the SQL of the completion of a successful production job (shippingJobs)
@@ -816,7 +817,7 @@ func jobUnfinished(job DeliveryRunJob) bool {
 
 // RunTracked reports whether repo's run runID is stored: the job consumer reads GitHub only for a
 // run Dispatch already tracks, so a job event of any other run costs this one indexed read.
-func RunTracked(ctx context.Context, q Querier, repo string, runID int64) (bool, error) {
+func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
 	var tracked bool
 	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
 	return tracked, err
@@ -952,18 +953,35 @@ func ListRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64
 // (dispatch://INFRA-2916, R14).
 const runJobsNamedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and name = any($3)`
 
+var (
+	passingJobConclusionsSQL = jobConclusionLiterals(cievidence.ClassPass)
+	failingJobConclusionsSQL = jobConclusionLiterals(cievidence.ClassFail)
+)
+
+// jobConclusionLiterals derives a SQL literal set from the stored enum and the one class table.
+// These sets are built once, not bound, so a generic plan can prove a partial index's predicate.
+func jobConclusionLiterals(class cievidence.ConclusionClass) string {
+	conclusions := make([]string, 0, len(DeliveryJobConclusions))
+	for _, conclusion := range DeliveryJobConclusions {
+		if cievidence.Conclusion(conclusion).Class() == class {
+			conclusions = append(conclusions, string(conclusion))
+		}
+	}
+	return store.QuoteLiterals(conclusions)
+}
+
 // runJobsFailedForRunsQuery is listRunJobsFailedForRuns' read: each run's failed jobs not named
-// $3, through delivery_run_jobs_failed (migration 20261126203311), the partial index of the failed
-// jobs alone, keyed by the run. `name <> all($3)` leaves a named job that failed to the read by
-// name (runJobsNamedForRunsQuery), so the two answer no job in common. The failure is written
-// into the statement, not bound, so the planner proves the index's predicate from the statement
-// under a generic plan too; and since the index's predicate states it, Postgres plans no condition
-// for it either, so the plan's index condition is the repository and the run alone. It is a
-// statement of its own rather than a `union all` with the read by name: Postgres planned that union
+// $3, through delivery_run_jobs_failing (migration 20261211100639), the partial index of the stored
+// jobs whose conclusion classes as fail, keyed by the run. `name <> all($3)` leaves a named job
+// that failed to the read by name (runJobsNamedForRunsQuery), so the two answer no job in common.
+// The class table's failing stored conclusions are written as literals, not bound, so the planner
+// proves the index's predicate under a generic plan too. The plan's index condition is the
+// repository and the run alone. It is a statement of its own rather than a `union all` with the
+// read by name: Postgres planned that union
 // as a Parallel Append under a Gather, whose worker read the named part in 12 ms where the read by
 // name alone read the same rows in 3.3 ms, and the union cost 21 to 24 ms of the 84-day timeline's
 // first paint at INFRA's size (dispatch://INFRA-2916, R8).
-const runJobsFailedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion = 'failure' and name <> all($3)`
+var runJobsFailedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion in (` + failingJobConclusionsSQL + `) and name <> all($3)`
 
 // everyRunJobForRunsQuery is listEveryRunJobForRuns' read: every job of each run.
 const everyRunJobForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2)`
@@ -983,7 +1001,7 @@ const everyRunJobForRunsQuery = `select ` + JobColumns + ` from delivery_run_job
 //
 // Returns a map keyed by run id for a caller to index directly, each run's jobs in ListRunJobs'
 // order; a run holding none of the names has no entry.
-func ListRunJobsForRuns(ctx context.Context, q Querier, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
+func ListRunJobsForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
 	if len(names) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
 	}
@@ -995,8 +1013,8 @@ func ListRunJobsForRuns(ctx context.Context, q Querier, repo string, runIDs []in
 // the jobs ListRunJobsForRuns reads by names (namedAndFailedJobs), the timeline's read of the
 // deploy runs it lists. It judges each run by its production jobs (Production.JudgedJobNames), as
 // every other reader does, and lists each with its failed jobs and the job that failed first
-// (FailedJobs, RootFailingJob), which keep the jobs whose conclusion is failure alone and so
-// answer from these jobs what they answer from every job. It reads each run's failed jobs through
+// (FailedJobs, RootFailingJob), which keep the jobs whose conclusion classes as fail and so answer
+// from these jobs what they answer from every job. It reads each run's failed jobs through
 // an index that holds no other, so it reads in proportion to the runs' failures, where a read of
 // every job read all of a run's jobs to judge its one production job. names empty reads every
 // failed job.
@@ -1035,7 +1053,7 @@ func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRu
 // lists the named ones, for the callers that read every job a run ran: the Pipeline's PR checks
 // time every job of every run and tally every job that failed (measures.PRChecks), and the jobs
 // they report are whichever the runs hold, so no list of names can stand in for them.
-func listEveryRunJobForRuns(ctx context.Context, q Querier, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
+func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 	return runJobsByRun(ctx, q, runIDs, everyRunJobForRunsQuery, repo, runIDs)
 }
 
@@ -1045,14 +1063,14 @@ func listEveryRunJobForRuns(ctx context.Context, q Querier, repo string, runIDs 
 // primary key in (run_id, ...) order for `run_id = any($2)`, so an order by sorts the whole 28-day
 // read (about 50,000 rows), on disk past work_mem, where sorting each run's few jobs costs a few
 // milliseconds.
-func runJobsByRun(ctx context.Context, q Querier, runIDs []int64, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
+func runJobsByRun(ctx context.Context, q store.Queryer, runIDs []int64, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	if len(runIDs) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
 	}
 	return collectJobsByRun(ctx, q, len(runIDs), query, arguments...)
 }
 
-func collectJobsByRun(ctx context.Context, q Querier, runs int, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
+func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	byRun := make(map[int64][]DeliveryRunJob, runs)
 	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
@@ -1088,7 +1106,7 @@ const maxRunsPerWindow = 50_000
 // that merge's commit reached main, while its head commit, which a merge queue writes before the
 // merge is recorded, can be timed before the window's start. delivery_runs_kind_created indexes
 // (repo, kind, runCreatedAt) to match this exact filter/order.
-func listRuns(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch string, since time.Time) ([]DeliveryRun, error) {
+func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, since time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
 		select `+RunColumns+`
 		from delivery_runs r
@@ -1203,7 +1221,7 @@ type windowRuns struct {
 // "pull_request"): the prototype's `withinWindow(run.started_at)`, `branch=main` and
 // `event=pull_request` listings. Bounded by maxRunsPerWindow, as listRuns is;
 // delivery_runs_kind_started_at serves the filter and order.
-func listRunsStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
+func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
 		select `+RunColumns+`
 		from delivery_runs
@@ -1275,7 +1293,7 @@ type RunsWithJobs struct {
 // of them: the Pipeline page's deploy runs of its shown days, read for the jobs its deploy cards
 // follow (measures.DeployJobs reads no other), and the measures' deploys of a window, read for the
 // jobs a deploy is judged by (ReadDeploys).
-func listRunsWithJobsStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
+func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
 	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 		return ListRunJobsForRuns(ctx, q, repo, runIDs, names)
 	})
@@ -1284,13 +1302,13 @@ func listRunsWithJobsStartedIn(ctx context.Context, q Querier, repo string, kind
 // listRunsWithEveryJobStartedIn is listRunsStartedIn's runs with listEveryRunJobForRuns' jobs of
 // them: the Pipeline page's PR-checks runs of its shown days, whose job timings and failing jobs
 // read every job a run ran.
-func listRunsWithEveryJobStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) (RunsWithJobs, error) {
+func listRunsWithEveryJobStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) (RunsWithJobs, error) {
 	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
 		return listEveryRunJobForRuns(ctx, q, repo, runIDs)
 	})
 }
 
-func runsWithJobsStartedIn(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
+func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
 	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
 	if err != nil {
 		return RunsWithJobs{}, err
@@ -1315,7 +1333,7 @@ const maxPullRequestsPerWindow = 50_000
 // timeline window and the facet computations that run over it, each with the deploy that shipped
 // it (DeliveryPullRequest.Deploy). A partial row (merged_at still null) is never in range and so
 // never appears here — exactly right, since its lead time and shipped status are not yet knowable.
-func ListPullRequestsInWindow(ctx context.Context, q Querier, from, to time.Time) ([]DeliveryPullRequest, error) {
+func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
 		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
@@ -1397,7 +1415,7 @@ func OpenP0Keys(ctx context.Context, pool *store.Pool) (map[string]struct{}, err
 // recursion bounded by maxDepth, so it terminates even if a raced reparent ever commits a cycle;
 // the caller passes the cap the API's other parent walks use (api.parentDepthCap), since this
 // package cannot import api.
-func IssueAncestors(ctx context.Context, q Querier, keys []string, maxDepth int) (map[string]struct{}, error) {
+func IssueAncestors(ctx context.Context, q store.Queryer, keys []string, maxDepth int) (map[string]struct{}, error) {
 	ancestors := map[string]struct{}{}
 	if len(keys) == 0 {
 		return ancestors, nil

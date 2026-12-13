@@ -166,15 +166,17 @@ const TRANSCRIPT_POLL_MS = 500
  * Hands every line of the transcript at `path` to `onLine`, from its first line, then each line
  * Codex appends, whole lines only: a line still being written waits for its newline. A file that
  * does not exist yet is waited for. Change notifications wake it early; a poll covers a
- * filesystem that sends none.
+ * filesystem that sends none. Each callback also gets the complete UTF-8 line's byte start,
+ * so a queued input can be correlated to a later journal row without trusting wall-clock time.
  */
 export function followTranscript(
   path: string,
-  onLine: (line: string) => void,
+  onLine: (line: string, byteStart: number) => void,
   options: { readonly pollMs?: number; readonly warn?: (text: string) => void } = {},
 ): TranscriptFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
   let offset = 0
+  let lineOffset = 0
   let partial = ""
   let stopped = false
   let reading = false
@@ -182,7 +184,7 @@ export function followTranscript(
   let watcher: FSWatcher | undefined
   let caughtUp = false
   const catchUpCallbacks = new Set<() => void>()
-  const decoder = new TextDecoder()
+  let decoder = new TextDecoder()
   const finishCatchUp = (): void => {
     if (caughtUp) return
     caughtUp = true
@@ -212,6 +214,8 @@ export function followTranscript(
           const { size } = await handle.stat()
           if (size < offset) {
             offset = 0
+            lineOffset = 0
+            decoder = new TextDecoder()
             partial = ""
           }
           while (offset < size && !stopped) {
@@ -224,7 +228,9 @@ export function followTranscript(
             while (newline >= 0) {
               const line = partial.slice(0, newline)
               partial = partial.slice(newline + 1)
-              if (line.trim() !== "" && !stopped) onLine(line)
+              const byteStart = lineOffset
+              lineOffset += Buffer.byteLength(line) + 1
+              if (line.trim() !== "" && !stopped) onLine(line, byteStart)
               newline = partial.indexOf("\n")
             }
           }

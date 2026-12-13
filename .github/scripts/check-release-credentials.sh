@@ -87,8 +87,14 @@
 #    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
 #    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
 #    group's or a push's run is no candidate). The terms are compared as
-#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around a
-#    conjunct dropped; their order and any other conjunct decide nothing.
+#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
+#    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
+#    An if: holding a `${{` is refused unless it is one `${{ }}` from its first character to its
+#    last as YAML reads it: GitHub reads any other such text, a block scalar's trailing newline
+#    after the `}}` or a quoted `${{` in a condition written whole among them, as a string that
+#    is true whatever it holds, or not at all. A `${{` or `}}` left in the expression outside a
+#    single-quoted literal is refused too. The split into top-level terms is
+#    workflow_conditions.py's, beside this script.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -157,6 +163,7 @@ from pathlib import Path
 import yaml
 
 from shell_commands import commands_of
+from workflow_conditions import ConditionError, top_level_conjuncts
 
 
 class LineLoader(yaml.SafeLoader):
@@ -867,53 +874,6 @@ WORKFLOW_RUN_TERMS = (
         "the merge ref), and no other event's run is a candidate",
     ),
 )
-EXPRESSION = re.compile(r"\$\{\{(.*)\}\}", re.DOTALL)
-
-
-def enclosed(text: str) -> bool:
-    """Whether text is one parenthesised group: the `(` it starts with closes at its last
-    character, a `(` or `)` inside a string literal counting for nothing."""
-    if not (text.startswith("(") and text.endswith(")")):
-        return False
-    depth, quoted = 0, False
-    for index, char in enumerate(text):
-        if char == "'":
-            quoted = not quoted
-        elif not quoted and char == "(":
-            depth += 1
-        elif not quoted and char == ")":
-            depth -= 1
-            if depth == 0:
-                return index == len(text) - 1
-    return False
-
-
-def operands(text: str, operator: str) -> list[str]:
-    """text split on operator where no parenthesis and no string literal is open, each operand
-    stripped of the parentheses around it whole."""
-    parts, depth, quoted, start, index = [], 0, False, 0, 0
-    while index < len(text):
-        char = text[index]
-        if char == "'":
-            quoted = not quoted
-        elif not quoted and char == "(":
-            depth += 1
-        elif not quoted and char == ")":
-            depth -= 1
-        elif not quoted and depth == 0 and text.startswith(operator, index):
-            parts.append(text[start:index])
-            index += len(operator)
-            start = index
-            continue
-        index += 1
-    parts.append(text[start:])
-    found = []
-    for part in parts:
-        part = part.strip()
-        while enclosed(part):
-            part = part[1:-1].strip()
-        found.append(part)
-    return found
 
 
 def triggers_of(doc: Mapping) -> list[str]:
@@ -941,12 +901,13 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
                     f"workflow_run workflow checks out nothing: the run it pushes from is data, "
                     f"and no code of it runs where the job's credentials are",
                 )
-        cond = job.get("if")
         line = job.lines.get("if", job_line)
-        text = " ".join(cond.split()) if isinstance(cond, str) else ""
-        if expression := EXPRESSION.fullmatch(text):
-            text = expression.group(1).strip()
-        if len(operands(text, "||")) > 1:
+        try:
+            conjuncts = top_level_conjuncts(job.get("if"))
+        except ConditionError as error:
+            problem(path, line, f"job '{name}' runs on workflow_run, but its if: has {error}")
+            continue
+        if conjuncts is None:
             problem(
                 path, line,
                 f"job '{name}' runs on workflow_run, but its if: joins terms with || at its top "
@@ -954,7 +915,6 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
             )
             continue
         must = f"job '{name}' runs on workflow_run, so its if: must hold"
-        conjuncts = operands(text, "&&")
         for term, why in WORKFLOW_RUN_TERMS:
             if term not in conjuncts:
                 problem(path, line, f"{must} '{term}' as a conjunct of its top level: {why}")

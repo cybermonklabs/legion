@@ -48,6 +48,7 @@ export function proxyHelp(): string {
     "",
     "What it sends:",
     "  GET /api/...                         any GET whose path starts with /api/",
+    "  GET /metrics                         Dispatch's metrics, with or without a query",
     "  POST /api/v1/issues/<key>/comments   a comment that carries an Idempotency-Key header",
     "It sends no other write. A tool reads much and writes little. Where a dispatch command sends a",
     "write, the write goes through that command, so AskGate reviews it wherever AskGate gates that",

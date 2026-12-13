@@ -58,9 +58,9 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 			tuples: []graphstore.Tuple{{FromKind: refs.BlockNodeKind, FromID: finding, Kind: graphstore.AttributeText,
 				ToKind: graphstore.KindValue, ToID: "A finding of the pre-mortem."}}},
 		reasoningNode{kind: graphstore.KindRisk, id: risk, parentKind: graphstore.KindLens, parentID: lens,
-			attributes: map[string]any{graphstore.AttributeHeading: "A risk everyone reads."}},
+			attributes: graphstore.RiskAttributes{Heading: "A risk everyone reads."}},
 		reasoningNode{kind: graphstore.KindRisk, id: privateRisk, visibility: graphstore.VisibilityAuthor,
-			parentKind: graphstore.KindLens, parentID: lens, attributes: map[string]any{graphstore.AttributeHeading: "A risk she keeps."}},
+			parentKind: graphstore.KindLens, parentID: lens, attributes: graphstore.RiskAttributes{Heading: "A risk she keeps."}},
 	)
 	writeReasoning(other.Key, reasoningNode{kind: graphstore.KindLens, id: otherLens, parentKind: graphstore.KindIssue, parentID: other.Key})
 	// A run of the command bar the reader asked, which the reader may read and which stands under

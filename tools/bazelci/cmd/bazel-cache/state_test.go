@@ -112,9 +112,9 @@ func rowObjects(h *harness, ns bucket.Namespace, digest string) []bucketfake.Obj
 	return rows
 }
 
-// pass, the lifecycle rule deletes it at 30 days: absent, and its index row stays until 45. The
-// rules are lifecycle.json's (bytehours.SpecRules), which count days from an object's
-// creation for an object that carries legion-expire=yes.
+// pass, the lifecycle rule deletes it at 30 days: absent, and its index row, which carries
+// legion-expire=yes, stays until 45. The rules are lifecycle.json's (bytehours.SpecRules), which
+// count days from an object's creation.
 func TestStateLifecycleLeavesTheRow(t *testing.T) {
 	h := newHarness(t)
 	flipRun(t, h, 451, "flip-pass", 1).require(t, 0)
@@ -194,9 +194,10 @@ func TestPassPausedBetweenReadAndWrite(t *testing.T) {
 	h.requireFailure(bucket.Shared.AC(d))
 }
 
-// failure, the lifecycle rule: failure, since a failure entry and its row carry no
-// legion-expire=yes, which every rule's filter requires.
-func TestStateFailureHasNoExpireTag(t *testing.T) {
+// failure, the lifecycle rule deletes it as it deletes a pass: absent, since the ac/ rule matches
+// by prefix alone, and its index row stays, since the row carries no legion-expire=yes, which the
+// index/ rule requires.
+func TestStateLifecycleDeletesTheFailureAndKeepsItsRow(t *testing.T) {
 	h := newHarness(t)
 	flipRun(t, h, 491, "flip-fail", 1).require(t, 0)
 	h.requireFailure(bucket.Shared.AC(flipDigest(t)))
@@ -206,9 +207,9 @@ func TestStateFailureHasNoExpireTag(t *testing.T) {
 		}
 	}
 	// Ten years on, the rules have deleted the run's passes (its test.xml generation's entry and
-	// its blobs) and left the failure and its row.
+	// its blobs) and the failure entry, and left the failure's row.
 	h.fake.Lifecycle(bytehours.SpecRules(), time.Now().AddDate(10, 0, 0))
-	h.requireFailure(bucket.Shared.AC(flipDigest(t)))
+	h.absent(bucket.Shared.AC(flipDigest(t)))
 	if rows := rowsOf(t, h, bucket.Shared, flipDigest(t)); len(rows) != 1 || rows[0].Status != statusFailure {
 		t.Errorf("after the rules the failure's rows are %+v, want its one row", rows)
 	}

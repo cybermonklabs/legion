@@ -13,7 +13,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   That library's package init reads every process on the machine, which cost 7.6 to 11.5 s and 600 to 910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to 20,000 processes, and the binary pays it at each of its starts.
   Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on `docker create`, as `packages/daemon/internal/testnats/container.go` does, whose reaper removes the containers of a test binary that is killed before it removes them.
   It publishes and dials on the machine of the daemon the docker CLI itself resolves (`docker context inspect`), so the order in which `DOCKER_HOST`, `DOCKER_CONTEXT` and the current context win is the CLI's, not a copy of it.
-  `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `cmd/legion`, `internal/daemon` and `internal/testnats` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the library is linked again;
+  `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `cmd/legion` and `internal/daemon` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the library is linked again;
   `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to the same rule in CI and names the import chain.
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
   set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`).

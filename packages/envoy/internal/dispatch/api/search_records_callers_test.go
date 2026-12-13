@@ -96,10 +96,11 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
 	if _, err := served.runSearch(context.Background(), searchorigin.ForAnswerRun(asking), searchParameters{
 		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
+		viewer: everyProjectViewer,
 	}); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	full := oneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
 	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}

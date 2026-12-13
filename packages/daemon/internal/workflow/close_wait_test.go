@@ -526,6 +526,31 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
+// A fresh close read carries no sequence for its child list. A member whose record still says
+// done must hold the parent's close when that read shows it open again; the missing sequence
+// cannot establish that the reopen is older than the committed close.
+func TestAFreshUnsequencedChildReopenHoldsTheParentsClose(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"todo", "testing", "future_status"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.seedChild(waitChild, phase.Done, "done")
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: status}}, passing("c-after", waitRootMerge)))
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			stored := rig.stored(waitRoot)
+			if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
+				t.Fatalf("after a fresh %s child read: wait %+v, done writes %d; want the close held on %s",
+					status, stored, rig.statusWrites(waitRoot, "done"), waitChild)
+			}
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
+			closedOnChecks(t, rig, waitRoot)
+		})
+	}
+}
+
 // A Dispatch child that is a tree of its own is no member of the merged issue's tree, so the issues
 // beneath it (record.OpenBeneath, which reads this tree's members) never count it, and only the
 // open children do. Its record is read from the store whatever tree holds it, so a rule that drops
@@ -803,10 +828,13 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 	t.Run("C23_recorded_merge_changes_during_collection", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
+		first := rig.issue(waitRoot).Merge
 		inFlight := answerOf(waitRoot, nil, noResult("c-after", waitChildMerge))
 		inFlight.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitChildMerge}}
 		readAt := rig.now.Add(time.Minute)
 		rig.laterMerge()
+		latest := rig.issue(waitRoot).Merge
+		seedPR(t, rig.pool, mergedRowOf(waitRoot, latest))
 		rig.now = readAt.Add(time.Second)
 		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: readAt, Answer: &inFlight})
 		if wait := rig.stored(waitRoot); wait.Unread == nil || productionCheck(t, rig.pool, waitRoot) != nil {
@@ -814,8 +842,10 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 		}
 		inFlight.MergeAncestry[0].RecordedMerge = waitLaterMerge
 		rig.read(waitRoot, inFlight)
-		if check := rig.check(waitRoot); check.MergeSHA != waitLaterMerge || !check.Open() {
-			t.Fatalf("fresh proof for the new recorded merge opened %+v, want its normal check", check)
+		for _, check := range checkOfEachMerge(t, rig.pool, waitRoot, "the fresh proof for the new recorded merge", first, latest) {
+			if !check.Open() {
+				t.Fatalf("fresh proof for the new recorded merge opened %+v, want each merge's normal check open", check)
+			}
 		}
 	})
 	rig := newWaitRig(t, "")

@@ -125,8 +125,11 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 // readers until its own next write.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	t.Parallel()
-	clock := time.Now()
-	known := openKnown(t, func() time.Time { return clock })
+	// The store's sweeper reads the clock on its own goroutine, in its start pass once the store's
+	// first read has completed (sweepUntilStopped), so the test moves the clock through
+	// knownClock's lock.
+	clock := &knownClock{at: time.Now()}
+	known := openKnown(t, clock.Now)
 	const sessionID = "ses_newer_build"
 	const field, value = "newer_build_field", `{"kept":["by","both"]}`
 	kv := watchHandle(known)
@@ -135,7 +138,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	storeNewer := func(title string) {
 		t.Helper()
 		raw := fmt.Sprintf(`{"session_id":%q,"title":%q,"capabilities":["aside"],"topics":["notifications.team.newer"],"last_seen":%d,%q:%s}`,
-			sessionID, title, clock.UnixMilli(), field, value)
+			sessionID, title, clock.Now().UnixMilli(), field, value)
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
@@ -157,8 +160,8 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 			t.Fatalf("the record %s stored is no JSON object: %v: %s", rewrite, err, entry.Value())
 		}
-		if got := string(stored["last_seen"]); got != fmt.Sprint(clock.UnixMilli()) {
-			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, clock.UnixMilli(), entry.Value())
+		if got := string(stored["last_seen"]); got != fmt.Sprint(clock.Now().UnixMilli()) {
+			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, clock.Now().UnixMilli(), entry.Value())
 		}
 		got, ok := stored[field]
 		if !ok {
@@ -170,7 +173,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	}
 
 	storeNewer("written by a newer build")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := register(t, known, KnownSession{
 		SessionID:    sessionID,
 		Title:        "registered through this build",
@@ -183,7 +186,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordRegistrationWithin")
 
 	storeNewer("written by a newer build again")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.RecordWithin(context.Background(), KnownSession{
 		SessionID:    sessionID,
 		Title:        "its topics changed through this build",
@@ -195,7 +198,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordWithin")
 
 	storeNewer("written by a newer build once more")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.TouchWithin(context.Background(), sessionID); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
@@ -210,9 +213,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 // holdingRegistry it writes the field under openMu, which every read of the known store's watcher
 // takes, and it waits until the replacement's own first read has completed, so a delivery the gate
 // meets after that is of a write the test makes.
-func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holdingCache) {
+func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnown(t, now)
+	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
 	previous := known.watch()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -250,7 +253,14 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 	// kvchunk.MarkerGrace until the store stops (sweepUntilStopped), so the test moves the clock
 	// through knownClock's lock.
 	clock := &knownClock{at: time.Now()}
-	known, cache := observedKnown(t, clock.Now)
+	// Keep automatic passes from removing the record before the expiry filters are tested:
+	// the timer clock does not advance, and the session read holds back the start pass.
+	known, cache := observedKnown(t, clock.Now,
+		WithKnownSessionTimers(clocktest.New(clock.Now())),
+		WithKnownSessionTouches(KnownSessionTouches{Ready: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}))
 	delivered := cache.holdApply(t, "ses_old")
 	delivered.open()
 	if err := known.RecordWithin(context.Background(), KnownSession{
@@ -776,7 +786,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -786,7 +796,8 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmed(t, "the retry after a move that failed", 1)
+	// The sweep's ticks are armed too; wait for the retry's own deadline, not a timer count.
+	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
@@ -816,7 +827,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, WithKnownSessionTimers(fake))
 
 	if err := known.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("the move of an ordinary connection event: %v", err)
@@ -832,7 +843,7 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	if strings.Contains(logged(), knownBackLine) {
 		t.Fatalf("a move that failed said the store is back:\n%s", logged())
 	}
-	fake.AwaitArmed(t, "the retry after a move that failed", 1)
+	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(context.Background(), conn); err != nil {
@@ -953,7 +964,7 @@ func (c *heldClock) advance(d time.Duration) {
 func TestAStopEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, withKnownSessionTimers(fake))
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -966,7 +977,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmed(t, "the retry after a move that failed", 1)
+	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	known.StopWatch()
 	awaitKnown(t, 60*time.Second, "the retry did not end at the stop", func() bool {
@@ -979,9 +990,10 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	// The cluster takes the listener back, past several of the retry's waits: a store that
 	// stopped arms nothing, and moves nothing.
 	grant.Grant(t, knownBucketGrant()...)
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Fatalf("armed retry deadlines after stop: %v, want none", armed)
-	}
+	// The sweep goroutine stops its tickers independently of the retry's retirement.
+	fake.AwaitArmedWhere(t, "all store timers to stop", func(armed []time.Time) bool {
+		return len(armed) == 0
+	})
 	for range 3 {
 		fake.Advance(known.retryMax + time.Second)
 	}

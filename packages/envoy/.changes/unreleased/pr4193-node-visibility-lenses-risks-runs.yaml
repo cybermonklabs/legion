@@ -43,7 +43,7 @@ body: |-
   references until this release indexes it again, which its reference forms drain does from a
   queue of its own (`refs_store_forms_owed`), so no such reference is lost once the roll ends.
 
-  That drain takes a lease of its own, `refs-forms-store`. The release before's forms drain takes
+  That drain takes a lease of its own, `refs-forms-result`. The release before's forms drain takes
   `refs-forms-decisions`, and an older build's takes `refs-forms`. Neither drains that queue. Under
   a shared name, a period that a process of an earlier build served would make this release's
   process skip its pass. With its own lease, the queue keeps draining while a roll runs the two

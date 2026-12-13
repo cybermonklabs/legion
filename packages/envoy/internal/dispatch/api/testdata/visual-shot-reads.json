@@ -25,6 +25,7 @@
     "/api/v1/issues/{key}/decisions",
     "/api/v1/issues/{key}/events",
     "/api/v1/issues/{key}/handoffs",
+    "/api/v1/issues/{key}/map",
     "/api/v1/issues/{key}/references",
     "/api/v1/issues/{key}/results",
     "/api/v1/issues/{key}/subscribers",

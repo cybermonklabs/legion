@@ -1,0 +1,5 @@
+kind: Fixed
+body: The BlockPath coverage test uses testcheckout to build its counted child in the checkout's module because go:embed refuses runfiles symlinks. The host build and the visit-site parser read that same source tree. The Bazel target of the docs tests declares the module's files and the root Go workspace. Coverage, allocation and visit limits remain unchanged.
+time: 2026-12-08T23:28:22Z
+custom:
+    Issue: pr8255

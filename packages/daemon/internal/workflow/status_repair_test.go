@@ -162,10 +162,12 @@ func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 
 // The log is the only account of what the repair did: the daemon's state carries the record's own
 // status, not the status Dispatch last showed, and the repair adds no field to it. So every run
-// writes one line with its trigger, how many rows it queued, the issues it passed over and the
-// issues whose write is already on its way, and each repair writes a line of its own naming the
-// issue, the status recorded and the status written. A run that queues nothing writes its line
-// too, which is how a reader tells a quiet run from a run that never happened.
+// writes one line with its trigger, how many rows it queued, the issues it passed over, the issues
+// whose write is already on its way, the issues under an acceptance and the issues whose waiting
+// step's seed it waits for, and each repair writes a line of its own naming the issue, the status
+// recorded and the status written. A run that queues nothing writes its line too, which is how a
+// reader tells a quiet run from a run that never happened. Each list is asserted whole, empty ones
+// included, since the line is matched as a substring.
 func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -184,7 +186,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 
 	for _, want := range []string{
 		`msg="workflow: the status repair queues the status of the issue's phase" issue=LEGION-208 phase=implementing recorded=todo wrote=in_progress`,
-		`msg="workflow: the status repair ran" trigger=tick queued=1 passedOver=[LEGION-300] pending=[LEGION-400]`,
+		`msg="workflow: the status repair ran" trigger=tick queued=1 passedOver=[LEGION-300] pending=[LEGION-400] accepting=[] seeding=[]`,
 	} {
 		if !strings.Contains(logged.String(), want) {
 			t.Fatalf("the first run logged %q, want a line with %q", logged.String(), want)
@@ -196,7 +198,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	logged.Reset()
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 
-	want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[LEGION-300] pending="[LEGION-208 LEGION-400]"`
+	want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[LEGION-300] pending="[LEGION-208 LEGION-400]" accepting=[] seeding=[]`
 	if !strings.Contains(logged.String(), want) {
 		t.Fatalf("the second run logged %q, want a line with %q", logged.String(), want)
 	}
@@ -222,7 +224,7 @@ func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 	assertQueuedStatusWrites(t, pool)
-	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208]`; !strings.Contains(logged.String(), want) {
+	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
 		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
 	}
 

@@ -15,8 +15,10 @@ import (
 // /healthz's issuer fields name each configured issuer's discovery and leave the answer they are
 // added to as it was: a pair that is not configured is null, a configured one is false until its
 // issuer is read, and the status code and every other field are the answer's own, a 503 included,
-// so the fields never decide the status. Two answers are read, each as writeHealth writes it: the
-// handler's own starting answer and a dependency's unhealthy one (dependencyHealth).
+// so the fields never decide the status. Three answers are read, each as writeHealth writes it:
+// the handler's own starting answer, a dependency's unhealthy one (dependencyHealth), and a
+// dependency's degraded one with extra fields (dependencyHealthWith), as the cutover marker's
+// stall answer carries.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
@@ -31,7 +33,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 		{
 			name: "the starting answer",
 			answer: func(w http.ResponseWriter) {
-				healthzHandler(&starting, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				healthzHandler(&starting, nil, issuers).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			},
 			status: http.StatusOK,
 			fields: map[string]string{"status": `"starting"`},
@@ -44,6 +46,17 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 			},
 			status: http.StatusServiceUnavailable,
 			fields: map[string]string{"status": `"unhealthy"`, "error": `"session kv unavailable: probe failed"`},
+		},
+		{
+			name: "a degraded dependency with extra fields",
+			answer: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				writeHealth(w, dependencyHealthWith("cutover marker read", errors.New("read failed"), false,
+					listenerwire.Health{Bucket: "envoy_sessions", Key: "envoy.bucket"}), issuers)
+			},
+			status: http.StatusOK,
+			fields: map[string]string{"status": `"degraded"`, "error": `"cutover marker read unavailable: read failed"`,
+				"bucket": `"envoy_sessions"`, "key": `"envoy.bucket"`},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

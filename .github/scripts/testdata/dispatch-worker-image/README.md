@@ -5,7 +5,8 @@ The implementer of INFRA-7989 captured them on 2026-12-05 from cybermonklabs/leg
 The dispatch is the one hand dispatch of worker-image.yaml that INFRA-7989's plan makes, on the branch legion/INFRA-7989 at a commit that main does not hold.
 
 Each file keeps a few fields of GitHub's answer, with the values GitHub gave, compacted with `jq -c`: the `workflow_run_id`, `run_url` and `html_url` of a dispatch's answer; the `id`, `head_sha`, `status`, `conclusion` and `html_url` of a run; the `total_count` of a list of runs and those five fields of each run in it; the `total_count` of a list of jobs and the `id`, `name`, `head_sha`, `status`, `conclusion` and `html_url` of each job in it; and the message and exit status of a refused dispatch.
-Of those, `.github/scripts/dispatch-worker-image.sh` reads a dispatch's `workflow_run_id` and `html_url`, a run's `head_sha`, `status`, `conclusion` and `html_url`, the `id`, `status`, `conclusion` and `html_url` of each run in a list, and the `name`, `status`, `conclusion` and `html_url` of each job in a list; a dispatch's `run_url`, a run's `id`, a list's `total_count`, the `head_sha` of each run in a list, and the `id` and `head_sha` of each job stay so that each answer still names its run or job, its commit and its count.
+Of those, `.github/scripts/dispatch-worker-image.sh` reads a dispatch's `workflow_run_id` and `html_url`, a run's `head_sha`, `status`, `conclusion` and `html_url`, each page's `total_count`, the `id`, `status`, `conclusion` and `html_url` of each run in a list, and the `name`, `status`, `conclusion` and `html_url` of each job in a list.
+A dispatch's `run_url`, a run's `id`, the `head_sha` of each run in a list, and the `id` and `head_sha` of each job stay so that each answer still names its run or job and its commit.
 A whole run object holds the head commit's message, its author and the actor, which this public repository does not carry, so every other field was dropped.
 A whole job holds its steps, its runner and its labels, which the script reads none of, so every other field of a job was dropped too.
 No file holds a credential.
@@ -77,12 +78,20 @@ runs-list-success.json is the list of a0cbcf0fde5ac203a00f6d768b640f6591987774, 
 gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/worker-image.yaml/runs?event=workflow_dispatch&head_sha=a0cbcf0fde5ac203a00f6d768b640f6591987774&per_page=100'
 ```
 
-The other two lists are runs-list-success.json with its run's `status` and `conclusion` taken from a read of a run above, so that the stand-in lists the run in that state; every other field is the captured list's:
+The other lists are runs-list-success.json with its run's `status` and `conclusion` taken from a read of a run above, so that the stand-in lists the run in that state, and a hand-made one also lists before that run, in the same state unless its row takes another from a read above, the runs its row names (dispatched runs of worker-image.yaml at another commit, of which it keeps the `id` and `html_url` and takes every other field from that run), with a `total_count` that counts them too; every other field is the captured list's:
 
 | File | Its run's status and conclusion from |
 | --- | --- |
 | runs-list-in-progress.json | run-in-progress.json, in_progress and null |
 | runs-list-failure.json | run-failure.json, completed and failure |
+| runs-list-newer-in-progress.hand-made.json | run-in-progress.json, in_progress and null; before it, run 48520315144 |
+| runs-list-three-newer-in-progress.hand-made.json | run-in-progress.json, in_progress and null; before it, runs 48520315144, 48520251307 and 48520149222 |
+| runs-list-queued-in-progress.hand-made.json | run-cancelled.json, completed and cancelled; before it, run 48520251307 in run-in-progress.json's state, in_progress and null, and before that, run 48520315144 in run-queued.json's, queued and null |
+| runs-list-queued-success-in-progress.hand-made.json | run-cancelled.json, completed and cancelled; before it, run 48520149222 in run-in-progress.json's state, in_progress and null, then run 48520251307 in run-success.json's, completed and success, then run 48520315144 in run-queued.json's, queued and null |
+| runs-list-newer-success.hand-made.json | run-queued.json, queued and null; before it, run 48520315144 in run-success.json's state, completed and success |
+| runs-list-newer-failure.hand-made.json | run-queued.json, queued and null; before it, run 48520315144 in run-failure.json's state, completed and failure |
+
+The harness builds synthetic completeness envelopes in its work directory without changing these captured files.
 
 ## The jobs of a run
 
@@ -111,4 +120,5 @@ jobs-none.hand-made.json mirrors no read: it is the capture with every job taken
 | jobs-build-queued.hand-made.json | the read at 00:54:42Z | `build` queued, null; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-build-in-progress.hand-made.json | none: the `build` job from 01:03:29Z to 01:11:39Z | `build` in_progress, null; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-build-success-attest-queued.hand-made.json | the read at 01:21:35Z | `build` completed, success; `attest` queued, null | the `build` and `attest` jobs of jobs-47589722506.json |
+| jobs-build-cancelled.hand-made.json | none: the `build` job as GitHub ends one it cancelled while pending, when a newer run of its commit queued its own | `build` completed, cancelled; no `attest` listed | the `build` job of jobs-47589722506.json |
 | jobs-none.hand-made.json | none | no job | jobs-47589722506.json's keys, with no job in its list |

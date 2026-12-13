@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -332,7 +332,7 @@ func TestTheHeldBacklogIsCountedAndLoggedOnce(t *testing.T) {
 		func(st *State) { st.SettledEmitted = true; st.EmittedCount = 1 })
 	met := metrics.New()
 	backlog := &backlogHeld{gauge: met.NewGauge("envoy_ci_legacy_records_held", "held")}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := logging.NewWithWriter("test", &logs)
 	gauge := func() string {
 		recorder := httptest.NewRecorder()
