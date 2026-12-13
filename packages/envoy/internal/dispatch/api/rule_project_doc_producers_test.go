@@ -229,14 +229,28 @@ func seedRuleProjectLateDoc(t *testing.T, world *driveWorld, service *docs.Servi
 		t.Fatal(err)
 	}
 	target := project + "-" + strconv.Itoa(next)
+	// An explicit dispatch:// address is indexed before its target exists; a bare key is not.
 	document := ruleProjectDocUpload(t, world, issue, "producer-late.md",
-		"Read dispatch://"+target+" after it exists.\n\n"+strings.Repeat("- Context.\n", itemsOverTheBlockBound))
+		"Read "+target+" after it exists.\n\n"+strings.Repeat("- Context.\n", itemsOverTheBlockBound))
+	awaitSettled(t, world.raw, document.ID)
+	if indexed := blockIndexVersion(t, world.raw, document.ID); indexed != nil {
+		t.Fatalf("the late document's upload indexed version %d, want its blocks left to the reconciliation", *indexed)
+	}
+	var mentioned bool
+	if err := world.raw.Pool.QueryRow(t.Context(), `
+		select exists(select 1 from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2)
+		    or exists(select 1 from block_refs where artifact_id = $1::uuid and to_kind = 'issue' and to_id = $2)`,
+		document.ID, target).Scan(&mentioned); err != nil {
+		t.Fatal(err)
+	}
+	if mentioned {
+		t.Fatalf("the late document already mentions %s before its target exists", target)
+	}
 	created := decodeBody[model.Issue](t, world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": project, "title": "The late reference's real target", "force": true}, http.StatusCreated))
 	if created.Key != target {
 		t.Fatalf("the late target was %s, want the next project issue %s", created.Key, target)
 	}
-	awaitSettled(t, world.raw, document.ID)
 	testwait.Until(t, "the late document's real publication and window stamp", func() (string, bool) {
 		if _, err := service.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
 			t.Fatal(err)
@@ -250,6 +264,11 @@ func seedRuleProjectLateDoc(t *testing.T, world *driveWorld, service *docs.Servi
 		}
 		return fmt.Sprintf("published=%t windowed=%t", published, windowed), published && windowed
 	})
+	requireIndexedAt(t, world.raw, document.ID, 1)
+	var blocks int
+	if err := world.raw.Pool.QueryRow(t.Context(), `select count(*) from document_blocks where artifact_id = $1`, document.ID).Scan(&blocks); err != nil || blocks != blocksOverTheBound+1 {
+		t.Fatalf("the late document holds %d indexed blocks, want %d: %v", blocks, blocksOverTheBound+1, err)
+	}
 	world.values["producer"+project+"PublishedArtifact"] = document.ID
 }
 
