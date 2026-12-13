@@ -567,59 +567,59 @@ function displayedBlocks(body: Locator) {
   return evaluateAsJsonText<{
     drawn: DisplayedDocument;
     control: DisplayedDocument;
-    removed: string;
+    removed: number;
   }>(body, (dom) => {
-    const snapshot = (): DisplayedDocument => {
-      const elements = [...dom.querySelectorAll<HTMLElement>("*")];
-      const indices = new Map(elements.map((element, index) => [element, index]));
-      const clone = dom.cloneNode(true) as HTMLElement;
-      for (const [index, element] of [...clone.querySelectorAll("*")].entries()) {
-        element.setAttribute("data-deep-element", String(index));
-      }
-      return {
-        html: clone.innerHTML,
-        elements: elements.map((element) => ({
-          parent:
-            element.parentElement === null ? null : (indices.get(element.parentElement) ?? null),
-          drawn:
-            element.isConnected && dom.contains(element) && element.getClientRects().length > 0,
-        })),
-      };
-    };
-    const drawn = snapshot();
-    let deepest: HTMLElement | undefined;
+    const elements = [...dom.querySelectorAll<HTMLElement>("*")];
+    const indices = new Map(elements.map((element, index) => [element, index]));
+    const drawn = dom.cloneNode(true) as HTMLElement;
+    for (const [index, element] of [...drawn.querySelectorAll("*")].entries()) {
+      element.setAttribute("data-deep-element", String(index));
+    }
+    const topology = elements.map((element) => ({
+      parent: element.parentElement === null ? null : (indices.get(element.parentElement) ?? null),
+      drawn: element.isConnected && dom.contains(element) && element.getClientRects().length > 0,
+    }));
+    // A tight item's only paragraph is drawn as the item's own words (`finishBlock` in
+    // web/src/features/refs/MarkdownBody.tsx), so such an item is a text block's element too.
+    const holdsWords = (element: HTMLElement) =>
+      element.tagName === "P" ||
+      (element.tagName === "LI" &&
+        element.getAttribute("data-spread") === "false" &&
+        ![...element.children].some((child) => ["P", "UL", "OL"].includes(child.tagName)));
+    let removed = -1;
     let depth = -1;
-    for (const block of dom.querySelectorAll<HTMLParagraphElement>("p")) {
-      if (!block.textContent) continue;
+    for (const [index, element] of elements.entries()) {
+      if (!holdsWords(element) || !element.textContent) continue;
       let current = 0;
       for (
-        let parent = block.parentElement;
+        let parent = element.parentElement;
         parent !== null && parent !== dom;
         parent = parent.parentElement
       ) {
         current += 1;
       }
       if (current > depth) {
-        deepest = block;
+        removed = index;
         depth = current;
       }
     }
-    const parent = deepest?.parentNode;
-    if (deepest === undefined || parent === undefined || parent === null) {
+    if (removed === -1) {
       throw new Error(
         "the displayed document holds no deepest text block for the negative control"
       );
     }
-    const next = deepest.nextSibling;
-    const removed = `paragraph at DOM index ${[...dom.querySelectorAll("*")].indexOf(deepest)}`;
-    // Remove a real block before reading its HTML, so the parser cannot pass by returning the
-    // served tree or by silently synthesizing a missing block.
-    deepest.remove();
-    try {
-      return JSON.stringify({ drawn, control: snapshot(), removed });
-    } finally {
-      parent.insertBefore(deepest, next);
-    }
+    const control = drawn.cloneNode(true) as HTMLElement;
+    const target = control.querySelector(`[data-deep-element="${removed}"]`);
+    if (target === null) throw new Error("the negative control's text block was not copied");
+    // Removing the words, not a tight item itself, leaves the item for the parse to read and
+    // takes away the paragraph whose path the control must name.
+    if (target.tagName === "P") target.remove();
+    else target.replaceChildren();
+    return JSON.stringify({
+      control: { elements: topology, html: control.innerHTML },
+      drawn: { elements: topology, html: drawn.innerHTML },
+      removed,
+    });
   });
 }
 
@@ -1105,10 +1105,13 @@ class DeepRow {
         };
         expect
           .soft(
-            differences.length + control.drawing.misplaced.length,
-            `${this.name}, step (3): removing displayed block ${control.removed} fails the structural or placement comparison`
+            differences.filter(
+              (line) =>
+                line.startsWith(`${control.removed}/`) || line.startsWith(`${control.removed}:`)
+            ),
+            `${this.name}, step (3): removing displayed block ${control.removed} leaves a difference that names it`
           )
-          .toBeGreaterThan(0);
+          .not.toEqual([]);
       }
     });
   }
@@ -1157,8 +1160,12 @@ class DeepRow {
         if (read === undefined || removed === undefined) {
           throw new Error("the displayed blocks or their negative control have no reading");
         }
+        const path = read.textBlocks[String(shown.removed)];
+        if (path === undefined) {
+          throw new Error(`displayed element ${shown.removed} draws no text block`);
+        }
         drawing = read;
-        control = { drawing: removed, removed: shown.removed };
+        control = { drawing: removed, removed: path };
       } else {
         await this.bounded(CALL_MS, "the editor's handle", expectHandle(surface, CALL_MS));
         drawing = await this.bounded(

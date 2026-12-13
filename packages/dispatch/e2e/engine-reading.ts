@@ -60,20 +60,47 @@ export interface DocumentDrawing {
   readonly tree: DocumentJSON;
 }
 
+/** A displayed document's drawing, and the path of the text block whose words each element
+ *  holds, by the element's index: a paragraph's own element, or a tight item drawn with its only
+ *  paragraph's words (`drawsItsParagraph`). */
+export interface DisplayedDrawing extends DocumentDrawing {
+  readonly textBlocks: Readonly<Record<string, string>>;
+}
+
 function drawingOf(
   doc: ProseMirrorNode,
   displayed: DisplayedDocument,
   blockElements: ReadonlyMap<string, number>,
-  misplaced: string[]
-): DocumentDrawing {
-  const placed: { at: string; element: number | undefined; parent: number | null | undefined }[] =
-    [];
+  misplaced: string[],
+  drawsItsParagraph: (element: number) => boolean
+): DisplayedDrawing {
+  const placed: {
+    at: string;
+    element: number | undefined;
+    parent: number | null | undefined;
+    inParent: boolean;
+  }[] = [];
+  const textBlocks: Record<string, string> = {};
   const visit = (node: ProseMirrorNode, parent: number | null | undefined, at: string) => {
     node.forEach((child, _offset, index) => {
       if (!child.isBlock) return;
       const where = `${at}/${index}:${child.type.name}`;
       const element = blockElements.get(child.attrs[BLOCK_ID_ATTR]);
-      placed.push({ at: where, element, parent });
+      // The page draws a tight item's only paragraph as the item's own words (`finishBlock` in
+      // web/src/features/refs/MarkdownBody.tsx). The parse then makes that paragraph with no
+      // element behind it, and its words stand in the item's element.
+      const inParent =
+        element === undefined &&
+        child.type.name === "paragraph" &&
+        node.type.name === "list_item" &&
+        node.childCount === 1 &&
+        typeof parent === "number" &&
+        drawsItsParagraph(parent);
+      placed.push({ at: where, element, parent, inParent });
+      const holder = inParent ? parent : element;
+      if (child.isTextblock && holder !== undefined && holder !== null) {
+        textBlocks[String(holder)] = where;
+      }
       visit(child, element, where);
     });
   };
@@ -84,7 +111,8 @@ function drawingOf(
     if (elements.has(element)) misplaced.push(`${at}: more than one parsed block uses its element`);
     elements.add(element);
   }
-  for (const { at, element, parent } of placed) {
+  for (const { at, element, parent, inParent } of placed) {
+    if (inParent) continue;
     const drawn = element === undefined ? undefined : displayed.elements[element];
     if (drawn === undefined || !drawn.drawn) {
       misplaced.push(`${at}: not drawn in the document`);
@@ -106,7 +134,7 @@ function drawingOf(
     if (!elements.has(element))
       misplaced.push(`element ${element}: drawn block has no parsed node`);
   }
-  return { blocks: placed.length, misplaced, tree: doc.toJSON() };
+  return { blocks: placed.length, misplaced, textBlocks, tree: doc.toJSON() };
 }
 
 /** The attributes of `attrs` that a shape keeps, by name: each but one equal to its definition's
@@ -215,11 +243,25 @@ if (mode === "shapes") {
         };
       });
       const parser = new DOMParser(engine.schema, rules);
+      const byIndex = new Map(
+        [...root.querySelectorAll("[data-deep-element]")].map(
+          (element) => [Number(element.getAttribute("data-deep-element")), element] as const
+        )
+      );
+      const drawsItsParagraph = (index: number) => {
+        const item = byIndex.get(index);
+        return (
+          item?.tagName === "LI" &&
+          item.getAttribute("data-spread") === "false" &&
+          ![...item.children].some((child) => ["P", "UL", "OL"].includes(child.tagName))
+        );
+      };
       return drawingOf(
         parser.parse(root, { preserveWhitespace: "full" }),
         snapshot,
         blockElements,
-        misplaced
+        misplaced,
+        drawsItsParagraph
       );
     });
     process.stdout.write(JSON.stringify(drawings));
