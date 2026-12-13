@@ -1029,7 +1029,6 @@ type reportTopicAck struct {
 	result chan<- topicAnswer
 }
 
-// topicAnswer is the stream's answer to one send reportTopicAck relays, with the send's topic.
 type topicAnswer struct {
 	topic string
 	err   error
@@ -1061,8 +1060,7 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 	return relayed
 }
 
-// awaitTopicAck waits for the answer reportTopicAck relays and fails unless it is projectTopic's:
-// any earlier send's answer leaves the project copy's acknowledgement racing the forward's deadline.
+// Waiting on an earlier copy races the project acknowledgement against the forward's deadline.
 func awaitTopicAck(t *testing.T, result <-chan topicAnswer, projectTopic string) {
 	t.Helper()
 	answer := testwait.Receive(t, "the stream acknowledging both issue subjects before the forward's deadline", result)
