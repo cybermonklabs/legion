@@ -99,6 +99,10 @@ type Scope struct {
 	// ErrTreeMove, so the write begins exclusive; it reads that again once it holds its keys, and
 	// ends a shared attempt with no write where it now does (ErrConditionFailed).
 	Moves string
+	// ClaimsOfIssues are issues whose claims' trees the take holds, read before it: a claim fact
+	// writes its claim's rows, in the claim's tree, which for an operator tree's root is the
+	// operator tree, of no issue the record holds (withIssueClaims).
+	ClaimsOfIssues []string
 	// Projects are projects whose barriers the take holds beside its own and those of the trees
 	// it resolves: the projects an earlier attempt of the same write resolved (spec R2), and for
 	// an exclusive take every project whose barrier it takes, in exclusive mode.
@@ -388,6 +392,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return err
 		}
 	}
+	if len(scope.ClaimsOfIssues) != 0 {
+		if scope, err = withIssueClaims(ctx, tx, scope); err != nil {
+			return err
+		}
+	}
 	if len(scope.NewsOfIssues) != 0 {
 		if scope, err = withNewsTrees(ctx, tx, scope); err != nil {
 			return err
@@ -566,6 +575,20 @@ func withSessionClaims(ctx context.Context, tx pgx.Tx, project string, scope Sco
 		return scope, fmt.Errorf("read the claims of the sessions %v: %w", scope.Sessions, err)
 	}
 	scope.Claims = append(slices.Clone(scope.Claims), claims...)
+	return scope, nil
+}
+
+// withIssueClaims is scope holding the trees of the claims of its ClaimsOfIssues, read before the
+// take (an issue's key names its project, so the read needs no project). A claim that moves tree
+// after this read is of a tree the take does not hold: the write to it trips the write fence, and
+// the write runs again exclusive.
+func withIssueClaims(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
+	var trees []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct tree order by tree), '{}') from claims
+		where issue = any($1::text[]) and tree <> ''`, scope.ClaimsOfIssues).Scan(&trees); err != nil {
+		return scope, fmt.Errorf("read the trees of the claims of %v: %w", scope.ClaimsOfIssues, err)
+	}
+	scope.Trees = append(slices.Clone(scope.Trees), trees...)
 	return scope, nil
 }
 
