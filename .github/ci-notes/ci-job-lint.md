@@ -3,8 +3,6 @@
 The derivations and the history of `.github/workflows/ci-job-lint.yaml` and of the checks its steps run.
 Each `# why:` line that points into this file names the section below that holds the derivation or the record its rule rests on.
 A value's own arithmetic stays beside the value.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
-The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Which steps run in the pool, and in which group
 
@@ -80,7 +78,6 @@ and `.github/scripts/harness-pool.sh` holds no entry behind another.
 
 The boundary step, "Dispatch reaches Envoy through public packages", and the quality report share the compatible cache key `golangci-lint-<version>-<goversion>` under `$RUNNER_TEMP/quality-cache`, so the report finds the binary the step left and builds none (`tools/quality/internal/run/env.go#DefaultCache` and `tools/quality/internal/tools/golangci.go#golangciInstall`).
 A version-only directory, or one for another Go version, would not be reused.
-The [boundary check's note](ci.md#dispatch-reaches-envoy-through-public-packages) describes the atomic install and Go settings.
 
 Atomic installation prevents a partial binary: both installers rename a staging directory into place only after the build succeeds.
 If the two ran at once, either could still replace that directory before the other starts its binary, and golangci-lint does not allow concurrent runs without `--allow-parallel-runners`.
