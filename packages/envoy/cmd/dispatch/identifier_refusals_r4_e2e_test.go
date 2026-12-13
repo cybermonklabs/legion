@@ -223,7 +223,7 @@ func r4NativeEnsureWarningStack(t *testing.T, h *identifierRefusalsHarness) *ide
 	if r4NativeWStack != nil && !r4NativeWStack.stopped {
 		return r4NativeWStack
 	}
-	r4NativeWStack = startIdentifierRoleStack(t, "W-r4", h.Inputs.Warning, h.Rig, "")
+	r4NativeWStack = startIdentifierRoleStack(h.ownerT(t), "W-r4", h.Inputs.Warning, h.Rig, "")
 	return r4NativeWStack
 }
 

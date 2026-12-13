@@ -790,7 +790,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 	defer hUp.stop(t)
 
 	var storedReusedPath string
-	if err := hUp.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE key = $1`, reusedK).Scan(&storedReusedPath); err != nil {
+	if err := hUp.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, reusedK).Scan(&storedReusedPath); err != nil {
 		t.Fatalf("read stored reused request_key: %v", err)
 	}
 	if !r4NativeHoldsLoneCR(storedReusedPath) {
@@ -812,38 +812,43 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 	r4NativeAssertNoLeakOnH(t, "r4/outputs/key-paths/key-reused", reusedAns.body, reusedAns.header, reusedLogs,
 		[]identifierSideTokenPair{{FieldID: "path", Left: fLeft, Right: fRight}}, nil)
 
-	// 2. KEY_COMMITTED: commit a real keyed edit addressing the legacy document by percent-encoded lone-CR filename,
-	// then null only status/headers/answer and age its lease past expiry without synthesizing digest/method/path/commit.
-	editPath := "/api/v2/issues/" + wIssue + "/documents/" + url.PathEscape(docName)
-	editBody, _ := json.Marshal(map[string]any{"content": "# Edited D11\n"})
+	// Null only stored status/headers/response and age the lease without synthesizing digest, method, path or commit mark.
+	editPath := "/api/v1/issues/" + wIssue + "/artifacts/" + url.PathEscape(docName) + "/versions"
+	editBody, _ := json.Marshal(map[string]any{
+		"summary": "Edited D11",
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	})
 	firstEdit, _, _ := hUp.Stack.sendBuilt(t, identifierBuiltRequest{
-		Method: http.MethodPut, Path: editPath, Body: string(editBody),
+		Method: http.MethodPost, Path: editPath, Body: string(editBody),
 		Credential: credPersonalPerson, IdempotencyKey: commitK,
 		UserAgent: h.nextUserAgent("d11-h-commit1"),
 	})
-	if firstEdit.status >= 200 && firstEdit.status < 300 {
-		var storedDocPath string
-		if err := hUp.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE key = $1`, commitK).Scan(&storedDocPath); err == nil && r4NativeHoldsLoneCR(storedDocPath) {
-			if _, err := hUp.Stack.Pool.Exec(context.Background(),
-				`UPDATE request_keys SET status = NULL, headers = NULL, answer = NULL, leased_at = now() - interval '1 hour' WHERE key = $1`,
-				commitK); err != nil {
-				t.Fatalf("age committed request_key: %v", err)
-			}
-			commAns, _, commLogs := hUp.Stack.sendBuilt(t, identifierBuiltRequest{
-				Method: http.MethodPut, Path: editPath, Body: string(editBody),
-				Credential: credPersonalPerson, IdempotencyKey: commitK,
-				UserAgent: h.nextUserAgent("d11-h-commit2"),
-			})
-			cCode, cErr := r4NativeJSONErrorField(t, commAns.body)
-			if cCode != "KEY_COMMITTED" || !strings.Contains(cErr, r4NativeLoneCRPathWords) {
-				t.Errorf("H KEY_COMMITTED code=%q did not replace held.path with LoneCRPathWords", cCode)
-			}
-			r4NativeAssertNoLeakOnH(t, "r4/outputs/key-paths/key-committed", commAns.body, commAns.header, commLogs,
-				[]identifierSideTokenPair{{FieldID: "path", Left: docL, Right: docR}}, nil)
-		}
-	} else {
-		t.Logf("D11 keyed legacy filename edit path %s answered status=%d (recording actual route answer)", editPath, firstEdit.status)
+	if firstEdit.status < 200 || firstEdit.status >= 300 {
+		t.Fatalf("H D11 commit legacy filename version status=%d", firstEdit.status)
 	}
+	var storedDocPath string
+	if err := hUp.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, commitK).Scan(&storedDocPath); err != nil {
+		t.Fatalf("read stored committed request_key: %v", err)
+	}
+	if !r4NativeHoldsLoneCR(storedDocPath) {
+		t.Fatalf("expected H-stored legacy filename request_keys.path to hold decoded lone CR")
+	}
+	if _, err := hUp.Stack.Pool.Exec(context.Background(),
+		`UPDATE request_keys SET status = NULL, headers = NULL, response = NULL, leased_at = now() - interval '1 hour' WHERE idempotency_key = $1`,
+		commitK); err != nil {
+		t.Fatalf("age committed request_key: %v", err)
+	}
+	commAns, _, commLogs := hUp.Stack.sendBuilt(t, identifierBuiltRequest{
+		Method: http.MethodPost, Path: editPath, Body: string(editBody),
+		Credential: credPersonalPerson, IdempotencyKey: commitK,
+		UserAgent: h.nextUserAgent("d11-h-commit2"),
+	})
+	cCode, cErr := r4NativeJSONErrorField(t, commAns.body)
+	if cCode != "KEY_COMMITTED" || !strings.Contains(cErr, r4NativeLoneCRPathWords) {
+		t.Errorf("H KEY_COMMITTED code=%q did not replace held.path with LoneCRPathWords", cCode)
+	}
+	r4NativeAssertNoLeakOnH(t, "r4/outputs/key-paths/key-committed", commAns.body, commAns.header, commLogs,
+		[]identifierSideTokenPair{{FieldID: "path", Left: docL, Right: docR}}, nil)
 }
 
 func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRefusalsHarness) {
