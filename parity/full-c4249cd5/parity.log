@@ -1,0 +1,80 @@
+$ bun scripts/parity-fuzz.ts --oracle /work/tmp/oracle
+Resolving dependencies
+Resolved, downloaded and extracted [164]
+Saved lockfile
+patched: /work/src/node_modules/.bun/micromark@4.0.2
+oracle:  /work/tmp/oracle
+  micromark@4.0.2
+  micromark-core-commonmark@2.0.3
+  micromark-extension-gfm-footnote@2.1.0
+  mdast-util-from-markdown@2.0.3
+
+patched against unpatched, 1349s
+  chain          3262 documents, 0 differences
+  corpus         236 documents, 4 differences
+  corpus-errors  42 documents, 0 differences
+  deep           8000 documents, 0 differences
+  fixture        236 documents, 4 differences
+  heavy          34 documents, 0 differences
+  indent         392 documents, 0 differences
+  lazy           12000 documents, 0 differences
+  mixed          52000 documents, 0 differences
+  spec           652 documents, 0 differences
+  total          76854 documents, 461124 comparisons, 8 differences
+----
+corpus/bare-person-address-holding-a-dot.md [gfm/tree]
+  in:  "Ask dispatch://person/john.doe@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:john.doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"john.doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/john.\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":"
+----
+corpus/bare-person-address-holding-a-dot.md [gfm+typed/tree]
+  in:  "Ask dispatch://person/john.doe@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:john.doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"john.doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/john.\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":"
+----
+corpus/bare-person-address-holding-a-hyphen.md [gfm/tree]
+  in:  "Ask dispatch://person/person-2@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:person-2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"person-2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/person-\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":1,"
+----
+corpus/bare-person-address-holding-a-hyphen.md [gfm+typed/tree]
+  in:  "Ask dispatch://person/person-2@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:person-2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"person-2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/person-\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":1,"
+----
+fixture/bare-person-address-holding-a-dot [gfm/tree]
+  in:  "Ask dispatch://person/john.doe@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:john.doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"john.doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/john.\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":"
+----
+fixture/bare-person-address-holding-a-dot [gfm+typed/tree]
+  in:  "Ask dispatch://person/john.doe@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:john.doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"john.doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/john.\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:doe@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"doe@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":"
+----
+fixture/bare-person-address-holding-a-hyphen [gfm/tree]
+  in:  "Ask dispatch://person/person-2@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:person-2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"person-2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/person-\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":1,"
+----
+fixture/bare-person-address-holding-a-hyphen [gfm+typed/tree]
+  in:  "Ask dispatch://person/person-2@example.com now.\n"
+  old: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:person-2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"person-2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"col"
+  new: "{\"type\":\"root\",\"children\":[{\"type\":\"paragraph\",\"children\":[{\"type\":\"text\",\"value\":\"Ask dispatch://person/person-\"},{\"type\":\"link\",\"title\":null,\"url\":\"mailto:2@example.com\",\"children\":[{\"type\":\"text\",\"value\":\"2@example.com\"}]},{\"type\":\"text\",\"value\":\" now.\"}],\"position\":{\"start\":{\"line\":1,\"column\":1,"
+
+bounded against unbounded, 634s
+  76854 documents, 461124 comparisons, 2903 documents read differently
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.17
+go: downloading github.com/yuin/goldmark v1.8.6
+go: downloading golang.org/x/text v0.44.0
+go: downloading github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
+go: downloading golang.org/x/sys v0.50.0
+go: downloading golang.org/x/net v0.63.0
+PASS
+  pmdoc.Parse refuses 2903 of 2903
+  pmdoc.ParseForWrite refuses 2903 of 2903
+  the first of them, corpus-errors/list-items-chained-51-deep.md: outside Proof schema: line 1 opens a block inside 100 blocks; a document nests at most 100 blocks (quotes, lists and their items, typed blocks and footnote definitions)
+
+FAIL in 2014s
+error: script "parity-fuzz" exited with code 1

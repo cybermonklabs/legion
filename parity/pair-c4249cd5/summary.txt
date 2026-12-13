@@ -1,0 +1,5 @@
+      1 fixture/bare-person-address-holding-a-hyphen [gfm/tree]
+      1 fixture/bare-person-address-holding-a-hyphen [gfm+typed/tree]
+      1 fixture/bare-person-address-holding-a-dot [gfm/tree]
+      1 fixture/bare-person-address-holding-a-dot [gfm+typed/tree]
+      1 FAIL in 125s

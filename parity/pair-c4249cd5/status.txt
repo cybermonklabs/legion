@@ -1,0 +1,3 @@
+2026-12-13T19:10:37Z head=c4249cd5b130189750fbc742f07547a925dfcce2
+2026-12-13T19:10:45Z install exit 0
+2026-12-13T19:12:51Z parity-fuzz --phase patches exit 1

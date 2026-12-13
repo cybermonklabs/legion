@@ -1,0 +1,23 @@
+{
+  "name": "proof-editor-parity-oracle",
+  "private": true,
+  "dependencies": {
+    "remark-parse": "11.0.0",
+    "remark-gfm": "4.0.1",
+    "micromark": "4.0.2",
+    "micromark-core-commonmark": "2.0.3",
+    "micromark-extension-gfm-footnote": "2.1.0",
+    "mdast-util-from-markdown": "2.0.3"
+  },
+  "overrides": {
+    "remark-parse": "11.0.0",
+    "remark-gfm": "4.0.1",
+    "micromark": "4.0.2",
+    "micromark-core-commonmark": "2.0.3",
+    "micromark-extension-gfm-footnote": "2.1.0",
+    "mdast-util-from-markdown": "2.0.3"
+  },
+  "patchedDependencies": {
+    "micromark@4.0.2": "patches/micromark@4.0.2.d3e6bd1329b74e48.patch"
+  }
+}

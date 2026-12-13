@@ -1,0 +1,16 @@
+$ bun scripts/parity-fuzz.ts --oracle /work/tmp/oracle-nofix --documents "200" --deep "20" --lazy "20"
+Resolving dependencies
+Resolved, downloaded and extracted [62]
+Saved lockfile
+651 |   const missing = corrections.flatMap(({ name, sources }) =>
+652 |     sources
+653 |       .filter(({ file, marker }) => !readFileSync(join(at[name], file), "utf8").includes(marker))
+654 |       .map(({ file }) => `${name}/${file}`)
+655 |   );
+656 |   if (missing.length > 0) throw new Error(`${tree} lacks a correctness fix in ${missing.join(", ")}`);
+                                          ^
+error: the oracle lacks a correctness fix in micromark/lib/initialize/document.js, micromark/dev/lib/initialize/document.js
+      at /work/src/packages/proof-editor/scripts/parity-fuzz.ts:656:37
+
+Bun v1.4.4 (Linux x64)
+error: script "parity-fuzz" exited with code 1
