@@ -236,7 +236,7 @@ test("a caller's disabled-button tooltip wrapper takes focus, blocks activation 
       await user.tab();
       await tick(0);
       const wrapper = screen.getByRole("group", { name: "Open beside" });
-      const button = screen.getByRole("button", { name: "Open beside" });
+      const button = screen.getByRole<HTMLButtonElement>("button", { name: "Open beside" });
       expect(wrapper).toHaveFocus();
       expect(wrapper).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
       expect(button).toBeDisabled();

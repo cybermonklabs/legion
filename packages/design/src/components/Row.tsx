@@ -232,6 +232,16 @@ export function RowMetadata({ className, ...props }: RowPartProps) {
   );
 }
 
+export function RowActions({ className, ...props }: RowPartProps) {
+  return (
+    <div
+      {...props}
+      className={[`design-row-actions ${LINE_CLASS} gap-2`, className].filter(Boolean).join(" ")}
+      data-row-part="actions"
+    />
+  );
+}
+
 /** Additional content stands below the row's places, on the words' left edge. */
 export function RowBody({ className, ...props }: RowPartProps) {
   return (
@@ -323,9 +333,9 @@ export function Row({
             {time !== undefined && <Time value={time} />}
           </RowMetadata>
           {actions !== undefined && actions.length > 0 && (
-            <div className={`design-row-actions ${LINE_CLASS} gap-2`} data-row-part="actions">
+            <RowActions>
               <HeaderActions actions={actions} />
-            </div>
+            </RowActions>
           )}
           {contextLines !== undefined && contextLines.length > 0 && (
             <div className="design-row-context flex flex-col" data-row-part="context">

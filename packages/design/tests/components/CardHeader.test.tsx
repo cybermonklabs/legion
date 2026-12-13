@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   ruleDeclarations,
@@ -20,7 +20,8 @@ import { buttonClassName } from "@legion/design/components/recipes";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { SIZES } from "@legion/design/theme/tokens";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 const css = readFileSync(new URL("../../css/compositions.css", import.meta.url), "utf8");
 const blocks = topLevelBlocks(withoutComments(css));
@@ -502,3 +503,64 @@ test("actions draw the foundation Button and Menu, keeping pending, refused and 
       view.unmount();
     }
   }));
+
+test("a copy action keeps the header's focus through success, an external failure and retry", async () => {
+  const user = userEvent.setup();
+  const nativeWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
+  let refused = false;
+  const clipboard = spyOn(navigator.clipboard, "writeText").mockImplementation((text) =>
+    refused ? Promise.reject(new Error("Clipboard refused")) : nativeWrite(text)
+  );
+  const originalCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: () => false,
+  });
+  const failure = document.createElement("div");
+  document.body.append(failure);
+  const reference = "dispatch://CORE-1/ask/example";
+  const view = render(
+    <CardHeader
+      actions={[
+        {
+          kind: "copy",
+          id: "reference",
+          value: reference,
+          what: "reference",
+          copiedMark: true,
+          failureIn: failure,
+          dataAttributes: { "data-copy-ref": "" },
+        },
+      ]}
+    />
+  );
+  try {
+    const actions = placeOf(view.container, "actions");
+    const button = within(actions).getByRole<HTMLButtonElement>("button", {
+      name: `Copy reference ${reference}`,
+    });
+    await user.tab();
+    expect(button).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await navigator.clipboard.readText()).toBe(reference);
+    await waitFor(() => expect(button.querySelector("[data-copy-mark]")).toBeInTheDocument());
+    expect(button).toHaveFocus();
+    refused = true;
+    await user.keyboard("{Enter}");
+    expect(await within(failure).findByText(reference, { exact: true })).toBeVisible();
+    expect(failure).toHaveTextContent("Copy failed");
+    expect(actions).not.toHaveTextContent("Copy failed");
+    expect(button).toHaveFocus();
+    refused = false;
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(button.querySelector("[data-copy-mark]")).toBeInTheDocument());
+    expect(failure).not.toHaveTextContent("Copy failed");
+    expect(button).toHaveFocus();
+  } finally {
+    view.unmount();
+    failure.remove();
+    clipboard.mockRestore();
+    if (originalCommand === undefined) Reflect.deleteProperty(document, "execCommand");
+    else Object.defineProperty(document, "execCommand", originalCommand);
+  }
+});

@@ -684,7 +684,7 @@ test("replacing an explicit owner's ref and node removes only its old descriptio
       expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
       await user.tab();
       await tick(0);
-      const current = screen.getByRole("button", { name: "Owner" });
+      const current = screen.getByRole<HTMLButtonElement>("button", { name: "Owner" });
       expect(current).not.toBe(old);
       expect(second.current).toBe(current);
       expect(current).toHaveFocus();
@@ -721,7 +721,7 @@ test("replacing a shared ref's current node and a trigger node rebinds the curre
       expect(previous).not.toHaveAttribute("aria-describedby");
       await user.tab();
       await tick(0);
-      const current = screen.getByRole("button", { name: "Owner" });
+      const current = screen.getByRole<HTMLButtonElement>("button", { name: "Owner" });
       expect(owner.current).toBe(current);
       expect(current).toHaveFocus();
       expect(current).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);

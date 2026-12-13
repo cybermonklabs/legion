@@ -1,5 +1,6 @@
-import type { MouseEventHandler, RefCallback } from "react";
+import type { ComponentProps, MouseEventHandler, RefCallback } from "react";
 import { Button, type ButtonVariant } from "./Button";
+import { CopyButton } from "./CopyButton";
 import { Kind } from "./forms/Kind";
 import { IssueLink, Link } from "./forms/Link";
 import { Person } from "./forms/Person";
@@ -115,7 +116,16 @@ export interface CardHeaderMenuAction {
   readonly keepSelection?: boolean;
 }
 
-export type CardHeaderAction = CardHeaderButtonAction | CardHeaderMenuAction;
+export interface CardHeaderCopyAction
+  extends Readonly<
+    Pick<ComponentProps<typeof CopyButton>, "value" | "what" | "label" | "copiedMark" | "failureIn">
+  > {
+  readonly kind: "copy";
+  readonly id: string;
+  readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
+}
+
+export type CardHeaderAction = CardHeaderButtonAction | CardHeaderMenuAction | CardHeaderCopyAction;
 
 /** The words of one status subplace. A long failure or refusal stays readable through its own
  *  disclosure (`detail`), and a recovery is a foundation button (`action`). */
@@ -227,13 +237,29 @@ function MenuAct({ action }: { action: CardHeaderMenuAction }) {
   );
 }
 
-/** The foundation's acts, in the order given: each a Button or the Menu, nothing else. */
+function CopyAct({ action }: { action: CardHeaderCopyAction }) {
+  return (
+    <span className="contents" {...action.dataAttributes}>
+      <CopyButton
+        value={action.value}
+        what={action.what}
+        label={action.label}
+        copiedMark={action.copiedMark}
+        failureIn={action.failureIn}
+      />
+    </span>
+  );
+}
+
+/** Stable action ids keep the control's state and focus while the header's data changes. */
 export function HeaderActions({ actions }: { readonly actions: readonly CardHeaderAction[] }) {
   return (
     <>
       {actions.map((action) =>
         action.kind === "menu" ? (
           <MenuAct key={action.id} action={action} />
+        ) : action.kind === "copy" ? (
+          <CopyAct key={action.id} action={action} />
         ) : (
           <ButtonAct key={action.id} action={action} />
         )

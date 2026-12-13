@@ -117,7 +117,12 @@ function availableOwner(element: HTMLElement): boolean {
 /** The triggers drawn inside each focus owner, each with its close. Of several, the first in the
  *  document opens on the owner's focus, so one focus opens one tooltip; a pointer opening one
  *  closes the others. */
-type CloseClaim = (event: Event, reason: BaseTooltip.Root.ChangeEventDetails["reason"]) => void;
+type OwnerReason = "trigger-focus" | "trigger-hover";
+type OwnerChange<R extends OwnerReason> = Extract<
+  BaseTooltip.Root.ChangeEventDetails,
+  { reason: R }
+>;
+type CloseClaim = (event: OwnerChange<"trigger-hover">["event"]) => void;
 const ownerClaims = new Map<HTMLElement, Map<HTMLElement, CloseClaim>>();
 
 function firstClaim(claims: ReadonlyMap<HTMLElement, unknown>): HTMLElement | undefined {
@@ -144,12 +149,12 @@ function describe(element: Element, id: string, on: boolean): void {
 }
 
 /** A change of an owner, as Base UI's own focus or hover opening reports one. */
-function ownerChange(
-  event: Event,
+function ownerChange<R extends OwnerReason>(
+  event: OwnerChange<R>["event"],
   trigger: Element,
-  reason: BaseTooltip.Root.ChangeEventDetails["reason"] = "trigger-focus"
-): BaseTooltip.Root.ChangeEventDetails {
-  const details: BaseTooltip.Root.ChangeEventDetails = {
+  reason: R
+): OwnerChange<R> {
+  const details = {
     reason,
     event,
     trigger,
@@ -163,7 +168,7 @@ function ownerChange(
     },
     preventUnmountOnClose: () => {},
   };
-  return details;
+  return details as OwnerChange<R>;
 }
 
 /** Whether the focus on `element` came from the keyboard, as Base UI's own focus opening asks. */
@@ -213,7 +218,7 @@ function AllowedTooltip({
       const sharedOwner = requested ?? owner?.element;
       if (sharedOwner && details.reason === "trigger-hover") {
         for (const [other, close] of ownerClaims.get(sharedOwner) ?? []) {
-          if (other !== triggerRef.current) close(details.event, details.reason);
+          if (other !== triggerRef.current) close(details.event);
         }
       }
     }
@@ -254,7 +259,10 @@ function AllowedTooltip({
       owner.element !== next?.element &&
       keyboardTarget === owner.element
     ) {
-      changeOpenRef.current(false, ownerChange(new FocusEvent("blur"), owner.element));
+      changeOpenRef.current(
+        false,
+        ownerChange(new FocusEvent("blur"), owner.element, "trigger-focus")
+      );
     }
     setOwner((previous) =>
       previous?.element === next?.element &&
@@ -268,24 +276,24 @@ function AllowedTooltip({
     if (owner === null || !owner.around) return;
     const { element, trigger: triggerElement } = owner;
     const claims = ownerClaims.get(element) ?? new Map<HTMLElement, CloseClaim>();
-    claims.set(triggerElement, (event, reason) => {
-      changeOpenRef.current(false, ownerChange(event, element, reason));
+    claims.set(triggerElement, (event) => {
+      changeOpenRef.current(false, ownerChange(event, element, "trigger-hover"));
     });
     ownerClaims.set(element, claims);
     const show = (event: FocusEvent) => {
       if (availableOwner(element) && focusVisible(element) && firstClaim(claims) === triggerElement)
-        changeOpenRef.current(true, ownerChange(event, element));
+        changeOpenRef.current(true, ownerChange(event, element, "trigger-focus"));
     };
     const hide = (event: FocusEvent) => {
       if (firstClaim(claims) === triggerElement)
-        changeOpenRef.current(false, ownerChange(event, element));
+        changeOpenRef.current(false, ownerChange(event, element, "trigger-focus"));
     };
     element.addEventListener("focus", show);
     element.addEventListener("blur", hide);
     const invalidate = () => {
       if (availableOwner(element)) return;
       if (keyboardTargetRef.current === element)
-        changeOpenRef.current(false, ownerChange(new FocusEvent("blur"), element));
+        changeOpenRef.current(false, ownerChange(new FocusEvent("blur"), element, "trigger-focus"));
       setOwner((current) => (current?.element === element ? null : current));
     };
     const observer = explicitOwner ? new MutationObserver(invalidate) : null;

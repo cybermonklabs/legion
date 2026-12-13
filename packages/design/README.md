@@ -45,7 +45,7 @@ Product keymap adapters keep their named extra keys, focus hand-offs and control
 `Row` forwards native div refs, data attributes, ARIA and events to its existing frame, preserving its own class recipe and `data-selected` state.
 With no typed heading, rich children remain direct children of that frame, so a marker for their content belongs on the frame itself.
 `sizing="content"` preserves intrinsic width for content-only rows; rows with responsive `RowGrid` places keep the default inline-size container.
-`RowGrid`, `RowFoldControl`, `RowMarkPart`, `RowWords`, `RowState`, `RowMetadata` and `RowBody` expose those same places for rich outline content through ordinary children.
+`RowGrid`, `RowFoldControl`, `RowMarkPart`, `RowWords`, `RowState`, `RowMetadata`, `RowActions` and `RowBody` expose those same places for rich outline content through ordinary children.
 The retained `selected` state paints the fill, enclosing hairline and leading rule independently of actual keyboard focus.
 
 `Kind` accepts `markOnly` for a decorative glyph inside an already named host.
@@ -54,6 +54,7 @@ The host keeps the accessible kind label; the foundation supplies the same neutr
 `DialogPopup` accepts `keepMounted` to preserve hidden dialog children (such as a phone thread composer) across close/reopen.
 `PopoverPopup` accepts `kind="tooltip"` for delegated hover previews and automatically elevates both positioner and popup to `z-popup-modal` whenever its anchor sits inside an open dialog.
 `Button` preserves a caller's explicit `aria-busy` attribute whenever `pending` is false.
+`CardHeader` and `Row` accept a typed `kind: "copy"` action backed by `CopyButton`, including its inline confirmation and external `failureIn` host.
 `Attribution` accepts either typed `person`/`time` values or ordinary inline `children` without forcing flex layout.
 `@legion/design/dom` also exports `createCheckbox` and `createModalDialog` for non-React DOM hosts.
 
@@ -236,6 +237,10 @@ Nested dialogs retain their own opener when an owned portalled list autofocuses.
 
 `Tooltip` uses `z-popup` outside a dialog and `z-popup-modal` inside one.
 Its portal keeps the modal context, so the popup stays above the backdrop without a host override.
+`Tooltip.keyboardOwner` binds an existing focused element or ref without adding a Tab stop.
+`keyboardOwnerActive` selects the current tooltip when an active-descendant input keeps the focus.
+A hover popup describes its trigger; a keyboard popup describes the element that holds focus.
+A caller whose tooltip is live only while a button is disabled can use a named, focusable span around the hard-disabled button, preserving disabled activation and the host's other keys.
 
 `MultiSelect` with `focusOnOpen={false}` leaves focus ownership with its caller.
 Its optional `searchInputRef` exposes the mounted native input, including when the portal mounts after the opening commit.
