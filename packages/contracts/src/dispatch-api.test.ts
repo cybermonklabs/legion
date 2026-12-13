@@ -511,6 +511,23 @@ describe("delegated actor wire readers", () => {
     expect(ActorSchema.safeParse(declared).success).toBe(false);
   });
 
+  test("a real v2 comment read parses with each delegated author kept", () => {
+    // GET /api/v2/comments/{id} as TestDelegationAttributionConsumers logged it
+    // (DELEGATION_V2_READ_CAPTURE) after two real broker-issued delegated writes.
+    const { replies, ...thread } = JSON.parse(
+      `{"id":"a49b1d2d-37d3-4ba8-9771-d7903841427b","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-agent","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject one retained its identity /api/v2","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.732266Z","mentions":[],"deliveries":[],"reply_block":null,"replies":[{"id":"a7ae750b-bb7c-4f40-8385-b63ca6729bfa","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-independent-writer","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject two has independent words /api/v2","anchor":null,"reply_to":"a49b1d2d-37d3-4ba8-9771-d7903841427b","answers":"a49b1d2d-37d3-4ba8-9771-d7903841427b","ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.962644Z","mentions":[],"deliveries":[],"reply_block":null}]}`
+    ) as { replies: { author: unknown }[]; author: unknown };
+    expect(replies).toHaveLength(1);
+    for (const raw of [thread, ...replies]) {
+      const read = CommentSchema.parse(raw);
+      expect(raw.author).toEqual(read.author);
+      expect(InboundActorSchema.parse(read.author)).toMatchObject({
+        proven: true,
+        act: { session: "legion-daemon:ACME", session_proven: true },
+      });
+    }
+  });
+
   test("comment reads and written events preserve the delegated author and resolver", () => {
     expect(CommentSchema.parse(comment).author).toEqual(actor);
     const resolved = {

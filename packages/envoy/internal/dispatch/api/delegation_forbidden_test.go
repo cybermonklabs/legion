@@ -236,7 +236,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 			for _, path := range []string{issueComments, prefix + "/artifacts/" + own.document + "/comments"} {
 				for _, body := range []string{
 					"[recipient](dispatch://agent/independent-recipient) please look.",
-					"[reviewers](dispatch://role/ACME-reviewer) please look.",
+					"[reviewers](dispatch://role/acme-reviewer) please look.",
 					"[x](dispatch://agent/a.b) please look.",
 				} {
 					t.Run(path+" refuses "+body, func(t *testing.T) {
@@ -294,44 +294,27 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		}
 		const role = "acme-delegation-reviewer"
 		listener.claim(role, holder.subject, true)
+		// A message with no issue may target only a session, so a role-routed reply always has one.
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			for _, projectless := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s projectless=%v", prefix, projectless), func(t *testing.T) {
-					input := map[string]any{"body": "Only the role's session may answer.", "target": "role:" + role, "delivery": "btw"}
-					var message model.Message
-					if projectless {
-						target, delivery := "role:"+role, "btw"
-						var err error
-						message, _, err = rig.served.createStoredMessage(t.Context(), "", nil,
-							createMessageInput{Body: input["body"].(string), Target: &target, Delivery: &delivery},
-							delivery, false, model.BrowserActor("alice"))
-						if err != nil {
-							t.Fatal(err)
-						}
-					} else {
-						message = createIssueMessage(t, rig.handler, own.issue, input, "alice")
-					}
-					if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != holder.subject || message.Deliveries[0].State != "sent" {
-						t.Fatalf("role message deliveries = %+v; want one sent to %q", message.Deliveries, holder.subject)
-					}
-					suffix := "/reply"
-					if prefix == "/api/v2" {
-						suffix = "/replies"
-					}
-					operation := delegationOperation{name: "authorized role holder reply", method: http.MethodPost,
-						path: prefix + "/messages/" + message.ID + suffix, kind: "message", event: "message.answered",
-						body: map[string]any{"attempt": 1, "body": "The session holding the role answers."}}
-					before := delegationEffectSnapshot(t, rig)
-					refused := rig.send(t, operation.method, operation.path, operation.body, "")
-					if projectless {
-						requireDelegationRefusal(t, "another subject's role conversation", refused)
-					} else {
-						replyRefused(t, "another subject's role delivery", refused)
-					}
-					delegationUnchanged(t, rig, before, "another subject's role delivery")
-					holder.requireRecordedOperation(t, operation, holder.send(t, operation.method, operation.path, operation.body, ""))
-				})
-			}
+			t.Run(prefix, func(t *testing.T) {
+				message := createIssueMessage(t, rig.handler, own.issue, map[string]any{
+					"body": "Only the role's session may answer.", "target": "role:" + role, "delivery": "btw",
+				}, "alice")
+				if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != holder.subject || message.Deliveries[0].State != "sent" {
+					t.Fatalf("role message deliveries = %+v; want one sent to %q", message.Deliveries, holder.subject)
+				}
+				suffix := "/reply"
+				if prefix == "/api/v2" {
+					suffix = "/replies"
+				}
+				operation := delegationOperation{name: "authorized role holder reply", method: http.MethodPost,
+					path: prefix + "/messages/" + message.ID + suffix, kind: "message", event: "message.answered",
+					body: map[string]any{"attempt": 1, "body": "The session holding the role answers."}}
+				before := delegationEffectSnapshot(t, rig)
+				replyRefused(t, "another subject's role delivery", rig.send(t, operation.method, operation.path, operation.body, ""))
+				delegationUnchanged(t, rig, before, "another subject's role delivery")
+				holder.requireRecordedOperation(t, operation, holder.send(t, operation.method, operation.path, operation.body, ""))
+			})
 		}
 	})
 
