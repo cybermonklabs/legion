@@ -233,7 +233,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v45
+ARG LEAK_CHECK_TAG=leak-check-v47
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -2504,7 +2504,7 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
 # The push step beside the hook, root's in the same directory: for a push the leak check cleared
-# whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
+# whose destination is on the deployment's trusted list, `legion leak-check pre-push` runs it with
 # git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
 # out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
