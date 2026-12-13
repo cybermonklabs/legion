@@ -70,6 +70,11 @@ export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 stamp=''
+# An OLD row runs the proof twice on this broker, and the second run deletes the first run's
+# streams before it creates its own (testnats.Empty), which a server older than 2.15.3 can race.
+if [ -n "$plugins_ref" ]; then
+  nats_version=v2.15.3
+fi
 if [ -n "$server_ref$plugins_ref" ]; then
   export LATE_COMPLETION_EVIDENCE_DIR=${LATE_COMPLETION_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-two-tree-evidence.XXXXXXXX")}
   LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$server_ref" "$plugins_ref" "$backend" "$LATE_COMPLETION_EVIDENCE_DIR") || exit $?
