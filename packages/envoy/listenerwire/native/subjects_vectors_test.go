@@ -129,6 +129,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 			return native.RoleSessionSubject(native.RoleSessionVerb(verb), sid, ctx)
 		})(args[1:])
 	},
+	"roleCatchupSubject": twoTexts(native.RoleCatchupSubject),
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.CopyFenceSubject(p), err
@@ -163,6 +164,7 @@ var sessionIDBuilders = []string{
 	"nativePositionKeySubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
+	"roleCatchupSubject",
 	"sessionLiveSubject",
 	"sessionMailboxSubject",
 	"sessionReplyPrefix",

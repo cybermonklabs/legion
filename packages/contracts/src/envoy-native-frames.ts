@@ -997,6 +997,11 @@ export interface NativeFrame {
   readonly mailbox: MailboxKind;
   /** `Nats-Subject`: the stored copy's mailbox subject. */
   readonly subject: string;
+  /** The session and context a session mailbox's subject names (`parseSessionMailboxSubject`): the
+   *  context's own mailbox, another of its session's, or, in an inherited read's catch-up frame, a
+   *  predecessor's. A role mailbox's frame names neither. */
+  readonly mailbox_session?: string;
+  readonly mailbox_context?: string;
   readonly sequence: bigint;
   readonly stored_at_ns: bigint;
   /** `Nats-Last-Sequence`: NATS's subject predecessor on a republished frame, the request chain's
@@ -1317,10 +1322,13 @@ function decode(headers: NativeHeaders): NativeFrame {
   if (kind === "role" && lastSequence !== rolePredecessor) {
     refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
   }
+  // A session mailbox names the session and context it is a mailbox of; mailboxKindOf parsed it.
+  const owner = mailbox === "session" ? parseSessionMailboxSubject(subject) : undefined;
   return {
     kind,
     mailbox,
     subject,
+    ...(owner === undefined ? {} : { mailbox_session: owner.sid, mailbox_context: owner.ctx }),
     sequence,
     stored_at_ns: storedAt,
     last_sequence: lastSequence,
@@ -1350,6 +1358,9 @@ function attempt<T>(run: () => T): FrameResult<T> {
  * `Nats-Stream: ENVOY_MAILBOXES`, a mailbox `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`,
  * `Nats-Last-Sequence` and `Envoy-Mailbox-Stream-Id`; a role mailbox's item its
  * `Envoy-Role-Predecessor`, which a live role frame's `Nats-Last-Sequence` equals. A session
+ * mailbox's frame gives the session and context its `Nats-Subject` names, as `mailbox_session`
+ * and `mailbox_context`, which a predecessor's mailbox in an inherited read's frame names too;
+ * whether the context may read that mailbox is `acceptFrameMailbox`'s to decide. A session
  * catch-up frame of a data copy may carry the read's retention gap, `Envoy-Gap-Kind: retention`
  * with `Envoy-Gap-First-Seq` equal to its own `Nats-Sequence`, which it gives as `gap_before`,
  * before its item; either header alone is refused. A header of neither family is refused; an
@@ -1470,6 +1481,56 @@ export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
   }
   if (!isWholeNumber(firstSeq, JSON_SEQUENCE_MAX) || firstSeq < 1) return undefined;
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
+}
+
+/**
+ * The field of a catch-up tail answer that names `restored_through`: the last sequence of
+ * ENVOY_MAILBOXES that a restore recovered while writers were held, from the restore's recovery
+ * record, so the library knows which copies the restore kept, every copy at or below it. A tail
+ * answer carries it only where its `mailbox_stream_id` is an identity that a restore created.
+ */
+export const RESTORED_THROUGH_FIELD = "restored_through" as const;
+
+/**
+ * A catch-up tail answer's `restored_through`, read from its field's JSON text as every native
+ * decoder reads it (`readNativeJson`), against the answer's mailbox stream identity and tail, which
+ * the tail answer's decoder reads and passes: null where the answer carries no such field
+ * (`text` undefined), as for an identity no restore created, else a whole number from 0 to the
+ * tail. Undefined refuses it: a `restored_through` above the tail, any other value, JSON null
+ * among them, and an identity that is no stream identity.
+ */
+export function decodeRestoredThrough(
+  mailboxStreamId: string,
+  tail: bigint,
+  text: string | undefined
+): bigint | null | undefined {
+  if (!isStreamId(mailboxStreamId)) return undefined;
+  if (text === undefined) return null;
+  let value: unknown;
+  try {
+    value = readNativeJson(text);
+  } catch {
+    return undefined;
+  }
+  if (!isWholeNumber(value, JSON_SEQUENCE_MAX) || BigInt(value) > tail) return undefined;
+  return BigInt(value);
+}
+
+/** The JSON text of a tail answer's `restored_through` for an identity a restore created, which
+ *  `decodeRestoredThrough` takes back. It throws for what that decoder refuses: a
+ *  `restored_through` above the tail, or an identity that is no stream identity. */
+export function encodeRestoredThrough(
+  mailboxStreamId: string,
+  tail: bigint,
+  restoredThrough: bigint
+): string {
+  const text = wholeNumberText(restoredThrough, JSON_SEQUENCE_MAX);
+  if (decodeRestoredThrough(mailboxStreamId, tail, text) === undefined) {
+    throw new RangeError(
+      `restored_through ${restoredThrough} of ${JSON.stringify(mailboxStreamId)} is above the tail ${tail}, or the identity is no stream identity`
+    );
+  }
+  return text;
 }
 
 /** The most messages one stored-read page holds: a request's `max` is at most 100. */

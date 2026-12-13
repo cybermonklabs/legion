@@ -40,6 +40,16 @@ body: |-
   `decodeEnvoyTransferTopic`), where `<tkey>` is the length-prefixed SHA-256 of
   `envoy-transfer-key-v1`, the session id and the transfer id (`envoyTransferTkey`) and `<topic>`
   the subject's topic digest;
+  `src/envoy-native-catchup.ts` encodes and decodes inherited-read progress reports, the tail
+  check's predecessor-mail flag, inherited-read requests and paged answers, and ordered role
+  catch-up requests and answers. `buildInheritedReadAnswer` uses the stored-read page budget
+  and names the first predecessor left out; `acceptFrameMailbox` allows another session's mailbox
+  only in a catch-up frame of the pending inherited read that covered it. Decoded session frames
+  expose `mailbox_session` and `mailbox_context`. Role catch-up uses `roleCatchupSubject` under the
+  verb `role`; its answer preserves gap evidence at or below the requested position and computes
+  scalar or range gap digests. The tail answer's `restored_through` piece
+  (`decodeRestoredThrough`, `encodeRestoredThrough`) accepts an absent field for an unrestored
+  identity and refuses a value above the answer's tail;
   `src/envoy-native-digest.ts` computes the publication digest
   over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests, the copy id,
   the fan-out marker id's digest and the digest a key names its texts by (`textDigest`);
