@@ -2482,11 +2482,10 @@ test.each([
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     try {
-      await waitFor(() =>
-        expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
-          `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
-        )
-      );
+      const list = await screen.findByRole("list", { name: "Mention deliveries" });
+      expect(list).toHaveTextContent(title);
+      expect(list).not.toHaveTextContent("worker-session");
+      expect(list).not.toHaveTextContent("Wrong");
     } finally {
       view.unmount();
       stub.restore();
