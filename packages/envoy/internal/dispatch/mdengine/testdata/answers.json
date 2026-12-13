@@ -875,7 +875,7 @@
     },
     "syntax": true
    },
-   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"Outer\",\"blockId\":\"callout-nested-1\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Outer text.\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"warning\",\"title\":\"Inner\",\"blockId\":\"callout-nested-2\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Inner text.\"}]}]}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"Code\",\"blockId\":\"callout-nested-3\"},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":\"text\",\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\\n:::\\nb\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"After.\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"A callout whose opening line is indented, holding code:\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"ind\"},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"And one holding a callout its closing line, indented past the outer opener's column, closes:\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"ino\"},\"content\":[{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"inn\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":149},{\"path\":[0,0],\"from\":57,\"to\":68},{\"path\":[0,1],\"from\":70,\"to\":144},{\"path\":[0,1,0],\"from\":129,\"to\":140},{\"path\":[1],\"from\":151,\"to\":231},{\"path\":[1,0],\"from\":207,\"to\":226},{\"path\":[2],\"from\":233,\"to\":239},{\"path\":[3],\"from\":241,\"to\":296},{\"path\":[4],\"from\":300,\"to\":354},{\"path\":[4,0],\"from\":342,\"to\":347},{\"path\":[5],\"from\":356,\"to\":448},{\"path\":[6],\"from\":452,\"to\":552},{\"path\":[6,0],\"from\":494,\"to\":545},{\"path\":[6,0,0],\"from\":535,\"to\":536}],\"syntax\":{\"type\":\"root\",\"from\":0,\"to\":553,\"children\":[{\"type\":\"containerDirective\",\"from\":0,\"to\":149,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-1\",\"kind\":\"note\",\"title\":\"Outer\"},\"data\":{\"directive\":{\"contentStarts\":[57,69,70,129,141],\"opening\":{\"end\":56,\"start\":0},\"closing\":{\"end\":149,\"start\":145}},\"contentColumns\":[0,0,0,0,0]},\"children\":[{\"type\":\"paragraph\",\"from\":57,\"to\":68,\"children\":[{\"type\":\"text\",\"from\":57,\"to\":68,\"value\":\"Outer text.\"}]},{\"type\":\"containerDirective\",\"from\":70,\"to\":144,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-2\",\"kind\":\"warning\",\"title\":\"Inner\"},\"data\":{\"directive\":{\"contentStarts\":[129],\"opening\":{\"end\":128,\"start\":70},\"closing\":{\"end\":144,\"start\":141}},\"contentColumns\":[0]},\"children\":[{\"type\":\"paragraph\",\"from\":129,\"to\":140,\"children\":[{\"type\":\"text\",\"from\":129,\"to\":140,\"value\":\"Inner text.\"}]}]}]},{\"type\":\"containerDirective\",\"from\":151,\"to\":231,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-3\",\"kind\":\"note\",\"title\":\"Code\"},\"data\":{\"directive\":{\"contentStarts\":[207,215,217,221,223],\"opening\":{\"end\":206,\"start\":151},\"closing\":{\"end\":231,\"start\":227}},\"contentColumns\":[0,0,0,0,0]},\"children\":[{\"type\":\"code\",\"from\":207,\"to\":226,\"lang\":\"text\",\"meta\":null,\"value\":\"a\\n:::\\nb\",\"data\":{\"fence\":{\"closed\":true},\"fenceLines\":{\"closing\":{\"end\":226,\"start\":223,\"width\":3},\"opening\":{\"end\":214,\"start\":207,\"width\":3}}}}]},{\"type\":\"paragraph\",\"from\":233,\"to\":239,\"children\":[{\"type\":\"text\",\"from\":233,\"to\":239,\"value\":\"After.\"}]},{\"type\":\"paragraph\",\"from\":241,\"to\":296,\"children\":[{\"type\":\"text\",\"from\":241,\"to\":296,\"value\":\"A callout whose opening line is indented, holding code:\"}]},{\"type\":\"containerDirective\",\"from\":300,\"to\":354,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"ind\",\"kind\":\"note\",\"title\":\"T\"},\"data\":{\"directive\":{\"contentStarts\":[342],\"opening\":{\"end\":339,\"start\":300},\"closing\":{\"end\":354,\"start\":350}},\"contentColumns\":[6]},\"children\":[{\"type\":\"code\",\"from\":342,\"to\":347,\"lang\":null,\"meta\":null,\"value\":\"b\"}]},{\"type\":\"paragraph\",\"from\":356,\"to\":448,\"children\":[{\"type\":\"text\",\"from\":356,\"to\":448,\"value\":\"And one holding a callout its closing line, indented past the outer opener's column, closes:\"}]},{\"type\":\"containerDirective\",\"from\":452,\"to\":552,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"ino\",\"kind\":\"note\",\"title\":\"T\"},\"data\":{\"directive\":{\"contentStarts\":[494,535,539],\"opening\":{\"end\":491,\"start\":452},\"closing\":{\"end\":552,\"start\":548}},\"contentColumns\":[2,2,5]},\"children\":[{\"type\":\"containerDirective\",\"from\":494,\"to\":545,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"inn\",\"kind\":\"note\",\"title\":\"T\"},\"data\":{\"directive\":{\"contentStarts\":[535],\"opening\":{\"end\":532,\"start\":494},\"closing\":{\"end\":545,\"start\":542}},\"contentColumns\":[2]},\"children\":[{\"type\":\"paragraph\",\"from\":535,\"to\":536,\"children\":[{\"type\":\"text\",\"from\":535,\"to\":536,\"value\":\"a\"}]}]}]}]},\"askBlocks\":[]}"
+   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"Outer\",\"blockId\":\"callout-nested-1\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Outer text.\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"warning\",\"title\":\"Inner\",\"blockId\":\"callout-nested-2\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Inner text.\"}]}]}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"Code\",\"blockId\":\"callout-nested-3\"},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":\"text\",\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\\n:::\\nb\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"After.\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"A callout whose opening line is indented, holding code:\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"ind\"},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"And one holding a callout its closing line, indented past the outer opener's column, closes:\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"ino\"},\"content\":[{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"inn\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":149},{\"path\":[0,0],\"from\":57,\"to\":68},{\"path\":[0,1],\"from\":70,\"to\":144},{\"path\":[0,1,0],\"from\":129,\"to\":140},{\"path\":[1],\"from\":151,\"to\":231},{\"path\":[1,0],\"from\":207,\"to\":226},{\"path\":[2],\"from\":233,\"to\":239},{\"path\":[3],\"from\":241,\"to\":296},{\"path\":[4],\"from\":300,\"to\":354},{\"path\":[4,0],\"from\":342,\"to\":347},{\"path\":[5],\"from\":356,\"to\":448},{\"path\":[6],\"from\":452,\"to\":552},{\"path\":[6,0],\"from\":494,\"to\":545},{\"path\":[6,0,0],\"from\":535,\"to\":536}],\"syntax\":{\"type\":\"root\",\"from\":0,\"to\":553,\"children\":[{\"type\":\"containerDirective\",\"from\":0,\"to\":149,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-1\",\"kind\":\"note\",\"title\":\"Outer\"},\"data\":{\"directive\":{\"opening\":{\"end\":56,\"start\":0},\"closing\":{\"end\":149,\"start\":145}},\"contentRuns\":[[57,2,12,0],[70,2,59,0],[141,1,0,0]]},\"children\":[{\"type\":\"paragraph\",\"from\":57,\"to\":68,\"children\":[{\"type\":\"text\",\"from\":57,\"to\":68,\"value\":\"Outer text.\"}]},{\"type\":\"containerDirective\",\"from\":70,\"to\":144,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-2\",\"kind\":\"warning\",\"title\":\"Inner\"},\"data\":{\"directive\":{\"opening\":{\"end\":128,\"start\":70},\"closing\":{\"end\":144,\"start\":141}},\"contentRuns\":[[129,1,0,0]]},\"children\":[{\"type\":\"paragraph\",\"from\":129,\"to\":140,\"children\":[{\"type\":\"text\",\"from\":129,\"to\":140,\"value\":\"Inner text.\"}]}]}]},{\"type\":\"containerDirective\",\"from\":151,\"to\":231,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-3\",\"kind\":\"note\",\"title\":\"Code\"},\"data\":{\"directive\":{\"opening\":{\"end\":206,\"start\":151},\"closing\":{\"end\":231,\"start\":227}},\"contentRuns\":[[207,2,8,0],[217,2,4,0],[223,1,0,0]]},\"children\":[{\"type\":\"code\",\"from\":207,\"to\":226,\"lang\":\"text\",\"meta\":null,\"value\":\"a\\n:::\\nb\",\"data\":{\"fence\":{\"closed\":true},\"fenceLines\":{\"closing\":{\"end\":226,\"start\":223,\"width\":3},\"opening\":{\"end\":214,\"start\":207,\"width\":3}}}}]},{\"type\":\"paragraph\",\"from\":233,\"to\":239,\"children\":[{\"type\":\"text\",\"from\":233,\"to\":239,\"value\":\"After.\"}]},{\"type\":\"paragraph\",\"from\":241,\"to\":296,\"children\":[{\"type\":\"text\",\"from\":241,\"to\":296,\"value\":\"A callout whose opening line is indented, holding code:\"}]},{\"type\":\"containerDirective\",\"from\":300,\"to\":354,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"ind\",\"kind\":\"note\",\"title\":\"T\"},\"data\":{\"directive\":{\"opening\":{\"end\":339,\"start\":300},\"closing\":{\"end\":354,\"start\":350}},\"contentRuns\":[[342,1,0,6]]},\"children\":[{\"type\":\"code\",\"from\":342,\"to\":347,\"lang\":null,\"meta\":null,\"value\":\"b\"}]},{\"type\":\"paragraph\",\"from\":356,\"to\":448,\"children\":[{\"type\":\"text\",\"from\":356,\"to\":448,\"value\":\"And one holding a callout its closing line, indented past the outer opener's column, closes:\"}]},{\"type\":\"containerDirective\",\"from\":452,\"to\":552,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"ino\",\"kind\":\"note\",\"title\":\"T\"},\"data\":{\"directive\":{\"opening\":{\"end\":491,\"start\":452},\"closing\":{\"end\":552,\"start\":548}},\"contentRuns\":[[494,2,41,2],[539,1,0,5]]},\"children\":[{\"type\":\"containerDirective\",\"from\":494,\"to\":545,\"typedOpening\":true,\"closed\":true,\"name\":\"callout\",\"attributes\":{\"id\":\"inn\",\"kind\":\"note\",\"title\":\"T\"},\"data\":{\"directive\":{\"opening\":{\"end\":532,\"start\":494},\"closing\":{\"end\":545,\"start\":542}},\"contentRuns\":[[535,1,0,2]]},\"children\":[{\"type\":\"paragraph\",\"from\":535,\"to\":536,\"children\":[{\"type\":\"text\",\"from\":535,\"to\":536,\"value\":\"a\"}]}]}]}]},\"askBlocks\":[]}"
   },
   {
    "request": {
@@ -2208,38 +2208,38 @@
     {
      "repeats": 1400,
      "bytes": 77879,
-     "answerBytes": 2049512,
-     "answerSHA256": "2c64e7d13bf51f5405ce5c9a028a9ae84aa637ba8af9955acf2896e0d340e5ca"
+     "answerBytes": 2015912,
+     "answerSHA256": "58d28a0367cbe2c0d84f93033b053ad0c8c9dbbb5c012446022aa8368e2682cf"
     },
     {
      "repeats": 2800,
      "bytes": 159079,
-     "answerBytes": 4152961,
-     "answerSHA256": "29547b2620cae5ab6f6643f4ab8676127afaff2260cd684d2f85726d3ff87ee4"
+     "answerBytes": 4085761,
+     "answerSHA256": "120318cd8b05b2387c17c1318d5644231ac2286b1094525926f1d43c6ff538a1"
     },
     {
      "repeats": 5600,
      "bytes": 321479,
-     "answerBytes": 8388961,
-     "answerSHA256": "5924a9a00faaecf7b4f8aeda74a354b803e0cd2cad43f1f910a7f3af7e102299"
+     "answerBytes": 8254561,
+     "answerSHA256": "333dd43b446f36fad3cb269a25ed05fa596f1b5bcf02e1bf11bf2c3f748bf5ae"
     },
     {
      "repeats": 11200,
      "bytes": 649882,
-     "answerBytes": 16889370,
-     "answerSHA256": "a30d68b3cc32a8f09642fa31fad945a124ceec87840b13fd0571e039572b7537"
+     "answerBytes": 16620570,
+     "answerSHA256": "54d56d9750bacac1b09493b175ec2d2040f371d06ee6fb4880bcba4e5214b6d5"
     },
     {
      "repeats": 22400,
      "bytes": 1333082,
-     "answerBytes": 34160489,
-     "answerSHA256": "8c64d6d67589202997ca0ab7043eb50a647f6ff37d6403852b91c0ee6d434e89"
+     "answerBytes": 33622889,
+     "answerSHA256": "5d7aab32841b82e75fb1a20836033f948b8cb5dd2cfcde8218441f1d5a1db437"
     },
     {
      "repeats": 17735,
      "bytes": 1048517,
-     "answerBytes": 26883089,
-     "answerSHA256": "090e4f1e8574fd67aed188542a78d0d4763cedb3e3023061106b95e67266bd9a"
+     "answerBytes": 26457449,
+     "answerSHA256": "a278e08700ce9404d3ddd5d72939ab085983978df1bd3d5f20e2a58fe343c396"
     }
    ]
   },
@@ -2260,38 +2260,38 @@
     {
      "repeats": 10922,
      "bytes": 65535,
-     "answerBytes": 637464,
-     "answerSHA256": "733002c4efc2bb1aa7227ce57945ba4a87cb71dc16c4b1738535e2944e8474e4"
+     "answerBytes": 551934,
+     "answerSHA256": "401d5e11094c586a8c5eb8224792565473ccaf7e61469a17ae6408e2a6229991"
     },
     {
      "repeats": 21844,
      "bytes": 131067,
-     "answerBytes": 1302578,
-     "answerSHA256": "8bb0b0a127b00cd93f3ef99d33372774df74610191ceb87952d1e8f51e78a04a"
+     "answerBytes": 1124495,
+     "answerSHA256": "efe1afce92a5fcfb0a8f17c344ea556b1316619c279f25faa643bc82c2fe0ab7"
     },
     {
      "repeats": 43688,
      "bytes": 262131,
-     "answerBytes": 2678750,
-     "answerSHA256": "f3d622923c755437ae2833a0a01aed1f29718d1d769e50f875f022093d415447"
+     "answerBytes": 2304071,
+     "answerSHA256": "7801f8799fa34d9a59a23d96903bf71a05eaedd750a025dab2a36e905eea66ea"
     },
     {
      "repeats": 87376,
      "bytes": 524259,
-     "answerBytes": 5431094,
-     "answerSHA256": "cd9d61a18bd51c7a9230a614786dd4e1f0dea3b7d85c6cd2a98068ec8b1a1934"
+     "answerBytes": 4663223,
+     "answerSHA256": "d47ab25f69b2c3dd78218c646bcf7414019ffe4b4ce815fae6699734a5432e5d"
     },
     {
      "repeats": 174752,
      "bytes": 1048515,
-     "answerBytes": 10968130,
-     "answerSHA256": "39ac36bb861091dce4fb40eb2e899dd6066c49fb7e65f07d07f67d943521c1b1"
+     "answerBytes": 9405791,
+     "answerSHA256": "016c77e008c23a0f32632d7e44b97319b7eb6580bb17a67ba87e449450da9d0c"
     },
     {
      "repeats": 174762,
      "bytes": 1048575,
-     "answerBytes": 10968800,
-     "answerSHA256": "de31b1a7a667c9d2532102f2ffa22afc4991c1d312fb5538fe53495b3b8111dc"
+     "answerBytes": 9406361,
+     "answerSHA256": "d520e6fbe6a0c2afeec80c71485fd1ab25fbc2de79f097da0d88110bf476dafe"
     }
    ]
   }

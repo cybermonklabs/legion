@@ -1,5 +1,9 @@
 import type { Processor } from "unified";
-import { type ContentLines, recordExtensionContentStarts } from "./container-content-starts.js";
+import {
+  type ContentLines,
+  type ContentRun,
+  recordExtensionContentStarts,
+} from "./container-content-starts.js";
 
 /**
  * Facts of the syntax a parse read that mdast's nodes do not keep, recorded on the syntax tree as
@@ -266,6 +270,15 @@ function contentStartsOf(context: FactContext): number[] {
   return inLineOrder(opener?._directive?.contentStarts ?? []);
 }
 
+const containerLines = new WeakMap<object, ContentLines>();
+
+export function contentRunsOf(
+  node: object,
+  move: (start: number) => number
+): ContentRun[] | undefined {
+  return containerLines.get(node)?.runs(move);
+}
+
 /** Records on the node of `type` nearest the top of the stack where each of its lines starts its
  *  content, from the token of one of `tokenTypes` it was entered with, once. Each list is built
  *  from the token's runs the first time it is read: only a caller of the syntax tree reads them,
@@ -279,6 +292,7 @@ function recordContainerStarts(
   if (node === undefined || (node.data !== undefined && "contentStarts" in node.data)) return;
   const lines = nearestToken(context, tokenTypes)?._contentLines;
   if (lines === undefined) return;
+  containerLines.set(node, lines);
   let starts: number[] | undefined;
   let columns: number[] | undefined;
   const data = { ...node.data };

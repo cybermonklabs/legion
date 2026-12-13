@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -774,5 +775,70 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 			t.Errorf("paragraph %d, %q, %s by the request, answers the text_tree\n\t%s\nwant the tree its document's parse gives it, of %q\n\t%s",
 				index, text, what, got, content, want)
 		}
+	}
+}
+
+func TestContainerRunColumnsMatchDenseRecords(t *testing.T) {
+	text := " \t x\n    y\n\t z"
+	own := pmdoc.ContentRuns{{0, 1, 0, 4}, {5, 1, 0, 4}, {11, 1, 0, 4}}
+	facts := containerFacts{containers: []containerSpan{
+		{runs: pmdoc.ContentRuns{{1, 1, 0, 7}, {5, 1, 0, 9}, {11, 1, 0, 3}}},
+		{runs: pmdoc.ContentRuns{{2, 1, 0, 8}, {9, 1, 0, 11}}},
+	}}
+	want := map[int]int{}
+	all := []pmdoc.ContentRuns{own}
+	for _, container := range facts.containers {
+		all = append(all, container.runs)
+	}
+	for _, runs := range all {
+		for _, run := range runs {
+			for index := range run[1] {
+				start := run[0] + index*run[2]
+				want[runEnd(text, start)] = run[3]
+			}
+		}
+	}
+	got := facts.runColumns(text, own)
+	for end := 0; end <= len(text); end++ {
+		column, found := got[end]
+		expected, held := want[end]
+		if found != held || found && column != expected {
+			t.Fatalf("whitespace end %d: column %d/%t, dense %d/%t", end, column, found, expected, held)
+		}
+	}
+}
+
+func TestTypedBlockColumnCutsDoNotMultiplyDisjointContainersAndLines(t *testing.T) {
+	prepare := func(units int) func() {
+		const opening, closing = "  :::callout\n", "  :::\n"
+		before := strings.Repeat("> x\n\n", units)
+		text := before + opening + strings.Repeat("  x\n", units) + closing
+		tree, err := pmdoc.ReadSyntax(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts := containerFactsOf(tree)
+		if len(facts.containers) != units+1 || len(tree.Children) != units+1 {
+			t.Fatalf("%d units produced %d containers and %d blocks", units, len(facts.containers), len(tree.Children))
+		}
+		block := tree.Children[len(tree.Children)-1]
+		if block.Type != "containerDirective" || block.Data == nil {
+			t.Fatal("fixture has no final typed block")
+		}
+		from, to := len(before)+len(opening), len(text)-len(closing)
+		own := block.Data.ContentRuns
+		want := strings.Repeat("x\n", units)
+		return func() {
+			got, shifted, ok := columnsOff(text, from, to, 2, own, facts, false)
+			if !ok || shifted || got != want {
+				t.Fatalf("%d disjoint containers and block lines: cut %d bytes, shifted %t, ok %t", units, len(got), shifted, ok)
+			}
+		}
+	}
+	growth, small, large := cputest.Growth(3, 16,
+		cputest.Again(prepare(1_024)), cputest.Again(prepare(16_384)))
+	t.Logf("column cuts: 16 times 1024 containers/lines took %v; 16384 took %v; growth %.2fx", small, large, growth)
+	if growth > 64 {
+		t.Fatalf("column cuts cost %.2fx for 16x the disjoint containers and block lines, want at most 64x", growth)
 	}
 }

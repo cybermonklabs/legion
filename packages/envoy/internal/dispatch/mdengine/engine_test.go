@@ -568,3 +568,57 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 		})
 	}
 }
+
+func TestContentRunsFindEveryLogicalStart(t *testing.T) {
+	runs := ContentRuns{{2, 4, 3, 6}, {20, 2, 2, 0}, {22, 1, 0, 4}}
+	starts, columns := []int{2, 5, 8, 11, 20, 22, 22}, []int{6, 6, 6, 6, 0, 0, 4}
+	for query := -1; query <= 25; query++ {
+		first := -1
+		for index, start := range starts {
+			if start >= query && first < 0 {
+				first = index
+			}
+		}
+		start, column, found := runs.AtOrAfter(query)
+		if found != (first >= 0) || found && (start != starts[first] || column != columns[first]) {
+			t.Fatalf("AtOrAfter(%d) = %d/%d/%t, dense index %d", query, start, column, found, first)
+		}
+	}
+	if _, _, found := (ContentRuns(nil)).AtOrAfter(0); found {
+		t.Fatal("empty runs answered a start")
+	}
+}
+
+func TestContentRunsMoveEveryLogicalPlace(t *testing.T) {
+	for name, move := range map[string]func(int) int{
+		"nonlinear": func(at int) int { return at*at + 7 },
+		"interior": func(at int) int {
+			if at == 5 {
+				return 6
+			}
+			return at
+		},
+		"reverse": func(at int) int { return 24 - at },
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := ReadResult{Syntax: &SyntaxNode{From: 0, To: 24, Data: &SyntaxFacts{
+				ContentRuns: ContentRuns{{2, 4, 3, 6}, {20, 2, 2, 0}},
+			}}}
+			result.MovePlaces(move)
+			var starts, columns []int
+			for _, run := range result.Syntax.Data.ContentRuns {
+				for index := range run[1] {
+					starts = append(starts, run[0]+index*run[2])
+					columns = append(columns, run[3])
+				}
+			}
+			want := []int{move(2), move(5), move(8), move(11), move(20), move(22)}
+			if !reflect.DeepEqual(starts, want) || !reflect.DeepEqual(columns, []int{6, 6, 6, 6, 0, 0}) {
+				t.Fatalf("mapped starts/columns = %v/%v, want %v/[6 6 6 6 0 0]", starts, columns, want)
+			}
+			if result.Syntax.From != move(0) || result.Syntax.To != move(24) {
+				t.Fatalf("node span = %d:%d", result.Syntax.From, result.Syntax.To)
+			}
+		})
+	}
+}
