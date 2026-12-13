@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Harness for .github/scripts/graph_inputs.py over a scratch checkout and a stand-in Bazel. The
 # checkout holds what the cases read: an ExecutedByCI file (a workflow, a script, a test file and a
-# data file), a file in each directory a step reads whole, the three pins, REPO.bazel, go.work and
+# data file), a file in each directory a step reads whole, the three pins, a shell pin (.omp-pin)
+# that the executed script names, REPO.bazel, go.work and
 # bazel-diff's answer for its go line, beside copies of the checker, bazel/bazel_patterns.py and
 # bazel/tree_aggregates.py and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers each
 # --query_file query from the case's directory: the step files' query (`let f = set(...)`) prints
-# its `unread` file, a `kind("source file", deps(<target>))` query the labels its `sources` file
+# its `unread` file, the shell pins' query (`let p = set(...)`) its `pins-unread` file, a
+# `kind("source file", deps(<target>))` query the labels its `sources` file
 # lists for that target, the Bun test targets' query its `bun` file, and the pin queries the targets
 # its `missing` file says miss a label; it keeps each query in the case's `queries`, and fails each
 # where the case holds `query-fails`.
@@ -20,6 +22,9 @@
 #   ignored and tracked   a file git tracks under a directory REPO.bazel ignores fails, naming the
 #                         entry and the file;
 #   pin missing           a test target without .bazelrc fails, naming both;
+#   shell pin unread      a pin the executed script names that no test target holds fails, naming
+#                         the pin; the good case's shell pins' query names only that pin, not one
+#                         git does not track or no executed file names;
 #   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
 #   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
 #   query fails           a failed query fails the check, naming the query and Bazel's error;
@@ -53,7 +58,9 @@ make_tree() {
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
   echo 'on: push' > "$tree/.github/workflows/ci.yaml"
   echo 'runs: {using: composite, steps: []}' > "$tree/.github/actions/a/action.yml"
-  printf '#!/usr/bin/env bash\n' > "$tree/.github/scripts/s.sh"
+  printf '#!/usr/bin/env bash\ncat .omp-pin\n' > "$tree/.github/scripts/s.sh"
+  echo v1 > "$tree/.omp-pin"
+  echo v1 > "$tree/.claude-code-pin"
   printf '#!/usr/bin/env bash\n' > "$tree/.github/scripts/s.test.sh"
   echo 'images: []' > "$tree/.github/ci-images.yaml"
   printf '#!/usr/bin/env bash\n' > "$tree/scripts/t.sh"
@@ -82,8 +89,9 @@ if [ -e "$STUB_DIR/query-fails" ]; then
   echo "ERROR: no such package 'graph'" >&2
   exit 7
 fi
-touch "$STUB_DIR/missing" "$STUB_DIR/unread" "$STUB_DIR/sources"
+touch "$STUB_DIR/missing" "$STUB_DIR/unread" "$STUB_DIR/sources" "$STUB_DIR/pins-unread"
 case $expression in
+  'let p = set('*) cat "$STUB_DIR/pins-unread" ;;
   'let f = set('*) cat "$STUB_DIR/unread" ;;
   'kind("source file", deps('*)
     target=${expression#kind(\"source file\", deps(}
@@ -142,6 +150,8 @@ step_query=$(grep '^let f = set(' "$work/good/queries")
 check "the step files' query names the workflow, the script and the data file" \
   "$(is "$(grep -o '"//[^"]*"' <<< "$step_query" | LC_ALL=C sort | paste -sd ' ' -)" '"//.github/scripts:s.sh" "//:.github/ci-images.yaml" "//:.github/workflows/ci.yaml"')"
 check "and leaves out the test file, its own target's input" "$(is "$(contains "$step_query" 's.test.sh')" false)"
+check "the shell pins' query names the pin the executed script names, and no other" \
+  "$(is "$(grep '^let p = set(' "$work/good/queries" | grep -o '"//[^"]*"' | paste -sd ' ' -)" '"//:.omp-pin"')"
 
 echo "step file unread"
 echo '//.github/scripts:s.sh' > "$(case_dir unread)/unread"
@@ -185,6 +195,14 @@ check "it fails" "$(is "$(cat "$work/pin.status")" 1)"
 check "it names the target and the pin" \
   "$(contains "$(cat "$work/pin.out")" "::error:://pkg:x_test: //:.bazelrc is no input of it, and every test target must hold it")"
 check "it names nothing else" "$(is "$(errors pin)" 1)"
+
+echo "shell pin unread"
+echo '//:.omp-pin' > "$(case_dir shellpin)/pins-unread"
+run shellpin
+check "it fails" "$(is "$(cat "$work/shellpin.status")" 1)"
+check "it names the pin" \
+  "$(contains "$(cat "$work/shellpin.out")" "^::error::.omp-pin: a file a run of ci.yaml executes reads this pin, and no test target holds it")"
+check "only pin-inputs fails" "$(is "$(grep '^FAIL: ' "$work/shellpin.out")" "FAIL: pin-inputs")"
 
 echo "answer lost a test"
 make_tree "$work/tree-f1"

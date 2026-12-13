@@ -39,8 +39,16 @@
 #   both hold and every commit above it is fetched with its parents, so no newer one can hide
 #   past the fetch, and exits 2 when the whole of both shares none, or when git merge-base fails
 #   rather than answers.
+#   * a run outside GitHub Actions (GITHUB_ACTIONS is not true) that names no event: no base.
+#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha; this is the
+#     one place that writes it, and ci-leg.sh exports it in place of LEGION_BASE_SHA. The checks
+#     that compare a change with its base (check-daemon-api-contract.sh, dispatch-modules-mode.sh,
+#     clone-gate.ts, pmdoc/gen's differential.sh and edited-migrations) then run their head-only
+#     rules. A run with a base writes no CI_COMPARISON_KIND, and a run of ci.yaml, which always
+#     names its event, never has none: in Actions a missing event fails.
 #
 # Its inputs, from the step's env and the runner's:
+#   GITHUB_ACTIONS     true in Actions, as the runner sets it.
 #   GITHUB_EVENT_NAME  the event, as Actions sets it.
 #   GITHUB_SHA         the commit the run checked out, as Actions sets it, which the script
 #                      fetches the history of.
@@ -51,8 +59,9 @@
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
-# Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
-# the base and why, a refusal as an ::error:: line, and git's own output. Any other command that
+# Stdout holds the base's sha, or the no-base fact CI_COMPARISON_KIND=none, and nothing else.
+# Every message goes to stderr: the line that names the base and why, a refusal as an ::error::
+# line, and git's own output. Any other command that
 # fails, a fetch among them, exits with that command's status, so the check fails closed.
 #
 # Every fetch goes through fetch-depth-if-shallow.sh: in CI's shallow checkout it fetches with
@@ -70,12 +79,17 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 case "$#:${1:-}" in
   0:|1:--require-ancestor) ;;
   *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
 esac
+if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "edited-migrations base: none: this run is outside GitHub Actions and names no event, so it has no base (CI_COMPARISON_KIND=none)" >&2
+  echo "CI_COMPARISON_KIND=none"
+  exit 0
+fi
+event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
+sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 # Retry only while the predicate says more history could answer the question.
 deepen_until() {
