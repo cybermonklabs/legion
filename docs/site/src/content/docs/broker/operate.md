@@ -842,7 +842,7 @@ refused: another registrar holds the session name`, naming the registrar, the ho
 the session.
 
 An applied registration also records the pod token's verified account in the nullable
-`verified_account` column of that permanent binding (migration 0061).
+`verified_account` column of that permanent binding (migration 0063).
 The broker updates it in the same read-committed transaction, after the generation/key write
 applies.
 Ignored lower generations and refused or failed registrations preserve the previous evidence.
@@ -1203,10 +1203,9 @@ ignores Dispatch's `sign_in_required` and tells such a session that its writes a
 they succeed.
 An entry whose fixed session is `legion-daemon:<its own project>` is a Legion daemon's own, for
 example `system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE`.
-The token of such an entry holds the OAuth scope `legion-status` alone, which Dispatch reads
-(`DISPATCH_LEGION_STATUS_SCOPE`): where that setting is on, a write of a Legion issue's status
-needs it or the `person` scope, but for a status write of the architect of an issue above,
-which writes with its own broker token. The broker reads the session the entry fixes, letter case
+The token of such an entry holds the OAuth scope `legion-status` alone, which Dispatch reads as
+the proof of the daemon's own token for its step records, its plans and its role-holder
+publications. The broker reads the session the entry fixes, letter case
 included, and never a session a request names. No other token the exchange mints holds
 `legion-status`, whatever session it carries, and a request that names that scope is refused
 `invalid_scope` under every entry.
@@ -1641,7 +1640,7 @@ delegation authorization failures.
 The refusal log names `code`, the authenticated actor session or `unverified`, and the untrusted
 requested subject, never token, proof or key bytes.
 
-A permanent binding written before migration 0061 has a NULL verified account.
+A permanent binding written before migration 0063 has a NULL verified account.
 `DELEGATION_SUBJECT_EVIDENCE_MISSING` tells the daemon to register the session again with a pod
 token the existing offline verifier verifies.
 Only a successful applied registration fills that evidence; an ignored lower-generation renewal

@@ -225,6 +225,6 @@ require (
 replace github.com/sjawhar/envoy => ../
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for this
-// module's builds with no workspace (the heldport wrapper image's). .github/ci-notes/ci.md, "The
-// gorilla/websocket hold", says why and when it ends.
+// module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing
+// handshake end on a reset; the hold ends when the fork fixes it.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

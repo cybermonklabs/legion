@@ -97,6 +97,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -713,7 +714,7 @@ func (r *rolePromptRuleLive) unlaunchedCompositionsRun() {
 		if err != nil {
 			t.Fatalf("compose the %s: %v", c.composition, err)
 		}
-		file, err := runtime.WriteSystemPrompt(dir, "unlaunched-"+strconv.Itoa(i), text)
+		file, err := runtime.WriteSystemPrompt(dir, "unlaunched-"+strconv.Itoa(i), text, paneuser.Modes{})
 		if err != nil {
 			t.Fatalf("write the %s's prompt file: %v", c.composition, err)
 		}
