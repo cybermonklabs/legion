@@ -81,7 +81,7 @@ func Provision(t testing.TB, uri string, env []string) {
 		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
 	}
 	defer conn.Close()
-	if err := bustest.Provision(conn, replicas); err != nil {
+	if err := bustest.Provision(conn, replicas, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
 	}
 }

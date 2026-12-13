@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -444,7 +445,7 @@ func (s *Stack) startCluster(t testing.TB, o Options) {
 	if want := s.ciEventsDeclaration(); !ciStreamMatches(ciInfo.Config, want) {
 		t.Fatalf("provisioned CI stream differs from its declaration: copies %d max_bytes %d, want copies %d max_bytes %d and every other setting the declaration's", ciInfo.Config.Replicas, ciInfo.Config.MaxBytes, want.Replicas, want.MaxBytes)
 	}
-	if err := bustest.Provision(provisioning, 3); err != nil {
+	if err := bustest.Provision(provisioning, 3, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision the shared listener's copied buckets: %v", err)
 	}
 	owner, err := bus.ConnectOwningStream(strings.Split(s.urls, ","), bus.WithReplicas(3), bus.WithRemoteNATSAuthorization(true), bus.WithEnvironment(func(name string) (string, bool) {

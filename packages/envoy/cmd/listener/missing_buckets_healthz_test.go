@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A missing copied bucket skips only the checks of the cache that reads it: /healthz answers 200
@@ -96,7 +97,7 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	client := setupTestNATS(t)
 	const consumer = "listener-healthz-names-the-missing-bucket"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err := bustest.Provision(client.Conn, 1); err != nil {
+	if err := bustest.Provision(client.Conn, 1, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
@@ -145,7 +146,7 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 	client := setupTestNATS(t)
 	const consumer = "listener-healthz-watcher-ended"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err := bustest.Provision(client.Conn, 1); err != nil {
+	if err := bustest.Provision(client.Conn, 1, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 	if err := client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {

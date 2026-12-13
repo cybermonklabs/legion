@@ -536,7 +536,7 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { _, err := js.AccountInfo(); return err == nil }, 30*time.Second, 100*time.Millisecond,
 		"JetStream did not answer the operator on %s", uri)
-	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+	require.NoError(t, bustest.Provision(conn, 1, testnats.MaxWait(t)), "provision %s with the buckets a listener copies", uri)
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment

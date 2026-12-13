@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -40,7 +41,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	client := setupTestNATS(t)
 	const consumer = "listener-healthz-issuers-with-a-bucket-missing"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err := bustest.Provision(client.Conn, 1); err != nil {
+	if err := bustest.Provision(client.Conn, 1, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {

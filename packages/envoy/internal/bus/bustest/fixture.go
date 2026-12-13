@@ -39,9 +39,11 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 // server is a fixture's (MarkerStream). A rig runs it on its own server before it starts a listener,
 // which creates none of those buckets. It acts once per server: a server that holds the marker
 // already is left as it is, so a test that deletes a bucket and starts a listener again on the same
-// server finds the bucket still missing.
-func Provision(conn *natsgo.Conn, replicas int) error {
-	js, err := conn.JetStream()
+// server finds the bucket still missing. opts configure the legacy JetStream context its requests
+// use: a test passes testnats.MaxWait(t), so a server that answers late on a loaded machine costs
+// the test time and not its result.
+func Provision(conn *natsgo.Conn, replicas int, opts ...natsgo.JSOpt) error {
+	js, err := conn.JetStream(opts...)
 	if err != nil {
 		return err
 	}
@@ -69,7 +71,7 @@ func ProvisionURL(t testing.TB, uri string, replicas int, opts ...natsgo.Option)
 	t.Helper()
 	conn := testnats.Connect(t, uri, opts...)
 	defer conn.Close()
-	if err := Provision(conn, replicas); err != nil {
+	if err := Provision(conn, replicas, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }
