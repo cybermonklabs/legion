@@ -456,14 +456,26 @@ type SessionRegistry struct {
 
 	log *slog.Logger
 
-	// changeMu guards onChange, the functions OnChange registered, by registration number.
+	// changeMu guards onChange, onLapse and onDelete, the functions OnChange, OnLapse and OnDelete
+	// registered, each by its registration number.
 	changeMu   sync.Mutex
 	onChange   map[uint64]func(sessionID string)
+	onLapse    map[uint64]func(sessionID string)
+	onDelete   map[uint64]func(sessionID string)
 	nextChange uint64
 
-	// changed is every session the work under r.mu changed, which unlockAndNotify reports once
-	// that lock is released. Guarded by r.mu.
+	// changed is every session the work under r.mu changed, lapsed every session whose entry it
+	// dropped at its deadline or for lack of evidence in a completed read (lapsedLocked,
+	// sweptLocked), and deleted every session whose entry a delivered delete or purge marker
+	// removed while no delete of this registry's own was in flight for it (sessionCache.Apply).
+	// unlockAndNotify reports them once the lock is released. Guarded by r.mu.
 	changed []string
+	lapsed  []string
+	deleted []string
+	// ownDeletes counts, by session, the deletes of this registry's own in flight, from before
+	// each one's first bucket call until it has fixed the copy or returned any other way
+	// (beginOwnDeleteLocked, endOwnDelete). Guarded by r.mu.
+	ownDeletes map[string]int
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
 	// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing, so
@@ -474,41 +486,84 @@ type SessionRegistry struct {
 
 // OnChange registers changed to be called with a session's id after each change to the session's
 // cached entry: a write (Put, Refresh, or the watcher delivering another listener's write), a delete
-// or purge, an eviction of a malformed value, the cache's reset for a recreated bucket (each id it
-// held), and a lapse. A lapse has no watch event (JetStream MaxAge expiry is not delivered, see
-// cachedSession), so the registry finds it from the entry's own deadline: the expiry timer removes
-// it then (expireDue), and PruneLapsed runs that sweep at once for a caller that must not wait for
-// the timer.
+// or purge, an eviction of a malformed value, a completed read removing a row it found no evidence
+// of, and a lapse. A lapse has no watch event (JetStream MaxAge expiry is not delivered, see
+// cachedSession), so the registry finds it from the entry's deadline (expireDue, PruneLapsed) or
+// from a completed read that finds no record or delete marker (sessionCache.CompleteRead).
 //
 // changed runs outside the registry's lock, on the goroutine that made the change: the watcher's,
 // the expiry timer's, or a caller's of Put, Delete, Refresh or PruneLapsed. Calls can therefore run
 // concurrently and out of revision order, so changed reads the session's current state (Get) rather
 // than trusting the order of its calls, and it must not block. stop unregisters it.
 func (r *SessionRegistry) OnChange(changed func(sessionID string)) (stop func()) {
+	return r.register(&r.onChange, changed)
+}
+
+// OnLapse registers lapsed to be called with a session's id after the cache drops the session's
+// entry without a delete: at its deadline, the bucket's maximum age (expireDue, PruneLapsed), or
+// when a completed read finds no record or delete/purge marker (sweptLocked). Every such read
+// removal reports a lapse, regardless of the cached deadline: the server and local clocks have
+// no declared skew bound. A read may therefore report one after a bucket recreation or restore,
+// or after an outage long enough for a delete marker to expire, as well as after MaxAge expiry.
+// A delivered delete or purge raises no lapse: it reaches OnDelete, when it removed an entry while
+// no delete of this registry's own was in flight for the session, and OnChange. This registry's
+// own delete and an eviction of a malformed value report only OnChange. A caller whose work
+// normally goes with a session's delete, such as its consumer's delete, hears here of the records
+// no delete took, and from OnDelete of the deletes another listener made.
+//
+// lapsed runs as OnChange's functions run: outside the registry's lock, on the goroutine that
+// dropped the entry, the watcher's, the expiry timer's or a caller's of PruneLapsed, and it must
+// not block. For the work of one hold of the lock it runs before OnDelete's and OnChange's
+// functions do, so a lapse reported to OnChange has reached OnLapse already. stop unregisters it.
+func (r *SessionRegistry) OnLapse(lapsed func(sessionID string)) (stop func()) {
+	return r.register(&r.onLapse, lapsed)
+}
+
+// OnDelete registers deleted to be called with a session's id after a delete or purge marker the
+// watcher delivered removed the session's cached entry while this registry had no delete of its
+// own in flight for the session (beginOwnDeleteLocked): a delete another listener made, whose work
+// that listener may not have finished. A caller whose work goes with a session's delete, such as
+// its consumer's delete, hears here of the deletes it did not make. Nothing else reports here: a
+// lapse (OnLapse), a completed read's removal, an eviction of a malformed value or of a put that
+// is not its key's registration, a marker for a key the copy held no entry for, and this
+// registry's own delete (Delete, DeleteIf, the reaper's), whose marker the watcher can deliver
+// before that delete has fixed the copy itself.
+//
+// deleted runs as OnChange's functions run: outside the registry's lock, on the watcher's
+// goroutine, and it must not block. For the work of one hold of the lock it runs after OnLapse's
+// functions and before OnChange's, so a delete reported to OnChange has reached OnDelete already.
+// stop unregisters it.
+func (r *SessionRegistry) OnDelete(deleted func(sessionID string)) (stop func()) {
+	return r.register(&r.onDelete, deleted)
+}
+
+// register adds f to hooks, OnChange's, OnLapse's or OnDelete's, under a registration number of
+// its own, and returns the function that removes it.
+func (r *SessionRegistry) register(hooks *map[uint64]func(string), f func(sessionID string)) (stop func()) {
 	r.changeMu.Lock()
 	defer r.changeMu.Unlock()
-	if r.onChange == nil {
-		r.onChange = map[uint64]func(string){}
+	if *hooks == nil {
+		*hooks = map[uint64]func(string){}
 	}
 	r.nextChange++
 	id := r.nextChange
-	r.onChange[id] = changed
+	(*hooks)[id] = f
 	return func() {
 		r.changeMu.Lock()
-		delete(r.onChange, id)
+		delete(*hooks, id)
 		r.changeMu.Unlock()
 	}
 }
 
-// PruneLapsed drops every cached entry whose deadline has passed, calling OnChange's functions for
-// each, instead of leaving each one to the expiry timer that holds its deadline (expireDue): a
-// caller that must see a lapse promptly calls it on its own ticker. It removes an entry exactly as
-// that timer would, through the copy's own removal (kvwatch.Copy.Remove), so the timer's item for
-// it finds the entry gone and does nothing, and a deadline the heap never held (an entry a test
-// placed in the cache itself) is dropped here too. While the copy does not follow its bucket it
-// drops nothing, as that timer pops nothing: the copy could not see the heartbeats that renewed
-// those rows either, so a deadline that passed there is no lapse. List answers the entries that
-// remain, the sessions that are live.
+// PruneLapsed drops every cached entry whose deadline has passed, calling OnLapse's and OnChange's
+// functions for each, instead of leaving each one to the expiry timer that holds its deadline
+// (expireDue): a caller that must see a lapse promptly calls it on its own ticker. It removes an
+// entry exactly as that timer would, through the copy's own removal (kvwatch.Copy.Remove), so the
+// timer's item for it finds the entry gone and does nothing, and a deadline the heap never held (an
+// entry a test placed in the cache itself) is dropped here too. While the copy does not follow its
+// bucket it drops nothing, as that timer pops nothing: the copy could not see the heartbeats that
+// renewed those rows either, so a deadline that passed there is no lapse. List answers the entries
+// that remain, the sessions that are live.
 func (r *SessionRegistry) PruneLapsed() {
 	r.mu.Lock()
 	defer r.unlockAndNotify()
@@ -522,28 +577,29 @@ func (r *SessionRegistry) PruneLapsed() {
 		}
 		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
 		r.cache.Remove(sessionID)
-		r.changedLocked(sessionID)
+		r.lapsedLocked(sessionID)
 	}
 }
 
-// notifyChanged calls OnChange's functions for each of sessionIDs. Callers must not hold r.mu.
-func (r *SessionRegistry) notifyChanged(sessionIDs ...string) {
+// notify calls the functions hooks holds, OnChange's, OnLapse's or OnDelete's, for each of
+// sessionIDs. Callers must not hold r.mu.
+func (r *SessionRegistry) notify(hooks *map[uint64]func(string), sessionIDs []string) {
 	if len(sessionIDs) == 0 {
 		return
 	}
 	r.changeMu.Lock()
-	if len(r.onChange) == 0 {
+	if len(*hooks) == 0 {
 		r.changeMu.Unlock()
 		return
 	}
-	callbacks := make([]func(string), 0, len(r.onChange))
-	for _, changed := range r.onChange {
-		callbacks = append(callbacks, changed)
+	callbacks := make([]func(string), 0, len(*hooks))
+	for _, f := range *hooks {
+		callbacks = append(callbacks, f)
 	}
 	r.changeMu.Unlock()
 	for _, sessionID := range sessionIDs {
-		for _, changed := range callbacks {
-			changed(sessionID)
+		for _, f := range callbacks {
+			f(sessionID)
 		}
 	}
 }
@@ -554,16 +610,29 @@ func (r *SessionRegistry) changedLocked(sessionID string) {
 	r.changed = append(r.changed, sessionID)
 }
 
-// unlockAndNotify releases r.mu and calls OnChange's functions for every session the work under
-// that lock changed: each row the copy stored or removed for the bucket's sake (storedLocked,
-// removedLocked) and each the cache removed itself (expireDue, PruneLapsed). Every write site
-// defers it in place of r.mu.Unlock, so no path changes the copy without reporting it. Callers
-// hold r.mu for writing.
+// lapsedLocked records sessionID as changed and as dropped at its lapse by the work under way
+// (expireDue, PruneLapsed), for unlockAndNotify to report to OnLapse's functions too. Callers hold
+// r.mu for writing.
+func (r *SessionRegistry) lapsedLocked(sessionID string) {
+	r.lapsed = append(r.lapsed, sessionID)
+	r.changedLocked(sessionID)
+}
+
+// unlockAndNotify releases r.mu and calls OnLapse's functions for every session whose entry the
+// work under that lock dropped at its deadline or for lack of evidence in a completed read
+// (lapsedLocked, sweptLocked), then OnDelete's for every session whose entry a delivered delete or
+// purge marker removed while no delete of this registry's own was in flight for it
+// (sessionCache.Apply), then OnChange's for every session that work changed: each row the copy
+// stored or removed for the bucket's sake and each the cache removed itself at its lapse. Every
+// write site defers it in place of r.mu.Unlock, so no path changes the copy without reporting it.
+// Callers hold r.mu for writing.
 func (r *SessionRegistry) unlockAndNotify() {
-	changed := r.changed
-	r.changed = nil
+	changed, lapsed, deleted := r.changed, r.lapsed, r.deleted
+	r.changed, r.lapsed, r.deleted = nil, nil, nil
 	r.mu.Unlock()
-	r.notifyChanged(changed...)
+	r.notify(&r.onLapse, lapsed)
+	r.notify(&r.onDelete, deleted)
+	r.notify(&r.onChange, changed)
 }
 
 // OpenSessionRegistry opens the session bucket on conn, creating or raising it to the registry's
@@ -630,9 +699,12 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 }
 
 // newSessionCopy is the copy of the session bucket r keeps: the one place its rows are decoded and
-// the one place what it records beside them is kept in step (storedLocked, removedLocked).
+// the one place what it records beside them is kept in step (storedLocked, removedLocked,
+// sweptLocked).
 func newSessionCopy(r *SessionRegistry) kvwatch.Copy[*cachedSession] {
-	return kvwatch.NewCopy(kvwatch.Rows[*cachedSession]{Decode: r.decodeLocked, Stored: r.storedLocked, Removed: r.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[*cachedSession]{
+		Decode: r.decodeLocked, Stored: r.storedLocked, Removed: r.removedLocked, Swept: r.sweptLocked,
+	})
 }
 
 // Ping verifies the session KV bucket is reachable AND the cache watcher is
@@ -705,24 +777,37 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 }
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
-// decode, which evicted the session.
+// decode, which evicted the session. A delete or purge marker that removed the entry the copy held
+// is reported to OnDelete, unless a delete of this registry's own is in flight for the session
+// (beginOwnDeleteLocked), whose marker it can be.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
 	defer r.unlockAndNotify()
+	// held is whether a marker finds an entry to remove; a put is no delete.
+	held := false
+	if entry.Op != kvwatch.OpPut {
+		_, held = r.cache.Get(entry.Key)
+	}
 	if err := r.cache.Delivered(entry); err != nil {
 		r.logger().Warn("session registry watcher evicted malformed value", slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
+	}
+	if held && r.ownDeletes[entry.Key] == 0 {
+		// A marker older than the entry's revision is fenced out and removes nothing.
+		if _, kept := r.cache.Get(entry.Key); !kept {
+			r.deleted = append(r.deleted, entry.Key)
+		}
 	}
 }
 
 // CompleteRead removes every row and fence entry the read found no evidence of: the bucket no
-// longer holds that session. A removed row's last heartbeat is kept for LastSeen, and its record's
-// own deadline is scheduled, as an expired row's are (removedLocked). The copy follows its bucket
-// from here (kvwatch.Watcher.completeRead calls this and only then records that it does), so this
-// is where a row the copy retained past its deadline while it did not follow leaves the live view:
-// the sweep takes away the rows the bucket no longer holds, and the rows it keeps are judged
-// against their age again from now (departedLocked). A recreated bucket's first read is where the
-// rows of the bucket that went are reported gone, since the copy keeps them until the sweep.
+// longer holds that session. Each removed row keeps its last heartbeat and its retention deadline
+// (removedLocked), and reports one lapse as well as one change (sweptLocked), whatever its cached
+// deadline says. The copy follows its bucket from here (kvwatch.Watcher.completeRead calls this
+// and only then records that it does), so a row retained past its deadline while the copy did not
+// follow leaves the live view no earlier than this read (departedLocked). Rows the read keeps are
+// judged against their age again from now. A recreated bucket's first read reports the rows of
+// the bucket that went gone too, since the copy keeps them until this sweep.
 func (c sessionCache) CompleteRead(kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
@@ -1744,6 +1829,15 @@ func (r *SessionRegistry) storedLocked(sessionID string, stored *cachedSession) 
 func (r *SessionRegistry) removedLocked(sessionID string, removed *cachedSession) {
 	r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, removed, r.now()))
 	r.changedLocked(sessionID)
+}
+
+// sweptLocked records a row removed for lack of evidence in a completed read (kvwatch.Rows.Swept).
+// No delivered delete or purge took it, so it reports a lapse regardless of its cached deadline.
+// removedLocked already records the change and retention; adding the lapse must not report a
+// second change. Callers hold r.mu for writing.
+func (r *SessionRegistry) sweptLocked(sessionID string, removed *cachedSession) {
+	r.removedLocked(sessionID, removed)
+	r.lapsed = append(r.lapsed, sessionID)
 }
 
 // retireLocked keeps row's final heartbeat for the retention after the moment that row left the

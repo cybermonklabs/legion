@@ -202,8 +202,9 @@ type Claims struct {
 	// LegionStatus is true for the token of a Legion daemon's own entry: an account entry that
 	// names a project and fixes the session oauthwire.LegionDaemonSessionPrefix + that project, compared
 	// exactly, case included. Such a token is ProjectScopeNamed and holds the OAuth scope
-	// oauthwire.ScopeLegionStatus too (oauth.writeProjectScope), which Dispatch reads as leave to
-	// write a Legion issue's status. A pod's decision alone sets it (the kubernetes identity
+	// oauthwire.ScopeLegionStatus too (oauth.writeProjectScope), which Dispatch reads as the proof
+	// of the daemon's own token for its step records, its plans and its role-holder publications.
+	// A pod's decision alone sets it (the kubernetes identity
 	// provider), and reads the session the entry fixes, never Session: an entry that fixes no
 	// session takes Session from the request, which may name any session. So a pod whose request
 	// names legion-daemon:<its project> gets no LegionStatus, and neither does an entry that
