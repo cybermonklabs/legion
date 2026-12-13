@@ -3,7 +3,7 @@ body: >-
     Session database proxies complete 32 sequential startup sign-ins at each new IAM login token, including the first, to refresh pooled credentials before the previous token expires.
     Each round uses a certificate issued with its own token and counts only AuthenticationOk followed by ReadyForQuery.
     Rounds run independently of client traffic, keep the connector's own probe, and log their counts and token expiry without credentials.
-    An opt-in held-client control and treatment check can be rerun at a release tag.
+    An opt-in live check of 64 clients across two token boundaries, with a control without rounds, can be rerun at a release tag.
 time: 2026-12-06T20:00:00Z
 custom:
     Issue: session-iam-sign-in-rounds

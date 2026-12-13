@@ -1,35 +1,45 @@
-# Session proxy held-client check
+# Session proxy live check
 
-This opt-in test runs the package's real Cloud SQL connector against an explicitly named instance.
-It impersonates the named service account, uses the instance's private address on port 3307, and changes no instance or pooler settings.
-It never reads `OMP_SESSION_SQL_DSN_FILE` or session tables.
-Run it only with permission to use the chosen login and to read that instance's authentication logs.
+This opt-in test runs the package's real Cloud SQL connector against an explicitly named instance with managed connection pooling.
+It impersonates the named service account, uses the instance's private address, and changes no instance or pooler settings.
+It never reads `OMP_SESSION_SQL_DSN_FILE` or session tables: each client transaction reads only `current_user` and `pg_backend_pid()`.
+Run it only with permission to use the chosen login and to read that instance's logs.
 
-Use a login and database with no other IAM client traffic for the entire check.
+Use a login and database whose IAM sign-ins carry no other traffic for the whole check.
 Other clients' startups can refresh the poolers and hide the fault.
-Run the control and treatment sequentially, never together: they share the login's cached credentials.
-The connector's own probe remains enabled in both modes.
-A successful TLS proof dial is not a completed startup and is not one of the 32 sign-ins in a round.
+The two runs never overlap: they share the login's cached credential.
+The connector's own probe stays on in every mode.
+
+## What the pod needs
+
+- Its Application Default Credentials may impersonate the account for the Admin API and `sqlservice.login` scopes.
+
+- The same credentials read the instance (`cloudsql.instances.get`) and its project's logs (`logging.logEntries.list`).
+  The test reads the instance's `settings.connectionPoolConfig.poolerCount` and stops before `Start` unless it is 4.
+
+- The instance logs connections (`log_connections`) with a `log_line_prefix` that puts the backend's PID in brackets, such as `%m [%p]: [%l-1] db=%d,user=%u,app=%a `.
+  The test refuses a `connection authorized` line of the login that it cannot read.
+
+The PostgreSQL user is the service account email without `.gserviceaccount.com`.
+No database password or session-store URL is accepted.
 
 ## Build at a revision or release tag
 
-Check out the revision to test through the repository's normal release procedure.
-From the repository root, build the test binary into scratch space:
+From the repository root at the revision or tag under test:
 
 ```sh
 : "${TMPDIR:?Set TMPDIR to scratch storage}"
 RUN_DIR=$(mktemp -d "$TMPDIR/sessionproxy-live.XXXXXX")
 go -C packages/daemon test -c -o "$RUN_DIR/sessionproxy.test" ./internal/sessionproxy
+sha256sum "$RUN_DIR/sessionproxy.test"
 ```
 
-Keep the revision or release tag and binary checksum with the result.
+Keep the revision and the binary's checksum with the result, and use the one binary for every run of the check.
 The ordinary package tests skip the live test.
-The explicit opt-in below requires selecting exactly `^TestSessionProxyLive$`; an opted-in whole-package run exits with an error rather than removing the ordinary tests' network boundary.
-The direct binary streams every minute's answer or error and every round log immediately, without `go test` buffering them until exit.
+The opt-in below requires selecting exactly `^TestSessionProxyLive$`; an opted-in whole-package run exits with an error rather than removing the ordinary tests' network boundary.
+The binary streams every line as it happens.
 
-## Required inputs
-
-Set these for the instance and unused login authorized for the check:
+## Inputs
 
 ```sh
 export LEGION_SESSIONPROXY_INSTANCE='<project>:<region>:<instance>'
@@ -38,88 +48,99 @@ export LEGION_SESSIONPROXY_DATABASE='<database>'
 export LEGION_SESSIONPROXY_LIVE=1
 ```
 
-The PostgreSQL user is derived from the service account email by removing `.gserviceaccount.com`.
-The pod's Application Default Credentials must be allowed to impersonate that account for the Admin API and `sqlservice.login` scopes.
-No database password or session-store URL is accepted.
-Record the pod and its Kubernetes service account separately:
+`LEGION_SESSIONPROXY_MODE` is `preflight`, `control` or `rounds`.
+The control and the run with rounds also take `LEGION_SESSIONPROXY_QUIET_SINCE`, an RFC 3339 time: the end of the previous run from its own `closed` line, or the recorded start of the first quiet interval when there is none.
+Before `Start`, each of them refuses to run unless that time and the instance log's last `connection authorized` record of the login are both at least 15 minutes old.
+Record the pod and its Kubernetes service account:
 
 ```sh
 kubectl -n '<namespace>' get pod '<pod>' -o jsonpath='{.spec.serviceAccountName}'
 ```
 
-## Control, then treatment
+## The schedule
 
-The control defaults to 70 minutes:
+The run's clock starts at the proxy's `Start`, when the IAM Credentials API issues its first login token.
+The `start=` line gives that moment and the token's expiry, and each later `login_token` line another token's; no line holds a token.
+
+- From minute 12 to minute 14 the run opens 64 clients, one after another, never reopened.
+  Each client runs its first transaction when it opens.
+  Setup ends when the last of those transactions ends.
+  An error at an opening or in a first transaction is the run's outcome.
+
+- From minute 15, once a minute, each client runs one transaction, one client after another so no two overlap:
+
+  ```sql
+  BEGIN READ ONLY;
+  SET LOCAL search_path = pg_catalog, pg_temp;
+  SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table';
+  SET LOCAL row_security = off;
+  SELECT current_user, pg_backend_pid();
+  COMMIT;
+  ```
+
+  A client whose connection closed is asked again on it each minute.
+
+- In minute 15 the run reads the instance's log for setup.
+  Each backend the clients run on at the end of setup needs a `connection authorized` record of the login, with its PID, inside setup.
+  Otherwise the run prints `outcome=setup-stop` with the missing PIDs and exits.
+
+- The boundary windows are minutes 70 to 80 and 130 to 140 after `Start`.
+  The control's last transaction is at minute 82 and the run with rounds' at minute 142.
+
+At its end the run closes its clients and the proxy, prints `closed` and `run_end`, then reads the instance's log over `Start` to the end.
+It prints every `connection authorized` and `Credentials authentication failed` line of the login, the count of the second, each backend each client ran on with its birth set against setup and the windows, each client's first backend after each window, and the distinct backends at the end of setup, which gate nothing.
+
+## The procedure
+
+Use the commands of each mode in this order, each alone:
 
 ```sh
-LEGION_SESSIONPROXY_MODE=control \
-  "$RUN_DIR/sessionproxy.test" -test.run='^TestSessionProxyLive$' -test.timeout=150m -test.v
+LEGION_SESSIONPROXY_MODE=preflight \
+  "$RUN_DIR/sessionproxy.test" -test.run='^TestSessionProxyLive$' -test.timeout=30m -test.v
+LEGION_SESSIONPROXY_MODE=control LEGION_SESSIONPROXY_QUIET_SINCE='<time>' \
+  "$RUN_DIR/sessionproxy.test" -test.run='^TestSessionProxyLive$' -test.timeout=110m -test.v
+LEGION_SESSIONPROXY_MODE=rounds LEGION_SESSIONPROXY_QUIET_SINCE='<time>' \
+  "$RUN_DIR/sessionproxy.test" -test.run='^TestSessionProxyLive$' -test.timeout=170m -test.v
 ```
 
-Only after that process exits, run the treatment, which defaults to 130 minutes:
+1. The preflight opens 2 clients at minute 1, checks setup in minute 2 and ends at minute 3.
+   It proves the harness, its log reads and its report, gates only on its clients answering, and is not a run of the check.
+   Record its `closed` line: it starts the control's quiet interval.
 
-```sh
-LEGION_SESSIONPROXY_MODE=rounds \
-  "$RUN_DIR/sessionproxy.test" -test.run='^TestSessionProxyLive$' -test.timeout=150m -test.v
-```
+2. The control runs with the rounds turned off.
+   It is valid when a client is refused with SQLSTATE 28000 from minute 70 to minute 80 and the instance's log holds at least one `Credentials authentication failed` for the login.
+   A control that refuses no client fails the check.
 
-For a 70-minute release rehearsal, set `LEGION_SESSIONPROXY_DURATION=70m` on the treatment command.
-That requires the first round and at least one later token's round; it does not replace the 130-minute, three-round check before merge.
-An override must be whole minutes and at least 70 minutes.
-Increase `-test.timeout` when requesting a longer duration.
+3. At least 15 minutes after the control's `closed` line, the run with rounds runs.
+   It passes when all 64 clients answer every transaction as the login to minute 142; after minute 80 each client runs on a backend born after setup, and after minute 140 on one born after minute 80; at least three rounds each log 32 completed sign-ins with at least 50 minutes of token life at their start and end before the token they replace expires; and the log holds no `Credentials authentication failed` for the login.
 
-Each mode opens exactly one held client, with no retry, reconnect or replacement.
-From minute 0 through the requested duration inclusive, that client attempts one read-only transaction a minute:
+Each run runs once, whatever its outcome.
+A setup stop may start that run again once, after another 15 quiet minutes; a second stop ends the attempt.
 
-```sql
-BEGIN READ ONLY;
-SET LOCAL search_path = pg_catalog, pg_temp;
-SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table';
-SET LOCAL row_security = off;
-SELECT current_user, pg_backend_pid();
-COMMIT;
-```
+An external interruption voids a run: an operation on the instance of the kind restart, failover, maintenance, or flag or tier change that overlaps the run and that neither the runner nor an agent of the issue started (the `user` field of `gcloud sql operations list`), or the end of the pod or process by an outside cause with a record of its own, such as an eviction, the loss of the node or a kill by another actor.
+Decide it from the operations list and the pod's records alone, never from a sample, a client error or a round line.
+Keep its partial output and report the cause before another attempt.
+Any other end before the run's last minute, the runner's own or the test binary's panic, exit or timeout, ends the run with its outcome so far and fails the check.
 
-After a failure it keeps reporting attempts on the same connection, even when that connection is closed.
-It starts no extra client each minute.
+The routing of a startup to a pooler is not observable.
+If routing is independent and uniform, 64 clients leave some pooler of four with no client with odds of about 4 in 100,000,000: the chance of an unsampled pooler, not of a false pass.
+No log names the pooler that serves a connection.
 
-The binary exits nonzero on a failed client check:
+## The independent log read
 
-- The control must first fail near minute 60 (minutes 59–61 allow the minute boundary).
-  A control that survives is a failure of this experiment, not evidence that the treatment works.
-
-- Every treatment transaction must succeed as the expected user.
-  A backend PID after minute 60 must differ from minute 0's PID.
-
-- A 130-minute treatment must log at least three complete rounds.
-  A 70-minute rehearsal must log at least two.
-  Every logged round must complete 32 sign-ins with at least 50 minutes of token lifetime at its actual start and finish before the preceding token expires.
-
-A round log reports the instance, UTC start and token expiry, remaining token life, completed and failed counts, duration, result and the first failure's safe error category.
-It includes no token or server-controlled error text.
-A round retries failures only within its time bound.
-Client traffic is never retried.
-The routing of a startup to an individual pooler is not observable here.
-32 completed sign-ins are not a guarantee that every pooler was reached.
-
-## Independent instance-log check
-
-The final binary message says only that its client checks passed.
-Acceptance also requires the instance's authentication logs for each run's exact UTC window.
-Use the deployment's authorized Cloud Logging reader with required inputs, for example:
+The binary's last line says only that its own checks passed.
+The check also takes an independent read of the instance's log for each run's whole interval:
 
 ```sh
 : "${LOG_PROJECT:?}" "${LOG_DATABASE_ID:?}" "${LOG_LOGIN:?}" "${RUN_START:?}" "${RUN_END:?}"
 gcloud logging read \
-  "resource.type=\"cloudsql_database\" AND resource.labels.database_id=\"$LOG_DATABASE_ID\" AND timestamp>=\"$RUN_START\" AND timestamp<=\"$RUN_END\" AND SEARCH(\"$LOG_LOGIN\")" \
+  "resource.type=\"cloudsql_database\" AND resource.labels.database_id=\"$LOG_DATABASE_ID\" AND timestamp>=\"$RUN_START\" AND timestamp<=\"$RUN_END\" AND textPayload:\"$LOG_LOGIN\"" \
   --project="$LOG_PROJECT" --order=asc --format=json
 ```
 
-Keep the full query, its result and the count of lines containing `Credentials authentication failed` for that login.
-The control needs at least one refusal and the treatment needs zero.
-An unavailable or truncated log read is not a pass.
-No instance-log read is performed by the test itself.
+Keep the query, its whole result and the count of lines that hold `Credentials authentication failed` for the login.
+An unavailable or truncated read is not a pass.
 
-Record the revision, pod and Kubernetes service account, instance/login/database, both run windows, every minute's output, backend PID change, each round line, log queries and refusal counts.
-Durations reported from a gVisor pod are gVisor measurements.
+Keep every attempt's whole output, the revision, the binary's checksum, the pod and its Kubernetes service account, and `gcloud sql operations list` for each run's interval.
+Durations measured in a gVisor pod are gVisor measurements.
 Delete the scratch binary and run directory by their exact paths when finished.
