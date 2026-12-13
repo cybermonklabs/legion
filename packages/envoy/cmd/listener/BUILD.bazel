@@ -26,6 +26,7 @@ go_library(
         "edge_frames.go",
         "edge_nats.go",
         "edge_repositories.go",
+        "fault_count_at_send.go",
         "fault_count_at_send_prod.go",
         "floor_checkpoint.go",
         "floor_count.go",
@@ -39,8 +40,10 @@ go_library(
         "main.go",
         "nats_start.go",
         "observation_api.go",
+        "observation_api_control.go",
         "observation_barriers.go",
         "observation_hooks.go",
+        "observation_hooks_control.go",
         "presence_observer.go",
         "production_check_counters.go",
         "profile_server.go",
@@ -93,6 +96,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
@@ -288,7 +292,9 @@ go_test(
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
         "not_sent_answer_test.go",
+        "observation_api_control_test.go",
         "observation_barriers_test.go",
+        "observation_hooks_control_test.go",
         "oidc_discovery_process_test.go",
         "old_plugin_registration_test.go",
         "other_sender_repeat_test.go",
@@ -644,4 +650,18 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+)
+
+# The rules harness checks its selectors against the actual listener series inventory.
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
+# The load harness checks its missing-series build control against this source.
+# keep
+exports_files(
+    ["session_relay.go"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )

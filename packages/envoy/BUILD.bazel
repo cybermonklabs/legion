@@ -1437,8 +1437,10 @@ go_srcs(
     name = "listener_go_srcs",
     visibility = [
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )

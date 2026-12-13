@@ -37,6 +37,16 @@ go_test(
         "jsapi_test.go",
         "listenertest_test.go",
     ],
+    data = [
+        "//:go_work",  # keep
+        "//packages/envoy:listener_go_srcs",  # keep
+    ],
+    # Its tests build the listener with the host go in the checkout (testcheckout), with the
+    # runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":listenertest",
         "//packages/envoy/cipheraddr",

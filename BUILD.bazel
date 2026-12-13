@@ -17,7 +17,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,envoy_observation_test,envoyharnessfault,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -33,6 +33,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude .github/scripts
 # gazelle:exclude docs/research
 # gazelle:exclude packages/envoy-client/test/fixtures
+# gazelle:exclude packages/envoy/alerts/check
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
@@ -1377,7 +1378,8 @@ exports_files(
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# actions read it, fixturegit's pin of jj, which every test that runs the pinned jj reads, and the
+# promtool row, which the alert rules harness and the load harness's Prometheus fetch read.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1385,6 +1387,8 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/envoy/alerts:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

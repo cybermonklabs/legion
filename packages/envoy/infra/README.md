@@ -6219,8 +6219,9 @@ agent-stream frames; publication and subscription on `dispatch.rooms.>` for docu
 messages and their replies under the same prefix; the intake processor's coverage ask: it
 publishes `envoy.intake.coverage.ask` and subscribes its own machine's answers,
 `envoy.intake.coverage.reply.<m>.>`; and, last, the read of the stream's consumer names,
-`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, which its start's migration of a stream that still
-carries the role lanes lists the consumers with. It holds no subject of `envoy_intake_state`. A
+`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, kept for rolling compatibility with older Dispatch
+builds that still ran the stream migration at start (current Dispatch connects with `bus.Connect`
+and runs no migration). It holds no subject of `envoy_intake_state`. A
 `gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the user, so it holds
 none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a
 read of a session's relay subject, that is refused.

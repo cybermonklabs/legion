@@ -246,8 +246,9 @@ the fresh consumer naming mode and never makes the bucket itself
 the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
 runs a listener.
 
-The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them, hold
-the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them (kept
+on Dispatch for rolling compatibility with older builds that ran the stream migration at start),
+hold the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
 (`bus.StreamConsumerNamesSubject`), the one stream's alone, with which the start of a listener
 that moves the role lanes off a stream an older listener created with them lists the stream's
 consumers. A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant

@@ -390,9 +390,13 @@ go_test(
         # openapi_document_e2e_test.go compares the hooked server's document with the one the
         # committed /api/v2 entries assemble to (openapifiles.Read).
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
+        # jsapi_commands_test.go's inventory runs go list over every command of this module and of
+        # envoy-infra's, and the dependencies of each, in the checkout (testcheckout).
+        "//packages/envoy:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
+        "//packages/envoy/infra:tree",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -409,6 +413,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+        # ci_handover_test.go's natsgrantGrants parses every non-test Go file of natsgrant, so a
+        # grant function added there fails the coverage ask's walk until it has a row.
+        "//packages/envoy/natsgrant:go_files",  # keep
     ],
     embed = [":dispatch_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

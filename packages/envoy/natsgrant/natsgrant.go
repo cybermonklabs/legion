@@ -203,13 +203,13 @@ func Listener(machineID string) Permissions {
 // (bus.StreamConsumerNamesSubject), the one stream's alone, with which a start that owns the stream
 // lists its consumers when it moves the role lanes off a stream an older listener made with them
 // (internal/bus migrateRoleLanesOffStream), page by page, before it reads and updates each one. The
-// starts that own the stream are the listener's and Dispatch's (bus.ConnectOwningStream), so
-// Listener and Dispatch hold it, each beside its other grants rather than in listenerGrant, which
-// Host is built on too: a host's sessions share Host's user and list no consumer, and neither the
-// session's sets nor Host hold it. Edge, built on Listener, takes it out, since an edge listener
-// owns no stream. It reads names alone, no consumer's configuration; the read and the update of
-// each consumer the migration then makes keep their own grants' reach, so Dispatch's start is
-// refused the read of a consumer that is not its own (Dispatch) and the start returns that refusal.
+// listener owns the stream (bus.ConnectOwningStream), and Dispatch keeps migrationNames for rolling
+// compatibility with older Dispatch builds that still connected owning the stream; each holds it
+// beside its other grants rather than in listenerGrant, which Host is built on too: a host's
+// sessions share Host's user and list no consumer, and neither the session's sets nor Host hold it.
+// Edge, built on Listener, takes it out, since an edge listener owns no stream. It reads names
+// alone, no consumer's configuration; the read and the update of each consumer the migration then
+// makes keep their own grants' reach.
 const migrationNames = bus.StreamConsumerNamesSubject
 
 // Census are the calls of the census bucket (bus.CensusBucket) that the census store of a listener
