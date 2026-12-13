@@ -191,8 +191,11 @@ start() {
   #   Every other output stays in the cache until an action that runs here needs it as an input.
   #   If that download fails, AbstractActionInputPrefetcher reports the input lost,
   #   AbstractSpawnStrategy throws LostInputsExecException, and Bazel runs the command again, up to
-  #   --experimental_remote_cache_eviction_retries times (Bazel 8.9.0's default of 5, kept), and
-  #   then fails it. A cache that fails after a hit can fail the job, not only slow it.
+  #   --experimental_remote_cache_eviction_retries times (Bazel 8.9.0's default of 5, kept here),
+  #   and then fails it. Each such attempt rewrites the command's --build_event_json_file, so a test
+  #   leg's ordinary run turns that retry off and runs the attempt again itself, keeping each lost
+  #   attempt's BEP (.github/scripts/ci-leg.sh ordinary). A cache that fails after a hit can fail
+  #   the job, not only slow it.
   # The timeout, the one retry and the failure circuit breaker bound what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of
   # them failed, Bazel rejects every later remote call of the command.

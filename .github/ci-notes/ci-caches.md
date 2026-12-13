@@ -82,8 +82,8 @@ gives), and each read by the restore steps of the jobs named here: go-daemon (th
 test-x86_64 legs of .github/workflows/ci.yaml, for the targets that run the host go, and the
 legion_build job of .github/workflows/release.yaml), go-envoy (the embedder job of
 .github/workflows/dispatch-browser.yaml and the re-record job of
-.github/workflows/dispatch-browser-nightly.yaml), go-envoy-test (the test-x86_64 legs of ci.yaml,
-after their go-daemon restore, the envoy-go-legs of .github/workflows/ci-job-envoy-go.yaml, the
+.github/workflows/dispatch-browser-nightly.yaml), go-envoy-test (the test-arm64 and test-x86_64 legs
+of ci.yaml, after their go-daemon restore, the envoy-go-legs of .github/workflows/ci-job-envoy-go.yaml, the
 go-checks and formal-models jobs of .github/workflows/ci-results.yaml, and the multiprocess and
 visual jobs of dispatch-browser.yaml,
 which build the Dispatch server with cgo on, whose packages the go-envoy entry's build of the
@@ -113,8 +113,8 @@ their fill job's matrix. A leg builds what that runner's readers build and no mo
 arm64 readers are the test-arm64 legs, whose host-go tests load the daemon module
 (#what-the-go-daemon-fill-builds-on-each-leg); go-envoy-test's x86_64 leg leaves both
 agent-secrets' builds (#why-the-go-envoy-test-fill-builds-agent-secrets) and the API's counted test
-binary (#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary) to the arm64 leg, where
-their envoy-go readers run.
+binary (#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary) to the arm64 leg, whose
+readers are the test-arm64 legs, where `api_norace_test` and cmd/cipher's tests run.
 
 One Go setup per leg, since the key carries the version that module's go.mod names: the daemon's
 go.mod for go-daemon; the envoy module's for go-envoy, go-envoy-test, go-envoy-race and
@@ -470,9 +470,9 @@ in the same form. It reads each store's id off the `//go:build !cipher_no_<id>` 
 TestEachRegistryFileIsBehindItsStoresTag holds every registry file but backends.go to start with,
 so a store added later gets its build with no edit of the workflow. `-o /dev/null` writes no binary
 (cmd/go/internal/work/build.go drops a null output) and compiles what a named output does, since
-no compile's action ID holds the output's path. Only the arm64 leg builds them: every job of
-ci-job-envoy-go.yaml that restores go-envoy-test runs on ubuntu-24.04-arm, and no reader of the
-x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
+no compile's action ID holds the output's path. Only the arm64 leg builds them: cmd/cipher's tests
+run in ci.yaml's test-arm64 legs, which restore go-envoy-test on ubuntu-24.04-arm, and no reader of
+the x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
 
 Measured at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build cache: the
 fill's untagged and three tagged linux builds took 74 s. After them, each of the test's four
@@ -980,6 +980,12 @@ Bazel keeps its default `--remote_download_outputs=toplevel`, since steps execut
 Every other output of a hit stays in the cache until an action on the runner needs it as an input.
 If that download fails, `AbstractActionInputPrefetcher` reports the input lost, `AbstractSpawnStrategy` throws `LostInputsExecException`, and Bazel runs the command again, up to `--experimental_remote_cache_eviction_retries` times (5, Bazel 8.9.0's default, which setup keeps), and then fails it.
 So a cache that fails after a hit can fail a job, not only slow it.
+
+Bazel's retry runs the whole command again in the same server, and each attempt opens `--build_event_json_file` anew, truncating it (Bazel 8.9.0's `BuildEventServiceModule`, `Files.newOutputStream`, and the retry loop of `BlazeCommandDispatcher.exec`).
+A test that failed in an attempt the lost input ended would then leave no trace in the BEP the verdict reads, and a retry that passed would read as a pass.
+So a test leg's ordinary run turns Bazel's retry off (`--experimental_remote_cache_eviction_retries=0`) and asks for lost inputs' own exit, 39 (`--incompatible_remote_use_new_exit_code_for_lost_inputs`), as that option's help says a caller that retries should.
+On exit 39 `ci-leg.sh ordinary` keeps the attempt's BEP as `leg/ordinary/lost-inputs-<n>.json` and runs the attempt again, at most six attempts in all, as Bazel's default would.
+The verdict then fails the leg for each test result FAILED or TIMEOUT in a kept attempt, a test that ran and failed there, as it does for a failed attempt of a flaky test; a result of another status there can be the loss itself, and the retry's BEP judges that test.
 
 bazel-remote runs until the runner ends the job's processes after its last step: no step stops it, and an upload still queued then is lost.
 So every job that uses the remote cache drains it at its end, whatever Bazel commands it ran and whether they passed: once setup-bazel decides that the job uses the cache, it runs `.github/actions/remote-cache-drain`, a JavaScript action whose `post:` runs `.github/actions/setup-bazel/remote-cache.sh drain`.
