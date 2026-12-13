@@ -61,3 +61,49 @@ func TestDisplayKeepsBHTMLTrees(t *testing.T) {
 		})
 	}
 }
+
+func TestDisplayHTMLControlsAndStrictBoundary(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown, wantHTML string
+	}{
+		{"crlf", "* <pre>\r\n* Charlie\r\n", "<pre>"},
+		{"cr-only", "* <pre>\r* Charlie\r", "<pre>"},
+		{"trailing-spaces-tabs", "* <pre>  \t\n* Charlie\n", "<pre>  \t"},
+		{"multiline-inner-lfs", "<pre>\nline1\n\nline2\n</pre>\n", "<pre>\nline1\n\nline2\n</pre>"},
+		{"unclosed-double-lf", "<pre>\nline1\n\n", "<pre>\nline1"},
+		{"inline-after-text", "Before <b>\n", "<b>"},
+		{"inline-multiline-attr", "Before <span title=\"a\nb\"> after\n", "<span title=\"a\nb\">"},
+		{"guarded-inline-pre", "* []()<pre>\n* Charlie\n", "<pre>"},
+		{"heading-pre", "# <pre>\n", "<pre>"},
+		{"table-pre", "| h |\n| --- |\n| <pre> |\n", "<pre>"},
+		{"table-authored-span", "| h |\n| --- |\n| <span data-proof=\"authored\" data-by=\"ai:x\"> |\n", "<span data-proof=\"authored\" data-by=\"ai:x\">"},
+		{"spread-list", "* <pre>\n\n* Charlie\n", "<pre>"},
+		{"following-para", "<div>\n</div>\n\nAfter.\n", "<div>\n</div>"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion} {
+				var values []string
+				var walk func(*Node)
+				walk = func(node *Node) {
+					if node.Type == "html" {
+						values = append(values, attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
+					}
+					for _, child := range node.Children {
+						walk(child)
+					}
+				}
+				walk(ReadForDisplay(row.markdown, mode))
+				if len(values) != 1 || values[0] != row.wantHTML {
+					t.Errorf("mode %d ReadForDisplay(%q) html values = %q, want [%q]", mode, row.markdown, values, row.wantHTML)
+				}
+			}
+		})
+	}
+	if _, err := Parse("* <pre>\n* Charlie\n"); err == nil {
+		t.Error("Parse accepted block HTML")
+	}
+	if _, _, err := ParseWritten("* <pre>\n* Charlie\n", nil); err == nil {
+		t.Error("ParseWritten accepted block HTML")
+	}
+}

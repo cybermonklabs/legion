@@ -143,9 +143,6 @@ export interface HeadlessProofOptions {
    *  accepts what the document service accepts (`relaxAskContentCheck`). A general read-only
    *  mode, so later read-only rules hang on it too. */
   readOnly?: boolean;
-  /** Display is not a live Markdown import: raw HTML atoms must not become block-spanning marks
-   *  or keep their block's closing line ending as part of the atom. */
-  displayHTML?: boolean;
   /** With a `blockSchema` and outside read-only mode, the document service's own checks
    *  (./server-checks.ts): the parse refuses the blocks the service refuses that the editor reads
    *  (an HTML block, a link reference definition, a malformed typed block opening), and a typed
@@ -158,7 +155,7 @@ export interface HeadlessProofOptions {
 /** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
  *  runs, and the read options, as the key of what is built for them. */
 type ReadPolicy =
-  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"}`;
+  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"}`;
 
 function readPolicy(
   softBreaks: SoftBreaks | "inline",
@@ -166,7 +163,7 @@ function readPolicy(
   typedBlockStep: boolean,
   readOptions: EngineReadOptions
 ): ReadPolicy {
-  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"}`;
+  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"} ${readOptions.displayHTML === true ? "display" : "live"}`;
 }
 
 /**
@@ -252,7 +249,7 @@ export async function createHeadlessProof(
     const processor = applyParseRemarkPlugins(unified().use(remarkParse), {
       rawHtml,
       softBreaks,
-      displayHTML: options.displayHTML,
+      displayHTML: readOptions.displayHTML === true,
       serverChecks:
         typedBlockStep && options.serverChecks === true
           ? { stored: readOptions.stored === true }

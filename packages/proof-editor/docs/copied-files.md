@@ -360,10 +360,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts`'s comments on `parseMarkdown` and `parseSyntax` say such a span reads as raw HTML, and that a refusal of the build alone does not reach `parseSyntax`.
 
 93. The stored-text display's HTML projection.
-    `src/lib-headless.ts` takes `displayHTML` and passes it to the one parse list (59).
-    The display assemblies of `src/engine-host.ts` set it; the live editor's assembly does not.
+    `src/lib-headless.ts` reads `displayHTML` per call from `EngineReadOptions` (`ReadPolicy` and `buildProcessor`) and passes it to the one parse list (59), without adding an assembly.
+    The server sets it only for `DisplayLatest` and `DisplayVersion`; `DisplayBody`, non-display `readOnly`/`live` callers and the live editor leave it unset.
     It keeps flow HTML and non-anchor proof span kinds as raw atoms through `./unknown-mark-spans`, while inline comment, suggestion and ask anchors still become marks.
-    The HTML block drawing of `./html-blocks` leaves terminal line feeds out of those atoms without changing the tokenizer or its source positions.
+    The HTML block drawing of `./html-blocks` leaves terminal line endings out of those atoms without changing the tokenizer or its source positions.
 
 ## The two micromark copies
 

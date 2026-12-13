@@ -198,3 +198,63 @@ test("HTML display is per read, not inherited from the typed-block mode or a pre
     }
   }
 });
+
+test("display HTML trim matches B's block rule and preserves positions and non-block HTML", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const displayPolicy = {
+    softBreaks: "space" as const,
+    rawHtml: "refuse" as const,
+    typedBlocks: "readOnly" as const,
+    mintIds: false,
+    displayHTML: true,
+  };
+  const htmlValues = (node: DocumentJSON): string[] => [
+    ...(node.type === "html" && typeof node.attrs?.value === "string" ? [node.attrs.value] : []),
+    ...(node.content ?? []).flatMap(htmlValues),
+  ];
+  for (const [name, markdown, want] of [
+    ["crlf", "* <pre>\r\n* Charlie\r\n", ["<pre>"]],
+    ["cr-only", "* <pre>\r* Charlie\r", ["<pre>"]],
+    ["trailing-spaces-tabs", "* <pre>  \t\n* Charlie\n", ["<pre>  \t"]],
+    ["multiline-inner-lfs", "<pre>\nline1\n\nline2\n</pre>\n", ["<pre>\nline1\n\nline2\n</pre>"]],
+    ["unclosed-double-lf", "<pre>\nline1\n\n", ["<pre>\nline1"]],
+    ["inline-after-text", "Before <b>\n", ["<b>"]],
+    ["inline-multiline-attr", 'Before <span title="a\nb"> after\n', ['<span title="a\nb">']],
+    ["guarded-inline-pre", "* []()<pre>\n* Charlie\n", ["<pre>"]],
+    ["heading-pre", "# <pre>\n", ["<pre>"]],
+    ["table-pre", "| h |\n| --- |\n| <pre> |\n", ["<pre>"]],
+    [
+      "table-authored-span",
+      '| h |\n| --- |\n| <span data-proof="authored" data-by="ai:x"> |\n',
+      ['<span data-proof="authored" data-by="ai:x">'],
+    ],
+    ["spread-list", "* <pre>\n\n* Charlie\n", ["<pre>"]],
+    ["nested-after-html", "* <pre>\n\n  > Quoted\n* Charlie\n", ["<pre>\n\n> Quoted"]],
+    ["following-para", "<div>\n</div>\n\nAfter.\n", ["<div>\n</div>"]],
+  ] as const) {
+    const answer = host.call({ op: "read", markdown, policy: displayPolicy });
+    if (!("doc" in answer)) throw new Error(`${name}: ${JSON.stringify(answer)}`);
+    expect({ name, html: htmlValues(answer.doc as DocumentJSON) }).toEqual({
+      name,
+      html: [...want],
+    });
+  }
+  const tight = host.call({ op: "read", markdown: "* <pre>\n* Charlie\n", policy: displayPolicy });
+  const spread = host.call({
+    op: "read",
+    markdown: "* <pre>\n\n* Charlie\n",
+    policy: displayPolicy,
+  });
+  const nonDisplay = host.call({
+    op: "read",
+    markdown: "* <pre>\n* Charlie\n",
+    policy: { ...displayPolicy, displayHTML: false },
+  });
+  if (!("doc" in tight) || !("doc" in spread) || !("doc" in nonDisplay)) {
+    throw new Error("expected document answers for spread and position controls");
+  }
+  expect((tight.doc as DocumentJSON).content?.[0]?.attrs?.spread).toBe(false);
+  expect((spread.doc as DocumentJSON).content?.[0]?.attrs?.spread).toBe(true);
+  expect(tight.blocks).toEqual(nonDisplay.blocks);
+});

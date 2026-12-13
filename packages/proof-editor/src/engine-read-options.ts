@@ -19,6 +19,10 @@ export interface EngineReadOptions {
   /** A stored version's own bytes, under the service's checks: a bare opening line of a declared
    *  typed block reads as that block (./server-checks.ts). */
   readonly stored?: boolean;
+  /** Stored-text display for Latest and Version: keeps flow HTML and non-anchor proof span kinds
+   *  as raw atoms, and drops a block of HTML's terminal line endings without changing live loads,
+   *  Body reads or strict parses. */
+  readonly displayHTML?: boolean;
 }
 
 /** The names of micromark's constructs that open a block, the document's and its extensions'

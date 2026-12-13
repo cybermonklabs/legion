@@ -197,7 +197,6 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           readOnly: typedBlocks === "readOnly",
           typedBlocks: typedBlocks === "live" ? "live" : undefined,
           serverChecks: typedBlocks === "strict",
-          displayHTML: typedBlocks === "readOnly" || typedBlocks === "live",
           wrapSpec: tracer.wrapSpec,
           wrapHandlers: tracer.wrapHandlers,
         });
@@ -255,6 +254,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           doc: engine.parseMarkdown(markdown, policy.softBreaks, policy.rawHtml, true, {
             inline: policy.inline,
             stored: policy.stored,
+            displayHTML: policy.displayHTML,
           }),
         };
       } catch (error) {

@@ -72,8 +72,12 @@ function drawHtmlBlocks(nodes: MdastNode[], displayHTML: boolean): void {
     if (node.type === "html") {
       let value = (node.value ?? "").replace(/^[ \t]+/, "");
       if (displayHTML) {
+        // Matches B's displayHTMLOf (strings.TrimRight after LineFeeds): strip terminal line
+        // endings only, leaving trailing spaces/tabs and inner line feeds intact.
         let end = value.length;
-        while (end > 0 && value.charCodeAt(end - 1) === 10) end--;
+        while (end > 0 && (value.charCodeAt(end - 1) === 10 || value.charCodeAt(end - 1) === 13)) {
+          end--;
+        }
         if (end !== value.length) value = value.slice(0, end);
       }
       const tag = { ...node, value };
