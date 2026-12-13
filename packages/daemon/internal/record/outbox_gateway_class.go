@@ -65,8 +65,8 @@ func (g GatewayClass) Validate() error {
 // project, the daemon's bare Dispatch project key: the issue key itself where target is an issue of
 // project (claim.KeyOfProject, as pause.StopKey decides), and project otherwise — for the
 // controller, for an issue of another project and for a Sandbox named by its name. The outbox runs
-// only the rows whose key names its own project (dueRowsSQL's split_part scope), and
-// projectRecords.Enqueue refuses any row keyed by another project's issue.
+// only the rows whose key names its own project (dueRowsSQL's scope on the generated project
+// column), and projectRecords.Enqueue refuses any row keyed by another project's issue.
 func GatewayClassKey(project string, target GatewayClass) string {
 	if target.Issue != "" && claim.KeyOfProject(project, target.Issue) {
 		return target.Issue
