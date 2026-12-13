@@ -1156,9 +1156,7 @@ function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean
 
 /** Whether every changed scroll position matches a page-owned record newer than the sight's
  *  last save, on both axes (`thePageLeftItThereSince`). A record predating the save cannot
- *  excuse a reader's jump back to an old page position. The before-write watch has already
- *  read any reader movement preceding a correction, and the caller only accepts these records
- *  while that read still leaves the element seen. */
+ *  excuse a reader's jump back to an old page position. */
 function movedByThePage(scrolls: readonly number[], watched: Sight): boolean {
   const mark = watched.pageScrolls;
   // Not the reader's place: the offsets `saveScrolls` kept, compared to tell that a scroll moved.

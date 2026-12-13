@@ -26,8 +26,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES`, `architecture` among them.
 
 - `components/focus-place.ts`: a component's own hand-off of a control a press takes out of it (`useFocusPlace`), armed by the reader's press at the component's root (`armOnPress`); `components/row-marker.ts` says what it treats as a row.
-  The armed watcher also reads sight synchronously before page-owned scroll writes through `features/doc/readers-place.ts`, so a keeper correction cannot erase an earlier reader scroll before the next frame.
-  It samples again after recording the achieved positions, so visibility recovery is observed before any following removal.
+  The armed watcher also reads sight synchronously before page-owned scroll writes through `features/doc/readers-place.ts`, so, while the armed control is drawn and enabled, a keeper correction cannot erase an earlier reader scroll before the next frame.
   Those observers move no focus and are removed when the press ends.
 
 - `components/held-press.ts`: the hold on a control that cannot be pressed now: one whose press started a write or a read that is still out, a step with no page to go to (`components/StepButton.tsx`, `components/Pager.tsx`), or a control with nothing to do, such as Rename with no new name (`features/delivery/SessionGroupsEditor.tsx`) and Move with no epic staged (`features/project/issues-table-page.tsx`).
