@@ -72,6 +72,7 @@ A prompt was delivered when its result is `sent` and no `prompt_refused` follows
 A prompt without a result has an unknown outcome.
 Releases name the pod, and ends name the session.
 An empty pod name means the runtime could not read its identity.
+Each message's `dedupe_key` is its outbox key, `legion-outbox:<row id>`, and the listener stores it under a `Nats-Msg-Id` made of that key, the subject and a hash of the message's content, so a republish of one row is stored once within the stream's duplicate window and a different message under the same key is stored as its own.
 
 ## GitHub Topic Hierarchy
 

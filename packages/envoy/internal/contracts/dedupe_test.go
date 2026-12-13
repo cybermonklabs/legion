@@ -35,3 +35,28 @@ func TestDedupeKeyNamesTheUpstreamEvent(t *testing.T) {
 		}
 	}
 }
+
+// A Legion daemon outbox key is legion-outbox: and the row id's decimal digits, alone or behind the
+// role forward's prefix, and nothing else: a near miss is a key of a caller's own, which earns no
+// Nats-Msg-Id on a topic publish.
+func TestIsLegionOutboxKey(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]bool{
+		"legion-outbox:1":                            true,
+		"legion-outbox:9007199254740993":             true,
+		RoleForwardDedupePrefix + "legion-outbox:41": true,
+		"legion-outbox:":                             false,
+		"legion-outbox:4a":                           false,
+		"legion-outbox:-4":                           false,
+		"legion-outbox:4 ":                           false,
+		"legion-outbox:4\n":                          false,
+		"xlegion-outbox:4":                           false,
+		"publish.legion-outbox:4":                    false,
+		RoleForwardDedupePrefix + "legion-outbox:":   false,
+		"legion-outbox:4" + RoleForwardDedupePrefix:  false,
+	} {
+		if got := IsLegionOutboxKey(key); got != want {
+			t.Errorf("IsLegionOutboxKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
