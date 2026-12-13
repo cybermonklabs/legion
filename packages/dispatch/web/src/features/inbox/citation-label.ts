@@ -13,10 +13,10 @@ export interface CitedBlock {
   readonly to: number;
 }
 
-/** The markdown of `block`. Its range counts UTF-8 bytes, which a string index, counting UTF-16
- *  units, matches only before the first character outside ASCII. */
-export function blockMarkdown(markdown: string, block: CitedBlock): string {
-  const bytes = new TextEncoder().encode(markdown);
+/** The markdown of `block`, cut from `bytes`, the document's markdown as UTF-8. Its range counts
+ *  UTF-8 bytes, which a string index, counting UTF-16 units, matches only before the first
+ *  character outside ASCII. */
+export function blockMarkdown(bytes: Uint8Array, block: CitedBlock): string {
   return new TextDecoder().decode(bytes.subarray(block.from, block.to));
 }
 
@@ -46,14 +46,15 @@ export function citationLabel(
   const index = ordered.findIndex((block) => block.id === blockId);
   const cited = ordered[index];
   if (cited === undefined) return "block";
+  const bytes = new TextEncoder().encode(markdown);
   if (LABELLED_TYPES[cited.type] === true) {
-    const own = ownLabel(blockMarkdown(markdown, cited));
+    const own = ownLabel(blockMarkdown(bytes, cited));
     if (own !== undefined) return own;
   }
   for (let at = index; at >= 0; at -= 1) {
     const block = ordered[at];
     if (block?.type !== "heading") continue;
-    const text = blockMarkdown(markdown, block)
+    const text = blockMarkdown(bytes, block)
       .replace(/^#+\s*/, "")
       .trim();
     if (text !== "") return text;

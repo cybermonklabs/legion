@@ -16,7 +16,7 @@ export function blockQuestionMarkdown(
 ): string | undefined {
   const block = blocks.find((candidate) => candidate.id === blockId && candidate.type === "ask");
   if (block === undefined) return undefined;
-  const lines = blockMarkdown(markdown, block).split("\n");
+  const lines = blockMarkdown(new TextEncoder().encode(markdown), block).split("\n");
   const body = lines.slice(1);
   const end = body.findIndex((line) => line.startsWith("- ") || line.startsWith(":::"));
   const question = (end < 0 ? body : body.slice(0, end)).join("\n").trim();
