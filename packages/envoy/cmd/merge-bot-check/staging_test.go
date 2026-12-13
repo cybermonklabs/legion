@@ -173,3 +173,41 @@ func TestStagingRecordedDrill(t *testing.T) {
 		})
 	}
 }
+
+func TestStagingNamedFixtures(t *testing.T) {
+	for _, tc := range []fixtureCase{
+		{"drill-pass", 0, ""},
+		{"empty", 3, "jobs"},
+		{"missing-job", 1, "test-x86_64 (2)"},
+		{"missing-leg", 1, "test-x86_64 (2)"},
+		{"missing-native-leg", 1, "envoy-go-race-docs"},
+		{"extra-leg", 1, "test-browser (3)"},
+		{"plain-verdict-name", 1, "ci-ok"},
+		{"private-names-missing", 1, "private-names"},
+		{"native-cache-pass", 0, ""},
+		{"native-cache-unset", 1, "remote cache"},
+		{"native-invocations-unreadable", 3, "invocation"},
+		{"native-logs-unreadable", 3, "log"},
+		{"native-read-disabled", 1, "cache read"},
+		{"native-writes-absent", 1, "native writes"},
+		{"native-writes-disabled", 1, "native writes"},
+		{"no-cache-read", 1, "cache read"},
+		{"one-invocation-without-writes", 1, "native writes"},
+		{"one-level-ref", 1, "head_branch"},
+		{"other-sha", 1, "head_sha"},
+		{"required-job-cancelled", 1, "cancelled"},
+		{"required-job-failed", 1, "failure"},
+		{"required-job-no-conclusion", 3, "completed"},
+		{"required-job-queued", 3, "completed"},
+		{"run-no-conclusion", 3, "run"},
+		{"run-not-completed", 3, "run"},
+		{"staging-no-job-has-run", 3, "completed"},
+		{"selection-of-attempt-2", 3, "attempt"},
+		{"selection-other-head", 1, "head"},
+		{"selection-incomplete", 3, "selection"},
+		{"selection-route-pull-request", 1, "route"},
+		{"bep-without-attempt", 3, "attempt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkFixture(t, "staging", tc) })
+	}
+}

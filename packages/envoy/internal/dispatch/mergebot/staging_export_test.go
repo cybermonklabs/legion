@@ -143,6 +143,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	}{
 		{"staging gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
 		{"plain gates", []RunJob{job("ci-ok", "success"), job("private-names", "success")}, RunIncomplete},
+		{"plain ci gate", []RunJob{job("ci-ok", "success"), job("private-names (staging)", "success")}, RunIncomplete},
 		{"missing private names", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
 		{"failed private names", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "failure")}, RunRed},
 	} {

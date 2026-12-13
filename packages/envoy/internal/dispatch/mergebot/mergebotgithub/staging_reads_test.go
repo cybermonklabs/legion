@@ -4,9 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -287,5 +290,111 @@ func TestExecutedTargetsRequiresExplicitCacheHitEvidence(t *testing.T) {
 				t.Fatalf("explicit non-cache execution was lost: %+v", targets)
 			}
 		})
+	}
+}
+
+func recordedDrillReads(t *testing.T) mergebotgithub.Reads {
+	t.Helper()
+	dir := filepath.Join("testdata", "drill")
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		t.Skip("waiting for task 7's recorded staging drill")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("recorded drill %s: %v", name, err)
+		}
+		return data
+	}
+	jobs, artifacts := read("jobs.json"), read("artifacts.json")
+	failed, executed := read("failed.zip"), read("executed.zip")
+	var listing struct {
+		Artifacts []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal(artifacts, &listing); err != nil {
+		t.Fatal(err)
+	}
+	archives := make(map[string][]byte)
+	for _, a := range listing.Artifacts {
+		switch {
+		case strings.HasPrefix(a.Name, mergebot.FailedTargetsArtifactPrefix):
+			archives[fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID)] = failed
+		case strings.HasPrefix(a.Name, mergebot.ExecutedTargetsArtifactPrefix):
+			archives[fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID)] = executed
+		}
+	}
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/"+repo+"/actions/runs/100/attempts/1/jobs":
+			_, _ = w.Write(jobs)
+		case r.URL.Path == "/repos/"+repo+"/actions/runs/100/artifacts":
+			_, _ = w.Write(artifacts)
+		case archives[r.URL.Path] != nil:
+			_, _ = w.Write(archives[r.URL.Path])
+		default:
+			t.Errorf("unexpected drill read %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	return reads
+}
+
+func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
+	reads := recordedDrillReads(t)
+	failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range failures.Jobs {
+		var file mergebot.FailedTargetsFile
+		if len(job.TargetsFile) == 0 || json.Unmarshal(job.TargetsFile, &file) != nil || !file.Complete {
+			continue
+		}
+		for _, target := range file.Targets {
+			if target.Label != "//tools/bazelci/cmd/bazel-replay/testdata/drill:merge_bot_drill_test" {
+				continue
+			}
+			hasScript := false
+			for _, input := range target.Inputs {
+				hasScript = hasScript || strings.HasSuffix(input, "/drill_test.sh")
+			}
+			if len(target.FailedInputKeys) != 1 || len(target.FailedInputKeys[0]) != 64 || !hasScript {
+				t.Fatalf("drill target lacks script or single input key: %+v", target)
+			}
+			if _, err := hex.DecodeString(target.FailedInputKeys[0]); err != nil {
+				t.Fatalf("drill input key is not hex: %v", err)
+			}
+			return
+		}
+	}
+	t.Fatalf("complete failed drill target not found: %+v", failures.Jobs)
+}
+
+func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
+	reads := recordedDrillReads(t)
+	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
+	if err != nil || len(targets) == 0 {
+		t.Fatalf("executed targets = %+v, %v", targets, err)
+	}
+	spawns := 0
+	for _, target := range targets {
+		for _, spawn := range target.Spawns {
+			spawns++
+			if len(spawn.Key) != 64 {
+				t.Fatalf("invalid execution key: %+v", spawn)
+			}
+			if _, err := hex.DecodeString(spawn.Key); err != nil {
+				t.Fatalf("non-hex execution key: %+v", spawn)
+			}
+		}
+	}
+	if spawns == 0 {
+		t.Fatal("recorded drill has no execution spawns")
 	}
 }

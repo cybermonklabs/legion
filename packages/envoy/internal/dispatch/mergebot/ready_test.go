@@ -315,6 +315,17 @@ func TestReadyAsksNoPrivateNamesOfAStackedLayerWhenTheRulesetRequiresIt(t *testi
 	}
 }
 
+func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
+	pull := readyPull(7, 1)
+	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
+	pull.Mergeable = mergewindow.MergeableUnknown
+	required := []string{"ci-ok", "pr-title", "private-names"}
+	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", mergewindow.ApprovalCheck{})
+	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
+		t.Fatalf("main-based missing private-names must be refused before mergeability: %+v", got)
+	}
+}
+
 func TestReadyRequiresEveryRepositoryCheckAtTheHead(t *testing.T) {
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
