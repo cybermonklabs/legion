@@ -963,6 +963,7 @@ export function useReferenceData(
     settled:
       (whole.prefix === undefined ||
         (!whole.resolution.isPending && !whole.resolution.isFetching)) &&
+      (registry.known || registry.isError) &&
       [
         block,
         issue,
@@ -973,7 +974,6 @@ export function useReferenceData(
         ask,
         comment,
         architecture,
-        registry,
         recorded,
         collaborators,
         people,
