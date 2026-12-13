@@ -958,6 +958,7 @@ go_test(
         "trees_minute_test.go",
         "trees_no_tree_order_test.go",
         "trees_no_tree_test.go",
+        "trees_project_rows_test.go",
         "trees_push_test.go",
         "trees_rig_test.go",
         "trees_scope_guard_test.go",
