@@ -443,17 +443,21 @@ check "names the directory" \
 # test of its inner, built with the twobuild tag); checked_test, a checked Go wrapper with no
 # deadline (wrapper.sh is its src and runs its inner, a plain build); walk_test, a harness given a
 # deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged browser and
-# x86_64. Each inner is tagged ci-inner and manual.
+# x86_64; tools_test, a with_tools_test with no deadline (with-tools.sh runs its inner, a plain
+# build with the pulumilive tag), and tools_deadline_test, one given a deadline (deadline.sh runs with-tools.sh, which runs
+# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST. Each inner is
+# tagged ci-inner and manual.
 root="$work/root-wrap"
 mkdir -p "$root/.github/workflows" "$root/pkg"
 touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh"
 cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
 # rule <label> <rule class> <tags> <srcs> <data> <race> <gotags> [<arg>...]: one rule as bazel
 # query --output=streamed_jsonproto prints it; each list is comma-separated, - for none (and, for
-# race, an attribute the rule does not have).
+# race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry, KEY=VALUE.
 rule() {
   python3 - "$@" <<'PY'
 import json
+import os
 import sys
 
 label, kind, tags, srcs, data, race, gotags, *args = sys.argv[1:]
@@ -463,6 +467,9 @@ attributes = [{"name": name, "stringListValue": value} for name, value in
                ("args", args))]
 if race != "-":
     attributes.append({"name": "race", "stringValue": race})
+if os.environ.get("RULE_ENV"):
+    key, _, value = os.environ["RULE_ENV"].partition("=")
+    attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
 print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -489,6 +496,15 @@ PY
     600 '$(rootpath //bazel/sh:harness.sh)' pkg/walk.test.sh
   rule //pkg:e2e_test sh_test browser,x86_64,no-sandbox //bazel/sh:checkout.sh //pkg:e2e.test.sh - - \
     --in pkg -- bash e2e.test.sh
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath :tools_test_inner)' \
+    rule //pkg:tools_test sh_test - //bazel/tools:with-tools.sh //pkg:tools_test_inner,//bazel/tools:go - - \
+    -test.run '^(TestOne)$$'
+  rule //pkg:tools_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files off pulumilive
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath :tools_deadline_test_inner)' \
+    rule //pkg:tools_deadline_test sh_test deadline:900 //bazel/sh:deadline.sh \
+    //bazel/tools:with-tools.sh,//pkg:tools_deadline_test_inner,//bazel/tools:go - - \
+    900 '$(rootpath //bazel/tools:with-tools.sh)' -test.timeout=840s
+  rule //pkg:tools_deadline_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
 } > "$work/wrap.jsonl"
 
 echo "case: the head's graph puts each test in its class's unit and holds what each wrapper runs"
@@ -512,10 +528,14 @@ check "a harness given a deadline holds its harness" \
   "$(has "$list" "harness${tab}pkg/walk.test.sh${tab}test-arm64/arm64${tab}//pkg:walk_test")"
 check "a test tagged browser and x86_64 is browser's" \
   "$(has "$list" "harness${tab}pkg/e2e.test.sh${tab}test-browser/browser${tab}//pkg:e2e_test")"
-check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh")"
+check "a with_tools_test is the inner its env names, under its own label" \
+  "$(has "$list" "go${tab}pkg tags=pulumilive race=off${tab}test-arm64/arm64${tab}//pkg:tools_test")"
+check "a with_tools_test given a deadline is the inner its env names, a race build" \
+  "$(has "$list" "go${tab}pkg tags=- race=on${tab}test-arm64/arm64${tab}//pkg:tools_deadline_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh")"
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
-check "seven tests in all" "$(is "$(count "$list" "^\(go\|harness\)${tab}")" 7)"
+check "nine tests in all" "$(is "$(count "$list" "^\(go\|harness\)${tab}")" 9)"
 
 echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
 # The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no
