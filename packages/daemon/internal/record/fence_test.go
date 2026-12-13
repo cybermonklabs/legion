@@ -320,6 +320,39 @@ create trigger fence_cycle_a_tree_fence after insert or update or delete on fenc
 create trigger fence_cycle_b_tree_fence after insert or update or delete on fence_cycle_b
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
+// argumentTables plants below issue A-1 a scratch chain of the issue class whose middle table
+// names its issue by column: fence_arg_mid's key over column cascades from issues, and
+// fence_arg_leaf's key cascades from fence_arg_mid's column, so the leaf's row passes only where
+// the cascade check reads fence_arg_mid's trigger as holding the issue class over column. A
+// column whose name ends in 0 or a backslash is one a trim of the trigger's rendered arguments
+// read as another (Review9278's and Thermo9278Deep's finding).
+func argumentTables(column string) string {
+	quoted := `"` + column + `"`
+	return `create table fence_arg_mid (` + quoted + ` text not null primary key references issues (key) on delete cascade);
+insert into fence_arg_mid values ('A-1');
+create table fence_arg_leaf (issue text not null references fence_arg_mid (` + quoted + `) on delete cascade);
+insert into fence_arg_leaf values ('A-1');
+create trigger fence_arg_mid_tree_fence after insert or update or delete on fence_arg_mid
+	for each row execute function legion_tree_fence('issue', '` + column + `');
+create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
+	for each row execute function legion_tree_fence('issue', 'issue')`
+}
+
+// otherColumnTables plants below issue A-1 a scratch chain whose middle table has two columns
+// that each cascade from issues, col1 and col10, and a trigger that judges col10 alone, while
+// fence_arg_leaf's key cascades from col1: fence_arg_mid's trigger does not hold the issue class
+// over the column the leaf's key maps onto, so the leaf's row is refused. A trim of the rendered
+// arguments read the trigger's col10 as col1.
+const otherColumnTables = `create table fence_arg_mid (col1 text not null unique references issues (key) on delete cascade,
+	col10 text not null references issues (key) on delete cascade);
+insert into fence_arg_mid values ('A-1', 'A-1');
+create table fence_arg_leaf (issue text not null references fence_arg_mid (col1) on delete cascade);
+insert into fence_arg_leaf values ('A-1');
+create trigger fence_arg_mid_tree_fence after insert or update or delete on fence_arg_mid
+	for each row execute function legion_tree_fence('issue', 'col10');
+create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
+	for each row execute function legion_tree_fence('issue', 'issue')`
+
 // cascadeWrite is one delete under one scope, the table whose trigger refuses it where it is
 // refused, and whether the fence passes it.
 type cascadeWrite struct {
@@ -358,7 +391,10 @@ func cascadeVerdict(err error, write cascadeWrite) string {
 // NOT VALID is refused on its own delete. A rename of A's pull request is refused on its settled
 // head, whose key cascades the update: the head's old row names a pull request the rename has
 // moved, and the rule takes deletes only, so a rename under a tree scope falls back to exclusive
-// (the rename pass runs exclusive). The control replaces legion_fence_cascades, in the write's own
+// (the rename pass runs exclusive). A chain through a fenced table passes only where that
+// table's trigger holds the class over exactly the columns the key maps onto: one whose column
+// ends in 0 or a backslash passes, and one onto col1 of a table whose trigger judges col10 is
+// refused on the leaf. The control replaces legion_fence_cascades, in the write's own
 // transaction, with one that answers false: each held-tree cascade is then refused, so the
 // verdicts this test asserts fail.
 func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
@@ -382,6 +418,9 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
 		{name: "an orphan of a cycle of cascading keys, under A", scope: a, prepare: cycleTables, write: `delete from fence_cycle_a`, refuser: "fence_cycle_a"},
+		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-1'`, passes: true, cascades: true},
+		{name: "an issue of A, through a fenced table whose column ends in a backslash, under A", scope: a, prepare: argumentTables(`col\`), write: `delete from issues where key = 'A-1'`, passes: true, cascades: true},
+		{name: "an issue of A, through a key onto a column its fenced table's trigger does not judge, under A", scope: a, prepare: otherColumnTables, write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf"},
 		{name: "a pull request of A renamed, under A", scope: a, write: `update pull_requests set repo = 'acme/gadgets' where number = 1`, refuser: "pull_request_settled_heads"},
 	}
 	for _, write := range writes {
