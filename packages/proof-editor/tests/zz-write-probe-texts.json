@@ -42,5 +42,45 @@
  [
   "upstream-blank",
   "    code\n-\n  word\n"
+ ],
+ [
+  "top-nocode",
+  "- -\n\n  text\n"
+ ],
+ [
+  "top-ordered-inner-nocode",
+  "- 2.\n\n  text\n"
+ ],
+ [
+  "quote-nocode",
+  "> - -\n>\n>   text\n"
+ ],
+ [
+  "bullet-item-nocode",
+  "- a\n\n  - -\n\n    text\n"
+ ],
+ [
+  "ordered-item-nocode",
+  "1. a\n\n   - -\n\n     text\n"
+ ],
+ [
+  "footnote-nocode",
+  "x[^f]\n\n[^f]: a\n\n    - -\n\n      text\n"
+ ],
+ [
+  "typed-nocode",
+  ":::callout{kind=\"note\" title=\"T\"}\n- -\n\n  text\n:::\n"
+ ],
+ [
+  "typed-in-quote-nocode",
+  "> :::callout{kind=\"note\" title=\"T\"}\n> - -\n>\n>   text\n> :::\n"
+ ],
+ [
+  "written-with-blank-after-fence",
+  "```\ncode\n```\n\n*\n  *\n\n  text\n"
+ ],
+ [
+  "written-with-blank",
+  "*\n  *\n\n  text\n"
  ]
 ]
