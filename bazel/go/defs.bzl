@@ -91,12 +91,13 @@ def _wrapped(name):
     """The name of the go_test that the target name runs through with_tools_test."""
     return name + "_inner"
 
-# The attributes of how a test runs, which the with_tools_test of a target that names tools takes.
-# The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target does without
-# tools, go_test_part reads a base from it, and readers of the args of go_test rules
+# The attributes of how and where a test runs, which the with_tools_test of a target that names
+# tools takes. The wrapped go_test keeps them as well: `bazel test` of it alone runs as the target
+# does without tools, go_test_part reads a base from it, and readers of the args of go_test rules
 # (.github/scripts/go_name_lists.py) read them there. Bazel passes a target's args to that target's
-# executable only, so the wrapped binary runs with the wrapper's args, given once.
-_RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
+# executable only, so the wrapped binary runs with the wrapper's args, given once. A constraint
+# only the wrapped go_test held would leave the public target runnable where its test cannot be.
+_RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "target_compatible_with", "timeout", "visibility"]
 
 def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
     """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the

@@ -18,6 +18,7 @@ manifests, patches/ and .bun-version), so a change to any of them reaches it.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _PINS = [
     "@bun//:bun",
@@ -57,7 +58,7 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], tools = [], **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -86,9 +87,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
         # every Bun target but these.
         tags.append("bun-no-install")
-    sh_test(
-        name = name,
-        srcs = ["//bazel/bun:runner.sh"],
+    attrs = dict(
         # A file a target names twice (a package glob and a shared list both holding it) is
         # named once: Bazel refuses a label given twice in one attribute.
         data = {label: None for label in data + _PINS + (_INSTALL if install else [])}.keys(),
@@ -102,6 +101,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         tags = tags,
         **kwargs
     )
+    if tools:
+        with_tools_test(name = name, test = "//bazel/bun:runner.sh", tools = tools, **attrs)
+    else:
+        sh_test(name = name, srcs = ["//bazel/bun:runner.sh"], **attrs)
 
 def bun_test(
         name,
@@ -119,6 +122,7 @@ def bun_test(
         env = None,
         tags = None,
         output_files = [],
+        tools = [],
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -147,10 +151,13 @@ def bun_test(
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
         with no .. component. A missing, unreadable or uncopied file fails an otherwise
         successful command; a command's own nonzero status is preserved. Empty keeps no files.
+      tools: names of bazel/tools:defs.bzl's TOOLS the run puts first on PATH, as a Go test's
+        tools do; the target is then a with_tools_test that runs the same runner. Empty runs the
+        runner itself.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, tools = tools, **kwargs)
 
 def bun_script_test(
         name,
