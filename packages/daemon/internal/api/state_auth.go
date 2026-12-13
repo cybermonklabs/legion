@@ -16,8 +16,9 @@ const stateClaimHeader = "Legion-Claim"
 const invalidStateReader = "Invalid state read credential: present the operator's bearer, the daemon's read-only bearer " +
 	"(state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim"
 
-// stateReader admits a read of the project's state (GET /legion/v1/state, its observed view, and
-// GET /legion/v1/issues/{key}/record) only for a caller holding a credential of this daemon, which
+// stateReader admits a read of the project's state (GET /legion/v1/state, its observed view,
+// GET /legion/v1/issues/{key}/record, and GET /legion/v1/issues/pod-release-records, whose records
+// the state's issue carries too) only for a caller holding a credential of this daemon, which
 // serves one project: the operator's bearer, the read-only bearer Dispatch's whole read presents
 // (Options.StateToken), or the secret a registration of this daemon issued, presented as the
 // bearer with the claim it was issued for in Legion-Claim (a role's claim, or the project's

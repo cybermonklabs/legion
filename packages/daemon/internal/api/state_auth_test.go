@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -195,6 +198,51 @@ func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 			if got := readState(handler, path, header); got.Code != http.StatusForbidden {
 				t.Errorf("%s: GET %s = %d, want 403: %s", name, path, got.Code, got.Body)
 			}
+		}
+	}
+}
+
+// The records of an issue's pods that no path could read are read under the state's read policy
+// (GET /legion/v1/issues/pod-release-records, contract entry 20261207043452), and the state's issue
+// carries the same records (Issue.PodReleaseRecords): the route answers the credentials the state
+// answers and refuses every other caller 403. The state's own readers are the controls: the
+// operator's bearer, the read-only bearer, a registered role's secret with its claim, and the
+// controller's.
+func TestPodReleaseRecordsAnswerOnlyAStateReader(t *testing.T) {
+	h := newHarness(t)
+	planner, boot := h.launch("LEGION-208", claim.RolePlanner)
+	registered := h.registered(boot, "ses_planner")
+	controller := h.registeredController(h.mintedSecret(), "ses_controller")
+	h.serveWith(Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+		OperatorToken: testOperatorToken, StateToken: testStateToken, Controller: h.store,
+		Log:  slog.New(slog.NewTextHandler(h.serverLog, nil)),
+		Pool: h.store.Pool(), Record: record.NewStore(), PodReleases: h.store, IssuePods: h.runtime,
+	})
+	const path = "/legion/v1/issues/pod-release-records?issue=LEGION-208"
+	for name, header := range map[string]http.Header{
+		"no credential":                          nil,
+		"an empty bearer":                        {"Authorization": {"Bearer "}},
+		"another project's operator bearer":      readerHeader("operator-bearer-of-another-project", ""),
+		"another project's read-only bearer":     readerHeader("state-reader-bearer-of-another-project", ""),
+		"another project's controller":           readerHeader("a-controller-secret", claim.ControllerToken("other")),
+		"another project's claim":                readerHeader("a-claim-secret", "legion-other-other-1-planner"),
+		"the planner's secret without its claim": readerHeader(registered.Secret, ""),
+	} {
+		got := h.request(http.MethodGet, path, nil, header)
+		if got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), "Invalid state read credential") {
+			t.Errorf("%s: GET %s = %d %s, want 403 Invalid state read credential", name, path, got.Code, got.Body)
+		}
+	}
+	for name, header := range map[string]http.Header{
+		"the operator bearer":  readerHeader(testOperatorToken, ""),
+		"the read-only bearer": readerHeader(testStateToken, ""),
+		"the planner":          readerHeader(registered.Secret, planner),
+		"the controller":       readerHeader(controller.Secret, controller.ClaimToken),
+	} {
+		if got := h.request(http.MethodGet, path, nil, header); got.Code != http.StatusOK {
+			t.Errorf("%s: GET %s = %d, want 200: %s", name, path, got.Code, got.Body)
 		}
 	}
 }

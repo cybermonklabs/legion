@@ -1,7 +1,9 @@
 package api
 
 // 20261130025255 state-read-credential: `GET /legion/v1/state` (its
-// observed view among it) and `GET /legion/v1/issues/{key}/record` answer only a caller that
+// observed view among it), `GET /legion/v1/issues/{key}/record` and `GET
+// /legion/v1/issues/pod-release-records?issue=`, which answers records the state's issue carries
+// under the state's read policy (entry 20261207043452), answer only a caller that
 // presents a credential of this daemon, and refuse every other 403 before the state is read
 // (stateReader, invalidStateReader): the operator's bearer (operator_token_file), the read-only
 // bearer Dispatch's whole read presents (state_token_file, Options.StateToken), which opens no
