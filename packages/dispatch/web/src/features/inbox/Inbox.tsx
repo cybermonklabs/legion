@@ -3321,8 +3321,9 @@ function InboxBody({
   // view - asks for another list, so across that change the hand holds a row only while the new
   // list lists it, whatever its band holds.
   //
-  // The reading view hides the list; a hover left on the row that opened it is no live hand.
-  const handId = mode === "reading" ? undefined : anchor?.id;
+  // A hover left on a row of the list the reading view hides is no live hand. The list the page
+  // draws while the view has no row to show is not hidden, and its hand holds as anywhere else.
+  const handId = anchor === null || anchor.row.closest("[hidden]") !== null ? undefined : anchor.id;
   const typed = words.join(" ");
   const heldBefore = heldUnder.current;
   const heldUnderWords =

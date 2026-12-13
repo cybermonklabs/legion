@@ -1547,6 +1547,64 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
   }
 });
 
+// Before the first thread read lands the view cannot settle, so an open row that leaves on its own
+// shows the list again while the selection still names it. That list is not hidden, so a row the
+// focus rests in there is under the reader's hand, and a read that drops it keeps it (R1). The
+// focus is the hand here, not the pointer, since a pointer moved onto a row holds the read itself
+// until it settles (`useMotionHold`).
+test("below 1280 px the list drawn again while the first thread read is out keeps a dropped row under the focus", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+    inboxIssue("ask-c", "CORE-3", "Which owner?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const threads = holdThreadsRead();
+  const { queryClient, unmount } = renderInbox();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-a"));
+    await screen.findByTestId("inbox-reading-view");
+    await user.unhover(shortRow("ask-a"));
+
+    // The server takes the open row away: the view gives way to the list, which is drawn, while
+    // the address still names the row the view showed.
+    served = rows.slice(1);
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    expect(address()).toBe("/?item=ask-a");
+    expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
+    expect(rowIds()).toEqual(["ask-b", "ask-c"]);
+
+    // The focus rests in a row, and a read drops both: the row under the focus stays where the
+    // reader saw it, and the other row goes, so the read was drawn.
+    act(() => shortRow("ask-b").focus());
+    served = [];
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    expect(shortRow("ask-b")).toHaveFocus();
+
+    // Once the focus leaves it, the row goes.
+    act(() => document.body.focus());
+    await waitFor(() => expect(rowIds()).toEqual([]));
+  } finally {
+    unmount();
+    threads.restore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its view", async () => {
   const user = userEvent.setup();
   const rows = [

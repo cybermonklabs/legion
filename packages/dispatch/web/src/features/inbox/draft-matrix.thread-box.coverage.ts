@@ -532,10 +532,6 @@ export const coverage: readonly CoverageEntry[] = [
   // The hand and write holds keep a row at its own thread, with its box in the drawer or in the
   // selected pane. Choosing its current data or keeping its band changes no box's address; a
   // row that leaves once no hold keeps it unmounts its card's box as (13) says.
-  ...answers(
-    'InboxBody | - | form | (handId === undefined || ownSend.leaving(handId) || leavingNow(handId) || reviewedHere.current.get(handId) === "landed" || !(sameQuery || byId.has(handId))) ? …',
-    { reason: REASONS[13] }
-  ),
   ...answers("InboxBody | - | form | if (!inHand && !out && !written)", {
     reason: REASONS[13],
   }),
