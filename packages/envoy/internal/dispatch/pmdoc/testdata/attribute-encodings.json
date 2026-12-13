@@ -33,7 +33,8 @@
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='legion/LINUX-3461.pmdoctriage on c9fc45d812e77ed6c56997815ef74cd97ad70ecc' PMDOC_CAPTURE_ROWS='strikethrough-run-lengths,testdata/corpus/strikethrough-run-lengths.md' PMDOC_CAPTURE_REASON='spelling ledger: table cell padding, reference to escape, backslash escape' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='legion/LINUX-3461.pmdoctriage on c9fc45d812e77ed6c56997815ef74cd97ad70ecc' PMDOC_CAPTURE_ROWS='bare-url-trailing-punctuation,testdata/corpus/bare-url-trailing-punctuation.md' PMDOC_CAPTURE_REASON='spelling ledger: table cell padding, www explicit link, backslash escape' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='legion/LINUX-3461.pmdoctriage on c9fc45d812e77ed6c56997815ef74cd97ad70ecc' PMDOC_CAPTURE_ROWS='colspan-2^53,colspan-absent,colspan-fraction,nul-characters,table,table-colwidth,testdata/corpus/nul-characters.md,testdata/corpus/table.md' PMDOC_CAPTURE_REASON='spelling ledger: table cell padding' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='8b873693820471e5e506a4eb7a51696e9a65bcde' PMDOC_CAPTURE_ROWS='testdata/corpus/empty-items-before-a-block-outside-their-item.md,testdata/corpus/empty-items-holding-the-next-line.md,testdata/corpus/generated-indented-code-g22-g9908-round6.md,testdata/corpus/nested-empty-items.md,testdata/corpus/tables-then-empty-items.md,empty-items-before-a-block-outside-their-item,empty-items-holding-the-next-line,generated-indented-code-g22-g9908-round6,nested-empty-items,tables-then-empty-items' PMDOC_CAPTURE_REASON='dispatch://LINUX-3425/spec' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='8b873693820471e5e506a4eb7a51696e9a65bcde' PMDOC_CAPTURE_ROWS='testdata/corpus/empty-items-before-a-block-outside-their-item.md,testdata/corpus/empty-items-holding-the-next-line.md,testdata/corpus/generated-indented-code-g22-g9908-round6.md,testdata/corpus/nested-empty-items.md,testdata/corpus/tables-then-empty-items.md,empty-items-before-a-block-outside-their-item,empty-items-holding-the-next-line,generated-indented-code-g22-g9908-round6,nested-empty-items,tables-then-empty-items' PMDOC_CAPTURE_REASON='dispatch://LINUX-3425/spec' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='legion/LINUX-3461.colspan-tb1 on 2126cf4fd84ec36e290576be3da5ec8ddbb4feb8' PMDOC_CAPTURE_ROWS='colspan-2^53+1' PMDOC_CAPTURE_REASON='spelling ledger: table cell padding' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -6494,11 +6495,13 @@
         "equal_to:colspan-2^53": "true",
         "equal_with_block_ids_to:colspan-2^53": "true",
         "full_json": "sha256:087e066458e586b20d5008537ed585f79806fe8c5b96318b596610c1d2f90de5",
-        "markdown": "sha256:edad35ab6a2e0bbccf3fbbd36522a08590f5e13655e4d6bb7701fd581f43c092",
+        "markdown": "sha256:a58177411b694a96dc2aea7a4bf099e86b44738bba676d4c8b717faf2991931f",
         "no_write": "true",
         "token": "sha256:5e5c525970aa182c93c536414d3edf36c7d0041d07815b2b57413d4e0a3a9b65",
         "token_block_spans": "null"
-      }
+      },
+      "captured_at": "legion/LINUX-3461.colspan-tb1 on 2126cf4fd84ec36e290576be3da5ec8ddbb4feb8",
+      "reason": "spelling ledger: table cell padding"
     },
     {
       "source": "in-memory-ygo",
