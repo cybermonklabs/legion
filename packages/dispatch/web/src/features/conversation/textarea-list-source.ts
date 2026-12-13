@@ -203,6 +203,9 @@ export interface PrefixPiece {
   readonly start: number;
   readonly end: number;
   readonly bytes: string;
+  /** An HTML indent's characters in the block's value: unlike `bytes`, they include the virtual
+   *  spaces of a tab whose byte a container took. */
+  readonly valueLength?: number;
   readonly column: number;
   readonly columns: number;
   readonly width: number;
@@ -309,7 +312,8 @@ export function readEvents(text: string, extensions: Options["extensions"]) {
   return { events, widths };
 }
 
-/** A token's leading blanks in micromark's chunks, including virtual columns of a cut tab. */
+/** A token's leading blanks in micromark's chunks, with source bytes and serialized characters
+ *  counted separately because virtual columns of a cut tab have no source byte. */
 function leadingBlanks(chunks: Chunks, byteLimit = Number.POSITIVE_INFINITY) {
   let columns = 0;
   let bytes = 0;
@@ -325,7 +329,9 @@ function leadingBlanks(chunks: Chunks, byteLimit = Number.POSITIVE_INFINITY) {
       if (chunk === -2) bytes++;
     } else break;
   }
-  return { bytes, columns };
+  let virtual = 0;
+  while (chunks[virtual] === -1) virtual++;
+  return { bytes, columns, valueLength: bytes + virtual };
 }
 
 /** What each line of `text` holds as micromark reads `source`: `text` itself, or `text` with
@@ -405,11 +411,13 @@ function readLines(
     const start = marker?.start ?? token.start;
     let end = token.end.offset;
     let columns = chunkColumns(context.sliceStream({ end: token.end, start }));
+    let valueLength: number | undefined;
     if (role === "html") {
       const indent = leadingBlanks(context.sliceStream(token));
       if (indent.columns === 0) continue;
       columns = indent.columns;
       end = start.offset + indent.bytes;
+      valueLength = indent.valueLength;
     }
     const found = lineFacts(start.line);
     if (found === undefined) continue;
@@ -425,6 +433,7 @@ function readLines(
       kind: marker !== undefined ? "list" : space ? "space" : "quote",
       role,
       start: original(start.offset),
+      valueLength,
       width,
     });
     found.last = role === "html" ? undefined : { end, index };

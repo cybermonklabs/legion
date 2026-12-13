@@ -12,8 +12,9 @@ import {
  * (`selectionTabEdit` in `textarea-list-tab.ts`), and the newline key on an empty item
  * (`emptyItemEdit` in `textarea-list-newline.ts`). A new item whose marker line has no words
  * checks only later blocks originally outside the split item (`keepsLaterBlocks`), whether the
- * split ends the item or just its line. Its inside blocks can move into the new item. Both guards
- * read the box's text through `boxBlocks`.
+ * split ends the item or just its line. Its inside blocks can move into the new item. Every
+ * newline edit is read again with words typed at the caret it leaves (`keepsTypedBlocks`). The
+ * guards read the box's text through `boxBlocks`.
  */
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
@@ -41,12 +42,14 @@ export interface MovedBlock {
  *  in its line's indent; `end` is where it ends there. `holds` is whether it is an item or a quote,
  *  the blocks that hold others. `reading` is what it reads as wherever it stands: an item's kind,
  *  numbered or not, a quote's, and any other block's kind and words. `holder` is the item or quote
- *  it stands right in, undefined at the top level. */
+ *  it stands right in, undefined at the top level. `paragraph` is whether it is a paragraph, the
+ *  one kind of block that words typed at a caret can join (`keepsTypedBlocks`). */
 interface ReadBlock {
   readonly at: number;
   readonly end: number;
   readonly holds: boolean;
   readonly reading: string;
+  readonly paragraph: boolean;
   readonly holder: ReadBlock | undefined;
 }
 
@@ -58,19 +61,21 @@ interface ReadBlock {
  *  columns: that indent reads as its width, tabs expanded from the column the block starts at in
  *  its line, which mdast's column does not count, and the rest of the value as written, so a key
  *  that writes that indent as spaces at its new place keeps the block, and one that changes a
- *  later line's tab or the tag does not. */
-function leafReading(text: string, node: Block, start: number): string {
-  if (node.type === "html") {
+ *  later line's tab or the tag does not. Where `exact`, every value reads as written: words typed
+ *  at a caret write no other block's bytes, so they may change none of its value
+ *  (`keepsTypedBlocks`). */
+function leafReading(text: string, node: Block, start: number, exact = false): string {
+  if (!exact && node.type === "html") {
     const indent = sourceLine(text, start).pieces.find((piece) => piece.role === "html");
     return JSON.stringify({
       indent: indent?.columns ?? 0,
       type: node.type,
-      value: node.value.slice(indent?.bytes.length ?? 0),
+      value: node.value.slice(indent?.valueLength ?? 0),
     });
   }
   return JSON.stringify(node, function (this: { readonly type?: unknown }, key: string, value) {
     if (key === "position") return undefined;
-    if (key !== "value" || this.type !== "text" || typeof value !== "string") return value;
+    if (exact || key !== "value" || this.type !== "text" || typeof value !== "string") return value;
     return value.replace(/[ \t]*\r?\n[ \t]*/g, " ");
   });
 }
@@ -78,7 +83,7 @@ function leafReading(text: string, node: Block, start: number): string {
 /** Each block of `text` as the box reads it (`boxBlocks`), in document order, so an item or a quote
  *  comes before the blocks it holds: every block but a list, whose items stand right in the item
  *  or quote that holds the list. Undefined where a block has no place in the source. */
-function outline(text: string): readonly ReadBlock[] | undefined {
+function outline(text: string, exact = false): readonly ReadBlock[] | undefined {
   const blocks = boxBlocks(text);
   const read: ReadBlock[] = [];
   const visit = (
@@ -96,7 +101,7 @@ function outline(text: string): readonly ReadBlock[] | undefined {
       if (start === undefined || end === undefined) return false;
       if (node.type === "listItem" || node.type === "blockquote") {
         const reading = node.type === "listItem" ? `listItem ${numbered}` : node.type;
-        const block = { at: start, end, holder, holds: true, reading };
+        const block = { at: start, end, holder, holds: true, paragraph: false, reading };
         read.push(block);
         if (!visit(node.children, block, false)) return false;
       } else {
@@ -105,7 +110,8 @@ function outline(text: string): readonly ReadBlock[] | undefined {
           end,
           holder,
           holds: false,
-          reading: leafReading(text, node, start),
+          paragraph: node.type === "paragraph",
+          reading: leafReading(text, node, start, exact),
         });
       }
     }
@@ -135,7 +141,12 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
 
 /** Both guards need the same block identities: marker offsets for items, source lines for leaves
  *  and enclosing quote spans for quotes, including a quote whose first line the key changed. */
-function readPlan(text: string, edits: readonly SourceEdit[], before = outline(text)) {
+function readPlan(
+  text: string,
+  edits: readonly SourceEdit[],
+  before = outline(text),
+  exact = false
+) {
   if (before === undefined) return undefined;
   const pieces: string[] = [];
   let copied = 0;
@@ -145,7 +156,7 @@ function readPlan(text: string, edits: readonly SourceEdit[], before = outline(t
   }
   pieces.push(text.slice(copied));
   const written = pieces.join("");
-  const after = outline(written);
+  const after = outline(written, exact);
   if (after === undefined) return undefined;
   const place = placeAfter(edits);
   const holders = new Map<number, ReadBlock>();
@@ -163,7 +174,7 @@ function readPlan(text: string, edits: readonly SourceEdit[], before = outline(t
     const at = place(block.at);
     return quotes.find((quote) => quote.holder === holder && quote.at <= at && at < quote.end);
   };
-  return { after, before, image, startsAt };
+  return { after, before, image, place, startsAt };
 }
 
 /** Whether `text`, once `edits`, in order of `start` and apart, are made to it, reads as the key's
@@ -275,4 +286,54 @@ export function keepsLaterBlocks(
     if (block.at >= split.end && imageOf(block) === undefined) return false;
   }
   return true;
+}
+
+/** Whether words typed at the caret a newline key leaves keep every block of `text`, the key's
+ *  own result, but the paragraph they stand in. `typing` puts those words in as the box takes
+ *  them, and they start at `wordsAt` in the typed text. A block keeps its identity by the source
+ *  lines it stood on before the typing, so a block swallowed into the typed paragraph, or one that
+ *  becomes a heading's underline, no longer stands. Only a paragraph of the item or quote that
+ *  holds the typed paragraph can be the one the words join: a lazy paragraph of another item that
+ *  they swallow changes the item it belongs to. */
+export function keepsTypedBlocks(text: string, typing: SourceEdit, wordsAt: number): boolean {
+  const blocks = outline(text, true);
+  if (blocks === undefined) return false;
+  const plan = readPlan(text, [typing], blocks, true);
+  if (plan === undefined) return false;
+  const { after, before, image, place } = plan;
+  const typed = after.find(
+    (block) => block.paragraph && block.at <= wordsAt && wordsAt < block.end
+  );
+  const images = new Map<ReadBlock, ReadBlock>();
+  const taken = new Set<ReadBlock>();
+  let joined = false;
+  for (const block of before) {
+    const holder = block.holder === undefined ? undefined : images.get(block.holder);
+    if (block.holder !== undefined && holder === undefined) return false;
+    const at = place(block.at);
+    if (
+      !joined &&
+      typed !== undefined &&
+      block.paragraph &&
+      typed.holder === holder &&
+      typed.at <= at &&
+      at < typed.end
+    ) {
+      joined = true;
+      continue;
+    }
+    const found = image(block, holder);
+    if (
+      found === undefined ||
+      found === typed ||
+      found.reading !== block.reading ||
+      found.holder !== holder ||
+      taken.has(found)
+    ) {
+      return false;
+    }
+    images.set(block, found);
+    taken.add(found);
+  }
+  return taken.size + (typed === undefined ? 0 : 1) === after.length;
 }

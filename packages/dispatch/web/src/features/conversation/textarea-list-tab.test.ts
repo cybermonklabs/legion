@@ -6,8 +6,10 @@ import {
   blockValues,
   blockWords,
   codeValues,
+  firstItem,
   gfmItems,
   gfmTree,
+  itemWords,
   type MarkdownNode,
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
@@ -792,7 +794,7 @@ test("selection Shift+Tab reads a fence's column past the markers before its lin
 // marker of an item that holds the block is written as spaces of its width, so the block keeps
 // its column in that item, and a line that only looks like a marker inside the block keeps its
 // bytes. A caret at the end of the item's words and a selection of them move it alike.
-for (const [key, before, after, words, html] of [
+for (const [key, before, after, words, html, fixture] of [
   [
     "Tab",
     "- a\n- b\n\n  <pre>\n  x\n      \n  </pre>",
@@ -898,14 +900,63 @@ for (const [key, before, after, words, html] of [
     "a",
     "<pre>\n-\tliteral\n</pre>",
   ],
+  [
+    "Shift+Tab",
+    "- z\n  - a\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "- z\n- a\n  >   <pre>\n  >   x\n  >   </pre>",
+    "a",
+    "  <pre>\n  x\n  </pre>",
+    ["H-quote-tab-pre", 8, 6],
+  ],
+  [
+    "Shift+Tab",
+    "- z\n  - a\n    >\t<div>\n    >\tx\n    >\t</div>",
+    "- z\n- a\n  >   <div>\n  >   x\n  >   </div>",
+    "a",
+    "  <div>\n  x\n  </div>",
+    ["H-quote-tab-div", 8, 6],
+  ],
+  [
+    "Shift+Tab",
+    "- z\n  - a\n\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "- z\n- a\n\n  >   <pre>\n  >   x\n  >   </pre>",
+    "a",
+    "  <pre>\n  x\n  </pre>",
+    ["H-quote-tab-blank", 8, 6],
+  ],
+  [
+    "Shift+Tab",
+    "- z\n  - a\n    >\tb\n    >\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "- z\n- a\n  >   b\n  >\n  >   <pre>\n  >   x\n  >   </pre>",
+    "a",
+    "  <pre>\n  x\n  </pre>",
+    ["H-quote-tab-words", 8, 6],
+  ],
+  [
+    "Shift+Tab",
+    "- z\n  - a\n\n    >\t\n    >\t<pre>\n    >\tx\n    >\t</pre>",
+    "- z\n- a\n\n  >   \n  >   <pre>\n  >   x\n  >   </pre>",
+    "a",
+    "  <pre>\n  x\n  </pre>",
+    ["H-quote-tab-empty", 8, 6],
+  ],
+  [
+    "Tab",
+    "- z\n- a\n  >\t<pre>\n  >\tx\n  >\t</pre>",
+    "- z\n  - a\n    > <pre>\n    > x\n    > </pre>",
+    "a",
+    "<pre>\nx\n</pre>",
+    ["H-quote-tab-tab-control", 6, 8],
+  ],
 ] as const) {
   for (const mode of ["caret", "selection"] as const) {
-    test(`${mode} ${key} moves a line of only spaces or tabs as its HTML block reads it: ${JSON.stringify(before)}`, () => {
+    test(`${fixture === undefined ? "" : `${fixture[0]}: `}${mode} ${key} moves a line of only spaces or tabs as its HTML block reads it: ${JSON.stringify(before)}`, () => {
       const from = before.indexOf(words);
       const to = from + words.length;
+      const caret = fixture?.[1] ?? to;
       const edit =
         mode === "caret"
-          ? listTabEdit(before, to, key === "Shift+Tab")
+          ? listTabEdit(before, caret, key === "Shift+Tab")
           : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
       if (edit === undefined) throw new Error("The key was not taken");
       const moved = applyEdit(before, edit);
@@ -914,6 +965,27 @@ for (const [key, before, after, words, html] of [
       expect(blockValues(before)).toEqual([html]);
       expect(blockValues(moved)).toEqual([html]);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
+      if (fixture !== undefined) {
+        expect(edit.map(caret)).toBe(fixture[2]);
+        expect(gfmItems(moved)).toEqual(
+          key === "Tab"
+            ? [
+                ["z", null, 1, null],
+                ["a", "z", 2, null],
+              ]
+            : [
+                ["z", null, 1, null],
+                ["a", null, 1, null],
+              ]
+        );
+        const owner = firstItem(gfmTree(moved), (item) => itemWords(item) === "a");
+        expect(blockWords(owner)).toEqual(["a", "blockquote"]);
+        const quote = owner?.children?.[1];
+        expect(quote?.type).toBe("blockquote");
+        expect(quote?.children?.filter((block) => block.type === "html")).toMatchObject([
+          { type: "html", value: html },
+        ]);
+      }
     });
   }
 }

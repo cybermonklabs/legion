@@ -114,8 +114,15 @@ for (const [line, marker, indent, codeIndent, nextIndent, caret, checked] of [
       "<pre>\n\tx\n</pre>",
     ],
   ] as const) {
-    test(`the newline key gives a padded marker one space and keeps its ${kind}: ${JSON.stringify(line)}`, () => {
+    // Right under the new empty marker line, words typed there would swallow indented code into
+    // their paragraph, so the key changes nothing; a task's new box keeps a blank line before it.
+    const swallowed = kind === "code" && checked === null;
+    test(`the newline key ${swallowed ? "changes nothing before" : "gives a padded marker one space and keeps"} its ${kind}: ${JSON.stringify(line)}`, () => {
       const before = `${line}\n\n${beforeBlock}`;
+      if (swallowed) {
+        expect(pressNewline(before, line.length)).toEqual({ caret: line.length, text: before });
+        return;
+      }
       const after = `${line}\n\n${marker}\n${checked === null ? "" : "\n"}${afterBlock}`;
       const made = pressNewline(before, line.length);
       expect(made).toEqual({ caret, text: after });
@@ -145,7 +152,6 @@ for (const [line, marker, indent, codeIndent, nextIndent, caret, checked] of [
 }
 
 for (const [before, after, caret, value, checked, words] of [
-  ["-\tb\n\n\t    \tcode", "-\tb\n\n- \n      \tcode", 7, "\tcode", null, "b"],
   [
     "-   b\n\n    <pre>\n     x\n    </pre>",
     "-   b\n\n- \n  <pre>\n   x\n  </pre>",
@@ -154,10 +160,10 @@ for (const [before, after, caret, value, checked, words] of [
     null,
     "b",
   ],
-  ["- [ ]\tb\n\n      code", "- [ ]\tb\n\n- [ ]\t\n\n      code", 15, "code", false, "b"],
-  ["- [ ]  b\n\n      code", "- [ ]  b\n\n- [ ]  \n\n      code", 17, "code", false, " b"],
+  ["- [ ]\tb\n\n      code", "- [ ]\tb\n\n- [ ] \n\n      code", 15, "code", false, "b"],
+  ["- [ ]  b\n\n      code", "- [ ]  b\n\n- [ ] \n\n      code", 16, "code", false, " b"],
 ] as const) {
-  test(`the newline key preserves block bytes and task separators after a padded marker: ${JSON.stringify(before)}`, () => {
+  test(`the newline key preserves block bytes after a padded marker: ${JSON.stringify(before)}`, () => {
     const made = pressNewline(before, before.indexOf("\n"));
     expect(made).toEqual({ caret, text: after });
     if (made === undefined) throw new Error("The newline key was not taken");
@@ -171,23 +177,42 @@ for (const [before, after, caret, value, checked, words] of [
   });
 }
 
-test("the newline key narrows a new nested marker without changing its code", () => {
-  const before = "- z\n- a\n  - -\tb\n\n\t\t    code";
-  const after = "- z\n- a\n  - -\tb\n\n    - \n          code";
-  const made = pressNewline(before, before.indexOf("b") + 1);
-  expect(made).toEqual({ caret: 23, text: after });
-  if (made === undefined) throw new Error("The newline key was not taken");
-  expect(gfmItems(made.text)).toEqual([
-    ["z", null, 1, null],
-    ["a", null, 1, null],
-    ["", "a", 2, null],
-    ["b", "", 3, null],
-    ["", "", 3, null],
-  ]);
-  expect(blockValues(before)).toEqual(["code"]);
-  expect(blockValues(made.text)).toEqual(["code"]);
-  expect(listBlocks(made.text, "b")).toEqual([["b"], ["code"]]);
-});
+for (const [before, after, items, typed] of [
+  [
+    "- [ ]\tb",
+    "- [ ]\tb\n- [ ] ",
+    [
+      ["b", null, 1, false],
+      ["[ ]", null, 1, null],
+    ],
+    [
+      ["b", null, 1, false],
+      ["More", null, 1, false],
+    ],
+  ],
+  [
+    "- [x]\tb\n- c",
+    "- [x]\tb\n- [ ] \n- c",
+    [
+      ["b", null, 1, true],
+      ["[ ]", null, 1, null],
+      ["c", null, 1, null],
+    ],
+    [
+      ["b", null, 1, true],
+      ["More", null, 1, false],
+      ["c", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key writes a new empty task as its box and one space: ${JSON.stringify(before)}`, () => {
+    const made = pressNewline(before, before.indexOf("b") + 1);
+    expect(made).toEqual({ caret: 14, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(gfmItems(made.text)).toEqual(items);
+    expect(gfmItems(typeMore(made.text, made.caret))).toEqual(typed);
+  });
+}
 
 // A number wider than the item's moves the new item's content column right by the width it gains,
 // so the item's later lines at or past its content column move as far and stay in the new item,
@@ -728,16 +753,6 @@ for (const [before, after, caret, items] of [
       ["One", null, 1, null],
       ["", null, 1, null],
       ["Kid", "", 2, null],
-      ["Two", null, 1, null],
-    ],
-  ],
-  [
-    "- One\n\n      - \n- Two",
-    "- One\n\n- \n      - \n- Two",
-    9,
-    [
-      ["One", null, 1, null],
-      ["", null, 1, null],
       ["Two", null, 1, null],
     ],
   ],

@@ -87,6 +87,7 @@ Without a task box, an empty item's content column is one column past its marker
 When a textarea's newline key leaves words on the new marker's line, it writes that marker's padding as spaces to keep the split item's parsed content column, never as a tab; the original marker keeps its spelling.
 A numbered marker that gains a digit takes one fewer padding space, with a minimum of one.
 When the new marker's line holds no words, it takes one space, even where its paragraph continues below.
+A new empty task is written as its box and one space, whatever spaces or tabs followed the split task's box.
 Later blocks move by the difference between the new and old content columns, including left when the empty new marker's padding is narrower.
 Existing blanks after the caret stay where they widen the parsed padding without opening code; blanks that would open code go. After a task box they stay as words.
 `Tab`, `Shift+Tab` and a textarea's newline key move a line of only spaces or tabs inside a code block, or inside an HTML block that a blank line does not end, such as `<pre>`, `<script>` or a comment, with that block; such a line anywhere else does not move, such as one that ends a `<div>` block.
@@ -118,6 +119,8 @@ In a textarea, the newline key on an empty item follows the same rule when it mo
 When the newline key leaves its new item's marker line without words, at the end of the item's words or at the end of a line inside them, it also changes nothing if that new item would take a later block that stood outside the split item, or change that outside block's kind or words.
 For example, Enter at the end of `-  a` changes nothing when the next line is `  - kid`, including when a continuation line `  b` stands between them.
 Blocks already inside the split item still go into the new item.
+The key also changes nothing where words typed at the caret it leaves would change a block that stood before typing, other than the paragraph those words go into: that block's kind, its value or the item that holds it.
+So Enter at the end of `- a` changes nothing before an empty line and `  ===`, which typed words would make a heading, and Enter between `a` and ` b` in `- a b` changes nothing before an empty line and indented code, where typed words would narrow the new item's content column and give the code a leading space.
 On the empty last item of a sublist whose parent item has blocks after that sublist, the newline key changes nothing.
 Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.
 A standard `- ` marker adds two spaces.

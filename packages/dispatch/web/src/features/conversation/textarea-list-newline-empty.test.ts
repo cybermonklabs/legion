@@ -741,7 +741,7 @@ for (const [before, carets, after, items, [kept, typed, checked]] of [
   [
     "- [ ] Zero\n  - [ ] Alpha\n  - [x]\t\n\n    more\n- [x] Bravo",
     [25, 26, 27, 28, 29, 30, 31, 32, 33],
-    "- [ ] Zero\n  - [ ] Alpha\n  - [ ]\t\n  - [x]\t|\n\n    more\n- [x] Bravo",
+    "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  - [x]\t|\n\n    more\n- [x] Bravo",
     sublistItems,
     ["[x]", "Zed", true],
   ],

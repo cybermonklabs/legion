@@ -12,6 +12,7 @@ import { expect, test } from "bun:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
+  blockValues,
   blockWords,
   codeValues,
   gfmItems,
@@ -40,15 +41,56 @@ function applyNewline(text: string, caret = text.length): string | undefined {
   return pressNewline(text, caret)?.text;
 }
 
+// The newline key changes nothing where its own text would take a later block from outside the
+// split item, or where words typed at the caret it leaves would change a later block that its text
+// kept, other than the paragraph those words stand in: code that a kept blank's width gives a
+// leading space, an HTML block that gains an indent, code or a list item that the typed paragraph
+// swallows, and a paragraph that becomes a heading's underline. Where it moves, the words typed
+// there join the new item's paragraph and every code and HTML value stays as the key wrote it.
 for (const [id, before, caret, after, placed] of [
   ["W-lazy-sibling", "-  a\n  b\n  - kid", 4, "-  a\n  b\n  - kid", 4],
   ["W-lazy-sibling-3", "-  a\n   b\n  - kid", 4, "-  a\n   b\n  - kid", 4],
   ["W-lazy-code", "-    a\n    b\n\n    code", 6, "-    a\n    b\n\n    code", 6],
   ["W-lazy-moves", "-    a\n    b", 6, "-    a\n- \n  b", 9],
   ["W-one-space-child-moves", "- a\n  b\n  - kid", 3, "- a\n- \n  b\n  - kid", 6],
+  ["E-end-code-moves", "-    a\n    b\n\n    code", 12, "-    a\n    b\n\n    code", 12],
+  ["B-blank-split", "- a b", 3, "- a\n-  b", 6],
+  ["B-blank-split-later", "- a b\n  c", 3, "- a\n-  b\n   c", 6],
+  ["B-blank-split-paragraph", "- a b\n\n  para", 3, "- a\n-  b\n\n   para", 6],
+  ["B-blank-split-fence", "- a b\n\n  ```\n  x\n  ```", 3, "- a\n-  b\n\n   ```\n   x\n   ```", 6],
+  ["B-blank-split-quote", "- a b\n\n  > q", 3, "- a\n-  b\n\n   > q", 6],
+  ["B-blank-split-code", "- a b\n\n      code", 3, "- a b\n\n      code", 3],
+  [
+    "B-blank-split-html",
+    "- a b\n\n  <div>\n  x\n  </div>",
+    3,
+    "- a b\n\n  <div>\n  x\n  </div>",
+    3,
+  ],
+  ["B-blank-split-numbered-code", "1. a b\n\n       code", 4, "1. a b\n\n       code", 4],
+  ["X-heading", "- a\n\n  ===", 3, "- a\n\n  ===", 3],
+  ["X-code", "- a\n\n      code", 3, "- a\n\n      code", 3],
+  ["X-para-control", "- a\n\n  b", 3, "- a\n\n- \n  b", 7],
+  ["Y-heading", "-    a\n    ===", 6, "-    a\n    ===", 6],
+  ["Y-code", "-    a\n\n          code", 6, "-    a\n\n          code", 6],
+  ["Y-code2", "-    a\n    b\n\n          code", 6, "-    a\n- \n  b\n\n       code", 9],
+  ["Y-underline", "-    a\n    -", 6, "-    a\n- \n  \\-", 9],
+  ["Y-ordered2", "-    a\n    2. kid", 6, "-    a\n- \n  2\\. kid", 9],
+  ["Q-quote-control", "- a\n  > b", 3, "- a\n- \n  > b", 6],
+  ["Q-quote-blank-control", "- a\n\n  > b", 3, "- a\n\n- \n  > b", 7],
+  ["padded-tab-code", "-\tb\n\n\t    \tcode", 3, "-\tb\n\n\t    \tcode", 3],
+  [
+    "nested-tab-code",
+    "- z\n- a\n  - -\tb\n\n\t\t    code",
+    15,
+    "- z\n- a\n  - -\tb\n\n\t\t    code",
+    15,
+  ],
+  ["marker-line-code", "- One\n\n      - \n- Two", 5, "- One\n\n      - \n- Two", 5],
 ] as const) {
-  test(`${id}: an empty new marker line keeps original outside blocks in place`, () => {
+  test(`${id}: the newline key keeps every later block's reading, before and after words are typed`, () => {
     expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+    expect(blockValues(typeZed(after, placed))).toEqual(blockValues(after));
   });
 }
 

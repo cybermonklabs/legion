@@ -5,7 +5,8 @@ body: |-
   on up to 999999999, and a task item gets an empty box. Where the new marker's line holds words,
   its padding is spaces, never a tab, keeping the split item's parsed content column. A number
   that gains a digit takes one fewer padding space, with a minimum of one. Where the new marker's
-  line holds no words, it takes one space, even where its paragraph continues below; the original
+  line holds no words, it takes one space, even where its paragraph continues below, and a new
+  empty task is its box and one space, whatever followed the split task's box; the original
   marker keeps its spelling. Later blocks move by the difference between the new and old content
   columns, including left when the new marker's padding is narrower. Inside an item's words the new item
   takes the rest of the line. In bold, italic, struck-through or linked words each part keeps
@@ -124,7 +125,10 @@ body: |-
   words or at the end of a line inside them, it changes nothing if that new item would take a
   later block that stood outside the split item, or change that block's kind or words.
   Blocks already inside the split item still go into the new item; splits inside words with
-  words left on the new marker line keep their column-preserving behavior.
+  words left on the new marker line keep their column-preserving behavior. The key also changes
+  nothing where words typed at the caret it leaves would change a block that stood before
+  typing, other than the paragraph those words go into, such as `===` that typed words would
+  make a heading, or indented code that would gain a leading space or join the new item.
   A line of only list markers right under an item's words, such as `+` or `- -` under the words
   of `- Alpha`, holds empty items of that item in a writing box, as Tab leaves them there, where
   Markdown, reading that line alone at the start of a block, reads a chain of items that ends in

@@ -12,7 +12,12 @@ import {
   shiftLines,
   writeLine,
 } from "./textarea-list-move";
-import { keepsLaterBlocks, type MovedBlock, readsBack } from "./textarea-list-readback";
+import {
+  keepsLaterBlocks,
+  keepsTypedBlocks,
+  type MovedBlock,
+  readsBack,
+} from "./textarea-list-readback";
 import {
   type Block,
   blockEnd,
@@ -49,6 +54,7 @@ import {
   sourceLine,
   TABLES,
 } from "./textarea-list-source";
+import { listTypingEdit } from "./textarea-list-typing";
 
 /**
  * Newline planning: the edit the newline key makes on a list item's line, its own or a later line
@@ -239,7 +245,7 @@ function endWordsAt(
 ): NewlineEdit | undefined {
   const joined = text.slice(0, from) + backslash + text.slice(closer);
   const cut = from + backslash.length;
-  const edit = listNewlineEdit(joined, cut);
+  const edit = newlineEdit(joined, cut);
   if (edit === undefined) return undefined;
   // The join only prepares the split; a refused split must leave the original text untouched.
   if (edit.start === edit.end && edit.text === "") {
@@ -829,7 +835,7 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  CommonMark reads, and where the split of a mark, with more than spaces and tabs after the
  *  caret on its line, would leave the mark nothing but blanks on one side: there the newline is
  *  the browser's own, whose line break leaves no blank line in the mark. */
-export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
+function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
   const { found, head, lead, nodes, offset, paragraph, start, tree } = located;
@@ -880,7 +886,6 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // unchecked task too, so typing there must retain its task state. `[X]` alone before no words
   // on the next line is the item's words, as the editor holds them (`empty`).
   const box = markerLineBox(text, head, opening !== undefined);
-  const emptyBox = box === undefined ? "" : `[ ]${box.slice(3) || " "}`;
   // Where the item's words start, after a task's box.
   const boxEnd = words + (box?.length ?? 0);
   // Where a task's box stands alone on its marker line and the words open on the next line
@@ -898,6 +903,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // the next line, the line where the mark ends, so the mark stays whole in the item.
   const lineEnd = lineEndAt(text, place);
   const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
+  const emptyBox = box === undefined ? "" : atEnd ? "[ ] " : `[ ]${box.slice(3) || " "}`;
   // A new marker line with no words has a one-space content column, even when its paragraph
   // continues below. Its inside blocks can move; later outside blocks must keep their readings.
   const finish = (edit: NewlineEdit | undefined): NewlineEdit | undefined => {
@@ -983,7 +989,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       } = closingPlace(text, nodes, inner.wordsStart, place, breakEnd, inner.flanking);
       // With no words of the mark before the caret but a hard break, the editor's caret stands
       // before the mark.
-      if (start === inner.wordsStart) return listNewlineEdit(text, inner.start);
+      if (start === inner.wordsStart) return newlineEdit(text, inner.start);
       // The mark opens again at its next words, after each line's quotes and indent, and after
       // the Unicode whitespace a flanking mark cannot open before.
       const next = wordsAfterLine(text, lineEnd, inner.flanking ? /^\s*/ : /^\r?/);
@@ -1217,7 +1223,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       // With no words of the mark before the caret but a hard break, the editor's caret stands
       // before the mark.
       if (inner !== undefined && closing.end === inner.wordsStart) {
-        return listNewlineEdit(text, inner.start);
+        return newlineEdit(text, inner.start);
       }
       cut = closing.end;
       if (inner !== undefined) backslash = closing.backslash;
@@ -1366,4 +1372,28 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     start: joined.start,
     text: joined.replacement,
   });
+}
+
+/** A word typed at the caret the newline key leaves (`listNewlineEdit`): letters alone, so it
+ *  opens no syntax of its own. */
+const TYPED_WORD = "Zed";
+
+/** The newline key's edit (`newlineEdit`), or none where words typed at the caret it leaves would
+ *  change a block of its text other than the paragraph they stand in (`keepsTypedBlocks`): code
+ *  that a kept blank's width would give a leading space, or a block those words would swallow or
+ *  underline. The words go in as the box takes them: through list typing before an inner marker
+ *  (`listTypingEdit`), and as the browser's own typing anywhere else. */
+export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
+  const edit = newlineEdit(text, caret);
+  if (edit === undefined || (edit.start === edit.end && edit.text === "")) return edit;
+  const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;
+  const typing = listTypingEdit(written, edit.caret, TYPED_WORD) ?? {
+    caret: edit.caret + TYPED_WORD.length,
+    end: edit.caret,
+    start: edit.caret,
+    text: TYPED_WORD,
+  };
+  return keepsTypedBlocks(written, typing, typing.caret - TYPED_WORD.length)
+    ? edit
+    : { caret, end: caret, start: caret, text: "" };
 }
