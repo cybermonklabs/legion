@@ -690,7 +690,7 @@ func (h *holdLive) toldOnceMoreWhenItComesBack(c *holdTold) {
 	first, _ := holdIn(opening)
 	suffix := randomSuffix(h.t)
 	again := holdJob{file: h.jobFile(c.issue, suffix), done: "JOB-DONE-" + suffix}
-	turn := h.holdThenCall(promptCarrying(c.job.done), "bash", map[string]any{"command": jobCommand(again), "async": true})
+	turn := h.holdThenCall(promptCarrying(c.job.done), "bash", map[string]any{"command": jobCommand(again), "async": true, "timeout": 0})
 	defer turn.let()
 	// The request that goes on with that turn once the second job has started: held until the
 	// job's report is stored, so the turn does not end before the report that holds the task.
@@ -1128,7 +1128,8 @@ func jobCommand(job holdJob) string {
 func (h *holdLive) startsAJob(token claim.Token, file, done string) activityRow {
 	h.t.Helper()
 	marker := "JOB-START-" + randomSuffix(h.t)
-	h.scripted.callTool(promptCarrying(marker), "bash", map[string]any{"command": jobCommand(holdJob{file: file, done: done}), "async": true})
+	// The marker owns the job's lifetime; a tool deadline can expire between the proof's rows.
+	h.scripted.callTool(promptCarrying(marker), "bash", map[string]any{"command": jobCommand(holdJob{file: file, done: done}), "async": true, "timeout": 0})
 	h.deliver(token, "Start the background check. "+marker)
 	h.quiet(token, 2*time.Minute)
 	reported := h.mustStored(token, "its report of the async job", func(a activityRow) bool {

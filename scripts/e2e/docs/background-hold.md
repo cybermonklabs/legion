@@ -71,6 +71,7 @@ Each step first reads the live holder of the role it reads (`role-holder`), and 
 The fourth issue keeps holder replacement separate from the first issue's refresh, changed-kinds and re-entry rows.
 Its tester's real async job holds the implementer's phase task before the planner starts a second real async job.
 Both report only `async-job` before the tester's job ends, so the planner's overlapping job keeps the task held throughout the switch.
+The async jobs have no command deadline: their marker files end them, and fixture teardown stops any that remain.
 
 | step | read back as |
 | :--- | :--- |
