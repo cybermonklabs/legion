@@ -632,8 +632,9 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     "ask"
   );
   // One tree for every row, so the document's owner stays where it is as the reader moves from
-  // a thread to a question of the same document. A question's open is timed here, so its flow
-  // reads no open of its own, as it read none before.
+  // a thread to a question of the same document. Only a thread's flow reads the open from this
+  // context: a question's open is timed above, and a decision's by its document's owner, from the
+  // `open` the flow passes it.
   return (
     <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
       <DocumentOwner>

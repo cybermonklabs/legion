@@ -97,10 +97,10 @@ export interface InboxOpenRenewal {
 let batch: InboxOpenRenewal[] | undefined;
 
 /** Renew the body at the end of this task, with every other body that completed in it. A visibility
- *  read lays the page out, and each renewal moves nodes: done one body at a time, a thread of
- *  hundreds of replies drawn in one commit laid the page out once per reply. So the batch reads
- *  every body's target first, against one layout, and only then moves any node. The microtask
- *  still runs before the frame that paints the bodies. */
+ *  read lays the page out, and each renewal moves nodes, so renewing one body at a time would lay
+ *  the page out once per body: hundreds of times for a long thread drawn in one commit. So the
+ *  batch reads every body's target first, against one layout, and only then moves any node. The
+ *  microtask still runs before the frame that paints the bodies. */
 export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
   if (batch !== undefined) {
     batch.push(renewal);

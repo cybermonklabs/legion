@@ -1135,8 +1135,8 @@ function DocumentPaneBody({
     <>
       {alone()}
       {/* The context waits, as a live document's build does, for the early form's first content
-          to draw: placing it moves the footer and replaces the question's element with the
-          block's, so the open's result is the early form's paint. */}
+          to draw: placing it moves the question's own painted element into the block's header
+          and the footer under it, so the open's result is the early form's paint. */}
       {retired &&
       earlyForm?.kind === "ready" &&
       decisionFooter !== undefined &&
