@@ -172,7 +172,7 @@ func syntaxOf(body string, tree *mdengine.SyntaxNode) (Syntax, error) {
 				}
 				syntax.Code = append(syntax.Code, CodeRange{Start: node.From, End: node.To, Opener: node.Data.CodeSpan.OpenerEnd})
 				return
-			case "link", "image":
+			case "link", "image", "linkReference":
 				if link, ok := linkRangeOf(body, node); ok {
 					syntax.Links = append(syntax.Links, link)
 				}
@@ -194,17 +194,17 @@ func syntaxOf(body string, tree *mdengine.SyntaxNode) (Syntax, error) {
 // linkRangeOf is the range of a link or picture node the parser placed in body, and false for one
 // written without brackets: an autolink (`<…>`) or a URL the parser links on its own, whose first
 // byte is no `[` or `!`. The `]` its words end at is the one the parser recorded where the link or
-// picture writes its address (mdengine.ResourceFacts); a link read from a reference definition
-// records none, and its words, its children, end right before its label's `]`. A picture read
-// from a reference definition holds its words as its alt text, with no child to place them, so it
-// is none either.
+// picture writes its address (mdengine.ResourceFacts); a link to a reference definition, which the
+// parser reads as a linkReference, records none, and its words, its children, end right before
+// its label's `]`. A picture read from a reference definition holds its words as its alt text,
+// with no child to place them, so it is none either.
 func linkRangeOf(body string, node *mdengine.SyntaxNode) (LinkRange, bool) {
 	link := LinkRange{Open: node.From, Close: node.To, Address: [2]int{-1, -1}}
 	if node.Data != nil && node.Data.Resource != nil {
 		resource := node.Data.Resource
 		link.Words = resource.LabelEnd
 		link.Address = [2]int{resource.Destination.Start, resource.Destination.End}
-	} else if node.Type == "link" {
+	} else if node.Type == "link" || node.Type == "linkReference" {
 		link.Words = node.From + 1
 		if count := len(node.Children); count > 0 && node.Children[count-1].To > link.Words {
 			link.Words = node.Children[count-1].To

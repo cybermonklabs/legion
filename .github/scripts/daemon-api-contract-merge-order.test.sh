@@ -114,20 +114,20 @@ anchor = '\t\t{"GET /readyz", s.readyz},\n'
 assert anchor in text, "server.go: no readyz route to add the probe's route after"
 open(path, "w").write(text.replace(anchor, anchor + '\t\t{"GET /legion/v1/merge-order-probe", s.mergeOrderProbeRoute},\n', 1))
 PY
-  # Two tests hold every route of the table to a row of their own, as they do for any new route.
-  python3 - "$api/fact_apply_test.go" "$api/storable_text_test.go" <<'PY'
+  python3 - "$api/fact_apply_test.go" "$api/storable_text_test.go" "$api/look_id_hidden_test.go" <<'PY'
 import re, sys
 rows = {
     sys.argv[1]: '\t\t"GET /legion/v1/merge-order-probe": {none: "the merge-order test\'s probe; " + noFact},\n',
     sys.argv[2]: '\t\t"GET /legion/v1/merge-order-probe": noBody,\n',
+    sys.argv[3]: '\t\t"GET /legion/v1/merge-order-probe": {notRead: "the merge-order probe answers only its constant boolean and reads no claim or check"},\n',
 }
 for path, row in rows.items():
     text = open(path).read()
     match = re.search(r'^\t\t"GET /readyz": .*\n', text, re.M)
-    assert match, path + ": no GET /readyz row to add the probe's row after"
-    open(path, "w").write(text[:match.end()] + row + text[match.end():])
+    assert match, path + ": no GET /readyz row to add the probe's row before"
+    open(path, "w").write(text[:match.start()] + row + text[match.start():])
 PY
-  gofmt -w "$api/fact_apply_test.go" "$api/storable_text_test.go"
+  gofmt -w "$api/fact_apply_test.go" "$api/storable_text_test.go" "$api/look_id_hidden_test.go"
   gofmt -w "$entry"
   branch_a_test_rows "$entry"
 }

@@ -159,6 +159,8 @@ filegroup(
         ":action_setup_bun",
         "//:.github/ci-images.yaml",
         "//.github/actions/install-llvm:all_files",
+        "//:github_llvm",
+        "//packages/proof-editor:scripts/build-engine-bundle.ts",
     ],
 )
 
@@ -318,6 +320,7 @@ filegroup(
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         "//.github/scripts:mirror-ci-images.sh",
         "//:github_docker",
+        "//:github_llvm",
         "//:github_pgvector_textsearch",
         "//docs/site:media/walkthroughs/legion-operator/record-casts.sh",
         "//packages/daemon:docker/worker.Dockerfile",
@@ -741,6 +744,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_llvm",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":postgres_service_settings",
@@ -1159,6 +1163,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_jj",
+        ":action_install_llvm",
         ":action_install_omp",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
