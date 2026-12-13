@@ -61,6 +61,7 @@ type rolePulseSummary struct {
 	Registrations        []envoyload.RegistrationTranscript `json:"registrations"`
 	Frames               []envoyload.FrameTranscript        `json:"frames"`
 	ControlEvents        []listenertest.Event               `json:"control_events"`
+	Preparation          *rolePulsePreparationLedger        `json:"preparation"`
 	Wire                 rolePulseWireSummary               `json:"wire"`
 	Samples              []rolePulseSample                  `json:"samples"`
 	Release              []rolePulseRelease                 `json:"release"`
@@ -142,18 +143,19 @@ type rolePulsePopulation struct {
 }
 
 type rolePulseRig struct {
-	stack     *Stack
-	listener  *listenertest.Listener
-	sessions  *envoyload.ListenerSessions
-	js        nats.JetStreamContext
-	probe     *rolePulseWire
-	cfg       rolePulseConfig
-	holds     map[string]listenertest.Hold
-	ids       map[string][]string
-	roles     map[string]string
-	frameCuts map[string]uint64
-	ctx       context.Context
-	out       string
+	stack       *Stack
+	listener    *listenertest.Listener
+	sessions    *envoyload.ListenerSessions
+	js          nats.JetStreamContext
+	probe       *rolePulseWire
+	cfg         rolePulseConfig
+	holds       map[string]listenertest.Hold
+	ids         map[string][]string
+	roles       map[string]string
+	frameCuts   map[string]uint64
+	ctx         context.Context
+	out         string
+	preparation rolePulsePreparationLedger
 }
 
 type rolePulseArm struct {
@@ -250,13 +252,34 @@ func TestRoleFrameRedeliveryDiagnostic(t *testing.T) {
 
 func (a *rolePulseArm) run(t *testing.T, cfg rolePulseConfig) {
 	identity := a.summary.Identity
-	rig := &rolePulseRig{cfg: cfg, out: a.dir}
+	rig := &rolePulseRig{cfg: cfg, out: a.dir, preparation: rolePulsePreparationLedger{Arm: a.summary.Cohort, Status: "preparing",
+		CutMeaning: "one successful Control.Events(after=previous_cut) snapshot before the session's first publish; the cut is its last event, or the previous cut for an empty snapshot; events appended after that server snapshot are not included",
+		Limitations: []string{
+			"Control.Events exposes returned event count and end-to-end cursor elapsed, not response bytes or separate request, body-read and JSON-decode boundaries.",
+			"First-publish HTTP boundaries are net/http transport start/end, WroteRequest callbacks and GotFirstResponseByte; they are not listener admission, handler or backend storage timestamps.",
+			"An absent HTTP callback or status remains missing; it does not establish that no bytes were sent or that nothing stored. Later publishes retain operation timing and frame identity but do not install HTTP tracing.",
+			"Frame completion is the driver's observed received-only transcript cut. Held completion is the successful existing Holds read, not the exact server barrier-reach time.",
+			"An operation that fails inside a shared helper retains failed_without_return and the original test output; no replacement cursor read is made during capture.",
+		}}}
+	a.summary.Preparation = &rig.preparation
 	t.Cleanup(func() { a.finish(t, rig) })
+	preparing := true
+	defer func() {
+		if preparing {
+			rig.capturePreparation(t, "failed")
+		}
+	}()
 	rig.start(t, identity)
 	rig.populate(t)
-	identity["topology"] = rig.topology(t)
+	rig.prepare(t, rolePulsePreparation{Operation: "topology"}, func(*rolePulsePreparation) error {
+		identity["topology"] = rig.topology(t)
+		return nil
+	})
 	for _, name := range []string{"role", "non_role"} {
-		rig.awaitHeld(t, rig.ids[name])
+		rig.prepare(t, rolePulsePreparation{Cohort: name, Operation: "await_held"}, func(row *rolePulsePreparation) error {
+			rig.awaitHeld(t, rig.ids[name], row)
+			return nil
+		})
 	}
 	var latest time.Time
 	for _, frame := range rig.sessions.Transcripts() {
@@ -269,9 +292,15 @@ func (a *rolePulseArm) run(t *testing.T, cfg rolePulseConfig) {
 	}
 	aged := latest.Add(cfg.Age)
 	a.summary.BacklogStoredThrough, a.summary.AgedUntil = &latest, &aged
-	if err := apartUntil(rig.ctx, aged); err != nil {
-		t.Fatal(err)
+	rig.prepare(t, rolePulsePreparation{Operation: "age"}, func(*rolePulsePreparation) error {
+		return apartUntil(rig.ctx, aged)
+	})
+	preparing = false
+	status := "completed"
+	if t.Failed() {
+		status = "failed"
 	}
+	rig.capturePreparation(t, status)
 	rig.measure(t, a.summary)
 }
 
@@ -411,25 +440,49 @@ func (r *rolePulseRig) start(t *testing.T, identity map[string]any) {
 func (r *rolePulseRig) populate(t *testing.T) {
 	t.Helper()
 	for _, id := range []string{"pulse-sender", "pulse-role-sentinel", "pulse-stored-sentinel"} {
-		if err := r.sessions.StartSession(r.ctx, envoyload.SessionSpec{ID: id, Listener: r.stack.MachineID,
-			Topics: []string{"notifications.slack." + id}, Policy: envoyload.AnswerPolicy{DoneShare: 1}, RegistrationInterval: 30 * time.Second}); err != nil {
-			t.Fatal(err)
-		}
+		r.prepare(t, rolePulsePreparation{Cohort: "auxiliary", Session: id, Operation: "StartSession"}, func(*rolePulsePreparation) error {
+			return r.sessions.StartSession(r.ctx, envoyload.SessionSpec{ID: id, Listener: r.stack.MachineID,
+				Topics: []string{"notifications.slack." + id}, Policy: envoyload.AnswerPolicy{DoneShare: 1}, RegistrationInterval: 30 * time.Second})
+		})
 	}
-	if err := r.sessions.BindRole(r.ctx, "pulse-role-sentinel", "role-pulse-sentinel"); err != nil {
-		t.Fatal(err)
-	}
+	r.prepare(t, rolePulsePreparation{Cohort: "auxiliary", Session: "pulse-role-sentinel", Operation: "BindRole"}, func(*rolePulsePreparation) error {
+		return r.sessions.BindRole(r.ctx, "pulse-role-sentinel", "role-pulse-sentinel")
+	})
+	var cursor uint64
 	for i := range r.cfg.Sessions {
 		for _, cohort := range []string{"role", "non_role"} {
 			id := r.ids[cohort][i]
-			if err := r.sessions.StartSession(r.ctx, envoyload.SessionSpec{ID: id, Listener: r.stack.MachineID,
-				Topics: []string{"notifications.slack." + id}, Policy: envoyload.AnswerPolicy{ReceivedShare: 1}, RegistrationInterval: 30 * time.Second}); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.sessions.BindRole(r.ctx, id, r.roles[id]); err != nil {
-				t.Fatal(err)
-			}
-			r.frameCuts[id] = r.listener.Control.Seq(t)
+			step := rolePulsePreparation{Cohort: cohort, Index: &i, Session: id, Operation: "StartSession"}
+			r.prepare(t, step, func(*rolePulsePreparation) error {
+				return r.sessions.StartSession(r.ctx, envoyload.SessionSpec{ID: id, Listener: r.stack.MachineID,
+					Topics: []string{"notifications.slack." + id}, Policy: envoyload.AnswerPolicy{ReceivedShare: 1}, RegistrationInterval: 30 * time.Second})
+			})
+			step.Operation = "BindRole"
+			r.prepare(t, step, func(*rolePulsePreparation) error {
+				return r.sessions.BindRole(r.ctx, id, r.roles[id])
+			})
+			step.Operation = "cursor"
+			r.prepare(t, step, func(row *rolePulsePreparation) error {
+				after := cursor
+				row.CursorAfter = &after
+				if err := r.ctx.Err(); err != nil {
+					return err
+				}
+				events := r.listener.Control.Events(t, after)
+				contextErr := r.ctx.Err()
+				// Events has its own timer for the same shared give-up; that timer can fire first.
+				if deadline, ok := r.ctx.Deadline(); contextErr == nil && ok && !time.Now().Before(deadline) {
+					contextErr = context.DeadlineExceeded
+				}
+				cut, err := rolePulsePreparationCut(after, events, contextErr)
+				if err != nil {
+					return err
+				}
+				count := len(events)
+				row.CursorCut, row.CursorEvents = &cut, &count
+				cursor, r.frameCuts[id] = cut, cut
+				return nil
+			})
 			for frame := range r.cfg.Frames {
 				topic := "notifications.slack." + id
 				if cohort == "role" {
@@ -440,29 +493,51 @@ func (r *rolePulseRig) populate(t *testing.T) {
 					t.Fatal("ROLE_PULSE_PAYLOAD_BYTES cannot hold the backlog's frame identity")
 				}
 				payload := prefix + strings.Repeat("x", r.cfg.PayloadBytes-len(prefix))
-				if err := r.sessions.PublishTopic(r.ctx, "pulse-sender", topic, payload); err != nil {
-					t.Fatal(err)
-				}
+				publish := step
+				publish.Operation, publish.Frame, publish.Topic = "PublishTopic", &frame, topic
+				publish.PayloadPrefix, publish.PayloadBytes = prefix, &r.cfg.PayloadBytes
+				r.prepare(t, publish, func(row *rolePulsePreparation) error {
+					ctx := r.ctx
+					if frame == 0 {
+						trace := &rolePulseHTTPTrace{}
+						ctx = context.WithValue(ctx, rolePulseHTTPKey{}, &rolePulseHTTPObservation{preparation: trace})
+						defer func() { row.HTTP = trace.snapshot() }()
+					}
+					return r.sessions.PublishTopic(ctx, "pulse-sender", topic, payload)
+				})
 			}
-			testwait.Until(t, "the backlog of "+id+" to reach its received-only session", func() (int, bool) {
-				seen := map[uint64]bool{}
-				for _, f := range r.sessions.Transcripts() {
-					if f.SessionID != id {
-						continue
+			step.Operation, step.Expected = "await_frames", &r.cfg.Frames
+			r.prepare(t, step, func(row *rolePulsePreparation) error {
+				testwait.Until(t, "the backlog of "+id+" to reach its received-only session", func() (int, bool) {
+					seen := map[uint64]bool{}
+					row.Frames = row.Frames[:0]
+					for _, f := range r.sessions.Transcripts() {
+						if f.SessionID != id {
+							continue
+						}
+						row.Frames = append(row.Frames, f)
+						if f.AnswerWord != bus.RelayReplyReceived || f.AnswerErr != "" || f.StoredAt.IsZero() || f.StreamSeq == 0 {
+							t.Fatalf("invalid never-acknowledging backlog transcript: %+v", f)
+						}
+						seen[f.StreamSeq] = true
 					}
-					if f.AnswerWord != bus.RelayReplyReceived || f.AnswerErr != "" || f.StoredAt.IsZero() || f.StreamSeq == 0 {
-						t.Fatalf("invalid never-acknowledging backlog transcript: %+v", f)
-					}
-					seen[f.StreamSeq] = true
-				}
-				return len(seen), len(seen) == r.cfg.Frames
+					count := len(seen)
+					row.Observed = &count
+					return count, count == r.cfg.Frames
+				})
+				return nil
 			})
-			r.holds[id] = r.listener.Control.Arm(t, listenertest.BarrierRelayBeforePull, listenertest.Selector{SessionID: id})
+			step.Operation, step.Expected = "Arm", nil
+			r.prepare(t, step, func(row *rolePulsePreparation) error {
+				hold := r.listener.Control.Arm(t, listenertest.BarrierRelayBeforePull, listenertest.Selector{SessionID: id})
+				row.Hold, r.holds[id] = hold.ID, hold
+				return nil
+			})
 		}
 	}
 }
 
-func (r *rolePulseRig) awaitHeld(t *testing.T, ids []string) {
+func (r *rolePulseRig) awaitHeld(t *testing.T, ids []string, preparation *rolePulsePreparation) {
 	t.Helper()
 	testwait.Until(t, "every backlog relay to hold its next pull", func() (int, bool) {
 		held := map[string]bool{}
@@ -472,10 +547,19 @@ func (r *rolePulseRig) awaitHeld(t *testing.T, ids []string) {
 			}
 		}
 		count := 0
+		if preparation != nil {
+			preparation.MissingSessions = preparation.MissingSessions[:0]
+		}
 		for _, id := range ids {
 			if held[id] {
 				count++
+			} else if preparation != nil {
+				preparation.MissingSessions = append(preparation.MissingSessions, id)
 			}
+		}
+		if preparation != nil {
+			expected := len(ids)
+			preparation.Expected, preparation.Observed = &expected, &count
 		}
 		return count, count == len(ids)
 	})
@@ -525,7 +609,7 @@ func (r *rolePulseRig) measure(t *testing.T, summary *rolePulseSummary) {
 	close(fire)
 	r.window(t, summary, "pulse", r.cfg.Pulse)
 	releases.Wait()
-	r.awaitHeld(t, ids)
+	r.awaitHeld(t, ids, nil)
 	summary.Populations = append(summary.Populations, r.population(t, "other_cohort_held_after", r.ids[other]))
 	summary.Populations = append(summary.Populations, r.population(t, "held_after", ids))
 	if drained := time.Now().UTC(); r.probe.summary(cut, drained).UnansweredClaimReads == 0 {

@@ -639,7 +639,7 @@ func deliveryApplyStart(t *testing.T, out string, identity map[string]any) *deli
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.direct, err = nats.Connect(r.wire.proxy.URL(), option, nats.Name("delivery-apply-direct"), nats.Timeout(5*time.Second), nats.MaxReconnects(5))
+	r.direct, err = nats.Connect(r.wire.proxy.URL(), option, nats.Name("delivery-apply-direct"), nats.CustomInboxPrefix(bus.IntakeReceiverInbox), nats.Timeout(5*time.Second), nats.MaxReconnects(5))
 	if err != nil {
 		t.Fatal(err)
 	}

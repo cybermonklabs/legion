@@ -3,12 +3,15 @@
 package harness
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/loadtest/envoyload"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -307,6 +311,141 @@ func TestRolePulseWireSummaryClipsToItsWindow(t *testing.T) {
 	}
 }
 
+func TestRolePulsePreparationCutRejectsCanceledSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		after  uint64
+		events []listenertest.Event
+		ctxErr error
+		want   uint64
+	}{
+		{name: "delta", after: 40, events: []listenertest.Event{{Seq: 41}, {Seq: 47}}, want: 47},
+		{name: "empty delta preserves the carried cut", after: 47, want: 47},
+		{name: "canceled empty read is not an empty snapshot", after: 47, ctxErr: context.Canceled, want: 47},
+		{name: "deadline during a read cannot advance the cut", after: 47, events: []listenertest.Event{{Seq: 48}}, ctxErr: context.DeadlineExceeded, want: 47},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := rolePulsePreparationCut(row.after, row.events, row.ctxErr)
+			if got != row.want || !errors.Is(err, row.ctxErr) {
+				t.Fatalf("cut = %d, error = %v; want %d, %v", got, err, row.want, row.ctxErr)
+			}
+		})
+	}
+}
+
+type rolePulsePreparationLedger struct {
+	Arm         string                 `json:"arm"`
+	Status      string                 `json:"status"`
+	CapturedAt  time.Time              `json:"captured_at"`
+	Capture     string                 `json:"capture"`
+	CutMeaning  string                 `json:"cut_meaning"`
+	Limitations []string               `json:"limitations"`
+	Operations  []rolePulsePreparation `json:"operations"`
+}
+
+type rolePulsePreparation struct {
+	Arm               string                      `json:"arm"`
+	Cohort            string                      `json:"cohort"`
+	Index             *int                        `json:"index"`
+	Session           string                      `json:"session"`
+	Frame             *int                        `json:"frame"`
+	Operation         string                      `json:"operation"`
+	StartedAt         time.Time                   `json:"started_at"`
+	FinishedAt        time.Time                   `json:"finished_at"`
+	ElapsedNS         int64                       `json:"elapsed_ns"`
+	SharedDeadline    *time.Time                  `json:"shared_deadline"`
+	RemainingBeforeNS *int64                      `json:"remaining_before_ns"`
+	RemainingAfterNS  *int64                      `json:"remaining_after_ns"`
+	ContextBefore     string                      `json:"context_error_before"`
+	ContextAfter      string                      `json:"context_error_after"`
+	Status            string                      `json:"status"`
+	Error             string                      `json:"error"`
+	Topic             string                      `json:"topic,omitempty"`
+	PayloadPrefix     string                      `json:"payload_identity_prefix,omitempty"`
+	PayloadBytes      *int                        `json:"payload_bytes,omitempty"`
+	Hold              string                      `json:"hold,omitempty"`
+	Expected          *int                        `json:"expected,omitempty"`
+	Observed          *int                        `json:"observed,omitempty"`
+	MissingSessions   []string                    `json:"missing_sessions,omitempty"`
+	Frames            []envoyload.FrameTranscript `json:"frames,omitempty"`
+	CursorAfter       *uint64                     `json:"cursor_requested_after,omitempty"`
+	CursorCut         *uint64                     `json:"cursor_cut,omitempty"`
+	CursorEvents      *int                        `json:"cursor_events,omitempty"`
+	HTTP              *rolePulsePreparationHTTP   `json:"http,omitempty"`
+}
+
+func rolePulsePreparationCut(after uint64, events []listenertest.Event, ctxErr error) (uint64, error) {
+	if ctxErr != nil {
+		return after, ctxErr
+	}
+	if len(events) != 0 {
+		after = events[len(events)-1].Seq
+	}
+	return after, nil
+}
+
+func (r *rolePulseRig) prepare(t *testing.T, row rolePulsePreparation, call func(*rolePulsePreparation) error) {
+	t.Helper()
+	started := time.Now()
+	row.Arm, row.StartedAt = r.preparation.Arm, started.UTC()
+	if err := r.ctx.Err(); err != nil {
+		row.ContextBefore = err.Error()
+	}
+	deadline, bounded := r.ctx.Deadline()
+	if bounded {
+		stamp, remaining := deadline.UTC(), deadline.Sub(started).Nanoseconds()
+		row.SharedDeadline, row.RemainingBeforeNS = &stamp, &remaining
+	}
+	returned, failedBefore := false, t.Failed()
+	var err, contextAfter error
+	var finished time.Time
+	defer func() {
+		if !returned {
+			finished, contextAfter = time.Now(), r.ctx.Err()
+		}
+		row.FinishedAt, row.ElapsedNS = finished.UTC(), finished.Sub(started).Nanoseconds()
+		if contextAfter != nil {
+			row.ContextAfter = contextAfter.Error()
+		}
+		if bounded {
+			remaining := deadline.Sub(finished).Nanoseconds()
+			row.RemainingAfterNS = &remaining
+		}
+		row.Status = "completed"
+		switch {
+		case !returned:
+			row.Status, row.Error = "failed_without_return", "the operation did not return; the original failure remains in the test output"
+		case err != nil:
+			row.Status, row.Error = "failed", r.stack.clean(err.Error())
+		case !failedBefore && t.Failed():
+			row.Status, row.Error = "failed_without_error", "the operation reported a test failure without returning an error; see the original test output"
+		}
+		r.preparation.Operations = append(r.preparation.Operations, row)
+	}()
+	err = call(&row)
+	finished, contextAfter = time.Now(), r.ctx.Err()
+	returned = true
+	if err != nil {
+		index, frame := "not_applicable", "not_applicable"
+		if row.Index != nil {
+			index = fmt.Sprint(*row.Index)
+		}
+		if row.Frame != nil {
+			frame = fmt.Sprint(*row.Frame)
+		}
+		t.Fatalf("preparation arm=%s cohort=%s session=%s operation=%s index=%s frame=%s: %v",
+			row.Arm, row.Cohort, row.Session, row.Operation, index, frame, err)
+	}
+}
+
+func (r *rolePulseRig) capturePreparation(t *testing.T, status string) {
+	t.Helper()
+	r.preparation.Status, r.preparation.CapturedAt = status, time.Now().UTC()
+	r.preparation.Capture = "before session Abandon and child-process teardown"
+	writeJSON(t, filepath.Join(r.out, "role-redelivery-preparation.json"), r.preparation)
+}
+
 type rolePulseTextReading struct {
 	Path  string  `json:"path"`
 	Value *string `json:"value"`
@@ -540,6 +679,8 @@ func rolePulseReadIdentity(t testing.TB) map[string]any {
 		"cmd/listener/confirmed.go", "cmd/listener/observation_hooks_control.go", "internal/bus/session_pull.go", "internal/bus/session_consumers.go",
 		"internal/store/roles.go", "internal/intake/proctest/wire.go", "internal/intake/harness/stack_test.go", "internal/intake/harness/program_test.go",
 		"internal/intake/harness/role_redelivery_diagnostic_test.go", "internal/intake/harness/role_redelivery_observe_test.go",
+		"cmd/listener/observation_barriers.go", "internal/listenertest/control.go", "internal/testwait/testwait.go",
+		"loadtest/listenerclient/listenerclient.go",
 		"loadtest/envoyload/profiles.go", "loadtest/envoyload/sessions_listener.go"} {
 		row := rolePulseFile(filepath.Join(module, relative))
 		row["path"] = relative
@@ -600,17 +741,131 @@ func rolePulseClaimLogs(summary *rolePulseSummary, stack *Stack, lines string) {
 type rolePulseHTTPKey struct{}
 
 type rolePulseHTTPObservation struct {
-	status int
+	status      int
+	preparation *rolePulseHTTPTrace
 }
 
 type rolePulseHTTPTransport struct {
 	base http.RoundTripper
 }
 
+type rolePulseHTTPWrite struct {
+	At    time.Time `json:"at"`
+	Error string    `json:"error"`
+}
+
+type rolePulsePreparationHTTP struct {
+	Method              string               `json:"method"`
+	Path                string               `json:"path"`
+	RoundTripStartedAt  *time.Time           `json:"round_trip_started_at"`
+	RoundTripFinishedAt *time.Time           `json:"round_trip_finished_at"`
+	Writes              []rolePulseHTTPWrite `json:"wrote_request"`
+	FirstResponseByteAt *time.Time           `json:"first_response_byte_at"`
+	Status              *int                 `json:"status"`
+	Error               string               `json:"round_trip_error"`
+	Missing             []string             `json:"missing"`
+}
+
+type rolePulseHTTPTrace struct {
+	mu      sync.Mutex
+	reading rolePulsePreparationHTTP
+}
+
+func (p *rolePulseHTTPTrace) snapshot() *rolePulsePreparationHTTP {
+	p.mu.Lock()
+	result := p.reading
+	result.Writes = slices.Clone(result.Writes)
+	p.mu.Unlock()
+	if result.RoundTripStartedAt == nil {
+		result.Missing = append(result.Missing, "round_trip_start")
+	}
+	if result.RoundTripFinishedAt == nil {
+		result.Missing = append(result.Missing, "round_trip_end")
+	}
+	if len(result.Writes) == 0 {
+		result.Missing = append(result.Missing, "wrote_request_callback")
+	}
+	if result.FirstResponseByteAt == nil {
+		result.Missing = append(result.Missing, "first_response_byte_callback")
+	}
+	if result.Status == nil {
+		result.Missing = append(result.Missing, "http_status")
+	}
+	return &result
+}
+
+func TestRolePulsePreparationHTTPKeepsMissingBoundaries(t *testing.T) {
+	t.Parallel()
+	trace := &rolePulseHTTPTrace{}
+	missing := trace.snapshot()
+	if missing.RoundTripStartedAt != nil || missing.RoundTripFinishedAt != nil || len(missing.Writes) != 0 || missing.FirstResponseByteAt != nil || missing.Status != nil {
+		t.Fatalf("unobserved HTTP boundaries = %+v, want unavailable timestamps and status", missing)
+	}
+	if want := []string{"round_trip_start", "round_trip_end", "wrote_request_callback", "first_response_byte_callback", "http_status"}; !slices.Equal(missing.Missing, want) {
+		t.Fatalf("missing HTTP boundaries = %v, want %v", missing.Missing, want)
+	}
+	start := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Second)
+	status := http.StatusServiceUnavailable
+	trace.reading = rolePulsePreparationHTTP{RoundTripStartedAt: &start, RoundTripFinishedAt: &end, Status: &status,
+		Writes: []rolePulseHTTPWrite{{At: start, Error: "write failed"}}, Error: "transport failed"}
+	partial := trace.snapshot()
+	if partial.Status == nil || *partial.Status != http.StatusServiceUnavailable || len(partial.Writes) != 1 || partial.Writes[0].Error != "write failed" || partial.Error != "transport failed" || partial.FirstResponseByteAt != nil {
+		t.Fatalf("partial HTTP observation = %+v, want the real refusal/write error with no first byte imputed", partial)
+	}
+	if want := []string{"first_response_byte_callback"}; !slices.Equal(partial.Missing, want) {
+		t.Fatalf("missing partial HTTP boundaries = %v, want %v", partial.Missing, want)
+	}
+}
+
 func (t rolePulseHTTPTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	observation, _ := request.Context().Value(rolePulseHTTPKey{}).(*rolePulseHTTPObservation)
+	var trace *rolePulseHTTPTrace
+	if observation != nil {
+		trace = observation.preparation
+	}
+	if trace != nil {
+		started := time.Now().UTC()
+		trace.mu.Lock()
+		trace.reading.Method, trace.reading.Path = request.Method, request.URL.Path
+		trace.reading.RoundTripStartedAt = &started
+		trace.mu.Unlock()
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				row := rolePulseHTTPWrite{At: time.Now().UTC()}
+				if info.Err != nil {
+					row.Error = info.Err.Error()
+				}
+				trace.mu.Lock()
+				trace.reading.Writes = append(trace.reading.Writes, row)
+				trace.mu.Unlock()
+			},
+			GotFirstResponseByte: func() {
+				at := time.Now().UTC()
+				trace.mu.Lock()
+				if trace.reading.FirstResponseByteAt == nil {
+					trace.reading.FirstResponseByteAt = &at
+				}
+				trace.mu.Unlock()
+			},
+		}))
+	}
 	response, err := t.base.RoundTrip(request)
-	if observation, ok := request.Context().Value(rolePulseHTTPKey{}).(*rolePulseHTTPObservation); ok && response != nil {
+	if observation != nil && response != nil {
 		observation.status = response.StatusCode
+	}
+	if trace != nil {
+		finished := time.Now().UTC()
+		trace.mu.Lock()
+		trace.reading.RoundTripFinishedAt = &finished
+		if response != nil {
+			status := response.StatusCode
+			trace.reading.Status = &status
+		}
+		if err != nil {
+			trace.reading.Error = err.Error()
+		}
+		trace.mu.Unlock()
 	}
 	return response, err
 }
