@@ -846,9 +846,7 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
     rendered = printed.map((item) => original.card(renderSessionAnswerItemAt(item, options.asOf)));
   }
   const drawn = rendered;
-  const blocks = printed.flatMap((item, index) =>
-    isHeld(item) ? [] : [drawn[index] as string]
-  );
+  const blocks = printed.flatMap((item, index) => (isHeld(item) ? [] : [drawn[index] as string]));
   const items = snapshot.items.filter((item) => !isHeld(item));
   // The items left out here are among those the server sent, so the count of the ones it did not
   // send stays what it was.

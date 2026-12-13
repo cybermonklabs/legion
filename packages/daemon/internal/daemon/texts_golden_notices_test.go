@@ -591,19 +591,19 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		return stands
 	}
 	why := []record.ConflictWhy{record.ConflictCheckNotGreen, record.ConflictRulesUnread}[r.n-1]
-	b.notice(r, "conflict", arch, workflow.ChecksRedNotice(standing(phase.Reviewing), pr, why),
+	b.notice(r, "conflict", arch, workflow.ChecksRedNotice(standing(phase.Reviewing), pr, why, claim.RoleImplementer),
 		goldenWant("issue", issue.Key, "phase", phase.Reviewing, "conflicts_with", pr.Base, "head", head, "pull_request", ref, "why", why,
 			"asked", claim.RoleImplementer))
-	b.notice(r, "merging", arch, workflow.ChecksRedNotice(standing(phase.Merging), pr, record.ConflictMergeNext),
+	b.notice(r, "merging", arch, workflow.ChecksRedNotice(standing(phase.Merging), pr, record.ConflictMergeNext, claim.RoleMerger),
 		goldenWant("issue", issue.Key, "phase", phase.Merging, "conflicts_with", pr.Base, "head", head, "pull_request", ref, "why", record.ConflictMergeNext,
 			"asked", claim.RoleMerger))
 	unbased := record.PullRequest{Issue: issue.Key, Repo: r.repo, Number: 750 + r.n, HeadSHA: r.sha("notice/no-base/head")}
-	b.notice(r, "no-base", arch, workflow.ChecksRedNotice(standing(phase.Merging), unbased, record.ConflictMergeNext),
+	b.notice(r, "no-base", arch, workflow.ChecksRedNotice(standing(phase.Merging), unbased, record.ConflictMergeNext, claim.RoleMerger),
 		goldenWant("issue", issue.Key, "phase", phase.Merging, "head", unbased.HeadSHA, "pull_request", texts.PullRequestRef(r.repo, unbased.Number),
 			"why", record.ConflictMergeNext, "asked", claim.RoleMerger))
 	heldFrom := standing(phase.Held)
 	heldFrom.Hold = &record.Hold{From: phase.Testing, Reason: []record.HoldReason{"", record.HoldEscalated}[r.n-1]}
-	b.notice(r, "held", arch, workflow.ChecksRedNotice(heldFrom, pr, why),
+	b.notice(r, "held", arch, workflow.ChecksRedNotice(heldFrom, pr, why, claim.RoleImplementer),
 		goldenWant("issue", issue.Key, "phase", phase.Testing, "hold", []string{texts.HoldFailure, texts.HoldEscalation}[r.n-1],
 			"conflicts_with", pr.Base, "head", head, "pull_request", ref, "why", why, "asked", claim.RoleImplementer))
 	stuck := goldenStuckRequest(r)

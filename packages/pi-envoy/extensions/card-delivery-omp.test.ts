@@ -18,6 +18,7 @@ import {
   call,
   deleteRelayCapturingStreams,
   deliveryFor,
+  type Interactive,
   isSelfCheck,
   isSummarization,
   messageStream,
@@ -26,7 +27,6 @@ import {
   ompRoot,
   type Request,
   type Rpc,
-  type Interactive,
   resumeId,
   STANDIN_STREAM_ID,
   sendRelayFrame,
@@ -1941,7 +1941,10 @@ test.skipIf(skip)("every other card starts a turn as today", async () => {
         return card.text;
       },
     ],
-    ["a message Dispatch delivers at low", (card) => session.send(card.label, undefined, { urgency: "low" })],
+    [
+      "a message Dispatch delivers at low",
+      (card) => session.send(card.label, undefined, { urgency: "low" }),
+    ],
     [
       "an ask's card from Dispatch at low",
       async (card) => {

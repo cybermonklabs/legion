@@ -55,7 +55,7 @@ func TestAProductionCheckRecordedBefore20261122011615HasNoReportTime(t *testing.
 		var check *record.ProductionCheck
 		if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			check, err = record.NewStore().ProductionCheck(ctx, tx, "LEGION-208")
+			check, err = record.NewStore().ProductionCheckAt(ctx, tx, "LEGION-208", opened)
 			return err
 		}); err != nil || check == nil {
 			t.Fatalf("%s: read the production check: %+v, %v", when, check, err)

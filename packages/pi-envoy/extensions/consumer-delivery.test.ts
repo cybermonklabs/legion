@@ -623,43 +623,46 @@ describe("consumer delivery", () => {
   // (packages/daemon/internal/podsafety/podsafety.go), the session is rows in a database and the
   // file the host names is never on disk. The file case is the control.
   for (const storage of ["file", "sql"] as const) {
-    test(`a low card stored on an idle session is answered done and the resume point passes it (${storage} storage)`, inRow(async () => {
-      const directory = mkdtempSync(join(tmpdir(), "envoy-low-consumer-"));
-      const sessionFile = join(directory, "session.jsonl");
-      if (storage === "file") writeFileSync(sessionFile, "");
-      try {
-        const session = await bootConsumer(`consumer-low-${storage}`, {
-          storesNextTurn: true,
-          sessionFile,
-          // The session has had its first reply: its store holds every entry from here on.
-          entries: [
-            {
-              type: "message",
-              message: { role: "assistant", content: [], stopReason: "stop" },
-            },
-          ],
-        });
-        const low = session.relay(
-          5,
-          daemonEnvelope("stored notice", `consumer-low-${storage}`, { urgency: "low" })
-        );
-        await until("the stored card", () =>
-          session.events.includes(`stored evt-consumer-low-${storage}`)
-        );
-        const later = session.relay(6, peer(`after-low-${storage}`));
-        await until("the later card's done", () => session.replies(later).includes("done"));
-        await session.tick();
-        await session.tick();
+    test(
+      `a low card stored on an idle session is answered done and the resume point passes it (${storage} storage)`,
+      inRow(async () => {
+        const directory = mkdtempSync(join(tmpdir(), "envoy-low-consumer-"));
+        const sessionFile = join(directory, "session.jsonl");
+        if (storage === "file") writeFileSync(sessionFile, "");
+        try {
+          const session = await bootConsumer(`consumer-low-${storage}`, {
+            storesNextTurn: true,
+            sessionFile,
+            // The session has had its first reply: its store holds every entry from here on.
+            entries: [
+              {
+                type: "message",
+                message: { role: "assistant", content: [], stopReason: "stop" },
+              },
+            ],
+          });
+          const low = session.relay(
+            5,
+            daemonEnvelope("stored notice", `consumer-low-${storage}`, { urgency: "low" })
+          );
+          await until("the stored card", () =>
+            session.events.includes(`stored evt-consumer-low-${storage}`)
+          );
+          const later = session.relay(6, peer(`after-low-${storage}`));
+          await until("the later card's done", () => session.replies(later).includes("done"));
+          await session.tick();
+          await session.tick();
 
-        expect(session.replies(low)).toEqual(["received", "done"]);
-        expect(session.registrations.at(-1)?.delivery?.resume).toEqual({
-          stream_id: STREAM,
-          seq: 6,
-        });
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
-      }
-    }));
+          expect(session.replies(low)).toEqual(["received", "done"]);
+          expect(session.registrations.at(-1)?.delivery?.resume).toEqual({
+            stream_id: STREAM,
+            seq: 6,
+          });
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      })
+    );
   }
 
   // An edge listener relays a session's next frame only while fewer than 16 of its frames are in
@@ -667,66 +670,72 @@ describe("consumer delivery", () => {
   // packages/envoy/cmd/listener/session_relay.go). A low card held through a turn is answered
   // `done` once the session records it, so more held low cards than that bound stop no later
   // card: the `med` card behind them reaches the host while the turn still runs.
-  test("more low cards held through a turn than an edge relay holds in flight stop no later card", inRow(async () => {
-    const session = await bootConsumer("consumer-edge-bound", { turn: "streaming" });
-    const edgeInFlight = 16;
-    const lows = Array.from({ length: edgeInFlight + 1 }, (_, n) =>
-      daemonEnvelope(`held notice ${n}`, `edge-low-${n}`, { urgency: "low" })
-    );
-    const frames = [...lows, daemonEnvelope("med notice", "edge-med", { urgency: "med" })];
-    const inboxes: string[] = [];
-    const inFlight = () =>
-      inboxes.filter(
-        (inbox) => !session.replies(inbox).some((word) => word === "done" || word === "nak")
-      ).length;
-    for (const [index, frame] of frames.entries()) {
-      await until(`a place in flight for frame ${index + 1}`, () => inFlight() < edgeInFlight);
-      inboxes.push(session.relay(index + 1, frame));
-    }
-    await until("the med card", () => session.events.includes("handed evt-edge-med"));
+  test(
+    "more low cards held through a turn than an edge relay holds in flight stop no later card",
+    inRow(async () => {
+      const session = await bootConsumer("consumer-edge-bound", { turn: "streaming" });
+      const edgeInFlight = 16;
+      const lows = Array.from({ length: edgeInFlight + 1 }, (_, n) =>
+        daemonEnvelope(`held notice ${n}`, `edge-low-${n}`, { urgency: "low" })
+      );
+      const frames = [...lows, daemonEnvelope("med notice", "edge-med", { urgency: "med" })];
+      const inboxes: string[] = [];
+      const inFlight = () =>
+        inboxes.filter(
+          (inbox) => !session.replies(inbox).some((word) => word === "done" || word === "nak")
+        ).length;
+      for (const [index, frame] of frames.entries()) {
+        await until(`a place in flight for frame ${index + 1}`, () => inFlight() < edgeInFlight);
+        inboxes.push(session.relay(index + 1, frame));
+      }
+      await until("the med card", () => session.events.includes("handed evt-edge-med"));
 
-    // The turn still streams: each low card was answered done and none was handed.
-    for (const inbox of inboxes.slice(0, lows.length)) {
-      expect(session.replies(inbox)).toEqual(["received", "done"]);
-    }
-    expect(session.events.filter((event) => event.startsWith("handed "))).toEqual([
-      "handed evt-edge-med",
-    ]);
-    expect(session.fixture.deliveries.at(-1)?.options).toEqual({
-      deliverAs: "aside",
-      triggerTurn: true,
-    });
-  }));
+      // The turn still streams: each low card was answered done and none was handed.
+      for (const inbox of inboxes.slice(0, lows.length)) {
+        expect(session.replies(inbox)).toEqual(["received", "done"]);
+      }
+      expect(session.events.filter((event) => event.startsWith("handed "))).toEqual([
+        "handed evt-edge-med",
+      ]);
+      expect(session.fixture.deliveries.at(-1)?.options).toEqual({
+        deliverAs: "aside",
+        triggerTurn: true,
+      });
+    })
+  );
 
   // The listener sends a frame answered `done` to no later process, so the session's own record
   // of a held low card is what keeps it across a stop: the restarted session holds the card again
   // and stores it at its first settled check, where the next turn reads it
   // (dispatch://INFRA-3686/spec R5).
-  test("a low card held through a turn survives a stop with its frame answered done", inRow(async () => {
-    const first = await bootConsumer("consumer-low-stop-a", { turn: "streaming" });
-    const low = first.relay(5, daemonEnvelope("held notice", "low-stop", { urgency: "low" }));
-    await until("the held card's done", () => first.replies(low).includes("done"));
-    expect(first.events.filter((event) => event.startsWith("handed "))).toEqual([]);
-    await first.stop();
+  test(
+    "a low card held through a turn survives a stop with its frame answered done",
+    inRow(async () => {
+      const first = await bootConsumer("consumer-low-stop-a", { turn: "streaming" });
+      const low = first.relay(5, daemonEnvelope("held notice", "low-stop", { urgency: "low" }));
+      await until("the held card's done", () => first.replies(low).includes("done"));
+      expect(first.events.filter((event) => event.startsWith("handed "))).toEqual([]);
+      await first.stop();
 
-    const second = await bootConsumer("consumer-low-stop-b", {
-      entries: first.entries(),
-      storesNextTurn: true,
-    });
-    expect(second.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 5 });
-    await until("the held card stored", () => second.events.includes("stored evt-low-stop"));
-    expect(second.fixture.deliveries.map((delivery) => delivery.options)).toEqual([
-      { deliverAs: "nextTurn", triggerTurn: false },
-    ]);
-    expect(String(second.fixture.deliveries[0]?.content)).toContain("held notice");
+      const second = await bootConsumer("consumer-low-stop-b", {
+        entries: first.entries(),
+        storesNextTurn: true,
+      });
+      expect(second.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 5 });
+      await until("the held card stored", () => second.events.includes("stored evt-low-stop"));
+      expect(second.fixture.deliveries.map((delivery) => delivery.options)).toEqual([
+        { deliverAs: "nextTurn", triggerTurn: false },
+      ]);
+      expect(String(second.fixture.deliveries[0]?.content)).toContain("held notice");
 
-    // Stored before a third start: that start holds nothing again.
-    await second.stop();
-    const third = await bootConsumer("consumer-low-stop-c", {
-      entries: second.entries(),
-      storesNextTurn: true,
-    });
-    await settle();
-    expect(third.fixture.deliveries).toEqual([]);
-  }));
+      // Stored before a third start: that start holds nothing again.
+      await second.stop();
+      const third = await bootConsumer("consumer-low-stop-c", {
+        entries: second.entries(),
+        storesNextTurn: true,
+      });
+      await settle();
+      expect(third.fixture.deliveries).toEqual([]);
+    })
+  );
 });

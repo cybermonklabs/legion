@@ -644,18 +644,24 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, worke
 	if err != nil {
 		return Standing{}, err
 	}
-	if pr != nil && pr.Number != 0 {
-		at.pullRequest = pullRequestRef(*pr)
-		at.pullRequestState = string(pr.State)
+	return e.withPullRequests(ctx, tx, s, pr, at)
+}
+
+// withPullRequests keeps starts and retries on the same scoped own/linked PR facts.
+func (e *Engine) withPullRequests(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest, at Standing) (Standing, error) {
+	if own != nil && own.Number != 0 {
+		at.pullRequest = pullRequestRef(*own)
+		at.pullRequestState = string(own.State)
 	}
-	if worksLinks(s) {
-		pulls, err := e.issuePullRequests(ctx, tx, s.issue, pr)
-		if err != nil {
-			return Standing{}, err
-		}
-		at.facts.LinkedPullRequests = linkedPullRequestFacts(issue, pulls)
-		at.facts.NoOwnPullRequest = at.pullRequest == "" && len(at.facts.LinkedPullRequests) > 0
+	if !worksLinks(s) {
+		return at, nil
 	}
+	pulls, err := e.issuePullRequests(ctx, tx, s.issue, own)
+	if err != nil {
+		return Standing{}, err
+	}
+	at.facts.LinkedPullRequests = linkedPullRequestFacts(s.issue, pulls)
+	at.facts.NoOwnPullRequest = at.pullRequest == "" && len(at.facts.LinkedPullRequests) > 0
 	return at, nil
 }
 

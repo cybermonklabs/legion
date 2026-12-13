@@ -454,7 +454,7 @@ func (b *goldenBuild) mergedKinds(r goldenRendering) {
 		case record.LinkRefusedFork:
 			want["fork"] = detail
 		case record.LinkRefusedOtherIssue:
-			want["other_issue"] = texts.IssueRef(detail)
+			want["other_issue"] = "dispatch://" + detail
 		default:
 			want["detail"], want["words.detail.by"], want["words.detail.at"] = detail, texts.ByDaemon, r.at(83).Format(time.RFC3339Nano)
 		}

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // presentingTransport stands in for the daemon's broker credential (cipherclient.NewTokenTransport):
@@ -54,7 +56,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 		clear(seen)
 		mu.Unlock()
 		ctx := context.Background()
-		if _, err := publisher.Publish(ctx, RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
+		if _, err := publisher.Publish(ctx, RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, texts.Med, "dedupe-1"); err != nil {
 			t.Fatalf("Publish: %v", err)
 		}
 		if holder, _, err := publisher.RoleHolder(ctx, "legion-example-controller"); err != nil || holder != "ses-controller" {

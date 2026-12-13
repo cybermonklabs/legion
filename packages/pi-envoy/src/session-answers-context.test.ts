@@ -2125,7 +2125,12 @@ test("rollout: a message whose typed turn or card the session file holds is take
       ...requestOf(read, branchOf(ask, reply)),
       takes: () => sessionTakes(entries, "ses_a"),
     })
-  ).toEqual([skill, ask, reply, listOf(listWithout([handledSend, typedSend, cardSend, threadComment], handledSend))]);
+  ).toEqual([
+    skill,
+    ask,
+    reply,
+    listOf(listWithout([handledSend, typedSend, cardSend, threadComment], handledSend)),
+  ]);
 });
 
 test("a command whose final outcome Dispatch names is taken whatever the record holds; `not_known` needs the session's take; a command the request carries as new input leaves the list", async () => {
@@ -2212,7 +2217,10 @@ test("a card and a `pi.sendUserMessage` turn the request carries as new input le
       ...requestOf(read, branchOf(ask, reply, card, textTurn)),
       takes,
     })
-  ).toEqual([...carrying, listOf(listWithout([textSend, cardSend, threadComment, onIssue], textSend, cardSend))]);
+  ).toEqual([
+    ...carrying,
+    listOf(listWithout([textSend, cardSend, threadComment, onIssue], textSend, cardSend)),
+  ]);
   const replied = [...carrying, answer];
   expect(
     await withSessionAnswers(replied, {
@@ -2403,7 +2411,11 @@ test("a mixed-version list with no matching cache uses the ordinary ordered read
       legacyFallback: (source) => paths.push(source),
     }
   );
-  expect(messages).toEqual([skill, ask, listOf(listWithout([waitingSend, threadComment], waitingSend))]);
+  expect(messages).toEqual([
+    skill,
+    ask,
+    listOf(listWithout([waitingSend, threadComment], waitingSend)),
+  ]);
   expect(reads).toBe(1);
   expect(paths).toEqual(["read"]);
 });
@@ -2468,7 +2480,11 @@ test("an older copy's v1 decided marker does not bypass take filtering", async (
     messages,
     requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(ask))
   );
-  expect(result).toEqual([skill, ask, listOf(listWithout([waitingSend, threadComment], waitingSend))]);
+  expect(result).toEqual([
+    skill,
+    ask,
+    listOf(listWithout([waitingSend, threadComment], waitingSend)),
+  ]);
   // An older handler running after this one observes the safe decision and does not append
   // its own unfiltered list. Head-head copies still share only the take-aware v2 marker.
   expect(result !== undefined && older.has(result)).toBe(true);
@@ -2505,7 +2521,13 @@ test("a main-first handler's rebuild of its own record is taken off and not rebu
       branchOf(ask, mainRecord(ask, "a-main-first"), quoted, reply)
     )
   );
-  expect(result).toEqual([skill, ask, quoted, reply, listOf(listWithout([waitingSend, threadComment], waitingSend))]);
+  expect(result).toEqual([
+    skill,
+    ask,
+    quoted,
+    reply,
+    listOf(listWithout([waitingSend, threadComment], waitingSend)),
+  ]);
 });
 
 test("a list main placed last, with its record in the branch, gives way to this copy's list on the first request, main's rebuilds and its list again on the next, and this copy's list after the take", async () => {
@@ -2527,7 +2549,11 @@ test("a list main placed last, with its record in the branch, gives way to this 
   const first = await withSessionAnswers([skill, ask, listOf(text)], request(NO_TAKES));
   expect(first).toEqual([skill, ask, safe]);
   expect(recordedFor(session)).toMatchObject([
-    { after: messageKey(ask), blocks: [listWithout([waitingSend, threadComment], waitingSend), REPLACES], taken_rule: true },
+    {
+      after: messageKey(ask),
+      blocks: [listWithout([waitingSend, threadComment], waitingSend), REPLACES],
+      taken_rule: true,
+    },
   ]);
   // The next request: main rebuilt its record and this copy's after `ask`, and, the newest record
   // lacking the Send its read holds, placed its list again after the last message and recorded it.

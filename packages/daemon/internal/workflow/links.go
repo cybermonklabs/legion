@@ -292,7 +292,7 @@ func PRLinkRefusedNotice(issue string, link record.PullRequestLink, refusal reco
 	case record.LinkRefusedFork:
 		facts.Fork = detail
 	case record.LinkRefusedOtherIssue:
-		facts.OtherIssue = texts.IssueRef(detail)
+		facts.OtherIssue = "dispatch://" + detail
 	case record.LinkRefusedUnserved, record.LinkRefusedUnreadable:
 		facts.Detail = detail
 		notice := texts.PRHoldsCloseRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRHoldsClose, Issue: issue}, PRLinkFacts: facts}

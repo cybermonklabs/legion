@@ -221,7 +221,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			t.Errorf("the links of %s are %+v, want #50 refused as another issue's", root.Key, links)
 		}
 		if told := noticesOf(t, pool, root.Key, "pr-link-refused"); len(told) != 1 ||
-			told[0].PullRequest != "sjawhar/legion#50" || told[0].OtherIssue != "LEGION-209" || told[0].Refusal != string(record.LinkRefusedOtherIssue) {
+			told[0].PullRequest != "sjawhar/legion#50" || told[0].OtherIssue != "dispatch://LEGION-209" || told[0].Refusal != string(record.LinkRefusedOtherIssue) {
 			t.Errorf("the refusal sent pr-link-refused %+v, want sjawhar/legion#50 refused as LEGION-209's pull request", told)
 		}
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 50); pr == nil || pr.Issue != "LEGION-209" {

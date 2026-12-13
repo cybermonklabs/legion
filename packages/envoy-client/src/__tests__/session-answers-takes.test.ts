@@ -108,7 +108,12 @@ describe("sessionAnswersAfterTakes", () => {
     const read = readOf([waiting, taken, sameId, sameWords]);
 
     const untaken = sessionAnswersAfterTakes(read, new Set([taken.id]));
-    expect(untaken.text).toBe(read.text?.split("\n\n").filter((_, index) => index !== 1).join("\n\n"));
+    expect(untaken.text).toBe(
+      read.text
+        ?.split("\n\n")
+        .filter((_, index) => index !== 1)
+        .join("\n\n")
+    );
     expect(untaken.words).toEqual(sessionAnswersWords([taken, sameId, sameWords]));
     expect(untaken.since).toBe(read.since);
     expect(untaken.snapshot?.shown).toEqual([
@@ -119,7 +124,10 @@ describe("sessionAnswersAfterTakes", () => {
 
     const both = new Set([waiting.id, taken.id]);
     expect(sessionAnswersAfterTakes(read, both, new Set([taken.id])).text).toBe(
-      read.text?.split("\n\n").filter((_, index) => index !== 2).join("\n\n")
+      read.text
+        ?.split("\n\n")
+        .filter((_, index) => index !== 2)
+        .join("\n\n")
     );
     expect(sessionAnswersAfterTakes(read, both)).toBe(read);
   });
@@ -215,7 +223,12 @@ describe("sessionAnswersAfterTakes", () => {
     const read = readOf([waiting, unworded, expired], options, reason);
 
     const after = sessionAnswersAfterTakes(read, NONE);
-    expect(after.text).toBe(read.text?.split("\n\n").filter((_, index) => index !== 1).join("\n\n"));
+    expect(after.text).toBe(
+      read.text
+        ?.split("\n\n")
+        .filter((_, index) => index !== 1)
+        .join("\n\n")
+    );
     expect(after.text).toContain(`As read at ${options.cached.readAt}`);
     expect(after.text).toContain(`question: left out at ${cut}`);
     expect(after.since).toBe(read.since);
@@ -283,7 +296,10 @@ describe("recoverSessionAnswersSnapshot", () => {
     const snapshot = recoverSessionAnswersSnapshot(legacy, options);
     expect(snapshot?.items).toEqual(items);
     expect(sessionAnswersAfterTakes({ text: legacy, snapshot }, new Set([taken.id])).text).toBe(
-      legacy.split("\n\n").filter((_, index) => index !== 1).join("\n\n")
+      legacy
+        .split("\n\n")
+        .filter((_, index) => index !== 1)
+        .join("\n\n")
     );
     expect(recoverSessionAnswersSnapshot(`${legacy}\nExtra text.`, options)).toBeUndefined();
     expect(
@@ -334,7 +350,10 @@ describe("recoverSessionAnswersSnapshot", () => {
     const snapshot = recoverSessionAnswersSnapshot(legacy, options);
     expect(snapshot?.options.now).toBe(NOW);
     expect(sessionAnswersAfterTakes({ text: legacy, snapshot }, NONE).text).toBe(
-      legacy.split("\n\n").filter((_, index) => index !== 1).join("\n\n")
+      legacy
+        .split("\n\n")
+        .filter((_, index) => index !== 1)
+        .join("\n\n")
     );
     writeFileSync(join(directory, "answers.json"), "{broken");
     expect(recoverSessionAnswersSnapshot(legacy, options)).toBeUndefined();
@@ -368,7 +387,10 @@ describe("recoverSessionAnswersSnapshot", () => {
     });
     expect(snapshot?.items).toEqual(items);
     expect(sessionAnswersAfterTakes({ text: read.text, snapshot }, NONE).text).toBe(
-      read.text.split("\n\n").filter((_, index) => index !== 1).join("\n\n")
+      read.text
+        .split("\n\n")
+        .filter((_, index) => index !== 1)
+        .join("\n\n")
     );
     expect(paths).toHaveLength(1);
   });

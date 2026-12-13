@@ -938,60 +938,63 @@ describe("consumer delivery", () => {
           const key = moves ? `${row.key}-moved` : row.key;
           const where = moves ? "after the host moved inside the read" : "in the session it names";
           const accept = row.accepts ? "the refused accept before the read" : "no accept";
-          test(`${row.name}: no card, no turn, ${accept} and a done frame ${where}`, inRow(async () => {
-            /** Every Dispatch route the session asked, in order. */
-            const reads: string[] = [];
-            const sideTurns: string[] = [];
-            let open = "ses_delivery";
-            const session = await bootConsumer(key, {
-              hostSessionID: () => open,
-              runEphemeralTurn: async ({ promptText }) => {
-                sideTurns.push(promptText);
-                return { replyText: "An answer." };
-              },
-              dispatch: (url) => {
-                if (!url.pathname.startsWith("/api/v1/")) return undefined;
-                reads.push(url.pathname);
-                if (url.pathname === ACCEPT) {
-                  return Response.json(
-                    {
-                      code: "ACCEPT_FAILED",
-                      error:
-                        "attempt 1 failed, and only a pending, sent or queued attempt is taken as the session's turn",
-                    },
-                    { status: 409 }
-                  );
-                }
-                if (url.pathname !== row.read) return undefined;
-                if (moves) open = "ses_moved";
-                return row.deleted();
-              },
-            });
+          test(
+            `${row.name}: no card, no turn, ${accept} and a done frame ${where}`,
+            inRow(async () => {
+              /** Every Dispatch route the session asked, in order. */
+              const reads: string[] = [];
+              const sideTurns: string[] = [];
+              let open = "ses_delivery";
+              const session = await bootConsumer(key, {
+                hostSessionID: () => open,
+                runEphemeralTurn: async ({ promptText }) => {
+                  sideTurns.push(promptText);
+                  return { replyText: "An answer." };
+                },
+                dispatch: (url) => {
+                  if (!url.pathname.startsWith("/api/v1/")) return undefined;
+                  reads.push(url.pathname);
+                  if (url.pathname === ACCEPT) {
+                    return Response.json(
+                      {
+                        code: "ACCEPT_FAILED",
+                        error:
+                          "attempt 1 failed, and only a pending, sent or queued attempt is taken as the session's turn",
+                      },
+                      { status: 409 }
+                    );
+                  }
+                  if (url.pathname !== row.read) return undefined;
+                  if (moves) open = "ses_moved";
+                  return row.deleted();
+                },
+              });
 
-            const inbox = session.relay(1, row.envelope(key));
-            await until("the frame's answer", () =>
-              session.replies(inbox).some((word) => word === "done" || word === "nak")
-            );
+              const inbox = session.relay(1, row.envelope(key));
+              await until("the frame's answer", () =>
+                session.replies(inbox).some((word) => word === "done" || word === "nak")
+              );
 
-            expect(session.replies(inbox)).toContain("done");
-            expect(session.replies(inbox)).not.toContain("nak");
-            // The one read of the post, after the one accept a Send or an aside asks, and no
-            // accept for any other row.
-            expect(reads.filter((path) => path === row.read || path.endsWith("/accept"))).toEqual(
-              row.accepts ? [ACCEPT, row.read] : [row.read]
-            );
-            // Nothing was answered.
-            expect(session.dispatchReplies).toEqual([]);
-            // No card in either conversation, no turn of any mode, no side turn.
-            expect(session.cards(`dispatch-${key}`)).toEqual([]);
-            expect(
-              session.fixture.deliveries.filter((delivery) =>
-                String(delivery.content).includes(row.carried(key))
-              )
-            ).toEqual([]);
-            expect(session.fixture.userMessages).toEqual([]);
-            expect(sideTurns).toEqual([]);
-          }));
+              expect(session.replies(inbox)).toContain("done");
+              expect(session.replies(inbox)).not.toContain("nak");
+              // The one read of the post, after the one accept a Send or an aside asks, and no
+              // accept for any other row.
+              expect(reads.filter((path) => path === row.read || path.endsWith("/accept"))).toEqual(
+                row.accepts ? [ACCEPT, row.read] : [row.read]
+              );
+              // Nothing was answered.
+              expect(session.dispatchReplies).toEqual([]);
+              // No card in either conversation, no turn of any mode, no side turn.
+              expect(session.cards(`dispatch-${key}`)).toEqual([]);
+              expect(
+                session.fixture.deliveries.filter((delivery) =>
+                  String(delivery.content).includes(row.carried(key))
+                )
+              ).toEqual([]);
+              expect(session.fixture.userMessages).toEqual([]);
+              expect(sideTurns).toEqual([]);
+            })
+          );
         }
       }
     });

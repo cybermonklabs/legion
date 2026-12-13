@@ -1157,15 +1157,13 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	pull, links, err := e.pullRequestText(ctx, tx, s, pr)
+	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
 	if err != nil {
 		return err
 	}
-	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, pull)
-	if err != nil {
+	if at, err = e.withPullRequests(ctx, tx, s, pr, at); err != nil {
 		return err
 	}
-	at.links = links
 	row := phaseRowIn(rows, issue, w, role)
 	work := told(at)
 	row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}

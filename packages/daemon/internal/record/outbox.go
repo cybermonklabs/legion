@@ -878,7 +878,7 @@ type Notice struct {
 	// delivery's read of the tree leaves as it stands (CatchUp).
 	Relaunch *texts.RelaunchFacts `json:"relaunch,omitempty"`
 	// The head that conflicts with its base, why the daemon asked for its merge forward and the
-	// role it asked (checks-red, MergeForwardAsker), and a stuck review round (review-stuck) with the
+	// role it asked (checks-red, workflow.ChecksRedNotice), and a stuck review round (review-stuck) with the
 	// checks and the commit statuses of its head, the checks GitHub skipped among them, beside the
 	// field that says once that a skipped check ran nothing on the head, and the counts of the
 	// checks (Passed) and of the commit statuses (PassedStatuses) that passed. Why is also why the

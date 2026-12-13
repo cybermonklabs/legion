@@ -299,11 +299,15 @@ export function expectReference(
     throw new Error(`${label}: a fixture item holds a blank line, so main has no block per item`)
   }
   const kept = baseline.shown.flatMap((identity, index) =>
-    identity.kind === "message" && excluded.has(identity.id) ? [] : [paragraphs[index + 1] as string],
+    identity.kind === "message" && excluded.has(identity.id)
+      ? []
+      : [paragraphs[index + 1] as string],
   )
-  const expected = [paragraphs[0] as string, ...kept, ...paragraphs.slice(1 + baseline.shown.length)].join(
-    "\n\n",
-  )
+  const expected = [
+    paragraphs[0] as string,
+    ...kept,
+    ...paragraphs.slice(1 + baseline.shown.length),
+  ].join("\n\n")
   recordReferenceEvidence("lists", {
     kind: "list-comparison",
     label,

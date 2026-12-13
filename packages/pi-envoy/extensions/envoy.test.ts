@@ -10811,7 +10811,9 @@ console.log(JSON.stringify(args));
     expect(decode(head)).toMatchObject({
       envoy: { dispatch: { payload: { edited_at: editedAt } } },
     });
-    expect(blocks.map(({ name, text }) => ({ name, text }))).toEqual([{ name: "body", text: body }]);
+    expect(blocks.map(({ name, text }) => ({ name, text }))).toEqual([
+      { name: "body", text: body },
+    ]);
     expect(card).not.toContain("Comment controller-edited-comment");
   });
 

@@ -134,7 +134,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		// A held issue stands in held, not in the phase its hold came from (StandsAt), such as an
 		// issue held from testing whose conflict a read confirms (mergeability): the notice names the
 		// phase the hold came from and what holds it (ChecksRedNotice).
-		if err := e.notice(ctx, tx, issue.Key, ChecksRedNotice(issue, *pr, why)); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, ChecksRedNotice(issue, *pr, why, asker)); err != nil {
 			return err
 		}
 	}
@@ -148,22 +148,14 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// ChecksRedNotice is the checks-red notice mergeForward tells the architect of issue that owns it
-// when it asks for the merge forward of pr's head for why: the phase the issue stays in
-// (record.StandsAt), what holds the issue where it is held (holdWord), the base the head
-// conflicts with (none where pr's record holds no base, record.PullRequest.Base), the head, the
-// pull request, why, and the role asked (record.MergeForwardAsker of that phase: the implementer
-// before merging, and in merging the merger). A held issue stays in the
-// phase its hold came from, where no worker works, so the hold is what makes the notice med for
-// the architect (texts' checksRedUrgency). The notice names the role asked (Asked) and the phase
-// (Phase); that the role asked merges the base forward and that the issue stays in its phase is the
-// same for every checks-red notice, so the architect's prompt says it, and no field does
-// (internal/prompts/go/architect-common.md).
-func ChecksRedNotice(issue record.Issue, pr record.PullRequest, why record.ConflictWhy) texts.ChecksRedRecord {
+// ChecksRedNotice names the actual asked role because a custom implementation step's role
+// cannot be derived from the phase. A held issue names its hold so it retains the architect's
+// med urgency even when the phase it was held from would otherwise make the notice low.
+func ChecksRedNotice(issue record.Issue, pr record.PullRequest, why record.ConflictWhy, asked claim.Role) texts.ChecksRedRecord {
 	at := record.StandsAt(issue)
 	return texts.ChecksRedRecord{NoticeHead: texts.NoticeHead{Kind: texts.ChecksRed, Issue: issue.Key}, Phase: at,
 		Hold: holdWord(issue), ConflictsWith: pr.Base, Head: pr.HeadSHA, PullRequest: pullRequestRef(pr), Why: string(why),
-		Asked: record.MergeForwardAsker(at)}
+		Asked: asked}
 }
 
 // holdWord is what holds issue, in the words of a held notice: texts.HoldEscalation for a hold

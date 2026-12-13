@@ -8,8 +8,8 @@ import {
   isLegionRole,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
-  readDispatchPayload,
   ReferencesPublishedEventPayloadSchema,
+  readDispatchPayload,
   roleToken,
   roleTopic,
   WrittenAskRewriteEventPayloadSchema,
@@ -24,16 +24,16 @@ import {
   type DispatchDelivery,
   INBOUND_CARD_MAX_BYTES,
   postDeliveryReply,
-  renderInbound,
   type RenderInboundResult,
+  renderInbound,
   senderLabel,
 } from "../delivery";
-import { type ReadBlock, splitWordsBlocks } from "../words-block";
 import {
   DISPATCH_IN_PROCESS_DEADLINE_MS,
   DispatchWriteUnsettledError,
   writeStillRunning,
 } from "../dispatch-http";
+import { type ReadBlock, splitWordsBlocks } from "../words-block";
 import { objectChainPastTheEncoder } from "./deep-json";
 
 const reader = "01a01111-2222-7333-4444-555555555555";

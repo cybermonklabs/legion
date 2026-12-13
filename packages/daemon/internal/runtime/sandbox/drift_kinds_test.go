@@ -192,16 +192,13 @@ func TestPodDriftGivesEachKind(t *testing.T) {
 	}
 }
 
-// The update ask the round builds over a pod built before a role the deployment defines since, read
-// for that role beside the tester's (supervise.UpdateTask over the reasons' Items and their texts),
-// names the one setting `roles`: the reason of rolesDrift names its item, and an ask whose reasons
-// name none would carry a setting with an empty key and name nothing.
+// The roles drift must name its item so the update ask identifies the changed setting.
 func TestTheUpdateAskOfAPodBuiltBeforeARoleNamesTheRolesSetting(t *testing.T) {
 	t.Parallel()
 	tc := facetCases()["a role the deployment defined since"]
 	g, r2, loc := tc.staged(t)
 	drifted := tc.drift(t, g, r2, loc)
-	ask := supervise.UpdateTask(testTree, claim.RoleImplementer, "round-1", loc.Sandbox.PodUID, drifted.Items(), strings.Join(drifted.Texts(), ", "), *g.now.Load())
+	ask := supervise.UpdateTask(testTree, "round-1", loc.Sandbox.PodUID, drifted.Items(), strings.Join(drifted.Texts(), ", "), *g.now.Load())
 	if !slices.Equal(ask.Settings, []string{"roles"}) {
 		t.Errorf("the update ask of the pod built before the checker has settings %q, want %q (reasons %+v)", ask.Settings, []string{"roles"}, drifted)
 	}
