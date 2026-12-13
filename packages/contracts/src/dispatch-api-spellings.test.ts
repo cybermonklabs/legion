@@ -287,11 +287,14 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * older than that field sends none, and the key's absence is how a reader tells that Dispatch
  * from one that records the carry.
  *
+ * `Issue.needs` is the additional dependency spelling. The server always writes it beside
+ * blocked_by; the bus accepts its absence from a server that predates the needs member.
+ *
  * `AskApprovalApproved.carries_version` follows the same rule: the server always writes the
  * review's carried version or null, while requests and retained events from older builds may
  * omit it.
  */
-const TOLERATED_ABSENCES = 26;
+const TOLERATED_ABSENCES = 27;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the

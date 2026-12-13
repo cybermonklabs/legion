@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const roleTopic = "notifications.role.reviewer"
@@ -40,13 +41,16 @@ func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *tes
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, allow...)
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	urls := []string{grant.URL}
+	environment := testnats.SeedOnly(seed)
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
+	client, err := bus.Connect(urls, bus.WithEnvironment(environment))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 
-	subscriber, err := bus.Dial("test-subscriber", []string{grant.URL}, testnats.SeedOnly(seed))
+	subscriber, err := bus.Dial("test-subscriber", urls, environment)
 	if err != nil {
 		t.Fatalf("connect the subscriber: %v", err)
 	}

@@ -29,11 +29,14 @@ import (
 // never sent.
 func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	// The fence read before the delete is the bucket's this handle reaches only when the read under
-	// way began in its epoch (kvwatch.Copy.FenceFor).
-	r.mu.RLock()
+	// way began in its epoch (kvwatch.Copy.FenceFor). The session is marked as this registry's own
+	// delete under the same lock, until the copy is fixed (beginOwnDeleteLocked).
+	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	revision := r.cache.FenceFor(epoch, sessionID)
-	r.mu.RUnlock()
+	r.beginOwnDeleteLocked(sessionID)
+	r.mu.Unlock()
+	defer r.endOwnDelete(sessionID)
 	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
 	if !answered {
 		return fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
@@ -167,11 +170,14 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
 	// The handle and the fence are read together before the bucket calls, as Delete reads them:
 	// the fence is the bucket's this handle reaches only when the read under way began in its
-	// epoch (kvwatch.Copy.FenceFor).
-	r.mu.RLock()
+	// epoch (kvwatch.Copy.FenceFor). The session is marked as this registry's own delete with
+	// them, as Delete marks it (beginOwnDeleteLocked).
+	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
-	r.mu.RUnlock()
+	r.beginOwnDeleteLocked(sessionID)
+	r.mu.Unlock()
+	defer r.endOwnDelete(sessionID)
 	// fromLeader is whether the next read is the leader's alone; lost is whether a fenced delete
 	// has lost its compare-and-swap already.
 	fromLeader, lost := false, false
@@ -299,5 +305,30 @@ func (r *SessionRegistry) reconcileDeleted(ctx context.Context, kv bus.KeyValue,
 			slog.Uint64("revision", latest.Revision),
 			slog.String("error", malformed.Error()),
 		)
+	}
+}
+
+// beginOwnDeleteLocked marks sessionID as the session of a delete of this registry's own, from
+// before its first bucket call. Such a delete makes its bucket calls outside r.mu and fixes the
+// copy only afterwards (reconcileDeleted, or the reaper's Evict in deleteGone), so the watcher can
+// deliver the delete's own marker in between, and the mark keeps that delivery from reading as a
+// delete another listener made (OnDelete). The marks count, so two deletes of one session that
+// overlap keep it until the later one ends. Every delete that takes one defers endOwnDelete.
+// Callers hold r.mu for writing.
+func (r *SessionRegistry) beginOwnDeleteLocked(sessionID string) {
+	if r.ownDeletes == nil {
+		r.ownDeletes = map[string]int{}
+	}
+	r.ownDeletes[sessionID]++
+}
+
+// endOwnDelete ends one mark beginOwnDeleteLocked made, once its delete has fixed the copy or
+// returned any other way.
+func (r *SessionRegistry) endOwnDelete(sessionID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ownDeletes[sessionID]--
+	if r.ownDeletes[sessionID] == 0 {
+		delete(r.ownDeletes, sessionID)
 	}
 }

@@ -4,7 +4,9 @@
 // observation build's control server (Control), which holds the listener at its named barriers and
 // reads its ordered stream of events. It is an ordinary package rather than a _test.go file because
 // cmd/listener is package main, whose test helpers no other package can import, and the tests of
-// cmd/listener and of the programs beside it (the probe) start the same listener.
+// cmd/listener and of the programs beside it (the probe) start the same listener. It also opens the
+// listener's buckets for tests that run without a listener (OpenCIStore, OpenRoleRegistry,
+// OpenSessionRegistry).
 //
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.

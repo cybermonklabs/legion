@@ -27,13 +27,17 @@ import (
 // its tree beside it, as every other stored text is given, read in the mode of the text it was cut
 // from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
 // draws as the characters it is, so it has none. A first line is a cut, which the table holds no
-// row of, so the ten candidates at most are read where they stand (shapeBuilt).
+// row of, so the ten candidates at most are read where they stand (shapeBuilt). A first line is
+// read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line that starts at
+// its body's first byte as the whole text it starts, and a document block's, cut from inside its
+// document's markdown, or an item's that starts past its body's first byte, as a piece, so a
+// U+FEFF it starts with is read as the character it is there (pmdoc.PieceMarkdown).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
-				reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine)
+				reader.firstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
 			}
 		}
 	})
@@ -257,11 +261,19 @@ func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err 
 //
 // A value mentions.IsIDPrefix accepts can still be no prefix of any id: one longer than a uuid, or
 // one writing a hyphen where a uuid has a hex digit — `a061-e3f2-…`, the spelling with a hyphen
-// after every four digits, which Postgres reads as a whole uuid and every handler behind this
-// reads as the row it names (project_scope.go, INFRA-264). Such a value matches nothing because
-// it can start no id, not because no item carries it, so it is left as written and the route
-// reads it as it always did; refs.ResolvePrefix answers both as no match, and refs.CanStartUUID
-// is the rule its uuidRange tells the two apart by.
+// after every four digits, which Postgres reads as a whole uuid and Go's uuid.Parse refuses. Such
+// a value matches nothing because it can start no id, not because no item carries it, so it is
+// left as written and the route reads it as it always did; refs.ResolvePrefix answers both as no
+// match, and refs.CanStartUUID is the rule its uuidRange tells the two apart by.
+//
+// Which of the two parsers reads that spelling is the handler's. A handler that parses its id in
+// Go before it reads a row refuses it: with 400 <KIND>_ID_INPUT (requireUUIDPath, parseAskID) on
+// every /api/v1 ask route, on a comment's and a message's reads, edit and delete, and on a
+// comment's resolve, accept, reject, reopen and follow; with 404 ARTIFACT_NOT_FOUND on a document
+// route that reads the artifact by id (parseArtifactID). A handler that sends the value to its
+// query as written reads it as the row it names, as the project check behind this layer does
+// (project_scope.go): a comment's and a message's delivery retry and reply, and a
+// message delivery's accept (loadComment, loadMessage).
 func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
