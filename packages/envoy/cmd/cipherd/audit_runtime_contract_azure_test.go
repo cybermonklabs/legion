@@ -48,7 +48,7 @@ func newContractAzureRig(t *testing.T, w *writerRun, name, tier, configured stri
 		"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS="+cluster.Address,
 		"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE="+cluster.TokenFile,
 		"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE="+cluster.CAFile,
-		"BROKER_PROFILES_FILE="+writeTempFile(t, "azure-namespaces.json", []byte(`{"namespaces":["ada"]}`)),
+		"BROKER_PROFILES_FILE="+profilesFile(t, `{"namespaces":["ada"],"profiles":[]}`),
 	)
 	slug, err := policy.NameToSlug(name)
 	if err != nil {
