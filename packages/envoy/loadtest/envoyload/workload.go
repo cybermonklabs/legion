@@ -841,10 +841,13 @@ func workloadEnv(base []string, values map[string]string) []string {
 // (probeEnv): it binds a free loopback port and names it in its log line `observation control
 // listening`, field addr, which an observer reads from the generation's spool
 // (DriverGeneration.Spool). Every other listener build refuses that setting at its start, so no
-// other listener gets it, the harness's own environment's left out. A listener generation whose
-// NATS path an observer interposed in starts with the interposition's answer as its NATS
-// addresses, and does not start where the interposition failed (interposeNATS); its entry of the
-// program map names the answer, and its operation user where it has one (operationUsers).
+// other listener gets it, the harness's own environment's left out. An edge generation gets none
+// of the settings an edge refuses to start beside (edgeRefuses), from the run's values, its
+// build's settings or the harness's own environment, and none of a webhook app's. A listener
+// generation whose NATS path an observer interposed in starts with the interposition's answer as
+// its NATS addresses, and does not start where the interposition failed (interposeNATS); its
+// entry of the program map names the answer, and its operation user where it has one
+// (operationUsers).
 func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, generation RunGeneration) (ReplicaProcess, error) {
 	host, port, err := net.SplitHostPort(generation.Address)
 	if err != nil {
@@ -883,10 +886,9 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		}
 	}
 	if program.Edge {
-		// Edge mode refuses the webhook routes and their apps' settings.
-		for _, key := range []string{"ENVOY_WEBHOOKS", "ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET", "ENVOY_REVIEWER_APP_ID", "ENVOY_VERDICT_APP_ID"} {
-			delete(env, key)
-		}
+		maps.DeleteFunc(env, func(key, _ string) bool {
+			return edgeRefuses(key) || key == "ENVOY_REVIEWER_APP_ID" || key == "ENVOY_VERDICT_APP_ID"
+		})
 		env["ENVOY_EDGE_PROJECTS"] = workloadProject
 	}
 	for _, existing := range w.oc.Run.Run.Programs {
@@ -897,7 +899,10 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 	}
 	base, fields := os.Environ(), map[string]any{"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge}
 	if program.Program == programListener {
-		base = slices.DeleteFunc(base, func(entry string) bool { return strings.HasPrefix(entry, listenerObservationAddrSetting+"=") })
+		base = slices.DeleteFunc(base, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return key == listenerObservationAddrSetting || program.Edge && edgeRefuses(key)
+		})
 		urls, interposed, err := w.interposeNATS(ctx, program, generation)
 		if err != nil {
 			return ReplicaProcess{}, err
@@ -918,6 +923,19 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		w.labels.started(generation.InstanceID, strings.TrimSpace(env["ENVOY_MACHINE_ID"]))
 	}
 	return replica, err
+}
+
+// edgeRefuses reports whether an edge listener refuses to start beside the setting name, as
+// cmd/listener's validateEdgeMode does: the shared token, Dispatch's principal, every
+// identity-token setting (ENVOY_OIDC_*), the webhooks and their secrets, since an edge admits a
+// broker token alone and serves no webhook. cmd/listener is package main, which no other package
+// imports, so the harness holds its own copy of the rule.
+func edgeRefuses(name string) bool {
+	switch name {
+	case "ENVOY_API_TOKEN", "ENVOY_DISPATCH_PRINCIPAL", "ENVOY_WEBHOOKS", "ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET":
+		return true
+	}
+	return strings.HasPrefix(name, "ENVOY_OIDC_")
 }
 
 // interposeNATS asks the observer's listener NATS interposition (LoadDriver.InterposeListenerNATS),
