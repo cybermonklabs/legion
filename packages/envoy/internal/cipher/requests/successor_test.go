@@ -47,6 +47,86 @@ func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 	}
 }
 
+func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key := newJudgeFixture(t)
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 600, "")
+	first := judgedGrant(t, m, enrollment, key, 600, "DEEL_API_KEY")
+	for _, row := range []struct {
+		name    string
+		bound   int
+		message string
+	}{
+		{"same judge bound", 600, "a requested secret requires a shorter grant lifetime: DEEL_API_KEY's judge grants at most 10m; ask with agent-secrets --ttl 10m"},
+		{"lower judge bound", 300, "a requested secret requires a shorter grant lifetime: DEEL_API_KEY's judge grants at most 5m; ask with agent-secrets --ttl 5m"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", row.bound, "")
+			for _, mismatch := range []struct {
+				name    string
+				seconds int
+			}{
+				{"shorter lifetime", 450},
+				{"longer lifetime", 1200},
+			} {
+				t.Run(mismatch.name, func(t *testing.T) {
+					_, err := m.CreateReplacing(t.Context(), enrollment, signJudgeable(t, m, key, "INFRA-1353 wants it", mismatch.seconds, "DEEL_API_KEY"), "", first)
+					var bound *LifetimeBoundError
+					if !errors.Is(err, record.ErrRequestInvalid) || errors.Is(err, ErrGrantRequiresLifetime) || errors.As(err, &bound) {
+						t.Fatalf("mismatched successor = %v; want RequestInvalid without a lifetime bound", err)
+					}
+				})
+			}
+			t.Run("ordinary over bound", func(t *testing.T) {
+				_, err := m.Create(t.Context(), enrollment, signJudgeable(t, m, key, "INFRA-1353 wants it", 1200, "DEEL_API_KEY"), "")
+				var bound *LifetimeBoundError
+				if !errors.Is(err, ErrGrantRequiresLifetime) || !errors.As(err, &bound) || bound.MaxSeconds != row.bound {
+					t.Fatalf("ordinary request = %v; want a typed %d-second lifetime refusal", err, row.bound)
+				}
+				if err.Error() != row.message {
+					t.Fatalf("ordinary refusal = %q; want unchanged text %q", err.Error(), row.message)
+				}
+			})
+		})
+	}
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 600, "")
+	signDefault := func() string {
+		t.Helper()
+		compact, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{
+			{Type: record.KindAgentSecret, Identifier: "DEEL_API_KEY", Actions: []string{"inject"}},
+		}, "INFRA-1353 wants it", "", nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compact
+	}
+	ordinary, err := m.Create(t.Context(), enrollment, signDefault(), "")
+	if err != nil || ordinary.GrantID == nil || *ordinary.GrantID != first || ordinary.LifetimeSeconds == nil || *ordinary.LifetimeSeconds != 600 {
+		t.Fatalf("ordinary request with no ttl = %+v, %v; want grant %s for 600 seconds", ordinary, err, first)
+	}
+	age(t, m, first, time.Minute)
+	next, err := m.CreateReplacing(t.Context(), enrollment, signDefault(), "", first)
+	if err != nil || next.State != "pending" || next.RecordID == nil || !next.JudgeDeciding || next.LifetimeSeconds == nil || *next.LifetimeSeconds != 600 {
+		t.Fatalf("successor with no ttl = %+v, %v; want a judge-held request for 600 seconds", next, err)
+	}
+	decision, err := m.ApplyJudgeDecision(t.Context(), *next.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"})
+	if err != nil || decision.GrantID == "" || decision.GrantID == first {
+		t.Fatalf("approve the default-lifetime successor = %+v, %v; want a new grant", decision, err)
+	}
+	var advances bool
+	if err := m.Store.Pool.QueryRow(t.Context(), `select c.expires_at > p.expires_at and p.expires_at > clock_timestamp()
+		and c.revoked_at is null and p.revoked_at is null from grants c cross join grants p where c.id=$1 and p.id=$2`, decision.GrantID, first).Scan(&advances); err != nil {
+		t.Fatal(err)
+	}
+	if !advances {
+		t.Fatal("the default-lifetime successor did not outlast its live predecessor")
+	}
+	again, err := m.CreateReplacing(t.Context(), enrollment, signDefault(), "", first)
+	if err != nil || again.GrantID == nil || *again.GrantID != decision.GrantID || again.LifetimeSeconds == nil || *again.LifetimeSeconds != 600 {
+		t.Fatalf("successor retry with no ttl = %+v, %v; want grant %s for 600 seconds", again, err, decision.GrantID)
+	}
+}
+
 func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 	t.Parallel()
 	const target = "https://github.com/ada"
@@ -60,15 +140,19 @@ func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 		t.Parallel()
 		m, enrollment, key := targetFixture(t, policy.TierAgent, profiles)
 		first, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "")
-		if err != nil || first.GrantID == nil {
-			t.Fatalf("initial target grant = %+v, %v", first, err)
+		if err != nil || first.GrantID == nil || first.LifetimeSeconds == nil || *first.LifetimeSeconds != 43200 {
+			t.Fatalf("initial target grant with no ttl = %+v, %v; want the 43200-second default", first, err)
+		}
+		ordinary, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "")
+		if err != nil || ordinary.GrantID == nil || *ordinary.GrantID != *first.GrantID || ordinary.LifetimeSeconds == nil || *ordinary.LifetimeSeconds != 43200 {
+			t.Fatalf("ordinary target request with no ttl = %+v, %v; want grant %s for 43200 seconds", ordinary, err, *first.GrantID)
 		}
 		if _, err := m.Store.Pool.Exec(t.Context(), `update grants set expires_at=clock_timestamp() + interval '10 minutes' where id=$1`, *first.GrantID); err != nil {
 			t.Fatal(err)
 		}
 		next, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
-		if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID {
-			t.Fatalf("same-target successor = %+v, %v", next, err)
+		if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID || next.LifetimeSeconds == nil || *next.LifetimeSeconds != 43200 {
+			t.Fatalf("same-target successor with no ttl = %+v, %v; want a new grant for 43200 seconds", next, err)
 		}
 		again, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
 		if err != nil || again.GrantID == nil || *again.GrantID != *next.GrantID {

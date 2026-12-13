@@ -1595,6 +1595,8 @@ The broker evaluates every name
   asks again within the bound. Neither of these non-create refusals carries the new field.
 - A service that needs an overlapping successor sends `replaces: "<grant id>"` beside its signed
   request in `POST /v1/requests`, with the same names, target and lifetime as that grant.
+  A different lifetime is refused `400 REQUEST_INVALID`, whether shorter or longer, before
+  either a judge-bound or max-grant lifetime refusal is returned.
   Cipher decides the new request under current policy; `replaces` grants no extra authority.
   Reuse takes only a matching live grant whose actual end is later than the replaced grant's,
   under all the ordinary approval-chain, policy, profile and proxy-kind checks. Concurrent

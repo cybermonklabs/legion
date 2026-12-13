@@ -884,7 +884,8 @@ func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sess
 // enrollment's, a revoked or expired one) is ErrReplacedGrantUnknown, each alike; one of the
 // caller's own that lasts until its session ends is ErrReplacedGrantNeverEnds, read before any
 // reuse and again under the request's locks; and one of other names, another target or another
-// lifetime than the request is record.ErrRequestInvalid.
+// lifetime than the request is record.ErrRequestInvalid, even where a lifetime bound would also
+// refuse it.
 func (m *Machine) CreateReplacing(ctx context.Context, enrollmentID, compactRequest, sessionID, replaces string) (Request, error) {
 	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil, replaces)
 }
@@ -1031,6 +1032,7 @@ func (m *Machine) createReplacing(ctx context.Context, enr enrollmentRow, enroll
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
 	judgeBounded := false
+	var judgeLifetimeErr error
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
 		requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
 		if err != nil {
@@ -1041,22 +1043,29 @@ func (m *Machine) createReplacing(ctx context.Context, enr enrollmentRow, enroll
 			return Request{}, err
 		}
 		if pre.state == "pending" && m.judgeDecides(set, pre.decisions) {
-			if lifetime, err = m.judgeLifetime(set, decidedNames(pre.decisions), names, obj.LifetimeSeconds, lifetime); err != nil {
-				return Request{}, err
+			if bounded, boundErr := m.judgeLifetime(set, decidedNames(pre.decisions), names, obj.LifetimeSeconds, lifetime); boundErr != nil {
+				judgeLifetimeErr = boundErr
+			} else {
+				lifetime = bounded
+				judgeBounded = true
 			}
-			judgeBounded = true
 		}
+	}
+	// A mismatched successor is invalid even when it also exceeds a lifetime bound.
+	// Implicit lifetimes must still use the judge's bound for that comparison.
+	sorted := sortedCopy(names)
+	if replaces != "" {
+		if err := checkReplaced(ctx, m.Store.Pool, enrollmentID, replaces, sorted, target, lifetime); err != nil {
+			return Request{}, err
+		}
+	}
+	if judgeLifetimeErr != nil {
+		return Request{}, judgeLifetimeErr
 	}
 	for _, name := range names {
 		if limit, over := overMaxGrant(set, name, lifetime); over {
 			bound, _ := smallestMaxGrant(set, names)
 			return Request{}, &LifetimeBoundError{MaxSeconds: bound, err: fmt.Errorf("%w: %s allows at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, name, limit, limit)}
-		}
-	}
-	sorted := sortedCopy(names)
-	if replaces != "" {
-		if err := checkReplaced(ctx, m.Store.Pool, enrollmentID, replaces, sorted, target, lifetime); err != nil {
-			return Request{}, err
 		}
 	}
 	// The reuse of a live grant, then the transaction's locks. A successor request can find under

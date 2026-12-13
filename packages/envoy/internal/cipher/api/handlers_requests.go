@@ -127,8 +127,10 @@ type createRequestBody struct {
 	// Optional: the id of a live grant of the session's own that this request replaces before it
 	// ends: a successor request, which asks for that grant's names, target and lifetime and is
 	// decided under the policy in force now, as a new request of them is, but is handed back no
-	// grant that does not end later than this one (requests.Machine.CreateReplacing). An id that is
-	// no UUID is refused 400 GRANT_ID_INPUT, and one that is no live grant of the session's own
+	// grant that does not end later than this one (requests.Machine.CreateReplacing).
+	// A different lifetime is refused 400 REQUEST_INVALID before a judge-bound or max-grant
+	// lifetime refusal is returned. An id that is no UUID is refused 400 GRANT_ID_INPUT,
+	// and one that is no live grant of the session's own
 	// (an id no grant has, another session's grant, a revoked or an expired one) 404 NOT_FOUND,
 	// each alike. One of the session's own that lasts until its session ends is refused
 	// 400 GRANT_NEVER_ENDS, before any grant is reused or written. A successor whose end would

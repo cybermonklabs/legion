@@ -203,18 +203,26 @@ func TestSuccessorRequestsAdvanceAndOrdinaryReuseIsUnchanged(t *testing.T) {
 	if count != 3 {
 		t.Fatalf("replacement retry wrote another grant: got %d, want 3", count)
 	}
-	for _, req := range []podclient.Request{
-		{Names: []string{"POLICY_KEY"}, LifetimeSeconds: new(3600), Replaces: g1.GrantID},
-		{Names: []string{"HOUR_KEY"}, LifetimeSeconds: new(1800), Replaces: g1.GrantID},
+	for _, row := range []struct {
+		name    string
+		request podclient.Request
+	}{
+		{"different names", podclient.Request{Names: []string{"POLICY_KEY"}, LifetimeSeconds: new(3600), Replaces: g1.GrantID}},
+		{"shorter lifetime", podclient.Request{Names: []string{"HOUR_KEY"}, LifetimeSeconds: new(1800), Replaces: g1.GrantID}},
+		{"longer lifetime", podclient.Request{Names: []string{"HOUR_KEY"}, LifetimeSeconds: new(7200), Replaces: g1.GrantID}},
 	} {
-		status, body := rig.pods.Send(rig.pod, req)
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		_ = json.Unmarshal(body, &refusal)
-		if status != http.StatusBadRequest || refusal.Code != "REQUEST_INVALID" {
-			t.Fatalf("mismatched replacement = %d %s", status, body)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			status, body := rig.pods.Send(rig.pod, row.request)
+			var refusal struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(body, &refusal); err != nil {
+				t.Fatal(err)
+			}
+			if status != http.StatusBadRequest || refusal.Code != "REQUEST_INVALID" {
+				t.Fatalf("mismatched replacement = %d %s", status, body)
+			}
+		})
 	}
 }
 
