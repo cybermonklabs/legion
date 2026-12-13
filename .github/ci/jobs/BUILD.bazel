@@ -1016,6 +1016,7 @@ job_steps_test(
         "//.github/scripts:repo-paths.sh",
         "//packages/envoy:docker/Dockerfile",
         "//packages/envoy:go.mod",
+        "//packages/envoy/infra/provider:provider.go",
         "//packages/envoy/internal/testnats:nats.go",
     ],
 )

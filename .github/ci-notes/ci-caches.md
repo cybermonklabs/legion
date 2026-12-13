@@ -102,8 +102,8 @@ lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo
 os/user build other files without cgo, so they and every package above them have other keys, and
 on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, whose three go commands build in the root workspace: the smoke test, and
-envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envoy-smoke-family),
+(envoy-smoke, whose host go builds the smoke test's systemroots probe and the live tests' SDK
+consumer; .github/ci-notes/ci-caches.md#the-envoy-smoke-family),
 go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
@@ -413,12 +413,20 @@ raises) compile again in that run whichever fill.
 
 ## The envoy-smoke family
 
-go-envoy-smoke holds what ci.yaml's envoy-smoke compiles with the host go, and no more: the static
+go-envoy-smoke holds what ci.yaml's envoy-smoke compiles with the host go: the static
 systemroots probe (`CGO_ENABLED=0 go build -buildvcs=false ./internal/smoke/systemroots`, as
-`rdsbundle_test.go` builds it through `cmdtest`) and envoy-infra's provider plugin
-(`go build ./cmd/pulumi-resource-envoy-infra`, built by `pulumitest.Plugin` and the schema check
-step), built in the root `go.work` workspace. `smoke_test` and `host_test` themselves are Bazel
-`go_test` targets, which Bazel's disk cache holds.
+`rdsbundle_test.go` builds it through `cmdtest`), built in the root `go.work` workspace, and the
+Pulumi SDK packages that the live tests' SDK consumer (`TestLiveGoConsumersCanUseTheSDK`)
+compiles in a module of its own with `go build ./...`. The fill holds those packages by building
+envoy-infra's provider plugin in the root workspace (`go build ./cmd/pulumi-resource-envoy-infra`):
+the plugin's closure holds them, and more. The job's host go builds no plugin. Bazel builds the
+two plugin binaries the job runs, under the job's one Go configuration (the envoy-smoke
+configuration of .bazelrc), as targets of `//packages/envoy/infra/cmd/pulumi-resource-envoy-infra`.
+`pulumi-resource-envoy-infra-live`, stamped version 0.0.1, is in `host_test`'s data, and
+`pulumitest.Plugin` runs it by its runfile path. `pulumi-resource-envoy-infra-schema`, stamped
+version 1.2.3 and the download URL `repo-paths.sh` derives for another repository, is what the
+schema step builds and reads. `smoke_test`, `host_test` and both plugin binaries share the
+packages they compile, which Bazel's caches hold.
 
 Why a family of its own. No other family holds the build of these three packages. go-notices
 builds envoy-infra's commands too (ci-caches.yaml's notices job runs

@@ -16,3 +16,40 @@ go_binary(
     embed = [":pulumi-resource-envoy-infra_lib"],
     visibility = ["//visibility:public"],
 )
+
+# The plugin the live tests of //packages/envoy/infra/host:host_test run: that test's data holds
+# this binary, and pulumitest.Plugin finds it by its runfile path. Like pulumitest's own build of
+# the plugin outside Bazel, it is stamped version 0.0.1 and serves provider.go's default download
+# URL. Its file is named pulumi-resource-envoy-infra, the name Pulumi looks for in a plugin
+# directory, in a directory that holds nothing else.
+# keep
+go_binary(
+    name = "pulumi-resource-envoy-infra-live",
+    testonly = True,
+    out = "live/pulumi-resource-envoy-infra",
+    embed = [":pulumi-resource-envoy-infra_lib"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+    x_defs = {"main.version": "0.0.1"},
+)
+
+# The plugin envoy-smoke's schema step reads (.github/workflows/ci-job-envoy-smoke.yaml), stamped
+# as release-envoy-infra.yaml stamps a release, with a version and a download URL, so that the
+# step shows both reach the schema. The URL is the one .github/scripts/repo-paths.sh derives for
+# the repository acme/widgets, not provider.go's default, which is this repository's: a link that
+# dropped the URL would leave that default, and the step would fail. No release reads this
+# binary: it is testonly and visible to this package alone.
+#
+# The URL is a linker flag, not an x_defs entry: rules_go's link builder drops each x_defs value
+# that holds a `{...}` with no stamp of that name, and Pulumi's placeholder ${VERSION} is one. The
+# $$ writes a $ through Bazel's make-variable expansion.
+# keep
+go_binary(
+    name = "pulumi-resource-envoy-infra-schema",
+    testonly = True,
+    embed = [":pulumi-resource-envoy-infra_lib"],
+    gc_linkopts = [
+        "-X",
+        "github.com/sjawhar/envoy/infra/provider.downloadURL=https://github.com/acme/widgets/releases/download/envoy-infra-v$${VERSION}",
+    ],
+    x_defs = {"main.version": "1.2.3"},
+)

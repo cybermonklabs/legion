@@ -1,8 +1,8 @@
 // Package pulumitest is the components' test harness. Its mock engine (Mocks, mocks.go) records
 // what a component registers under pulumi.WithMocks or the plugin's in-process Construct. The rest
-// is the live tests': it builds the envoy-infra plugin from this module and runs the pulumi CLI on
-// Pulumi YAML programs that use it, each stack on a file backend of its own in a temporary
-// directory, under a PULUMI_HOME the test binary makes for itself.
+// is the live tests': it runs the pulumi CLI on Pulumi YAML programs that use the envoy-infra
+// plugin (Plugin), each stack on a file backend of its own in a temporary directory, under a
+// PULUMI_HOME the test binary makes for itself.
 package pulumitest
 
 import (
@@ -75,13 +75,14 @@ var (
 	home       string
 	homeErr    error
 	pluginOnce sync.Once
+	pluginPath string
 	pluginDir  string
 	pluginErr  error
 )
 
-// Main runs the package's tests, then removes the PULUMI_HOME and the plugin build they shared,
-// and returns the exit code. A package whose tests use NewCLI or Plugin calls it from TestMain:
-// os.Exit(pulumitest.Main(m)).
+// Main runs the package's tests, then removes the PULUMI_HOME they shared and the plugin build,
+// when the test binary made one, and returns the exit code. A package whose tests use NewCLI or
+// Plugin calls it from TestMain: os.Exit(pulumitest.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := m.Run()
@@ -149,23 +150,53 @@ func newHome() (string, error) {
 // PluginName is the plugin binary's file name, which Pulumi looks for in a plugin directory.
 const PluginName = "pulumi-resource-envoy-infra"
 
-// Plugin returns the path of the plugin binary, built from this module on the test binary's first
-// call into a directory of its own, which Main removes. Every test gets that one build: a program
-// only reads the binary through its plugin path, and nothing writes beside it.
+// pluginRunfile is the plugin a live test target holds in its data, as a path from the root of its
+// runfiles' workspace: the file of
+// //packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live.
+const pluginRunfile = "packages/envoy/infra/cmd/pulumi-resource-envoy-infra/live/" + PluginName
+
+// Plugin returns the path of the plugin binary all the test binary's tests share: a program only
+// reads the binary through its plugin path, and nothing writes beside it. Under Bazel
+// ($TEST_SRCDIR is set) it is the target's runfile pluginRunfile, which Bazel built from the
+// packages the test compiled, and a missing or unrunnable one fails the test. Outside Bazel the
+// test binary builds the plugin on its first call into a directory of its own, which Main removes.
 func Plugin(t testing.TB) string {
 	t.Helper()
 	requireMain(t)
-	pluginOnce.Do(func() { pluginDir, pluginErr = buildPlugin() })
+	pluginOnce.Do(func() {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			pluginPath, pluginErr = runfilePlugin()
+			return
+		}
+		pluginDir, pluginErr = buildPlugin()
+		pluginPath = filepath.Join(pluginDir, PluginName)
+	})
 	if pluginErr != nil {
 		t.Fatal(pluginErr)
 	}
-	return filepath.Join(pluginDir, PluginName)
+	return pluginPath
 }
 
-// buildPlugin builds the plugin into a temporary directory. It returns the directory even when
-// the build fails, so Main removes it. The build runs in the checkout's directory of the test's
-// package (testcheckout): under Bazel the working directory is the runfiles tree, whose links
-// go:embed refuses.
+// runfilePlugin returns the path of pluginRunfile, or why it is no executable file. Main leaves it
+// in place: it is a link into Bazel's output tree.
+func runfilePlugin() (string, error) {
+	path := testcheckout.Runfile(pluginRunfile)
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("the envoy-infra plugin of the live tests: %w\nUnder Bazel the test target's data holds "+
+			"//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live, "+
+			"and this test never builds the plugin itself", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("the envoy-infra plugin of the live tests, %s, is not an executable file (mode %s)",
+			path, info.Mode())
+	}
+	return path, nil
+}
+
+// buildPlugin builds the plugin into a temporary directory, from the test's working directory,
+// its package's directory under go test. It returns the directory even when the build fails, so
+// Main removes it.
 func buildPlugin() (string, error) {
 	dir, err := os.MkdirTemp("", "envoy-infra-plugin-")
 	if err != nil {
@@ -173,9 +204,6 @@ func buildPlugin() (string, error) {
 	}
 	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
 		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
-	if build.Dir, err = testcheckout.Find(); err != nil {
-		return dir, fmt.Errorf("build the plugin: %w", err)
-	}
 	if out, err := build.CombinedOutput(); err != nil {
 		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
 	}

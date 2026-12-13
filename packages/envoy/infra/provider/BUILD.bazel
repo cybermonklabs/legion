@@ -37,3 +37,15 @@ go_test(
         "@com_github_stretchr_testify//require",
     ],
 )
+
+# The file whose downloadURL default envoy-smoke's schema step reads, to refuse a schema plugin
+# stamped with that same URL, for that job's step target (//.github/ci/jobs:envoy-smoke_steps).
+# keep
+exports_files(
+    [
+        "provider.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)

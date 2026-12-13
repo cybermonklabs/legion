@@ -6707,7 +6707,10 @@ takes minutes on a cold cache.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
-Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
+Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag. Under `go test`
+the tests build the plugin they run themselves; under Bazel
+(`bazel test --config=envoy-smoke //packages/envoy/infra/host:host_test`) they run the plugin
+binary Bazel builds for them, `pulumi-resource-envoy-infra-live`, and fail without it.
 
 CI runs the unit and `natslive` tests and that proof in
 `.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests

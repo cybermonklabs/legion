@@ -105,7 +105,15 @@ build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess
 build:natslive --@rules_go//go/config:tags=natslive
-build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
-build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# One configuration for envoy-smoke's two Go test units, which run in one job:
+# //packages/envoy/internal/smoke:smoke_test (tag smoke) and //packages/envoy/infra/host:host_test
+# (tag pulumilive). Each tag set is a Go configuration of its own: built apart, the packages both
+# tests import compiled once for each -tags value. Under this one set they compile once in the
+# job, and so do the packages of the envoy-infra plugin, whose two binaries the job builds under it
+# too (host_test's data and the job's schema step). The smoke tag selects no file of the host
+# test's packages and pulumilive none of the smoke test's, so each test builds the files it built
+# under its own tag.
+build:envoy-smoke --@rules_go//go/config:tags=pulumilive,smoke

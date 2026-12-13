@@ -363,10 +363,11 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-smoke: what the host go of ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one
-  # runner - the systemroots probe its smoke test builds and envoy-infra's provider plugin, both in
-  # the root go.work (the smoke and host tests are Bazel targets, whose objects Bazel's caches
-  # hold).
+  # go-envoy-smoke: what the host go of ci.yaml's envoy-smoke reads, on ubuntu-24.04, its one
+  # runner - the systemroots probe its smoke test builds, and envoy-infra's provider plugin, whose
+  # closure holds the Pulumi SDK packages the live tests' SDK consumer compiles, both in the root
+  # go.work (the smoke and host tests and the plugin binaries they run are Bazel targets, whose
+  # objects Bazel's caches hold).
   # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
   envoy-smoke:
     if: (inputs.only || 'all') == 'all'
@@ -404,10 +405,12 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-smoke-working-set"
 
-      # What envoy-smoke's host go builds, in the root go.work workspace: the static systemroots
+      # What envoy-smoke's host go reads, in the root go.work workspace: the static systemroots
       # probe, as rdsbundle_test.go builds it (cmdtest: CGO_ENABLED=0, -buildvcs=false), and the
-      # envoy-infra provider plugin (pulumitest.Plugin and the schema check step). smoke_test and
-      # host_test themselves are rules_go targets, which Bazel's disk cache holds.
+      # envoy-infra provider plugin, whose closure holds the Pulumi SDK packages the SDK consumer of
+      # the live tests (TestLiveGoConsumersCanUseTheSDK) compiles. smoke_test, host_test and the
+      # plugin binaries the live tests and the schema step run are rules_go targets, which Bazel's
+      # caches hold.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       - name: Build the systemroots probe and the envoy-infra plugin
         run: |

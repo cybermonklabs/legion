@@ -266,9 +266,10 @@ the Dispatch server and the real broker's commands share most of their cache key
 build: net and os/user build other files without cgo, so they and every package above them have
 other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, whose smoke test, envoy-infra live tests and plugin build no other family holds
-together; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
-envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane, whose race objects
+(envoy-smoke, whose host go builds of the smoke test's systemroots probe and the live tests' SDK
+consumer no other family holds together; .github/ci-notes/ci-caches.md#the-envoy-smoke-family),
+go-envoy-race (every leg of envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy
+race lane, whose race objects
 no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family), go-envoy-darwin-vet
 (envoy-go-build's darwin vet, whose step's env gives it a build cache directory of its own,
 so the standard library and the envoy module's dependencies compiled for darwin ride in
