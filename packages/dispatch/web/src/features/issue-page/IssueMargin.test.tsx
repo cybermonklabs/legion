@@ -8243,7 +8243,7 @@ function detailsPanel(): HTMLElement {
 
 /** Waits for Details' panel, then lets the reads its first draw sets off answer inside `act`,
  *  two frames and a task (`settleFocus`). The draw names the sessions and the roles it draws, whose
- *  rows the page reads in one request a task later (`GET /api/v1/agents?id=…`),
+ *  states the page reads in one request a task later (`GET /api/v1/agents/states?id=…`),
  *  and every name of them is drawn again as that read answers: a case
  *  that goes on before it has answered finds that redraw landing between its own acts. */
 async function firstReadsAnswered(): Promise<void> {

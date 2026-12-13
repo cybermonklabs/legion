@@ -19,6 +19,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import type { PageIssue } from "../issue-page/slot-props";
 import type { ViewRead } from "../issue-page/view-reads";
 import { useWaitingWalk } from "../issue-page/waiting";
+import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
@@ -195,35 +196,37 @@ export default function DashboardTab({ issueKey, page, reads }: DashboardTabProp
     texts,
   });
   return (
-    <NoTooltips>
-      <PublishedReferenceNames published={names.published}>
-        <div
-          className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
-          ref={walkRoot}
-        >
-          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
-          <WaitingList
-            drawn={drawn}
-            issue={issue.data}
-            items={loaded ? items : undefined}
-            names={names}
-            onMore={() => setDrawn((count) => count + WAITING_STEP)}
-            page={page}
-            viewer={viewer.data?.login}
-          />
-          {issue.data === undefined ? null : (
-            <Tiles
-              asks={asks.data}
-              coverage={coverage.data}
+    <CachedNaming.Provider value={true}>
+      <NoTooltips>
+        <PublishedReferenceNames published={names.published}>
+          <div
+            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            ref={walkRoot}
+          >
+            <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
+            <WaitingList
+              drawn={drawn}
               issue={issue.data}
-              names={page === "new" ? "drawn" : "page"}
-              results={results.data}
+              items={loaded ? items : undefined}
+              names={names}
+              onMore={() => setDrawn((count) => count + WAITING_STEP)}
+              page={page}
               viewer={viewer.data?.login}
             />
-          )}
-          <Agents legion={legion} />
-        </div>
-      </PublishedReferenceNames>
-    </NoTooltips>
+            {issue.data === undefined ? null : (
+              <Tiles
+                asks={asks.data}
+                coverage={coverage.data}
+                issue={issue.data}
+                names={page === "new" ? "drawn" : "page"}
+                results={results.data}
+                viewer={viewer.data?.login}
+              />
+            )}
+            <Agents legion={legion} />
+          </div>
+        </PublishedReferenceNames>
+      </NoTooltips>
+    </CachedNaming.Provider>
   );
 }

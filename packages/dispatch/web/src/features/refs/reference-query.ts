@@ -71,9 +71,8 @@ export const REFERENCE_READ = {
  * `REFERENCE_READ` says (`shouldFetchOptionally`). So the read is a list of zero or one read
  * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
- * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
- * the hold ends, under the same rule. Undefined while there is no read.
+ * keeps what it says. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and
+ * subscribes when the hold ends, under the same rule. Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,

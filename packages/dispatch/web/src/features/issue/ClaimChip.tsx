@@ -162,16 +162,12 @@ export function ClaimChip({
   liveness?: ClaimHolderLiveness;
   wraps?: boolean;
 }): ReactNode {
-  // The session the claim is held by, which the new issue page reads the row of among the
-  // sessions it names.
-  const held = claim?.actor.kind === "session" ? claim.actor.id : undefined;
-  const registry = useAgentRegistry(
-    held !== undefined,
-    held === undefined ? undefined : { ids: [held] }
-  );
+  const registry = useAgentRegistry({
+    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  });
   const tooltips = useTooltips();
   const page = usePageWords();
-  const text = useAgentText();
+  const text = useAgentText(claim?.actor, inRow, author);
   const inDetails = page !== null && inRow;
   // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its
   // line from wrapping, in a row of Details and in the pill alike, and the holder's name wraps:

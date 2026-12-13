@@ -1,0 +1,48 @@
+{
+  "request": "GET /api/v1/agents/states?role=implementer",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": "\"6b55300def639aaa7bda561209484b4aa92fe8b646af5d778fbda763079de264\"",
+  "body": {
+    "items": [
+      {
+        "session_id": "ses-implementer",
+        "title": "Implementer of FLD-1",
+        "dir": "/work/ses-implementer",
+        "machine_id": "pod-a",
+        "host": "pod-a",
+        "roles": [
+          "implementer"
+        ],
+        "capabilities": [
+          "aside",
+          "btw",
+          "steer"
+        ],
+        "state": "live",
+        "last_seen": null
+      },
+      {
+        "session_id": "ses-stalled",
+        "title": "Stalled implementer",
+        "dir": "/work/ses-stalled",
+        "machine_id": "pod-a",
+        "host": "pod-a",
+        "roles": [
+          "implementer"
+        ],
+        "capabilities": [
+          "aside",
+          "btw",
+          "steer"
+        ],
+        "state": "unresponsive",
+        "last_seen": 1767225600001
+      }
+    ],
+    "total": 2,
+    "limit": 100,
+    "offset": 0
+  }
+}

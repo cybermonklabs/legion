@@ -51,5 +51,7 @@ export function useAnsweredAsks(
     asks,
     error: query.isError ? query : undefined,
     pending: query.isPending,
+    /** When the list last answered, a client time (`dataUpdatedAt`), 0 before any answer. */
+    updatedAt: query.dataUpdatedAt,
   };
 }

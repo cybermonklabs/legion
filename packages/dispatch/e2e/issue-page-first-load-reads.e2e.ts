@@ -117,7 +117,7 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
     `GET /api/v1/artifacts/${seed.specArtifactId}/blocks`,
     `GET /api/v1/artifacts/${seed.planArtifactId}/blocks`,
     `GET /api/v1/artifacts/${seed.verificationArtifactId}/blocks`,
-    "GET /api/v1/agents?id=issue-layout-planner",
+    "GET /api/v1/agents/states?id=issue-layout-planner",
   ];
   const byView: Record<Preset, readonly string[]> = {
     conversation: [

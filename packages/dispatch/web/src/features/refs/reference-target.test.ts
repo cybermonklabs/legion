@@ -15,13 +15,20 @@ import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { seedChunk, stateRow } from "../../__tests__/registry-states";
 import { plannerAgent } from "../../__tests__/search-fixture";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { issueBriefQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Agent, GraphReferences, IssueDetails, IssueReferenceSummary } from "../../api/types";
+import type {
+  Agent,
+  AgentStateRow,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+} from "../../api/types";
 import { MarginSlotProvider } from "../issue-page/margin-slot";
 import { briefIssue } from "../issue-page/view-reads-fixtures";
 import { refocus } from "../issue-page/window-focus-fixture";
@@ -30,7 +37,7 @@ import {
   issue as marginIssue,
   specArtifact,
 } from "../margin/margin-fixture";
-import { agentsQuery } from "./agent-registry";
+import { agentsQuery, namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   blockQuery,
@@ -110,6 +117,11 @@ function spyReads() {
       edges: [],
       node: { id: "CORE-1/spec#intro", kind: "block" },
     } as never),
+    // The names read of a document the issue's summary leaves out, which asks whether a delete
+    // marked it: nothing answers to any address here, so each is gone.
+    getReferenceTargets: spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+      targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+    })),
   };
   restore = () => {
     for (const spy of Object.values(spies)) {
@@ -480,11 +492,17 @@ function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["
 
 // A link to a block is titled by the block's text, from its graph read, which an event that can
 // change the block fetches again. An edit that deletes the block makes the read answer 404: the
-// link drops the title it showed and reads as a freshly loaded page's link (no title, so its
-// short form). A gone block of a comment or message has the link read the post, whose mark says
-// whether its author deleted it; these posts stand. A pinned reference to the removed block
-// answers 200 with the pin's `removed` state and keeps the pinned text; any other failure keeps
-// the title it last read.
+// link drops its title and falls back to its short form. A document delete makes a block read
+// answer 410 ARTIFACT_DELETED, pinned or not: the link drops its title and reads the delete mark.
+// A gone block of a comment or message reads the post to check its deletion. A pinned reference
+// to a removed block keeps the pinned text; any other failure keeps the title it last read.
+const blockDocumentDeletion = {
+  code: "ARTIFACT_DELETED",
+  deleted_at: "2026-09-09T02:00:00Z",
+  deleted_by: { id: "alice", kind: "user" },
+  error: "document deleted",
+} as const;
+
 test.each([
   [
     "a comment block deleted by its author",
@@ -502,6 +520,12 @@ test.each([
     "a spec block deleted by a document edit",
     { block: { id: "b2" }, key: "CORE-1", kind: "spec" } as const,
     new ApiError(404, { code: "NOT_FOUND", error: "no block" }),
+    undefined,
+  ],
+  [
+    "a spec block whose document a delete marked",
+    { block: { id: "b2" }, key: "CORE-1", kind: "spec" } as const,
+    new ApiError(410, blockDocumentDeletion),
     undefined,
   ],
   [
@@ -564,11 +588,66 @@ test.each([
       await act(() => queryClient.refetchQueries({ queryKey: ["references", "to"] }));
       expect(getReferences).toHaveBeenCalledTimes(2);
       await waitFor(() => expect(hook.result.current.title).toBe(kept));
+      if (answer instanceof ApiError && answer.code === "ARTIFACT_DELETED") {
+        expect(hook.result.current.deleted).toEqual({
+          at: blockDocumentDeletion.deleted_at,
+          by: blockDocumentDeletion.deleted_by,
+        });
+        expect(hook.result.current.missing).toBe(false);
+      }
     } finally {
       hook.unmount();
     }
   }
 );
+
+// A fresh read of a document block answers 410 ARTIFACT_DELETED instead of giving its text.
+// The link reads that mark for current and pinned document blocks. A comment block's 410
+// still leaves it missing and does not fetch the comment, as only its 404 would.
+test.each([
+  [
+    "a block of a project document",
+    { block: { id: "b2" }, kind: "document", project: "CORE", slug: "runbook-md" } as const,
+  ],
+  [
+    "a pinned block of an issue's spec",
+    { block: { id: "b2", pin: "1" }, key: "CORE-1", kind: "spec" } as const,
+  ],
+  [
+    "a block of a comment on a project document",
+    {
+      block: { id: "b3" },
+      item: { id: "c-2", kind: "comment" },
+      kind: "document",
+      project: "CORE",
+      slug: "runbook-md",
+    } as const,
+  ],
+] as const)("a link to %s whose read answers 410 gives no block text", async (_case, route) => {
+  const reads = spyReads();
+  reads.getReferences.mockRejectedValue(new ApiError(410, blockDocumentDeletion));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+  try {
+    const documentBlock = !("item" in route);
+    await waitFor(() =>
+      expect(hook.result.current.deleted).toEqual(
+        documentBlock
+          ? { at: blockDocumentDeletion.deleted_at, by: blockDocumentDeletion.deleted_by }
+          : null
+      )
+    );
+    await waitFor(() => expect(hook.result.current.missing).toBe(!documentBlock));
+    expect(hook.result.current.title).toBeUndefined();
+    expect(reads.getComment).not.toHaveBeenCalled();
+    expect(reads.getMessage).not.toHaveBeenCalled();
+  } finally {
+    hook.unmount();
+  }
+});
 
 // A reference to a post, or to a block of one, answers the post's marks beside its text: the
 // time its author edited it, and its deletion. A block of a post that stands reads its node
@@ -962,11 +1041,10 @@ test("artifactAtAddress finds an artifact by slug first, then a document by its 
   expect(artifactAtAddress(null, "notes-md")).toBeUndefined();
 });
 
-// The registry is the shell's poller's to refresh: a session reference reads the answer the page
-// holds, older than the registry's `staleTime` here, and asks for it on no mount of its own.
+// Seed data older than staleTime so a refetch on an individual reference's mount cannot hide.
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  restore = () => listAgents.mockRestore();
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  restore = () => listAgentStates.mockRestore();
   const listed = (session_id: string, title: string): Agent => ({
     capabilities: ["aside"],
     dir: "/workspaces/legion",
@@ -980,15 +1058,16 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     state: "running",
     title,
   });
+  const planner = listed("11111111-1111-4111-8111-111111111111", "  Planner  ");
+  const untitled = listed("22222222-2222-4222-8222-222222222222", "   ");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(
-    agentsQuery().queryKey,
-    [
-      listed("11111111-1111-4111-8111-111111111111", "  Planner  "),
-      listed("22222222-2222-4222-8222-222222222222", "   "),
-    ],
-    { updatedAt: Date.now() - 60_000 }
-  );
+  const updatedAt = Date.now() - 60_000;
+  const first = planner.session_id;
+  const second = untitled.session_id;
+  seedChunk(queryClient, namesValues({ sessions: [first] }), [planner, untitled], { updatedAt });
+  seedChunk(queryClient, namesValues({ sessions: [first, second] }), [planner, untitled], {
+    updatedAt,
+  });
   const read = (session: string) => {
     const hook = renderTarget(queryClient, { kind: "agent-session", session });
     const { known, missing, title } = hook.result.current;
@@ -1005,100 +1084,8 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     missing: false,
     title: undefined,
   });
-  expect(listAgents).not.toHaveBeenCalled();
+  expect(listAgentStates).not.toHaveBeenCalled();
 });
-
-const REGISTRY_REFERENCES = [
-  [
-    "session",
-    { kind: "agent-session", session: "11111111-1111-4111-8111-111111111111" },
-    "Planner",
-  ],
-  ["role", { kind: "role", role: "planner" }, "planner"],
-] as const;
-const REGISTRY_OBSERVER_STARTS = [["remount"], ["late enable"], ["re-enable"]] as const;
-
-// The whole registry keeps the reference's existing observer policy: a cached 404 is an
-// answer, but a transient failure can recover. Enabling the read later must create the same
-// observer as mounting it enabled (`useReferenceQuery`), not bypass its retry-on-mount rule.
-for (const [kind, route, title] of REGISTRY_REFERENCES) {
-  test.each(REGISTRY_OBSERVER_STARTS)(
-    `a ${kind} reference keeps a cached registry 404 on %s`,
-    async (start) => {
-      const listAgents = spyOn(api, "listAgents").mockRejectedValue(
-        new ApiError(404, { code: "NOT_FOUND", error: "no registry" })
-      );
-      restore = () => listAgents.mockRestore();
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      await client.fetchQuery(agentsQuery()).catch(() => {});
-      expect(listAgents).toHaveBeenCalledTimes(1);
-      // If a mount asks again, its answer would now name the target instead of keeping the
-      // unresolved reference the cached failure leaves.
-      listAgents.mockResolvedValue([
-        plannerAgent({ session_id: "11111111-1111-4111-8111-111111111111" }),
-      ]);
-      let view = renderTarget(client, start === "late enable" ? undefined : route);
-      try {
-        if (start === "remount") {
-          view.unmount();
-          view = renderTarget(client, route);
-        } else {
-          if (start === "re-enable") view.rerender({ route: undefined });
-          view.rerender({ route });
-        }
-        expect(listAgents).toHaveBeenCalledTimes(1);
-        expect(client.getQueryState(agentsQuery().queryKey)?.fetchStatus).toBe("idle");
-        expect(view.result.current.title).toBeUndefined();
-        expect(view.result.current.known).toBe(false);
-        expect(view.result.current.missing).toBe(false);
-      } finally {
-        view.unmount();
-        client.clear();
-      }
-    }
-  );
-
-  for (const [failure, error] of [
-    ["503", new ApiError(503, { code: "UNAVAILABLE", error: "listener down" })],
-    ["network", new NetworkError("/api/v1/agents", new Error("connection dropped"))],
-  ] as const) {
-    test.each(REGISTRY_OBSERVER_STARTS)(
-      `a ${kind} reference recovers a transient registry ${failure} failure on %s`,
-      async (start) => {
-        const listAgents = spyOn(api, "listAgents").mockRejectedValue(error);
-        restore = () => listAgents.mockRestore();
-        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-        await client.fetchQuery(agentsQuery()).catch(() => {});
-        let view = renderTarget(client, start === "late enable" ? undefined : route);
-        try {
-          if (start !== "late enable") {
-            await waitFor(() => expect(client.isFetching()).toBe(0));
-            expect(listAgents).toHaveBeenCalledTimes(2);
-            view.rerender({ route: undefined });
-          }
-          const failedReads = listAgents.mock.calls.length;
-          expect(view.result.current.title).toBeUndefined();
-          expect(view.result.current.missing).toBe(false);
-          listAgents.mockResolvedValue([
-            plannerAgent({ session_id: "11111111-1111-4111-8111-111111111111" }),
-          ]);
-          if (start === "remount") {
-            view.unmount();
-            view = renderTarget(client, route);
-          } else {
-            view.rerender({ route });
-          }
-          await waitFor(() => expect(view.result.current.title).toBe(title));
-          expect(view.result.current.missing).toBe(false);
-          expect(listAgents).toHaveBeenCalledTimes(failedReads + 1);
-        } finally {
-          view.unmount();
-          client.clear();
-        }
-      }
-    );
-  }
-}
 
 // The new page names its own documents from its brief issue read. Today's page retains the
 // summary request even when a whole issue is cached.
@@ -1178,9 +1165,71 @@ test.each(["doc", "image", "file"] as const)(
   }
 );
 
-// On the new issue page a reference to a role reads the holders of the
-// roles the page names (`GET /api/v1/agents?role=…`), not the whole registry, and the role is
-// known because a session that answer holds takes it.
+test.each([false, true])(
+  "an absent document of the held brief issue is missing unless its names read answers a deletion (%s)",
+  async (deleted) => {
+    const reads = spyReads();
+    reads.getReferenceTargets.mockImplementation(async (refs) => ({
+      targets: refs.map((ref) => ({
+        gone: !deleted,
+        kind: "artifact",
+        name: deleted ? "Design notes" : "",
+        ref,
+        ...(deleted
+          ? {
+              deleted_at: blockDocumentDeletion.deleted_at,
+              deleted_by: blockDocumentDeletion.deleted_by,
+            }
+          : {}),
+      })),
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(
+      issueBriefQuery("CORE-1").queryKey,
+      briefIssue({ ...marginIssue, artifacts: [] })
+    );
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/issues/CORE-1/plan"] },
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(MarginSlotProvider, {
+            children,
+            drawer: {
+              closedByReader: () => false,
+              open: false,
+              setOpen: () => {},
+              setPage: () => {},
+            },
+          })
+        )
+      );
+    const view = renderHook(
+      () =>
+        useReferenceTarget({ key: "CORE-1", kind: "artifact", slug: "design" }, { text: false }),
+      { wrapper }
+    );
+    try {
+      await waitFor(() => expect(reads.getReferenceTargets).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(view.result.current.missing).toBe(!deleted);
+      expect(view.result.current.deleted).toEqual(
+        deleted
+          ? { at: blockDocumentDeletion.deleted_at, by: blockDocumentDeletion.deleted_by }
+          : null
+      );
+      expect(reads.getIssueSummary).not.toHaveBeenCalled();
+      expect(reads.getArtifactText).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  }
+);
+
+// A role's holder comes from the same states chunk as the session names drawn beside it.
 test("on the new issue page a role reference reads its holder from the page's read by role", async () => {
   const reviewer: Agent = {
     capabilities: ["aside"],
@@ -1195,8 +1244,8 @@ test("on the new issue page a role reference reads its holder from the page's re
     state: "running",
     title: "Reviewer",
   };
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([reviewer]);
-  restore = () => listAgents.mockRestore();
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([stateRow(reviewer)]);
+  restore = () => states.mockRestore();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const drawer = {
     closedByReader: () => false,
@@ -1217,8 +1266,7 @@ test("on the new issue page a role reference reads its holder from the page's re
   );
   await waitFor(() => expect(view.result.current.title).toBe("reviewer"));
   expect(view.result.current.missing).toBe(false);
-  expect(listAgents).toHaveBeenCalledTimes(1);
-  expect(listAgents.mock.calls[0]?.[0]).toEqual({ id: [], role: ["reviewer"] });
+  expect(states.mock.calls).toEqual([[[], ["reviewer"]]]);
   view.unmount();
 });
 
@@ -1231,9 +1279,9 @@ test.each(["session", "role"] as const)(
       session_id: "22222222-2222-4222-8222-222222222222",
       title: "Reviewer",
     });
-    const answer = Promise.withResolvers<Agent[]>();
-    const listAgents = spyOn(api, "listAgents")
-      .mockResolvedValueOnce([first])
+    const answer = Promise.withResolvers<AgentStateRow[]>();
+    const states = spyOn(api, "listAgentStates")
+      .mockResolvedValueOnce([stateRow(first)])
       .mockReturnValue(answer.promise);
     const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
     const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
@@ -1278,7 +1326,7 @@ test.each(["session", "role"] as const)(
     try {
       await waitFor(() => expect(view.result.current.old.title).toBe(first.title));
       view.rerender({ later: true });
-      await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(states).toHaveBeenCalledTimes(2));
       expect(
         known,
         "a listed session was sent to the known-session fallback"
@@ -1288,7 +1336,7 @@ test.each(["session", "role"] as const)(
         "a held role was sent to the stopped-role fallback"
       ).not.toHaveBeenCalled();
       expect(pending).not.toContain(true);
-      await act(async () => answer.resolve([second]));
+      await act(async () => answer.resolve([stateRow(first), stateRow(second)]));
       await waitFor(() =>
         expect(view.result.current.added.title).toBe(kind === "role" ? "reviewer" : "Reviewer")
       );
@@ -1298,7 +1346,7 @@ test.each(["session", "role"] as const)(
     } finally {
       view.unmount();
       client.clear();
-      listAgents.mockRestore();
+      states.mockRestore();
       known.mockRestore();
       collaborators.mockRestore();
     }
@@ -1397,7 +1445,7 @@ test("the current new page's refreshed brief facts outrank an inactive whole iss
 test("a successful role-only omission removes an old whole-list holder instead of keeping the role running", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(agentsQuery().queryKey, [plannerAgent({ roles: ["reviewer"] })]);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: "CORE-1",
@@ -1425,12 +1473,12 @@ test("a successful role-only omission removes an old whole-list holder instead o
   try {
     await waitFor(() => expect(view.result.current.missing).toBe(true));
     expect(view.result.current.title).toBeUndefined();
-    expect(listAgents.mock.calls).toEqual([[{ id: [], role: ["reviewer"] }]]);
+    expect(states.mock.calls).toEqual([[[], ["reviewer"]]]);
     expect(collaborators).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     client.clear();
-    listAgents.mockRestore();
+    states.mockRestore();
     collaborators.mockRestore();
   }
 });
