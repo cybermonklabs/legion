@@ -11,9 +11,25 @@ import { documentEditor, openSpec } from "./editor";
 /** A list item's own words, its parent item's words, and its number in an ordered list. */
 export type Item = [text: string, parent: string | null, number?: number];
 
+/**
+ * The document's list items under `editor`, in document order, shown or not. The app draws its own
+ * lists into the editor's DOM too, such as a decision footer's record of its options, and every
+ * such box is `contenteditable="false"` (`documentTexts`, `placeCaret`): an item is chrome when the
+ * nearest element at or above it that says whether it is editable is such a box inside `editor`.
+ * A read-only editor's own `contenteditable="false"` is on `editor` or above it, so its items stay.
+ */
 export function listItems(editor: Locator): Promise<Item[]> {
-  return editor.locator("li").evaluateAll((items) => {
+  return editor.evaluate((root) => {
     const words = (item: Element) => item.querySelector(":scope > p")?.textContent ?? "";
+    const items = Array.from(root.querySelectorAll("li")).filter((item) => {
+      const box = item.closest("[contenteditable]");
+      return (
+        box === null ||
+        box === root ||
+        !root.contains(box) ||
+        box.getAttribute("contenteditable") !== "false"
+      );
+    });
     return items.map((item): Item => {
       const list = item.parentElement;
       const parent = list?.closest("li");

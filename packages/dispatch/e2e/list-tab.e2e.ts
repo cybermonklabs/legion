@@ -1,14 +1,17 @@
 /** @stack real
  * Dispatch stores the document blocks seeded from Markdown, saves and reloads priority and
  * issue-page edits, and serves the stored reference inserted by the document picker. */
+import { writeFile } from "node:fs/promises";
+
 import { createIssue, createPriority, createProject, getArtifact, getArtifactText } from "./api";
+import { hostedCard } from "./ask-blocks-rows";
 import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, selectEditorQuote } from "./editor";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const keys = ["Tab", "Shift+Tab"] as const;
 const bullets = "- First item\n- **Second item**\n- Third item\n- Fourth item\n";
@@ -559,22 +562,133 @@ test("Tab indents an eligible item in a text selection across lists", async ({ p
   await expect(editor).toBeFocused();
 });
 
+/** The issue's asks read, which gives each decision block the ask it hosts as its card. */
+const ASKS_READ = /\/api\/v1\/issues\/[^/]+\/asks(\?|$)/;
+
+/** A response to the issue's asks read as the page received it, or the read's failure. Times are
+ *  milliseconds from the row's start; Playwright gives -1 for a time it did not measure. */
+interface AsksRead {
+  url: string;
+  /** When the page reported the response or the failure. */
+  seenAt: number;
+  status?: number;
+  bytes?: number;
+  requestStartedAt?: number;
+  responseEndedAt?: number;
+  failure?: string;
+}
+
+/** Records every asks read `page` makes from now on: started before the page opens, it sees each
+ *  read the row causes. The answer settles once each body it saw has been read. */
+function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
+  const reads: Promise<AsksRead>[] = [];
+  page.on("response", (response) => {
+    if (!ASKS_READ.test(response.url())) return;
+    const seen = { seenAt: Date.now() - since, status: response.status(), url: response.url() };
+    reads.push(
+      response.body().then(
+        (body) => {
+          // A request's `responseEnd` is measured only once its body has arrived.
+          const { responseEnd, startTime } = response.request().timing();
+          return {
+            ...seen,
+            bytes: body.length,
+            requestStartedAt: startTime < 0 ? -1 : startTime - since,
+            responseEndedAt:
+              startTime < 0 || responseEnd < 0 ? -1 : startTime + responseEnd - since,
+          };
+        },
+        (error: Error) => ({ ...seen, failure: error.message })
+      )
+    );
+  });
+  page.on("requestfailed", (request) => {
+    if (!ASKS_READ.test(request.url())) return;
+    const failure = request.failure()?.errorText ?? "";
+    reads.push(Promise.resolve({ failure, seenAt: Date.now() - since, url: request.url() }));
+  });
+  return () => Promise.all(reads);
+}
+
+/**
+ * One instant around a decision-option row's key: whether the decision hosts its ask card or
+ * draws its own record of its options, its content slot's and footer's DOM, the browser selection
+ * and the focused element. The card is optional and the row presses its key whatever this finds,
+ * so each read is of the instant and none waits for an element.
+ */
+async function decisionInstant(page: Page, decision: Locator, since: number) {
+  const at = Date.now() - since;
+  const [hostedCards, askRecords, frames, focus] = await Promise.all([
+    hostedCard(decision).count(),
+    decision.locator("[data-dispatch-ask-record]").count(),
+    decision.evaluateAll((elements) =>
+      elements.map((frame) => ({
+        content: frame.querySelector(":scope > [data-proof-block-content]")?.outerHTML ?? null,
+        footer: frame.querySelector(":scope > [data-dispatch-ask-footer]")?.outerHTML ?? null,
+      }))
+    ),
+    page.evaluate(() => {
+      const selection = window.getSelection();
+      const active = document.activeElement;
+      return {
+        focused: active && {
+          label: active.getAttribute("aria-label"),
+          role: active.getAttribute("role"),
+          tag: active.tagName,
+        },
+        selection: selection && {
+          anchor: {
+            node: selection.anchorNode?.nodeName ?? null,
+            offset: selection.anchorOffset,
+            text: selection.anchorNode?.textContent ?? null,
+          },
+          focus: {
+            node: selection.focusNode?.nodeName ?? null,
+            offset: selection.focusOffset,
+            text: selection.focusNode?.textContent ?? null,
+          },
+          text: selection.toString(),
+        },
+      };
+    }),
+  ]);
+  return { askRecords, at, frames, hostedCards, ...focus };
+}
+
 for (const [key, option] of [
   ["Tab", "Second option"],
   ["Shift+Tab", "First option"],
 ] as const) {
-  test(`decision options stay options: ${key}`, async ({ page }) => {
+  test(`decision options stay options: ${key}`, async ({ page }, testInfo) => {
+    const since = Date.now();
+    const asksReads = watchAsksReads(page, since);
     const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
     const editor = await openListSpec(page, spec, option);
     const decision = editor.locator('[data-proof-block-type="ask"]');
-    await placeCaret(page, "after", option);
-    await page.keyboard.press(key);
-    expect.soft(await listItems(decision)).toEqual([
-      ["First option", null],
-      ["Second option", null],
-    ]);
-    await expect.soft(decision.locator("li li")).toHaveCount(0);
-    await expect(editor).not.toBeFocused();
+    const instants: Record<string, unknown> = {};
+    try {
+      await placeCaret(page, "after", option);
+      instants.beforeKey = await decisionInstant(page, decision, since);
+      await page.keyboard.press(key);
+      instants.afterKey = await decisionInstant(page, decision, since);
+      expect.soft(await listItems(decision)).toEqual([
+        ["First option", null],
+        ["Second option", null],
+      ]);
+      await expect.soft(decision.locator("li li")).toHaveCount(0);
+      await expect(editor).not.toBeFocused();
+    } finally {
+      const reads = await asksReads();
+      const observations = {
+        ...instants,
+        asksReads: reads,
+        noAsksResponse: reads.every((read) => read.status === undefined),
+      };
+      // Written to the row's output and attached by path, so a passing run keeps them too.
+      const path = testInfo.outputPath("decision-observations.json");
+      await writeFile(path, `${JSON.stringify(observations, null, 2)}\n`);
+      await testInfo.attach("decision-observations", { contentType: "application/json", path });
+    }
   });
 }
 
