@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -195,14 +196,16 @@ func TestSkippedRequiredBlocksNeverClaimCompleteFacts(t *testing.T) {
 		complete             bool
 		// rank is r's canonical rank, counted among every rendered sibling; "" checks its type.
 		rank string
+		// later drops the over-bound block, so a partial document's next version is complete.
+		later string
 	}{
-		{"typed-address", longSlug(1), requirement("r"), false, ""},
-		{"ancestor-address", longSlug(16), container(strings.Repeat("a", 32)), false, ""},
-		{"typed-id", "typed-id", requirement(longID), false, ""},
-		{"ancestor-id", "ancestor-id", container(longID), false, ""},
-		{"skipped-sibling", "skipped-sibling", ":::callout{#" + longID + " kind=\"note\" title=\"\"}\nAside one.\n\nAside two.\n:::\n\n" + requirement("r"), true, "1"},
-		{"empty", "empty-facts", "", true, ""},
-		{"zero-typed-long-address", longSlug(1), "No typed block.\n", true, ""},
+		{"typed-address", longSlug(1), requirement("r"), false, "", "No typed block.\n"},
+		{"ancestor-address", longSlug(16), container(strings.Repeat("a", 32)), false, "", requirement("r")},
+		{"typed-id", "typed-id", requirement(longID), false, "", requirement("r")},
+		{"ancestor-id", "ancestor-id", container(longID), false, "", requirement("r")},
+		{"skipped-sibling", "skipped-sibling", ":::callout{#" + longID + " kind=\"note\" title=\"\"}\nAside one.\n\nAside two.\n:::\n\n" + requirement("r"), true, "1", ""},
+		{"empty", "empty-facts", "", true, "", ""},
+		{"zero-typed-long-address", longSlug(1), "No typed block.\n", true, "", ""},
 	} {
 		for _, deferred := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/deferred-%t", test.name, deferred), func(t *testing.T) {
@@ -256,6 +259,88 @@ func TestSkippedRequiredBlocksNeverClaimCompleteFacts(t *testing.T) {
 				owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 				if err != nil || slices.Contains(owed, document) == test.complete {
 					t.Fatalf("backfill documents=%v, complete=%t err=%v", owed, test.complete, err)
+				}
+				idle := func(stage string) {
+					t.Helper()
+					var owed bool
+					if err := database.Pool.QueryRow(ctx, `
+						select exists (select 1 from document_block_versions b
+						               where b.artifact_id = $1 and (`+owedBlockIndexCondition+`))
+					`, document, refs.BlockIndexMarkingRule).Scan(&owed); err != nil {
+						t.Fatal(err)
+					}
+					if owed {
+						t.Fatalf("%s: the reconciler still lists the document owed: %+v", stage, readFactsMark(t, database.Pool, document))
+					}
+					if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 0 || tick.OwedDocuments != 0 {
+						t.Fatalf("%s: a further tick indexed %d document(s), %d owed after it", stage, tick.Documents, tick.OwedDocuments)
+					}
+				}
+				idle("after the maintenance pass")
+				if test.complete {
+					return
+				}
+				if _, err := database.Pool.Exec(ctx, graphcensus.StaleBatchMarkStatement, []string{document}, refs.BlockIndexMarkingRule); err != nil {
+					t.Fatal(err)
+				}
+				if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+					t.Fatalf("the backfill's mark took %d document pass(es), want exactly one", tick.Documents)
+				}
+				if row := readFactsMark(t, database.Pool, document); row.facts != nil {
+					t.Fatalf("the pass after the backfill's mark claimed partial facts: %+v", row)
+				}
+				idle("after the backfill's pass")
+
+				later := test.later
+				if deferred {
+					later += "\n" + deferredList(deferredItems)
+				}
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				joined, ledger := service.Join(ctx, tx)
+				defer ledger.Discard()
+				if _, _, err := lockArtifactOwner(joined, tx, document); err != nil {
+					t.Fatal(err)
+				}
+				written, err := WriteDocumentText(joined, service, document, later, model.Actor{Kind: "user", ID: "alice"}, nil, false, nil)
+				if err != nil {
+					t.Fatalf("write the complete later version: %v", err)
+				}
+				event := appendDocumentEvent(t, ctx, tx, "artifact.version", versionEventPayload(t, document, test.slug+".md", written.Version.Number))
+				if err := causeInWritePhase(joined, tx, written.Blocks, event); err != nil {
+					t.Fatal(err)
+				}
+				if err := ledger.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				number := written.Version.Number
+				if got := factsVersionForTest(t, database.Pool, document); got == nil || *got != number {
+					t.Fatalf("the accepting write of complete version %d claimed %v", number, got)
+				}
+				settle(t, database, document)
+				if _, err := database.Pool.Exec(ctx, oweDocumentIndexStatement, document, refs.BlockIndexMarkingRule); err != nil {
+					t.Fatal(err)
+				}
+				drainBlockIndex(t, service, "complete later version")
+				row = readFactsMark(t, database.Pool, document)
+				if row.facts == nil || *row.facts != number || row.version == nil || *row.version != number || row.marked != nil {
+					t.Fatalf("the maintenance pass of complete version %d left %+v", number, row)
+				}
+				if !strings.Contains(test.later, "{#r}") {
+					return
+				}
+				var refKey string
+				if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&refKey); err != nil {
+					t.Fatal(err)
+				}
+				for kind, want := range map[string]string{refs.ValueNodeType: "requirement", refs.ValueRank: "0"} {
+					value, found, err := graphstore.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, refs.BlockAddress(refKey, "r"), kind)
+					if err != nil || !found || value != want {
+						t.Fatalf("restored claim at version %d: r's %s = %q (found %t, %v), want %q", number, kind, value, found, err, want)
+					}
 				}
 			})
 		}
