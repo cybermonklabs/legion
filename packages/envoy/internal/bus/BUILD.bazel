@@ -118,6 +118,7 @@ go_test(
         "connection_changed_test.go",
         "connection_name_test.go",
         "consume_live_test.go",
+        "consumer_list_capture_test.go",
         "consumer_update_test.go",
         "core_messages_live_test.go",
         "core_permission_test.go",
