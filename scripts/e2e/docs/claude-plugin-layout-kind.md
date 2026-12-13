@@ -198,14 +198,14 @@ The reader requires a marker-turn activity 204 associated through the registrati
 An unread snapshot is not an absent report.
 An absent report is recorded but fails the proof.
 
-Fixtures under `packages/daemon/internal/daemon/testdata/claude-plugin-layout/` come from head run `49001597658` at `6beed10234bba85f804eac8ddc1b9a1e57b65d69` and control run `49001957975` at `01c1b5d370383b81e23bb50512939293536fcb2c`.
+Fixtures under `packages/daemon/internal/daemon/testdata/claude-plugin-layout/` come from five-launch head capture `49130516497` at `8640a45fc1c85410c72eade6d2a5d51f678b0bd1` and control capture `49130516772` at `a95cc8f6d657f567a72a6c8cae9b34f525bd7d09`.
 Each arm's `provenance.json` records its job, artifact, head, image digests, source paths and lines, extraction rule, byte counts and SHA-256 values.
 The actual `.command.json` records stay beside their pod files.
 `extract.py` reproduces the projections from those downloaded captures.
 No retained source byte, timestamp, identity or argv word is rewritten.
 Resumed pod fixtures keep the original prefix verbatim and project only the suffix.
 The fixtures contain only the driver's own tasks and answers, with no credentials.
-These earlier runs supply parser inputs, not final live-proof results.
+These capture-only runs supply parser inputs, not final live-proof results.
 
 The test accepts all five head observations and both current-image control observations.
 It refuses all three actual older control launches and isolates the missing-hook guard with a deliberate argv-only correction to the control input.

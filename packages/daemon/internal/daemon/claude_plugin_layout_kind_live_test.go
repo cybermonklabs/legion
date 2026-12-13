@@ -149,7 +149,6 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	checkerD := r.advanceToChecker(d)
 	r.capture("D-deployment-head", checkerD, r.headImage, nil)
 	r.suspend(checkerD)
-	fmt.Println("CAPTURE complete: five launches recorded; no plugin, hook or activity evidence was judged")
 	r.suspend(c)
 }
 
@@ -811,6 +810,41 @@ func (r *layoutCaptureRun) readJSON(path string, into any) {
 // PodSpec can carry launch credentials, so failure evidence keeps metadata/status of every
 // project pod but reads roles logs only from pods that actually run that container.
 func (r *layoutCaptureRun) finish() {
+	verdicts := make([]layoutEvidenceVerdict, 0, len(r.launches))
+	var first *layoutLaunchCapture
+	failed := r.t.Failed()
+	var writeErrors []error
+	for _, capture := range r.launches {
+		var previous *layoutLaunchCapture
+		if capture.Name == "A-new-older" {
+			first = capture
+		} else {
+			previous = first
+		}
+		verdict := readLayoutEvidence(os.DirFS(r.dir), capture.Name, r.headImage, previous)
+		verdicts = append(verdicts, verdict)
+		failed = failed || !verdict.Pass
+		fmt.Printf("VERDICT %s: pass=%v; problems=%v\n", verdict.Name, verdict.Pass, verdict.Problems)
+		if err := layoutWriteJSON(filepath.Join(r.dir, "launches", capture.Name, "verdict.json"), verdict); err != nil {
+			writeErrors = append(writeErrors, err)
+		}
+	}
+	if err := layoutWriteJSON(filepath.Join(r.dir, "verdicts.json"), verdicts); err != nil {
+		writeErrors = append(writeErrors, err)
+	}
+	if err := layoutWriteJSON(filepath.Join(r.dir, "report.json"), map[string]any{"mode": "proof", "failed": failed || len(writeErrors) != 0, "project": r.project,
+		"daemonContract": api.DaemonAPIVersion(), "olderImage": layoutOlderImage, "headImage": r.headImage,
+		"launches": r.launches, "verdicts": verdicts, "operator": r.operator}); err != nil {
+		writeErrors = append(writeErrors, err)
+	}
+	if len(writeErrors) != 0 {
+		r.t.Errorf("save proof verdicts: %v", errors.Join(writeErrors...))
+	}
+	for _, verdict := range verdicts {
+		if !verdict.Pass {
+			r.t.Errorf("%s: %s", verdict.Name, strings.Join(verdict.Problems, "; "))
+		}
+	}
 	if r.t.Failed() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -834,8 +868,6 @@ func (r *layoutCaptureRun) finish() {
 			r.writeJSON(filepath.Join(r.dir, "failure-pods.json"), metadata)
 		}
 	}
-	r.writeJSON(filepath.Join(r.dir, "report.json"), map[string]any{"mode": "capture", "evidenceJudged": false, "failed": r.t.Failed(), "project": r.project,
-		"daemonContract": api.DaemonAPIVersion(), "olderImage": layoutOlderImage, "headImage": r.headImage, "launches": r.launches, "operator": r.operator})
 }
 
 type layoutRegistration struct {

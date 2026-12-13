@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Capture five Claude Code launches on Agent Sandbox and gVisor without judging plugin evidence.
-# The same capture runs on the head and on a branch reverting only launch.claudeArgv.
+# Prove five Claude Code launches on Agent Sandbox and gVisor with one strict evidence reader.
+# The single-launch-change revert is judged by the same reader, so missing plugins fail the control.
 #
 # Run on an amd64 Linux host with docker, go, git, jq, kubectl, curl, zstd, GNU tar (with --zstd),
 # sha256sum, sha512sum and timeout. No bun, Oh My Pi, jj or apt package is needed on the host.
@@ -68,8 +68,8 @@ cleanup() {
   kind_sandbox_teardown 0 "$evidence"
   rm -rf "$work"
   run_verdict "$status" \
-    "claude plugin layout kind capture: CAPTURED in $((SECONDS - started))s; evidence NOT JUDGED (evidence: $evidence)" \
-    "claude plugin layout kind capture: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
+    "claude plugin layout kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
+    "claude plugin layout kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 trap cleanup EXIT
 
@@ -87,8 +87,8 @@ image=$(kind_sandbox_worker_image "$head") || fail "no worker image of $head; e2
 printf '%s\n' "$head" >"$evidence/head.txt"
 jq -n --arg head "$head" --arg older "$old_image" --arg current "$image" \
   --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
-  '{mode:"capture",evidenceJudged:false,head:$head,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
-note "capture-only checkout $head; older image $old_image; head image $image; no live-proof verdict"
+  '{mode:"proof",head:$head,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
+note "proof checkout $head; older image $old_image; head image $image"
 pass
 
 begin inspect-images
@@ -162,7 +162,7 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
 pass
 
-begin capture
+begin proof
 docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
   -v "$work:$work" -v "$evidence:$evidence" -w "$work" -e HOME=/tmp -e TMPDIR="$work/tmp" \
   -e LEGION_E2E_CAPTURE_DIR="$evidence" \
@@ -171,7 +171,7 @@ docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(i
   -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" -e LEGION_E2E_KUBECTL_BIN="$work/bin/kubectl" \
   -e LEGION_STALL_RESUME_MS=7200000 -e LEGION_STALL_REMINDER_MS=7200000 -e LEGION_STALL_WAITING_MS=7200000 \
   "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=90m -test.v -test.run "^$1\$"' \
-  "$work/claude-plugin-layout.test" "$test_name" 2>&1 | tee "$evidence/proof.log" || fail "capture driver failed; all reached observations remain in $evidence"
-missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; the five-launch capture did not complete"
+  "$work/claude-plugin-layout.test" "$test_name" 2>&1 | tee "$evidence/proof.log" || fail "proof driver failed; all reached launch verdicts remain in $evidence"
+missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; the five-launch proof did not pass"
 pass
 run_end

@@ -1,9 +1,10 @@
 {
   "mode": "capture",
-  "head": "01c1b5d370383b81e23bb50512939293536fcb2c",
+  "evidenceJudged": false,
+  "head": "a95cc8f6d657f567a72a6c8cae9b34f525bd7d09",
   "olderImage": "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632",
-  "headImage": "ghcr.io/cybermonklabs/legion-worker@sha256:2151f185fb85fe3bb477a6e644a76a5fd966275013ba1a4f34a0f6ccb29733a9",
-  "runID": "49001957975",
+  "headImage": "ghcr.io/cybermonklabs/legion-worker@sha256:76aed8d4982ad464ae1c823a2318f46ec07e67aec142e9e46c7dfe0a0f80c938",
+  "runID": "49130516772",
   "runAttempt": "1",
   "driverMinutes": 90,
   "scriptMinutes": 140,

@@ -1,6 +1,6 @@
 {
-  "id": "sha256:96540d8d47ceb057d777b1bed8c0ddc28350f755bcfa604ecd4fb13529e4548a",
+  "id": "sha256:b8688164204fe58a01a5475cb330c34ed894a1ac1e87bbdd58ccd91d538caef6",
   "repoDigests": [
-    "ghcr.io/cybermonklabs/legion-worker@sha256:41a7c0afe043f6c7d9288c92bfe5be0cc439ead6c5cd9027944f0cd95897e5c4"
+    "ghcr.io/cybermonklabs/legion-worker@sha256:95d295e047383f0ac676bafae22fa7059d647b749e75c7d9ad3f86ad4f5c1aec"
   ]
 }

@@ -6,10 +6,10 @@ import sys
 
 DEST = Path(__file__).resolve().parent
 RUNS = (
-    ("head", "49001597658", "150732529143", "16630409023", "6beed10234bba85f804eac8ddc1b9a1e57b65d69"),
-    ("control", "49001957975", "150733559908", "16631150545", "01c1b5d370383b81e23bb50512939293536fcb2c"),
+    ("head", "49130516497", "151136437553", "16684556599", "8640a45fc1c85410c72eade6d2a5d51f678b0bd1"),
+    ("control", "49130516772", "151136418932", "16683709383", "a95cc8f6d657f567a72a6c8cae9b34f525bd7d09"),
 )
-NAMES = ("A-new-older", "A-resumed-older", "C-new-head")
+NAMES = ("A-new-older", "B-deployment-older", "A-resumed-older", "C-new-head", "D-deployment-head")
 
 
 def sha(body):
@@ -57,6 +57,8 @@ def main():
         for name in NAMES:
             directory = "launches/" + name + "/"
             capture = json.loads(project(source, directory + "capture.json", entries))
+            if name in ("B-deployment-older", "D-deployment-head"):
+                project(source, directory + "configured-step.json", entries)
             for file in ("metadata.json", "argv.nul"):
                 project(source, directory + file, entries)
                 project(source, directory + file + ".command.json", entries)
@@ -72,8 +74,9 @@ def main():
                 if len(prefix) != boundary or sha(prefix) != capture["podLogBeforeSHA256"] or original[:boundary] != prefix:
                     raise SystemExit("pre-resume pod log is not the captured prefix")
                 project(source, "A-resumed-older-before-pod.log.command.json", entries)
+            role = capture["role"].encode()
             project(source, directory + "pod.log", entries, lambda line: any(word in line for word in (
-                b"implementer: [claude-bridge] started ", b"implementer: agent_start", b"implementer: agent_end",
+                role + b": [claude-bridge] started ", role + b": agent_start", role + b": agent_end",
             )), boundary)
             project(source, directory + "pod.log.command.json", entries)
         provenance = {
@@ -81,7 +84,7 @@ def main():
             "artifactName": "e2e-claude-plugin-layout-kind-" + run + "-1",
             "olderImage": run_record["olderImage"], "headImage": run_record["headImage"],
             "extractCommand": "prlimit --as=2147483648 python3 packages/daemon/internal/daemon/testdata/claude-plugin-layout/extract.py " + " ".join(str(Path(arg).resolve()) for arg in sys.argv[1:]),
-            "projection": "Debug logs retain every load, MCP-hook invocation and hook-result line the reader classifies. Pod logs retain bridge identity and turn events; resumed logs additionally retain the entire original pre-resume prefix unchanged so capture.json's byte boundary and SHA-256 still apply. No timestamp, argv word, identity or capture association is rewritten. Tests alone create deliberate negative mutations.",
+            "projection": "Debug logs retain every load, MCP-hook invocation and hook-result line the reader classifies. Pod logs retain the captured role's bridge identity and turn events; resumed logs additionally retain the entire original pre-resume prefix unchanged so capture.json's byte boundary and SHA-256 still apply. Configured-role step records are verbatim. No timestamp, argv word, identity or capture association is rewritten. Tests alone create deliberate negative mutations.",
             "files": entries,
         }
         (DEST / arm / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")

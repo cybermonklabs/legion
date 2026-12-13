@@ -1,13 +1,13 @@
 [
   "kubectl",
   "--kubeconfig",
-  "/tmp/legion-claude-plugin-layout.JxiWELBa/kubeconfig-internal",
+  "/tmp/legion-claude-plugin-layout.P1Q5MFaR/kubeconfig-internal",
   "--context",
-  "kind-legion-claude-layout-3075",
+  "kind-legion-claude-layout-2943",
   "-n",
   "legion",
   "logs",
-  "legion-cl47a69f-cl47a69f-1",
+  "legion-cl31ac06-cl31ac06-1",
   "-c",
   "roles",
   "--timestamps=true"
