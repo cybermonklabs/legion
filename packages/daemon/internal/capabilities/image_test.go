@@ -435,7 +435,6 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 }
 
 func TestCheckClaudePluginStillRequiresTheCurrentLayout(t *testing.T) {
-	t.Parallel()
 	root := capabilitiestest.ClaudeRoot(t, "1")
 	if err := CheckClaudePlugin(root); err != nil {
 		t.Fatalf("current plugin layout: %v", err)
