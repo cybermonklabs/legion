@@ -87,6 +87,10 @@ func Build(in Input) Group {
 			left(LeftOut{Reason: LeftOutNotJudged})
 			return
 		}
+		if in.Mode == ModeLand && in.Snapshot.DefaultBranch != "" && pr.BaseRef != in.Snapshot.DefaultBranch {
+			left(LeftOut{Reason: LeftOutStackedWaitsForRetarget})
+			return
+		}
 		readiness := Ready(pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Repo, in.Snapshot.ApprovalCheck)
 		if !readiness.Ready {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
