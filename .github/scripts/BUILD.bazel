@@ -1147,8 +1147,7 @@ harness_test(
 # step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
 # each built row to the recipe ci_images.recipe_sha256 hashes: every file of that row's Dockerfile
-# directory (.github/docker for the browser image, .github/pgvector-textsearch for the
-# pgvector-textsearch image) and .github/workflows/ci-image-build.yaml, the build workflow. The
+# directory and .github/workflows/ci-image-build.yaml, the build workflow. The
 # job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
@@ -1160,6 +1159,7 @@ harness_test(
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_llvm",
         "//:github_pgvector_textsearch",
     ],
     tags = ["requires-network"],
