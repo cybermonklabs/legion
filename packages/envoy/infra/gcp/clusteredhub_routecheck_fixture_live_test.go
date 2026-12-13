@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -740,16 +741,8 @@ func strayAddressDialer() net.Dialer {
 	return net.Dialer{LocalAddr: &net.TCPAddr{IP: testport.LoopbackIP()}}
 }
 
-// requireNoStrayReaches fails t, naming the server, when a client dialing 127.0.0.1 at port
-// reaches the nats-server named name that listens at host:port: a client another test left
-// dialing 127.0.0.1, at a port the kernel has since given this server, must not reach it. A dial
-// the kernel refuses reaches nothing; a listener that answers at 127.0.0.1:port is another
-// program's when the whole first line it sends does not name this server. Anything else, a dial
-// that is neither taken nor refused or a listener that sends no whole line before this binary's
-// waits give up, says nothing of which program listens there, and fails rather than pass. The
-// control is the same read at host:port, whose INFO must name it, so a read that could not see a
-// server's name fails here rather than pass. Off Linux every server listens on 127.0.0.1, so there
-// is no other address to dial.
+// A stale client can change the counted login refusals if 127.0.0.1 reaches this server.
+// Off Linux, tests have no separate loopback address to distinguish from 127.0.0.1.
 func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -772,8 +765,23 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 		}
 	}()
 	awaitAnswers(t, conn)
-	info, err := bufio.NewReader(conn).ReadString('\n')
-	require.NoError(t, err, "the listener at %s sent no whole line, so whether it is %s is unknown", stray, name)
+	reader := bufio.NewReader(conn)
+	prefix, err := reader.Peek(1)
+	require.NoError(t, err, "the listener at %s sent no first byte. Whether it is %s is unknown", stray, name)
+	// Pulumi monitors send binary SETTINGS, not a newline-terminated greeting.
+	if prefix[0] == 0 {
+		frame, err := http2.NewFramer(nil, reader).ReadFrame()
+		require.NoError(t, err, "the listener at %s sent an invalid HTTP/2 frame", stray)
+		settings, ok := frame.(*http2.SettingsFrame)
+		if !ok {
+			t.Fatalf("the listener at %s sent %T, not an HTTP/2 SETTINGS greeting", stray, frame)
+		}
+		require.False(t, settings.IsAck(), "the listener at %s sent a SETTINGS acknowledgement, not a server greeting", stray)
+		t.Logf("a client at %s reaches an HTTP/2 listener, not %s, which listens at %s", stray, name, own)
+		return
+	}
+	info, err := reader.ReadString('\n')
+	require.NoError(t, err, "the listener at %s sent no whole line. Whether it is %s is unknown", stray, name)
 	require.NotContains(t, info, named, "a client at %s reached %s, which listens at %s", stray, name, own)
 	t.Logf("a client at %s reaches another listener, not %s, which listens at %s", stray, name, own)
 }
