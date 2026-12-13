@@ -1,5 +1,5 @@
 diff --git b/packages/daemon/internal/prompts/roles/architect.md a/packages/daemon/internal/prompts/roles/architect.md
-index 610f3a35ff80aad1d27f27acd8de7b1e0f62caea..e2345c91ceac77836e3cc3bb623f9bb7a0c55761 100644
+index 0cfc217fc7ae35b3db6a40b288f119bdb93a0c45..cea14a4f07cf7e417aaec8498e120d194b9be515 100644
 --- b/packages/daemon/internal/prompts/roles/architect.md
 +++ a/packages/daemon/internal/prompts/roles/architect.md
 @@ -99,9 +99,9 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.

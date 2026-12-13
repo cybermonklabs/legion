@@ -162,17 +162,17 @@ The merger keeps the head's required-check rule and its instruction to name the 
 Using the earlier merger text would change that reporting instruction as well as removing the decision exception.
 Every other text stays the head's.
 
-The architect control is `architect.md` at `9e78cb990a2efe948a5a6f99921e11fcb0d1f243`; only the person's-order exception differs from the head.
+The architect control is `architect.md` at `b5d250267c3126086841c5cf2901874bfeb7a212`; only the person's-order exception differs from the head.
 For `SKILL.md` and `person-order.md`, the patch is their diff from `2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b` to the head.
 The merger control instead starts from the head's `merger.md` and removes the decision lookup, its exception to the queue-cap hold and its permission to jump the queue.
 The required-check limit and holder-reporting instruction remain.
 The patch's full blob IDs bind both sides, including that constructed merger control.
 
 - `git apply --numstat` reads `2 2` for `architect.md`, `3 3` for `merger.md`, `1 1` for `SKILL.md` and `15 0` for `person-order.md`.
-  Its sha256 is `ed8afd6b4a6def429db9eef84b77873db7d4a735ee181e1fa2311dd07860a974`.
+  Its sha256 is `48cf7cef022ed5cf4548e800864a3d5e8645deb716652772416664e0373246d9`.
 - `git apply -R --check` passes at the head.
-  In file order, the head's blobs are `e2345c91ceac77836e3cc3bb623f9bb7a0c55761`, `7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
-  Reversing the patch gives `610f3a35ff80aad1d27f27acd8de7b1e0f62caea`, `bddf83e6e19266b54cde5479074d3fa1e473147c` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, and deletes `person-order.md`.
+  In file order, the head's blobs are `cea14a4f07cf7e417aaec8498e120d194b9be515`, `7c39e5c0e3cb24dce66127f379d0e1ce8fd6da44`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and `39909fbce7e8525d55f7965d5df4ff203d7e242a`.
+  Reversing the patch gives `0cfc217fc7ae35b3db6a40b288f119bdb93a0c45`, `bddf83e6e19266b54cde5479074d3fa1e473147c` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, and deletes `person-order.md`.
 
 A later change of any of the four files that touches the patch's lines or the lines around them
 stops the control's tree until the patch is made again: `rig.sh label-tree` applies an `unpatch`
