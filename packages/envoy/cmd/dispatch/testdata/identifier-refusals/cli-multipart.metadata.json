@@ -1,0 +1,100 @@
+{
+  "bun_version": "1.4.4",
+  "cli_commit": "ad08587431506ee51b3c8ec114654cde1a4d32a4",
+  "cli_source_baseline": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+  "command": [
+    "bun",
+    "/work/src/packages/envoy-client/bin/dispatch.ts",
+    "artifact",
+    "--issue",
+    "CLIC-1",
+    "--name",
+    "<synthetic-lone-cr-value>",
+    "--path",
+    "/work/tmp/TestCaptureIdentifierClientsOnce1586931803/003/synthetic.txt",
+    "--force"
+  ],
+  "command_argv_sha256": "ce104b9fcec8950523fef951128cb53fa3a5bc83564e1bdf17e4f4a7ae0303b2",
+  "content_type": "multipart/form-data; boundary=----WebKitFormBoundary45ae8d99e41e46cb9557940627f11f36",
+  "cwd": "/work/tmp/TestCaptureIdentifierClientsOnce1586931803/003",
+  "environment": {
+    "DISPATCH_HOST": "omp",
+    "DISPATCH_SESSION_ID": "0195d1a0-3242-7000-8000-00000000c1e0",
+    "DISPATCH_TOKEN": "<synthetic credential, not recorded>",
+    "DISPATCH_URL": "http://127.0.0.1:63875"
+  },
+  "exchanges": [
+    {
+      "code": "",
+      "content_type": "application/json",
+      "full_answer_dropped": false,
+      "key_echo_equal": true,
+      "method": "POST",
+      "path": "/api/v1/issues/CLIC-1/artifacts",
+      "response_sha256": "0c7fcefbd9be69980e74c96cb18625ee355fc7c7f62907782a31946c0681af93",
+      "status": 201,
+      "upload": true
+    }
+  ],
+  "exit": 0,
+  "expected_parsed_shape": {
+    "name_cr_count": 1,
+    "name_crlf_count": 1,
+    "name_has_lone_cr": false,
+    "name_sha256": "615f1f65fc4d3b4242f8ce6b1f73e6b27b07be61c30799d285387a7d69e304d8",
+    "parts": [
+      {
+        "bytes": 18,
+        "content_type": "",
+        "field": "name",
+        "filename_has_percent_0D": false,
+        "filename_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256": "615f1f65fc4d3b4242f8ce6b1f73e6b27b07be61c30799d285387a7d69e304d8"
+      },
+      {
+        "bytes": 185,
+        "content_type": "",
+        "field": "actor",
+        "filename_has_percent_0D": false,
+        "filename_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256": "4d1891964cee60022f2fd78743976bd55ac0f53eda112793cfc059ba41ed7543"
+      },
+      {
+        "bytes": 26,
+        "content_type": "text/plain;charset=utf-8",
+        "field": "file",
+        "filename_has_percent_0D": true,
+        "filename_sha256": "33d1f670b2af98fb988c65d5559c2976b7aa8727a659fd927c5b7ef187ea1fb7",
+        "sha256": "2a557d74878a7542d644f39e529de3d117458b487e833423063546b24be3839a"
+      }
+    ]
+  },
+  "fault": {
+    "first_accepted_answer_dropped_whole": false,
+    "later_upload_connections_closed_without_forwarding": false
+  },
+  "key_sha256": [
+    "d2f6deb81e6d82172921fa17cbe1666c68c7afa11eabcaa0f12aea789c41e04c"
+  ],
+  "keys_nonempty_and_equal": true,
+  "output_contains_key": false,
+  "proxy_operation": "request body and Content-Type preserved; response compression disabled; no path rewrite",
+  "request_bytes_equal": true,
+  "request_fixture": "cli-multipart.request",
+  "request_sha256": "c1bd631cf5a7af399c49d5c628ac6b3f5b371f888985bda34122e856a50be3e2",
+  "request_sha256_by_attempt": [
+    "c1bd631cf5a7af399c49d5c628ac6b3f5b371f888985bda34122e856a50be3e2"
+  ],
+  "stderr_content_type": "text/plain; charset=utf-8",
+  "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stdout_content_type": "text/plain; charset=utf-8",
+  "stdout_sha256": "556e5ca41dbe4c4c333e61d58502d3133bcb9fbbf35896620e4b503510fcb9bd",
+  "upload_attempts": 1,
+  "warning_commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+  "raw_evidence_stdout_member": "captures/cli-multipart.stdout",
+  "raw_evidence_stderr_member": "captures/cli-multipart.stderr",
+  "capture_evidence": {
+    "run_id": "20261213T165931Z-ad0858743150-ae69",
+    "object": "out/legion/20261213T165931Z-ad0858743150-ae69/artifacts.tar.gz"
+  }
+}

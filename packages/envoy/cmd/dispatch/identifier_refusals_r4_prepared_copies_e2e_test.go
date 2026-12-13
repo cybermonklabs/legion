@@ -1,0 +1,711 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+func init() {
+	for _, name := range []string{"last-error-notification", "last-error-live-frame", "last-error-reads", "cause-healthz"} {
+		registerR4Case(r4Case{
+			Name: "copies/" + name, PRow: "P17", DRows: []string{"D29", "D38"},
+			Run: func(t *testing.T, h *identifierRefusalsHarness) { r4PreparedCopies(t, h, name) },
+		})
+	}
+	for _, name := range []string{"deliveries", "feed", "live", "asof", "success-replay", "publication", "audit", "anchor-refresh", "resumed-copy"} {
+		registerR4Case(r4Case{
+			Name: "historical/" + name, PRow: "P17", DRows: []string{"D37", "D38"},
+			Run: func(t *testing.T, h *identifierRefusalsHarness) { r4PreparedHistorical(t, h, name) },
+		})
+	}
+}
+
+// r4PreparedHistoryDocument is the historical issue's document; each historical comment quotes
+// r4PreparedHistoryQuote in it. A refresh appends comment.anchor_refreshed only when an anchor's
+// quote or orphaned flag changes (docs refreshAnchors), so the refreshing edit rewrites a word of
+// the quote.
+const (
+	r4PreparedHistoryDocument = "The quick brown fox jumps over the lazy cat."
+	r4PreparedHistoryQuote    = "quick brown"
+)
+
+func r4PreparedEditDocument(t *testing.T, s *r4PreparedStack, artifactID string, op map[string]any) httpAnswer {
+	t.Helper()
+	return s.call(t, credPersonalPerson, http.MethodPost, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/edits",
+		r4PreparedJSON(t, map[string]any{
+			"ops":   []map[string]any{op},
+			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		}), nil)
+}
+
+// r4PreparedFreshnessCut is the transient cut of migration 0156's delivery_freshness notification
+// and the hub's HeadRunes copy of it: the first 1,000 characters of the stored last_error.
+const r4PreparedFreshnessCut = 1000
+
+// r4PreparedCRAtCutMessage is a GraphQL error message whose CRLF straddles character 1,000 of the
+// joined last_error, so the full stored value keeps the pair while the transient 1,000-character
+// cut ends in a CR the cut itself made lone.
+func r4PreparedCRAtCutMessage(prefixLen int, tag string) string {
+	pad := r4PreparedFreshnessCut - 1 - prefixLen - len(tag)
+	return tag + strings.Repeat("n", pad) + "\r\n" + strings.Repeat("t", 60)
+}
+
+func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
+	roles := r4PreparedRolesOf(h)
+	type observed struct {
+		stored    string
+		transient string
+		cause     string
+		health    string
+	}
+	run := func(role r4PreparedRole) observed {
+		gh := r4PreparedNewReconcileGitHub(t)
+		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "copies-"+name, "1s")
+		defer stack.stop(t)
+		r4PreparedAwaitDeliverySuccess(t, stack, gh)
+		var out observed
+		switch name {
+		case "last-error-notification", "last-error-live-frame":
+			prefixLen, _ := r4PreparedCalibrateGraphQL(t, stack, gh)
+			const tag = "R4P17CUT:"
+			var conn *gws.Conn
+			var listen *pgx.Conn
+			if name == "last-error-notification" {
+				var err error
+				listen, err = pgx.Connect(context.Background(), stack.DatabaseURL)
+				if err != nil {
+					t.Fatalf("%s connect for LISTEN: %v", role.Name, err)
+				}
+				defer listen.Close(context.Background())
+				if _, err := listen.Exec(context.Background(), "listen delivery_freshness"); err != nil {
+					t.Fatalf("%s LISTEN delivery_freshness: %v", role.Name, err)
+				}
+			} else {
+				conn = r4PreparedOpenDeliveryLive(t, stack)
+			}
+			gh.setOverride("graphql", &r4PreparedReconcileOverride{
+				Status: http.StatusOK,
+				Body:   r4PreparedGraphQLErrorBody(r4PreparedCRAtCutMessage(prefixLen, tag)),
+			})
+			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
+			if name == "last-error-notification" {
+				out.transient = r4PreparedAwaitFreshnessNotification(t, listen, tag)
+			} else {
+				out.transient = r4PreparedAwaitFreshnessFrame(t, conn, tag)
+			}
+		case "last-error-reads":
+			const tag = "R4P17READ:"
+			gh.setOverride("graphql", &r4PreparedReconcileOverride{
+				Status: http.StatusOK,
+				Body:   r4PreparedGraphQLErrorBody(tag + "A\rB"),
+			})
+			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
+			r4PreparedAssertFreshnessCopies(t, stack, out.stored)
+		case "cause-healthz":
+			const tag = "R4P17CAUSE:"
+			gh.setOverride("graphql", &r4PreparedReconcileOverride{
+				Status: http.StatusOK,
+				Body:   r4PreparedGraphQLErrorBody(tag + "A\rB"),
+			})
+			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
+			r4PreparedPoll(t, role.Name+" delivery_reconcile cause holding "+tag, r4PreparedWait, func() (string, bool) {
+				_, succeeded, cause, found := r4PreparedReadDeliveryCause(t, stack)
+				if found && !succeeded && strings.Contains(cause, tag) {
+					out.cause = cause
+					return "", true
+				}
+				return fmt.Sprintf("found=%t succeeded=%t", found, succeeded), false
+			})
+			answer := stack.Process.readHealthz(t, context.Background())
+			if entry, ok := answer.reads["delivery_reconcile"]; ok && entry.Cause != nil {
+				out.health = *entry.Cause
+			}
+			if out.health != out.cause {
+				t.Errorf("%s copies/cause-healthz: /healthz cause differs from github_read_attempts.cause (%s vs %s)",
+					role.Name, r4PreparedShape(out.health), r4PreparedShape(out.cause))
+			}
+		}
+		r4PreparedEvidence(t, []string{"D29"}, fmt.Sprintf("role=%s case=%s", role.Name, name),
+			"stored="+r4PreparedShape(out.stored), "transient="+r4PreparedShape(out.transient), "cause="+r4PreparedShape(out.cause))
+		return out
+	}
+
+	var base *observed
+	if roles.Base != nil {
+		got := run(*roles.Base)
+		base = &got
+	}
+	head := run(roles.Head)
+
+	switch name {
+	case "last-error-notification", "last-error-live-frame":
+		for _, side := range []struct {
+			role string
+			obs  *observed
+		}{{"B", base}, {roles.Head.Name, &head}} {
+			if side.obs == nil {
+				continue
+			}
+			want := text.HeadRunes(side.obs.stored, r4PreparedFreshnessCut)
+			if side.obs.transient != want {
+				t.Errorf("%s copies/%s: transient copy is not the existing 1,000-character derivation of the stored column (%s vs %s)",
+					side.role, name, r4PreparedShape(side.obs.transient), r4PreparedShape(want))
+			}
+			if !strings.HasSuffix(side.obs.transient, "\r") {
+				t.Errorf("%s copies/%s: the fixture did not put a cut-made lone CR at the end of the transient copy (%s)",
+					side.role, name, r4PreparedShape(side.obs.transient))
+			}
+		}
+		if r4PreparedHoldsLoneCR(head.stored) {
+			t.Errorf("copies/%s: stored last_error holds a lone CR (%s)", name, r4PreparedShape(head.stored))
+		}
+		if base != nil {
+			// The window's timestamps precede the tag; the diagnostic after it has no clock data.
+			const tag = "R4P17CUT:"
+			r4PreparedRequireSame(t, "copies/"+name+"/stored-crlf",
+				base.stored[strings.Index(base.stored, tag):], head.stored[strings.Index(head.stored, tag):])
+		}
+	case "last-error-reads":
+		if base != nil {
+			r4PreparedRequirePrepared(t, "copies/last-error-reads", base.stored, head.stored)
+		}
+	case "cause-healthz":
+		if base != nil {
+			r4PreparedRequirePrepared(t, "copies/cause-healthz/last_error", base.stored, head.stored)
+			r4PreparedRequirePrepared(t, "copies/cause-healthz/cause", base.cause, head.cause)
+		}
+	}
+}
+
+func r4PreparedAwaitFreshnessNotification(t *testing.T, conn *pgx.Conn, tag string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4PreparedWait)
+	defer cancel()
+	for {
+		notification, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("waited for a delivery_freshness notification holding %s: %v", tag, err)
+		}
+		var row struct {
+			LastError *string `json:"last_error"`
+		}
+		if err := json.Unmarshal([]byte(notification.Payload), &row); err != nil {
+			t.Fatalf("decode delivery_freshness payload: %v", err)
+		}
+		if row.LastError != nil && strings.Contains(*row.LastError, tag) {
+			return *row.LastError
+		}
+	}
+}
+
+// r4PreparedOpenDeliveryLive opens GET /ws/live as a signed-in tab and subscribes it to the
+// delivery timeline view, so the hub sends it every freshness frame.
+func r4PreparedOpenDeliveryLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
+	t.Helper()
+	header := http.Header{
+		"Cookie": {s.Creds.PersonCookie.Name + "=" + s.Creds.PersonCookie.Value},
+		"Origin": {idRefCanonicalOrigin},
+		"Host":   {idRefCanonicalHost},
+	}
+	dialer := *gws.DefaultDialer
+	target := strings.Replace(s.Process.url("/ws/live"), "http://", "ws://", 1) + "?" + contracts.LiveSocketWebBuildParam + "=dev"
+	conn, response, err := dialer.Dial(target, header)
+	if err != nil {
+		status := "no response"
+		if response != nil {
+			status = response.Status
+		}
+		t.Fatalf("%s open the live socket: %v (%s)", s.Role, err, status)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	preset := 7
+	if err := conn.WriteJSON(map[string]any{
+		"type": "subscribe", "sub": "r4p17", "view": map[string]any{"kind": "timeline", "window": map[string]any{"preset": preset}},
+	}); err != nil {
+		t.Fatalf("%s subscribe the live socket to the timeline: %v", s.Role, err)
+	}
+	return conn
+}
+
+func r4PreparedAwaitFreshnessFrame(t *testing.T, conn *gws.Conn, tag string) string {
+	t.Helper()
+	deadline := time.Now().Add(r4PreparedWait)
+	_ = conn.SetReadDeadline(deadline)
+	for {
+		var frame struct {
+			Type      string `json:"type"`
+			Freshness struct {
+				LastError *string `json:"last_error"`
+			} `json:"freshness"`
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("waited for a freshness frame holding %s: %v", tag, err)
+		}
+		if frame.Type == "freshness" && frame.Freshness.LastError != nil && strings.Contains(*frame.Freshness.LastError, tag) {
+			return *frame.Freshness.LastError
+		}
+	}
+}
+
+// r4PreparedHistoryVariant is one historical attempt B's unprotected does-not-advertise diagnostic
+// writes: a session whose listener title is title and which advertises aside alone, sent steer.
+type r4PreparedHistoryVariant struct {
+	name, sessionID, title string
+	messageID, commentID   string
+	idemKey                string
+	storedMessageError     string
+	storedCommentError     string
+	storedEvents           map[int64]string
+	storedCommentEvents    map[int64]string
+	storedAnswer           []byte
+	// resumeCommentID is a second comment whose attempt is left owed for H to resume: B's stored
+	// resolve_error with no session pinned, as an attempt written before Dispatch pinned one.
+	resumeCommentID     string
+	storedResumeError   string
+	storedResumeReceipt []string
+}
+
+type r4PreparedHistoryFixture struct {
+	head       *r4PreparedStack
+	issueKey   string
+	artifactID string
+	variants   []*r4PreparedHistoryVariant
+	// lastBEventID is the newest event B wrote, so a case tells H's events from B's.
+	lastBEventID int64
+}
+
+var (
+	r4PreparedHistoryMu       sync.Mutex
+	r4PreparedHistoryFixtures = map[*identifierRefusalsHarness]*r4PreparedHistoryFixture{}
+	r4PreparedHistoryFailed   = map[*identifierRefusalsHarness]bool{}
+)
+
+// r4PreparedHistory is the historical fixture one harness shares across the historical cases: B,
+// booted with NATS disabled so its outbox publishes nothing, writes each attempt through its own
+// unprotected producer, stops, and H then serves the same database with NATS, so its outbox
+// publishes the events B stored and its reads serve B's stored bytes.
+func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHistoryFixture {
+	t.Helper()
+	r4PreparedHistoryMu.Lock()
+	defer r4PreparedHistoryMu.Unlock()
+	if fixture := r4PreparedHistoryFixtures[h]; fixture != nil {
+		return fixture
+	}
+	if r4PreparedHistoryFailed[h] {
+		t.Fatal("the historical fixture failed in an earlier case of this run")
+	}
+	roles := r4PreparedRolesOf(h)
+	if roles.Base == nil {
+		t.Fatal("historical attempt data requires B's unprotected producer (complete mode)")
+	}
+	owner := h.ownerT(t)
+	base := r4PreparedStart(owner, h, *roles.Base, r4PreparedStackOptions{Listener: true, NoNATS: true, Label: "history-b"})
+	// The processes belong to the harness's owner test, so a setup this case fails would leave them
+	// running into every later case's process slots.
+	ready := false
+	defer func() {
+		if !ready {
+			r4PreparedHistoryFailed[h] = true
+			base.stop(t)
+		}
+	}()
+	fixture := &r4PreparedHistoryFixture{issueKey: r4PreparedCreateIssue(t, base, "R4 historical attempts")}
+	issue := base.call(t, credPersonalPerson, http.MethodGet, "/api/v1/issues/"+url.PathEscape(fixture.issueKey), "", nil)
+	var issueRead struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	if issue.status != http.StatusOK || json.Unmarshal(issue.body, &issueRead) != nil || issueRead.PrimaryArtifactID == "" {
+		t.Fatalf("B read the historical issue's document: status=%d", issue.status)
+	}
+	fixture.artifactID = issueRead.PrimaryArtifactID
+	if edited := r4PreparedEditDocument(t, base, fixture.artifactID, map[string]any{
+		"op": "insert", "markdown": r4PreparedHistoryDocument, "after": "end",
+	}); edited.status != http.StatusOK {
+		t.Fatalf("B write the historical issue's document: status=%d code=%s", edited.status, edited.code())
+	}
+	for _, v := range []struct{ name, title string }{
+		{"lone-cr", "R4P17HISTA\rR4P17HISTB"},
+		{"crlf", "R4P17HCRLF\r\nX"},
+		{"literal", `R4P17HLIT\rX`},
+	} {
+		variant := &r4PreparedHistoryVariant{
+			name: v.name, title: v.title, sessionID: "r4p17-hist-" + v.name, idemKey: "r4p17-msg-" + v.name,
+			storedEvents: map[int64]string{}, storedCommentEvents: map[int64]string{},
+		}
+		r4PreparedRegister(t, base, variant.sessionID, map[string]any{"title": v.title, "capabilities": []string{"aside"}})
+		sent := base.call(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
+			r4PreparedJSON(t, map[string]any{"body": "R4 historical message " + v.name, "delivery": "steer"}),
+			http.Header{"Idempotency-Key": {variant.idemKey}})
+		if sent.status/100 != 2 {
+			t.Fatalf("B historical message to %s status=%d code=%s", v.name, sent.status, sent.code())
+		}
+		variant.messageID = r4PreparedFindID(t, sent.body)
+		comment := func(body string) string {
+			commented := base.call(t, credPersonalPerson, http.MethodPost, "/api/v1/issues/"+url.PathEscape(fixture.issueKey)+"/comments",
+				r4PreparedJSON(t, map[string]any{
+					"body":     body,
+					"anchor":   map[string]string{"artifact": fixture.artifactID, "quote": r4PreparedHistoryQuote},
+					"mentions": []map[string]string{{"target": "session:" + variant.sessionID}},
+					"delivery": "steer",
+					"actor":    map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+				}), nil)
+			if commented.status/100 != 2 {
+				t.Fatalf("B historical comment mentioning %s status=%d code=%s", v.name, commented.status, commented.code())
+			}
+			return r4PreparedFindID(t, commented.body)
+		}
+		variant.commentID = comment("R4 historical comment " + v.name)
+		variant.resumeCommentID = comment("R4 historical resumed comment " + v.name)
+		fixture.variants = append(fixture.variants, variant)
+	}
+	ctx := context.Background()
+	storedEventsOf := func(eventType, id string) map[int64]string {
+		rows, err := base.Pool.Query(ctx, `select id, payload::text from events where type = $1 and payload::text like '%' || $2 || '%'`, eventType, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		stored := map[int64]string{}
+		for rows.Next() {
+			var eventID int64
+			var payload string
+			if err := rows.Scan(&eventID, &payload); err != nil {
+				t.Fatal(err)
+			}
+			stored[eventID] = payload
+		}
+		return stored
+	}
+	for _, variant := range fixture.variants {
+		r4PreparedPoll(t, "B stored historical attempts of "+variant.name, r4PreparedWait, func() (string, bool) {
+			var messageError, commentError, resumeError *string
+			_ = base.Pool.QueryRow(ctx, `select error from message_deliveries where message_id = $1 and attempt = 1`, variant.messageID).Scan(&messageError)
+			_ = base.Pool.QueryRow(ctx, `select coalesce(resolve_error, error) from comment_deliveries where comment_id = $1 and attempt = 1`, variant.commentID).Scan(&commentError)
+			_ = base.Pool.QueryRow(ctx, `select resolve_error from comment_deliveries where comment_id = $1 and attempt = 1 and state <> 'pending'`, variant.resumeCommentID).Scan(&resumeError)
+			if messageError == nil || commentError == nil || resumeError == nil {
+				return fmt.Sprintf("message_error=%t comment_error=%t resume_resolve_error=%t", messageError != nil, commentError != nil, resumeError != nil), false
+			}
+			variant.storedMessageError, variant.storedCommentError, variant.storedResumeError = *messageError, *commentError, *resumeError
+			return "", true
+		})
+		for _, stored := range []string{variant.storedMessageError, variant.storedCommentError, variant.storedResumeError} {
+			if !strings.Contains(stored, variant.title) {
+				t.Fatalf("B's historical %s attempts do not carry the raw listener title (%s)", variant.name, r4PreparedShape(stored))
+			}
+		}
+		variant.storedEvents = storedEventsOf("message.delivery", variant.messageID)
+		variant.storedCommentEvents = storedEventsOf("comment.delivery", variant.commentID)
+		for _, payload := range storedEventsOf("comment.delivery", variant.resumeCommentID) {
+			variant.storedResumeReceipt = r4PreparedFindStrings([]byte(payload), "error")
+		}
+		if err := base.Pool.QueryRow(ctx, `select response from request_keys where idempotency_key = $1`, variant.idemKey).Scan(&variant.storedAnswer); err != nil {
+			t.Fatalf("B kept no answer under %s: %v", variant.idemKey, err)
+		}
+		r4PreparedEvidence(t, []string{"D37"}, "B historical "+variant.name,
+			"message_error="+r4PreparedShape(variant.storedMessageError), "comment_error="+r4PreparedShape(variant.storedCommentError),
+			"resume_resolve_error="+r4PreparedShape(variant.storedResumeError),
+			fmt.Sprintf("events=%d comment_events=%d answer_sha=%s", len(variant.storedEvents), len(variant.storedCommentEvents), r4PreparedDigest(string(variant.storedAnswer))))
+	}
+	base.Process.Terminate(owner)
+	base.Process.WaitExit(owner, "stop B after historical seeding")
+	for _, variant := range fixture.variants {
+		if _, err := base.Pool.Exec(ctx, `
+			update comment_deliveries
+			set state = 'pending', error = null, session_id = null, envelope_id = null, claimed_at = null,
+				created_at = now() - interval '1 hour'
+			where comment_id = $1 and attempt = 1`, variant.resumeCommentID); err != nil {
+			t.Fatalf("leave the %s resumed attempt owed: %v", variant.name, err)
+		}
+	}
+	if err := base.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&fixture.lastBEventID); err != nil {
+		t.Fatal(err)
+	}
+	fixture.head = r4PreparedStart(owner, h, roles.Head, r4PreparedStackOptions{Peer: base, Label: "history-h"})
+	r4PreparedHistoryFixtures[h] = fixture
+	ready = true
+	return fixture
+}
+
+// r4PreparedFindID is the id of a created message or comment: the answer's own id, or its
+// message's or comment's.
+func r4PreparedFindID(t *testing.T, body []byte) string {
+	t.Helper()
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		t.Fatalf("decode created answer: %v", err)
+	}
+	for _, key := range []string{"message", "comment"} {
+		if inner, ok := top[key]; ok {
+			var nested struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(inner, &nested) == nil && nested.ID != "" {
+				return nested.ID
+			}
+		}
+	}
+	var id string
+	if raw, ok := top["id"]; ok && json.Unmarshal(raw, &id) == nil && id != "" {
+		return id
+	}
+	t.Fatalf("created answer names no id")
+	return ""
+}
+
+// r4PreparedFindStrings collects every string value under key anywhere in a JSON document.
+func r4PreparedFindStrings(raw []byte, key string) []string {
+	var doc any
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	var found []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch typed := v.(type) {
+		case map[string]any:
+			for k, inner := range typed {
+				if s, ok := inner.(string); ok && k == key {
+					found = append(found, s)
+				}
+				walk(inner)
+			}
+		case []any:
+			for _, inner := range typed {
+				walk(inner)
+			}
+		}
+	}
+	walk(doc)
+	return found
+}
+
+func r4PreparedRequireHolds(t *testing.T, label string, values []string, want string) {
+	t.Helper()
+	for _, value := range values {
+		if value == want {
+			return
+		}
+	}
+	shapes := make([]string, 0, len(values))
+	for _, value := range values {
+		shapes = append(shapes, r4PreparedShape(value))
+	}
+	t.Errorf("%s: no read value equals the stored bytes (want %s; read %s)", label, r4PreparedShape(want), strings.Join(shapes, " | "))
+}
+
+func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name string) {
+	fixture := r4PreparedHistory(t, h)
+	head := fixture.head
+	if name == "anchor-refresh" {
+		if edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
+			"op": "replace", "find": "brown", "with": "red",
+		}); edited.status != http.StatusOK {
+			t.Fatalf("historical/anchor-refresh: edit document status=%d code=%s", edited.status, edited.code())
+		}
+	}
+	for _, variant := range fixture.variants {
+		label := "historical/" + name + "/" + variant.name
+		switch name {
+		case "deliveries":
+			read := head.call(t, credPersonalPerson, http.MethodGet, "/api/v1/messages/"+variant.messageID, "", nil)
+			if read.status != http.StatusOK {
+				t.Fatalf("%s: message read status=%d", label, read.status)
+			}
+			r4PreparedRequireHolds(t, label+"/message", r4PreparedFindStrings(read.body, "error"), variant.storedMessageError)
+			comments := head.call(t, credPersonalPerson, http.MethodGet, "/api/v1/issues/"+url.PathEscape(fixture.issueKey)+"/comments", "", nil)
+			if comments.status != http.StatusOK {
+				t.Fatalf("%s: comments read status=%d", label, comments.status)
+			}
+			values := append(r4PreparedFindStrings(comments.body, "resolve_error"), r4PreparedFindStrings(comments.body, "error")...)
+			r4PreparedRequireHolds(t, label+"/comment", values, variant.storedCommentError)
+		case "asof":
+			asOf := time.Now().UTC().Format(time.RFC3339Nano)
+			read := head.call(t, credPersonalPerson, http.MethodGet, "/api/v1/messages/"+variant.messageID+"?as_of="+url.QueryEscape(asOf), "", nil)
+			if read.status != http.StatusOK {
+				t.Fatalf("%s: as-of message read status=%d", label, read.status)
+			}
+			r4PreparedRequireHolds(t, label, r4PreparedFindStrings(read.body, "error"), variant.storedMessageError)
+		case "feed":
+			for id, payload := range variant.storedEvents {
+				page := head.call(t, credPersonalPerson, http.MethodGet,
+					"/api/v2/events?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil)
+				if page.status != http.StatusOK {
+					t.Fatalf("%s: event feed status=%d", label, page.status)
+				}
+				for _, key := range []string{"error", "title"} {
+					stored := r4PreparedFindStrings([]byte(payload), key)
+					for _, want := range stored {
+						r4PreparedRequireHolds(t, label+"/"+key, r4PreparedFindStrings(page.body, key), want)
+					}
+				}
+			}
+		case "live":
+			conn := r4PreparedOpenEventsLive(t, head)
+			seen := map[int64]bool{}
+			deadline := time.Now().Add(r4PreparedWait)
+			_ = conn.SetReadDeadline(deadline)
+			for len(seen) < len(variant.storedEvents) {
+				var frame struct {
+					Type  string          `json:"type"`
+					ID    string          `json:"id"`
+					Event json.RawMessage `json:"event"`
+				}
+				if err := conn.ReadJSON(&frame); err != nil {
+					t.Fatalf("%s: read live event frames: %v (seen %d of %d)", label, err, len(seen), len(variant.storedEvents))
+				}
+				if frame.Type != "event" {
+					continue
+				}
+				id, err := strconv.ParseInt(frame.ID, 10, 64)
+				if err != nil {
+					continue
+				}
+				payload, ok := variant.storedEvents[id]
+				if !ok {
+					continue
+				}
+				seen[id] = true
+				for _, key := range []string{"error", "title"} {
+					for _, want := range r4PreparedFindStrings([]byte(payload), key) {
+						r4PreparedRequireHolds(t, label+"/"+key, r4PreparedFindStrings(frame.Event, key), want)
+					}
+				}
+			}
+		case "success-replay":
+			replay := head.call(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
+				r4PreparedJSON(t, map[string]any{"body": "R4 historical message " + variant.name, "delivery": "steer"}),
+				http.Header{"Idempotency-Key": {variant.idemKey}})
+			if replay.status/100 != 2 {
+				t.Fatalf("%s: kept answer replay status=%d", label, replay.status)
+			}
+			if !bytes.Equal(bytes.TrimRight(replay.body, "\n"), bytes.TrimRight(variant.storedAnswer, "\n")) {
+				t.Errorf("%s: replay differs from B's kept answer (replay sha=%s; kept sha=%s)", label,
+					r4PreparedDigest(string(replay.body)), r4PreparedDigest(string(variant.storedAnswer)))
+			}
+		case "publication":
+			js, err := head.Probes.NATSConn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An issue-less direct message has no owner topic. The comment's issue owns the
+			// historical receipt that must pass through the outbox to JetStream.
+			wantErrors := map[string]bool{}
+			for _, payload := range variant.storedCommentEvents {
+				values := append(r4PreparedFindStrings([]byte(payload), "resolve_error"), r4PreparedFindStrings([]byte(payload), "error")...)
+				for _, value := range values {
+					wantErrors[value] = true
+				}
+			}
+			if len(wantErrors) == 0 {
+				t.Fatalf("%s: B stored no diagnostic in a comment.delivery event", label)
+			}
+			r4PreparedPoll(t, label+": H's outbox publishing B's stored events", r4PreparedWait, func() (string, bool) {
+				published := map[string]bool{}
+				for _, envelope := range readStreamFrom(t, js, 0) {
+					if !strings.Contains(envelope.Payload, variant.commentID) {
+						continue
+					}
+					values := append(r4PreparedFindStrings([]byte(envelope.Payload), "resolve_error"), r4PreparedFindStrings([]byte(envelope.Payload), "error")...)
+					for _, value := range values {
+						published[value] = true
+					}
+				}
+				for want := range wantErrors {
+					if !published[want] {
+						return fmt.Sprintf("published %d of %d stored error values", len(published), len(wantErrors)), false
+					}
+				}
+				return "", true
+			})
+		case "resumed-copy":
+			var state, resolveError string
+			r4PreparedPoll(t, label+": H settling the owed unpinned attempt", r4PreparedWait, func() (string, bool) {
+				err := head.Pool.QueryRow(context.Background(), `
+					select state, coalesce(resolve_error, '') from comment_deliveries
+					where comment_id = $1 and attempt = 1`, variant.resumeCommentID).Scan(&state, &resolveError)
+				if err != nil {
+					return err.Error(), false
+				}
+				return "state=" + state, state != "pending"
+			})
+			r4PreparedRequireSame(t, label+"/attempt", variant.storedResumeError, resolveError)
+			var payload []byte
+			if err := head.Pool.QueryRow(context.Background(), `
+				select payload::text from events
+				where id > $1 and type = 'comment.delivery' and payload::text like '%' || $2 || '%'
+				order by id desc limit 1`, fixture.lastBEventID, variant.resumeCommentID).Scan(&payload); err != nil {
+				t.Fatalf("%s: H stored no resumed receipt: %v", label, err)
+			}
+			r4PreparedRequireSame(t, label+"/receipt", strings.Join(variant.storedResumeReceipt, "\n"),
+				strings.Join(r4PreparedFindStrings(payload, "error"), "\n"))
+		case "audit":
+			cmd := exec.Command(head.Input.DispatchBin, "delivery-audit", "trace", "--comment", variant.commentID)
+			cmd.Env = []string{"DATABASE_URL=" + head.DatabaseURL, "HOME=" + t.TempDir()}
+			output, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s: delivery-audit trace: %v", label, err)
+			}
+			if !bytes.Contains(output, []byte(variant.storedCommentError)) {
+				t.Errorf("%s: delivery-audit report does not carry the stored resolve_error bytes (%s)", label, r4PreparedShape(variant.storedCommentError))
+			}
+		case "anchor-refresh":
+			var payload []byte
+			r4PreparedPoll(t, label+": comment.anchor_refreshed event", r4PreparedWait, func() (string, bool) {
+				err := head.Pool.QueryRow(context.Background(), `
+					select payload::text from events
+					where type = 'comment.anchor_refreshed' and payload::text like '%' || $1 || '%'
+					order by id desc limit 1`, variant.commentID).Scan(&payload)
+				if err != nil {
+					return err.Error(), false
+				}
+				return "", true
+			})
+			values := append(r4PreparedFindStrings(payload, "resolve_error"), r4PreparedFindStrings(payload, "error")...)
+			r4PreparedRequireHolds(t, label, values, variant.storedCommentError)
+		}
+	}
+}
+
+func r4PreparedOpenEventsLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
+	t.Helper()
+	header := http.Header{
+		"Cookie": {s.Creds.PersonCookie.Name + "=" + s.Creds.PersonCookie.Value},
+		"Origin": {idRefCanonicalOrigin},
+		"Host":   {idRefCanonicalHost},
+	}
+	target := strings.Replace(s.Process.url("/ws/live"), "http://", "ws://", 1) + "?" + contracts.LiveSocketWebBuildParam + "=dev"
+	conn, response, err := gws.DefaultDialer.Dial(target, header)
+	if err != nil {
+		status := "no response"
+		if response != nil {
+			status = response.Status
+		}
+		t.Fatalf("%s open the live socket: %v (%s)", s.Role, err, status)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.WriteJSON(map[string]any{
+		"type": "subscribe", "sub": "events", "view": map[string]string{"kind": "events"},
+		"resume": map[string]string{"since": "0"},
+	}); err != nil {
+		t.Fatalf("%s subscribe the live socket to the event feed: %v", s.Role, err)
+	}
+	return conn
+}

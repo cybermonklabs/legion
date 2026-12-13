@@ -1,0 +1,381 @@
+//go:build e2e
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type identifierNATSProxy struct {
+	listener net.Listener
+	target   string
+	mu       sync.Mutex
+	conns    map[net.Conn]struct{}
+	closed   bool
+	cut      bool
+	rule     *r4NativeNATSCutRule
+	replied  []string
+}
+
+type r4NativeNATSCutRule struct {
+	match func(subject string, payload []byte) bool
+	left  int
+	fired chan struct{}
+}
+
+type r4NativeNATSRequest struct {
+	subject string
+	rule    *r4NativeNATSCutRule
+	matched bool
+}
+
+type r4NativeNATSFrame struct {
+	line    []byte
+	payload []byte
+	fields  []string
+}
+
+func newIdentifierNATSProxy(t testing.TB, target string) *identifierNATSProxy {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme != "nats" || u.Host == "" {
+		t.Fatalf("NATS proxy requires a nats:// target")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for NATS cut proxy: %v", err)
+	}
+	p := &identifierNATSProxy{listener: ln, target: u.Host, conns: make(map[net.Conn]struct{})}
+	t.Cleanup(p.Close)
+	go p.serve()
+	return p
+}
+
+func (p *identifierNATSProxy) URL() string { return "nats://" + p.listener.Addr().String() }
+
+func (p *identifierNATSProxy) ArmCutAfter(match func(subject string, payload []byte) bool, afterCount int) <-chan struct{} {
+	if match == nil || afterCount < 1 {
+		panic("NATS cut requires a request matcher and positive reply count")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rule = &r4NativeNATSCutRule{match: match, left: afterCount, fired: make(chan struct{})}
+	return p.rule.fired
+}
+
+func (p *identifierNATSProxy) RepliedSubjects() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.replied...)
+}
+
+func (p *identifierNATSProxy) Restore() {
+	p.mu.Lock()
+	p.cut, p.rule = false, nil
+	p.mu.Unlock()
+}
+
+func (p *identifierNATSProxy) Cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cutLocked()
+}
+
+func (p *identifierNATSProxy) cutLocked() {
+	p.cut = true
+	for conn := range p.conns {
+		_ = conn.Close()
+	}
+}
+
+func (p *identifierNATSProxy) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	p.cutLocked()
+	_ = p.listener.Close()
+}
+
+func (p *identifierNATSProxy) serve() {
+	for {
+		client, err := p.listener.Accept()
+		if err != nil {
+			return
+		}
+		p.mu.Lock()
+		cut := p.cut || p.closed
+		p.mu.Unlock()
+		if cut {
+			_ = client.Close()
+			continue
+		}
+		upstream, err := net.DialTimeout("tcp", p.target, 5*time.Second)
+		if err != nil {
+			_ = client.Close()
+			continue
+		}
+		p.mu.Lock()
+		if p.cut || p.closed {
+			p.mu.Unlock()
+			_ = client.Close()
+			_ = upstream.Close()
+			continue
+		}
+		p.conns[client], p.conns[upstream] = struct{}{}, struct{}{}
+		p.mu.Unlock()
+		var requests sync.Map
+		go p.relay(client, upstream, true, &requests)
+		go p.relay(upstream, client, false, &requests)
+	}
+}
+
+func r4NativeReadNATSFrame(reader *bufio.Reader) (r4NativeNATSFrame, error) {
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return r4NativeNATSFrame{}, err
+	}
+	if !bytes.HasSuffix(line, []byte("\r\n")) {
+		return r4NativeNATSFrame{}, errors.New("NATS control line lacks CRLF")
+	}
+	fields := strings.Fields(string(line))
+	if len(fields) == 0 {
+		return r4NativeNATSFrame{}, errors.New("empty NATS control line")
+	}
+	frame := r4NativeNATSFrame{line: line, fields: fields}
+	var minFields, maxFields int
+	switch fields[0] {
+	case "PUB", "MSG":
+		minFields, maxFields = 3, 5
+		if fields[0] == "PUB" {
+			maxFields = 4
+		} else {
+			minFields = 4
+		}
+	case "HPUB", "HMSG":
+		minFields, maxFields = 4, 6
+		if fields[0] == "HPUB" {
+			maxFields = 5
+		} else {
+			minFields = 5
+		}
+	default:
+		return frame, nil
+	}
+	if len(fields) < minFields || len(fields) > maxFields {
+		return r4NativeNATSFrame{}, errors.New("invalid NATS payload frame field count")
+	}
+	n, err := strconv.Atoi(fields[len(fields)-1])
+	if err != nil || n < 0 || n > 64<<20 {
+		return r4NativeNATSFrame{}, errors.New("invalid NATS payload length")
+	}
+	frame.payload = make([]byte, n+2)
+	if _, err := io.ReadFull(reader, frame.payload); err != nil {
+		return r4NativeNATSFrame{}, err
+	}
+	if !bytes.HasSuffix(frame.payload, []byte("\r\n")) {
+		return r4NativeNATSFrame{}, errors.New("NATS payload lacks CRLF")
+	}
+	return frame, nil
+}
+
+func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requests *sync.Map) {
+	defer func() {
+		_ = src.Close()
+		_ = dst.Close()
+		p.mu.Lock()
+		delete(p.conns, src)
+		delete(p.conns, dst)
+		p.mu.Unlock()
+	}()
+	reader := bufio.NewReader(src)
+	for {
+		frame, err := r4NativeReadNATSFrame(reader)
+		if err != nil {
+			return
+		}
+		fields := frame.fields
+		if clientToServer && ((fields[0] == "PUB" && len(fields) == 4) || (fields[0] == "HPUB" && len(fields) == 5)) {
+			p.mu.Lock()
+			rule := p.rule
+			p.mu.Unlock()
+			body := frame.payload[:len(frame.payload)-2]
+			if fields[0] == "HPUB" {
+				headerBytes, err := strconv.Atoi(fields[3])
+				if err != nil || headerBytes < 0 || headerBytes > len(body) {
+					return
+				}
+				body = body[headerBytes:]
+			}
+			requests.Store(fields[2], r4NativeNATSRequest{subject: fields[1], rule: rule, matched: rule != nil && rule.match(fields[1], body)})
+		}
+		var cutRule *r4NativeNATSCutRule
+		if !clientToServer && (fields[0] == "MSG" || fields[0] == "HMSG") {
+			if stored, ok := requests.LoadAndDelete(fields[1]); ok {
+				req := stored.(r4NativeNATSRequest)
+				p.mu.Lock()
+				p.replied = append(p.replied, req.subject)
+				rule := p.rule
+				if rule != nil && rule == req.rule && req.matched {
+					rule.left--
+					if rule.left == 0 {
+						p.cut = true
+						p.rule = nil
+						cutRule = rule
+					}
+				}
+				p.mu.Unlock()
+			}
+		}
+		if cutRule != nil {
+			combined := make([]byte, len(frame.line)+len(frame.payload))
+			copy(combined, frame.line)
+			copy(combined[len(frame.line):], frame.payload)
+			_, _ = dst.Write(combined)
+			_ = dst.Close()
+			p.mu.Lock()
+			p.cutLocked()
+			p.mu.Unlock()
+			close(cutRule.fired)
+			return
+		}
+		if _, err := io.Copy(dst, bytes.NewReader(frame.line)); err != nil {
+			return
+		}
+		if _, err := io.Copy(dst, bytes.NewReader(frame.payload)); err != nil {
+			return
+		}
+	}
+}
+
+func TestR4NativeNATSFrames(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"PUB key inbox", "HPUB key inbox 0", "MSG inbox 1", "HMSG inbox 1 0"} {
+		t.Run(strings.Fields(op)[0], func(t *testing.T) {
+			payload := "first\r\nMSG fake 1 999\r\nlast"
+			wire := fmt.Sprintf("%s %d\r\n%s\r\nPING\r\n", op, len(payload), payload)
+			reader := bufio.NewReaderSize(strings.NewReader(wire), 16)
+			frame, err := r4NativeReadNATSFrame(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(frame.payload) != payload+"\r\n" {
+				t.Fatal("frame boundary did not follow declared payload length")
+			}
+			next, err := r4NativeReadNATSFrame(reader)
+			if err != nil || string(next.line) != "PING\r\n" {
+				t.Fatal("payload consumed the following control frame")
+			}
+		})
+	}
+	t.Run("truncated", func(t *testing.T) {
+		_, err := r4NativeReadNATSFrame(bufio.NewReader(strings.NewReader("MSG inbox 1 8\r\nshort")))
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("truncated payload error=%v, want unexpected EOF", err)
+		}
+	})
+}
+
+func TestR4NativeNATSProxy(t *testing.T) {
+	t.Parallel()
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = upstream.Close() })
+	p := newIdentifierNATSProxy(t, "nats://"+upstream.Addr().String())
+	fired := p.ArmCutAfter(func(subject string, payload []byte) bool {
+		return subject == "$JS.API.STREAM.MSG.GET.KV_envoy" && bytes.Equal(payload, []byte(`{"key":"role"}`))
+	}, 2)
+	serverErr := make(chan error, 1)
+	replyPayload := "before\r\nMSG forged 1 999\r\nafter"
+	go func() {
+		conn, err := upstream.Accept()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		for range 3 {
+			req, err := r4NativeReadNATSFrame(reader)
+			if err != nil {
+				serverErr <- err
+				return
+			}
+			wire := fmt.Sprintf("MSG %s 1 %d\r\n%s\r\n", req.fields[2], len(replyPayload), replyPayload)
+			for _, chunk := range []string{wire[:7], wire[7 : len(wire)-1], wire[len(wire)-1:]} {
+				if _, err := io.WriteString(conn, chunk); err != nil {
+					serverErr <- err
+					return
+				}
+			}
+		}
+		serverErr <- nil
+	}()
+	client, err := net.DialTimeout("tcp", strings.TrimPrefix(p.URL(), "nats://"), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(client)
+	for i, request := range []string{
+		"PUB $JS.API.STREAM.MSG.GET.KV_envoy reply0 15\r\n{\"key\":\"other\"}\r\n",
+		"HPUB $JS.API.STREAM.MSG.GET.KV_envoy reply1 12 26\r\nNATS/1.0\r\n\r\n{\"key\":\"role\"}\r\n",
+		"PUB $JS.API.STREAM.MSG.GET.KV_envoy reply2 14\r\n{\"key\":\"role\"}\r\n",
+	} {
+		if _, err := io.WriteString(client, request); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := r4NativeReadNATSFrame(reader)
+		if err != nil {
+			t.Fatalf("reply %d was cut before its full frame: %v", i, err)
+		}
+		if string(reply.payload) != replyPayload+"\r\n" {
+			t.Fatalf("reply %d payload changed", i)
+		}
+		if i < 2 {
+			select {
+			case <-fired:
+				t.Fatalf("cut fired after reply %d, before two matching requests", i)
+			default:
+			}
+		}
+	}
+	select {
+	case <-fired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cut did not fire after two complete matching replies")
+	}
+	if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("read after cut=%v, want EOF", err)
+	}
+	reconn, err := net.DialTimeout("tcp", strings.TrimPrefix(p.URL(), "nats://"), 5*time.Second)
+	if err == nil {
+		_ = reconn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var one [1]byte
+		if n, rerr := reconn.Read(one[:]); n != 0 || rerr == nil {
+			t.Fatalf("reconnect while cut remained open: n=%d err=%v", n, rerr)
+		}
+		_ = reconn.Close()
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+	if got := len(p.RepliedSubjects()); got != 3 {
+		t.Fatalf("recorded replies=%d, want 3", got)
+	}
+}
