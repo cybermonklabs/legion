@@ -25,6 +25,7 @@
 
 import type { MarkdownNode } from "@milkdown/kit/transformer";
 import type { Processor } from "unified";
+import { emptyLink } from "./empty-links.js";
 import { textblocksOf, withReplaced } from "./without-empty-texts.js";
 
 /** What the text of any literal of the pinned readers holds. */
@@ -94,7 +95,8 @@ function plainAround(reading: Reading, place: number): boolean {
   return reading.plain.some(([from, to]) => from < place && place < to);
 }
 
-/** `block` with an empty link at each of `places`, offsets of its text (`readingOf`). */
+/** `block` with an empty link (./empty-links.ts) at each of `places`, offsets of its text
+ *  (`readingOf`). */
 function withEmptyLinks(block: MarkdownNode, places: ReadonlySet<number>): MarkdownNode {
   let offset = 0;
   const visit = (node: MarkdownNode, linked: boolean): MarkdownNode[] => {
@@ -111,7 +113,7 @@ function withEmptyLinks(block: MarkdownNode, places: ReadonlySet<number>): Markd
     for (let at = 0; at < value.length; at++) {
       if (!places.has(from + at)) continue;
       if (at > start) parts.push({ ...node, value: value.slice(start, at) });
-      parts.push({ type: "link", url: "", title: null, children: [] } as MarkdownNode);
+      parts.push(emptyLink());
       start = at;
     }
     if (parts.length === 0) return [node];

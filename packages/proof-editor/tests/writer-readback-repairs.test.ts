@@ -6,6 +6,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import type { DocumentJSON } from "../src/document-json.js";
 import { createEngineHost } from "../src/engine-host.js";
+import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
 
 const host = createEngineHost(serverBlockSchema);
@@ -367,6 +368,50 @@ test("a link mark over an address stays a link beside a plain address", () => {
   ]) {
     const tree = roundTrip(markdown);
     expect(holdsLink(tree), `${JSON.stringify(markdown)} keeps its link`).toBe(true);
+  }
+});
+
+// U+0085 and then a strong over `!` and a web address: the run opens after U+0085 only with an
+// empty link between them, and the address reads as plain text only with one after its first `w`.
+// The writer writes one empty link at each place and never two together, and the browser's reader
+// and the server's strict reader read the text, the strong over its words and no link.
+test("an address beside a mark run takes one empty link at each place", async () => {
+  const tree = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "x\u0085" },
+          {
+            type: "text",
+            text: "!www.zed.com",
+            marks: [{ type: "strong", attrs: { marker: "*" } }],
+          },
+          { type: "text", text: " b" },
+        ],
+      },
+    ],
+  } as DocumentJSON;
+  const written = write(tree);
+  expect(written.split("[]()").length - 1, written).toBe(2);
+  expect(written, written).toMatch(/\u0085\[\]\(\)(?:\*\*|__)!w\[\]\(\)ww\\?\.zed/);
+  const strict = roundTrip(written);
+  const browser = (await createHeadlessProof({ blockSchema: serverBlockSchema })).parseMarkdown(
+    written
+  );
+  for (const [reader, paragraph] of [
+    ["strict", strict.content?.[0]],
+    ["browser", browser.firstChild?.toJSON() as DocumentJSON | undefined],
+  ] as const) {
+    expect(
+      (paragraph?.content ?? []).map((run) => [run.text, (run.marks ?? []).map((m) => m.type)]),
+      reader
+    ).toEqual([
+      ["x\u0085", []],
+      ["!www.zed.com", ["strong"]],
+      [" b", []],
+    ]);
   }
 });
 

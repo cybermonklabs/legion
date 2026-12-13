@@ -123,6 +123,7 @@ import {
 } from "micromark-util-character";
 import { decodeNumericCharacterReference } from "micromark-util-decode-numeric-character-reference";
 import { addressSafeText } from "./address-text.js";
+import { writtenEmptyLink } from "./empty-links.js";
 import { indexIn, type Parent, type Phrasing } from "./hard-break-before-html.js";
 import { endsInAnEscape } from "./proof-mark-writer.js";
 
@@ -1068,8 +1069,10 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
       after: close.outside,
       before: open.outside && !highHalfAskedFor(parent, index, outsideBefore),
     });
-    const linkBefore = emptyLinkBeside(beside(parent, index, outsideBefore, -1), head, char, state);
-    const linkAfter = emptyLinkBeside(beside(parent, index, outsideAfter, 1), tail, char, state);
+    const wholeBefore = beside(parent, index, outsideBefore, -1);
+    const wholeAfter = beside(parent, index, outsideAfter, 1);
+    const linkBefore = emptyLinkBeside(wholeBefore, head, char, state, info);
+    const linkAfter = emptyLinkBeside(wholeAfter, tail, char, state, info);
     return `${linkBefore}${before}${between}${after}${linkAfter}`;
   };
   handle.peek = marker;
@@ -1077,16 +1080,24 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
 }
 
 /**
- * An empty link, which the readers keep no node of, for a run of `marker` that forms only beside
- * whitespace or punctuation where the character `outside` it is neither and stays as it is,
- * because the readers decode its reference as U+FFFD (`decodesAsReplacement`): its `)` before an
- * opening run, or its `[` after a closing run, is the punctuation the run needs, and the character
- * keeps its place. A link cannot stand inside a link's text or a picture's description, so a mark
- * there gets none.
+ * An empty link (./empty-links.ts), which the readers keep no node of, for a run of `marker` that
+ * forms only beside whitespace or punctuation where the character `outside` it is neither and
+ * stays as it is, because the readers decode its reference as U+FFFD (`decodesAsReplacement`): its
+ * `)` before an opening run, or its `[` after a closing run, is the punctuation the run needs, and
+ * the character keeps its place. A link cannot stand inside a link's text or a picture's
+ * description, so a mark there gets none.
  */
-function emptyLinkBeside(outside: number, inside: number, marker: string, state: State): string {
+function emptyLinkBeside(
+  outside: number,
+  inside: number,
+  marker: string,
+  state: State,
+  info: Info
+): string {
   if (!decodesAsReplacement(outside) || state.stack.includes("label")) return "";
-  return sidesUnder(engineKind(outside), engineKind(inside), marker).outside ? "[]()" : "";
+  return sidesUnder(engineKind(outside), engineKind(inside), marker).outside
+    ? writtenEmptyLink(state, info)
+    : "";
 }
 
 /** The character `code` beside a mark, whole: where the phrasing handed the mark only one half of
