@@ -1,6 +1,11 @@
 checks
 checks.<name>.app_id
 checks.<name>.check_run_id
+checks.<name>.concluded
+checks.<name>.concluded.check_run_id
+checks.<name>.concluded.conclusion
+checks.<name>.concluded.observed_at
+checks.<name>.concluded.url
 checks.<name>.conclusion
 checks.<name>.merge_window
 checks.<name>.name

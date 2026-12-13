@@ -1,18 +1,20 @@
-Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for this change's mixed-build tests (t-fold).
+Records and settlements as main's listener build writes them, captured from main's own code at the base of the pull request's forward merge of main, for this change's mixed-build tests (t-fold).
 
-Merge base: 49c6a355c8d3758573cd917e23fd7599fdb0198b, main's "feat(daemon)!: a tmux pane gets the operator's environment, and panes can run as a Unix user of their own (#9051)" (git merge-base origin/main HEAD in the feature workspace, after its forward merge of main).
-Clone: /legion/scratch/tmp/mainbuild49c6.dAb8GH, made with git clone -q --shared --no-checkout of the feature workspace and git checkout -q --detach 49c6a355c8d3758573cd917e23fd7599fdb0198b. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go, whose whole source closes this file; it is committed nowhere.
-Command, run from /legion/scratch/tmp/mainbuild49c6.dAb8GH/packages/envoy with the pod's environment (CGO_ENABLED=0, GOCACHE=/legion/go/build):
-  MAIN_BUILD_CAPTURE_DIR=/legion/scratch/tmp/mainbuild49c6-out.lIWNeV go test -count=1 -run '^TestCaptureMainBuildRecords$' ./internal/cistore/
-Run at: 2026-12-13T11:01:05Z (UTC, in date -u +%FT%TZ's form, read when the test started).
-The files were copied from /legion/scratch/tmp/mainbuild49c6-out.lIWNeV into packages/envoy/internal/cistore/testdata/main-build/ unchanged.
-Commits: every file of this directory comes from this capture at 49c6a355c8d3758573cd917e23fd7599fdb0198b, except render.go.txt, which is from 843acbaa181a3a27152f30c7c6799c7d97766d39 (render.go.txt, below, says why). This line and render.go.txt's section below were added to this file by hand after the capture wrote it.
+Merge base: 11a11906838f22c78780bb55b87d02e3c75d1db0, main's "docs(dispatch): say test hooks and test settings belong to test processes (#9372)": the main commit that pull request #8560's forward merge into head 936a3f17d10e86fdbaa6162c97cb3b19afc6274d takes in (dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670, plan v63), so the merge base of main and the head once that merge is committed.
+Checkout: /work/src, the builds Job's clone of cybermonklabs/legion at 11a11906838f22c78780bb55b87d02e3c75d1db0, made by agent-infra's legion/remote-test/legion-remote-test.sh --ref 11a11906838f22c78780bb55b87d02e3c75d1db0, whose pod checks that the checkout's HEAD is that commit. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go (46476 bytes, sha256 6a2fd98a85aca3bb02f31a539419ed02ee2779b1f47773d58aca352620e33225), whose whole source closes this file: the Job's command copied it from the Job's pinned input; it is committed nowhere.
+Command, run by the Job from /work/src/packages/envoy with the pod's environment (CGO_ENABLED=, GOCACHE=/work/gocache, GOMAXPROCS=7):
+  MAIN_BUILD_CAPTURE_DIR=/work/capture-artifacts/main-build go test -count=1 -timeout 10m -v -run '^TestCaptureMainBuildRecords$' ./internal/cistore/
+Run at: 2026-12-13T18:10:20Z (UTC, in date -u +%FT%TZ's form, read when the test started).
+Job (added after the run): one command invocation with --one-shot, exit 0. The artifact archive holds 37281 bytes, sha256 321e9af110f693947f275508de4210624da821a702405107308040944f75971e. The runner's sha256 is e9dded29674540ec881d0130fe1bce27acefead3687abcc8ac88e3358f31fda7. It received --ref 11a11906838f22c78780bb55b87d02e3c75d1db0 --one-shot --artifacts /work/capture-artifacts and the capture source as a pinned input (46476 bytes, sha256 6a2fd98a85aca3bb02f31a539419ed02ee2779b1f47773d58aca352620e33225). Deployment-specific Job, storage and input references are kept in the private work record, not in this public fixture.
+The Job's whole command (legion-remote-test.sh --sh, as the pod's RT_CMD holds it): test "$(git rev-parse HEAD)" = 11a11906838f22c78780bb55b87d02e3c75d1db0 && cp "$RT_INPUTS/capture_main_build_test.go" packages/envoy/internal/cistore/capture_main_build_test.go && mkdir -p /work/capture-artifacts/main-build && cp "$RT_INPUTS/capture_main_build_test.go" /work/capture-artifacts/capture_main_build_test.go && cd packages/envoy && MAIN_BUILD_CAPTURE_DIR=/work/capture-artifacts/main-build go test -count=1 -timeout 10m -v -run '^TestCaptureMainBuildRecords$' ./internal/cistore/
+Commits: every file of this directory but render.go.txt comes from this capture at 11a11906838f22c78780bb55b87d02e3c75d1db0. render.go.txt is from 843acbaa181a3a27152f30c7c6799c7d97766d39, sha256 bd676f15b7b785e9861d7beaa06306e8c72b6949c1491feeff6b650c684aa2c1, and was not recaptured (render.go.txt, below, says why). Four parts of this file were written by hand after the Job ended: the Job line above, this Commits line, the next line (these two replace the two lines the capture wrote here), and the note on the App-only replay under every-field-set.json. The capture wrote every other line, and the embedded capture source is the staged input that ran (sha256 6a2fd98a85aca3bb02f31a539419ed02ee2779b1f47773d58aca352620e33225).
+The Job stored /work/capture-artifacts/main-build in its --artifacts archive. Every record and envelope file, state-fields.txt and state.go.txt were copied from that archive into packages/envoy/internal/cistore/testdata/main-build/ byte for byte; capture.txt was copied and then given the hand-written parts named above.
 
-How. Each case starts its own NATS server (testnats.Start) and opens main's bus client (bus.ConnectOwningStream), main's listener store (Open, through openStoreWithTTL, with cmd/listener's 7-day TTL) and Dispatch's writer (OpenWriter, through dispatchWriter), all on one fake clock standing at 2026-12-01T10:00:00Z until the case moves it (WithClock and WithWriterClock of stampsOn). Each observation is a GitHub check_run, check_suite or commit status object mapped by main's own contracts.GithubCIObservation or contracts.GithubStatusObservation and written through main's Store.Record, Store.RecordSuite, Writer.RecordStatus or Writer.RecordRuns; each settlement comes from main's summary loop (summarizer.pass, at cmd/listener's 5s debounce). No State is built by hand but every-field-set.json's seed, named below. Each record file holds the exact bytes the bucket envoy_ci_state held at Key("acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567") = acme.widgets.pr7.0123456789abcdef0123456789abcdef01234567, and each envelope file the exact body of the message main published on notifications.github.acme.widgets.pr.7.checks, each followed by one newline and nothing else. Before writing, the test decoded each record with main's State and each envelope with main's contracts.Envelope, and its payload with main's Summary, and encoded each again: every re-encoding equals the bytes stored or sent, so the decode loses no field.
+How. Each case starts its own NATS server (testnats.Start) and provisions it as the operator's `envoy-infra buckets` create does: bustest.ProvisionURL runs bus.CreateCopiedBucket for every bucket a listener copies, at one copy, the CI bucket with its 7-day age, since at this base no listener creates a bucket it copies (#6699). The case then opens main's bus client (bus.ConnectOwningStream), main's listener store (Open, through openStoreWithTTL, with cmd/listener's 7-day TTL), which opens the provisioned bucket and creates none, and Dispatch's writer (OpenWriter, through dispatchWriter), all on one fake clock standing at 2026-12-01T10:00:00Z until the case moves it (WithClock and WithWriterClock of stampsOn). Each observation is a GitHub check_run, check_suite or commit status object mapped by main's own contracts.GithubCIObservation or contracts.GithubStatusObservation and written through main's Store.Record, Store.RecordSuite, Writer.RecordStatus or Writer.RecordRuns; each settlement comes from main's summary loop (summarizer.pass, at cmd/listener's 5s debounce). No State is built by hand but every-field-set.json's seed, named below. Each record file holds the exact bytes the bucket envoy_ci_state held at Key("acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567") = acme.widgets.pr7.0123456789abcdef0123456789abcdef01234567, and each envelope file the exact body of the message main published on notifications.github.acme.widgets.pr.7.checks, each followed by one newline and nothing else. Before writing, the test decoded each record with main's State and each envelope with main's contracts.Envelope, and its payload with main's Summary, and encoded each again: every re-encoding equals the bytes stored or sent, so the decode loses no field.
 
-Identities: owner acme, repository widgets, pull request 7, head 0123456789abcdef0123456789abcdef01234567; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.
+Identities: owner acme, repository widgets, pull request 7, head 0123456789abcdef0123456789abcdef01234567; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). Lint's runs 4002 (completed failure at 2026-12-01T09:56:00Z) and 4004 (completed skipped at 2026-12-01T09:57:00Z) are both App 57789's; run 4004 is a test input, not a GitHub record. The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.
 
-Main's build and #7974's and #7838's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, claim.id and settled_hash. At the merge base main writes each on its own: ClaimSettlement mints a claim id where verify is on (cistore.go:1633-1645), MarkSettled writes settled_hash for a verified claim and clears the claim (cistore.go:1838-1847), and a store marks a merge-window run only when given that App (WithMergeWindowApp, mergeWindowRun, cistore.go:1357-1362), which this capture does not give. So settled-with-claim.json, written with verify off, holds no claim id and no settled_hash, verified-and-marked.json holds the settled_hash main wrote and no claim, no record of this capture holds a merge-window mark that main wrote, and every-field-set.json holds all four seeded.
+Main's build and #7974's, #7838's and #9288's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, checks.<name>.concluded with its four fields, claim.id and settled_hash. At this base main writes each on its own: applyCheckRun keeps the newest concluded run of a check's name below its own run while that run has not concluded (cistore.go:1360-1381), ClaimSettlement mints a claim id where verify is on (cistore.go:1706-1718), MarkSettled writes settled_hash for a verified claim and clears the claim (cistore.go:1911-1920), and a store marks a merge-window run only when given that App (WithMergeWindowApp, mergeWindowRun, cistore.go:1430-1435), which this capture does not give. So skipped-above-failure.json and every-field-set.json hold the concluded run main wrote, settled-with-claim.json, written with verify off, holds no claim id and no settled_hash, verified-and-marked.json holds the settled_hash main wrote and no claim, no record of this capture holds a merge-window mark that main wrote, and every-field-set.json holds the merge-window mark, claim id and settled_hash seeded beside main's App ids.
 
 Files:
 
@@ -44,53 +46,65 @@ settled-with-claim.json
 settled-with-claim.envelope.json
   The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks in that pass: the settled checks envelope of settled-with-claim.json's claimed snapshot, dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
   Moments and minted values:
-  - issued_at 1797159665420 (2026-12-13T11:01:05.42Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
-  - event_id 476a4e64b48a8d34ecaebb9a3bd5ab75, source_event_id 801a84c3bc0458807977972787e895aa, trace_id ec94a74ccbb5ef54021793218a81858d: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+  - issued_at 1797185420414 (2026-12-13T18:10:20.414Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id 6d2a1e24d0125a057a1fcb0e7a034c33, source_event_id 2c9a84df9366eb1874f4610cb576ff91, trace_id 4456502e3cd0e66f18461836f8561974: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
 
-verified-and-marked.json
-  ENVOY_CI_VERIFY on, as production runs. Store.Record of build and lint; the first pass of main's summary loop claimed the head (claim.verify true, with a claim id ClaimSettlement minted, cistore.go:1633-1645) and wrote its verify request at revision 4; Dispatch's writer read the same runs (Writer.RecordRuns, no change) and answered with Writer.MarkVerified(4, the bucket's stream); the second pass, a second later, authorized, published and ran MarkSettled. This is the record after the mark: verified_rev 4, verified_stream, settled_emitted true, emitted_count 1, settled_hash the verified snapshot (cistore.go:1838-1839), and the claim cleared (cistore.go:1847). verified_rev is a revision of this run's bucket.
+skipped-above-failure.json
+  Store.Record of lint run 4002 (App 57789 other-app, completed failure at 2026-12-01T09:56:00Z), then lint run 4004 (the same name and App, completed skipped at 2026-12-01T09:57:00Z), and no build run. This is the unclaimed record as main stored it after those two writes, generation 1. Main's applyCheckRun kept the failed run 4002 as checks.lint.concluded below the skipped run 4004 (cistore.go:1360-1381): its id, conclusion, link and time came from the failed observation, and no field was seeded.
   Moments and minted values:
   - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
   - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
-  - verified_stream 1797159665444075527 (2026-12-13T11:01:05.444075527Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; main's MarkVerified wrote it and the file keeps it
+
+skipped-above-failure.envelope.json
+  The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks after one summary pass with ENVOY_CI_VERIFY off and the clock advanced by the 5s debounce. The pass claimed skipped-above-failure.json's snapshot, authorized and published it, then marked it settled and cleared the claim. The test checked the record inside Publish and after MarkSettled. check_runs and the skipped group name lint 4004; concluded_runs names lint 4002, conclusion failure, group failed. Dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
+  Moments and minted values:
+  - issued_at 1797185420429 (2026-12-13T18:10:20.429Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id cdb1d86326ba2b898125c867b6900334, source_event_id c04c57dcc99e07205d0807c156077bbf, trace_id 4542ff6b28c2f5f2da2a3ac74aa4104f: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+
+verified-and-marked.json
+  ENVOY_CI_VERIFY on, as production runs. Store.Record of build and lint; the first pass of main's summary loop claimed the head (claim.verify true, with a claim id ClaimSettlement minted, cistore.go:1706-1718) and wrote its verify request at revision 4; Dispatch's writer read the same runs (Writer.RecordRuns, no change) and answered with Writer.MarkVerified(4, the bucket's stream); the second pass, a second later, authorized, published and ran MarkSettled. This is the record after the mark: verified_rev 4, verified_stream, settled_emitted true, emitted_count 1, settled_hash the verified snapshot (cistore.go:1911-1912), and the claim cleared (cistore.go:1920). verified_rev is a revision of this run's bucket.
+  Moments and minted values:
+  - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
+  - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
+  - verified_stream 1797185420449828747 (2026-12-13T18:10:20.449828747Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; main's MarkVerified wrote it and the file keeps it
 
 verified-and-marked.envelope.json
   The body of the message main's bus client published on notifications.github.acme.widgets.pr.7.checks in the second pass: the settled checks envelope of verified-and-marked.json's snapshot, dedupe key github.checks.acme/widgets.pr.7.0123456789abcdef0123456789abcdef01234567.g1.
   Moments and minted values:
-  - issued_at 1797159665457 (2026-12-13T11:01:05.457Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
-  - event_id dd7312e9b252beab733dcd5d7e55112b, source_event_id 0f720486eba256d6fde869e493dbaff9, trace_id fc06e32b93a647d1134a44b05576782b: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
+  - issued_at 1797185420456 (2026-12-13T18:10:20.456Z): main's wall clock at publish (contracts.NowMillis in publish); kept as main wrote it
+  - event_id d8143f24dc99a26571dfb3aaf8b647d2, source_event_id d16e57e5c96a31055b0efdbf27e46bd3, trace_id fe01c6c557e68e2345e32785c0a6c5db: random ids main mints at each publish (id.New in settlementEnvelope); kept as main wrote them
 
 every-field-set.json
-  A record with every path of state-fields.txt set (not its zero value in at least one entry), for t-fold's TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote. Written by main first: Store.Record of build (run 4001, App 15368) and lint (run 4002, App 57789); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks, suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:265-272 seeds a record's merge-window mark, claim id and settled hash: checks.lint.merge_window true, claim {id "holder-identity", hash (the record's snapshot), generation 3 (the record's own, main's), claimed_at, verify true}, settled_hash (the record's snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (the record's snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. Main writes claim.id, settled_hash and a run's merge_window on its own paths (cistore.go:1357-1362, 1633-1645, 1838-1839), but no one run of its code writes them all on one record. The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint with its App 57789, an App-only change (applyCheckRun, cistore.go:1336-1342), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, restoring lint's app_id and dropping run_count, which main's Suite holds no field of (cistore.go:140-146); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.
+  A record with every path of state-fields.txt set (not its zero value in at least one entry), for t-fold's TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote. Written by main first: Store.Record of build (run 4001, App 15368, completed success), lint (run 4002, App 57789, completed failure) and lint (run 4004, App 57789, completed skipped), so checks.lint is run 4004 and main's applyCheckRun wrote checks.lint.concluded from run 4002: its id, conclusion, link and time (cistore.go:1360-1381); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks (checks.lint.concluded among them), suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:265-272 seeds a record's merge-window mark, claim id and settled hash: checks.lint.merge_window true, claim {id "holder-identity", hash (the snapshot of the record main wrote, read before the seed), generation 4 (the record's own, main's), claimed_at, verify true}, settled_hash (that snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (that snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. The seed keeps checks.lint.concluded as main wrote it. Since the seed marks lint as a merge-window run, main's snapshot (Hash) of the seeded record leaves lint and its concluded run out, so it is not the snapshot the seeded claim, settled_hash and verify_stopped hold. Main writes claim.id, settled_hash and a run's merge_window on its own paths (cistore.go:1430-1435, 1706-1718, 1911-1912), but no one run of its code writes them all on one record. The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint run 4004 with its App 57789, an App-only change (applyCheckRun, cistore.go:1385-1390), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, checks.lint.concluded and checks.lint.merge_window among them, restoring lint's app_id and dropping run_count, which main's Suite holds no field of (cistore.go:156-177); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.
+  Why the App-only replay (written by hand after the run): it sets no State path that Store.Record leaves zero. Store.Record already wrote checks.lint.app_id 57789 and checks.lint.concluded with its four fields; the seed clears checks.lint.app_id, as an earlier writer drops it, and Writer.RecordRuns of the same skipped run 4004 writes it back. The replay is there so this file holds bytes main wrote over the seeded fields (checks.lint.merge_window, claim.id and settled_hash among them): putRecord's own encoding carries the retired suite field run_count, which main's State does not hold, so those bytes would not decode and encode back to themselves. The test held main's write to drop run_count, keep the generation, last_event_at, claim, settled_hash, snapshot and checks.lint.concluded of the seeded record, and leave every path of state-fields.txt set. A replay of run 4002 would not do this: by main's applyCheckRun (cistore.go:1362-1368) an older run changes the record only by offering a new concluded run, so it would restore no App on run 4004 (read from the code; this capture did not run it). skipped-above-failure.json has no seed and no replay: it is the record main stored after lint 4002 and then lint 4004, unclaimed and before any summary pass; its envelope comes from the pass that followed.
   Moments and minted values:
   - last_event_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock, which the test fixed
   - webhook_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the store's clock (marked), which the test fixed
   - claim.claimed_at 1796119200000 (2026-12-01T10:00:00Z): seeded, the fixed clock's moment
   - statuses.ci/legacy.observed_at 1796119200000 (2026-12-01T10:00:00Z): main's stamp on the writer's clock (recordStatus), which the test fixed
-  - verified_stream 1797159665483183400 (2026-12-13T11:01:05.4831834Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; seeded from main's streamIdentity of this run's bucket and the file keeps it
+  - verified_stream 1797185420466250800 (2026-12-13T18:10:20.4662508Z): the bucket stream's creation time in Unix nanoseconds (streamIdentity), which the NATS server stamped on the wall clock; seeded from main's streamIdentity of this run's bucket and the file keeps it
   - verify_retry_at 1796119500000 (2026-12-01T10:05:00Z): seeded, the fixed clock's moment plus main's verifyBackoffAfter(1)
 
 state-fields.txt
-  The json name of every field of main's State and of every struct it holds (Check, Suite, Status, SettlementClaim), one dotted path per line, sorted, found by reflection over main's types (captureStatePaths). A map's entries are written under its key: checks.<name> (keyed by check name), suites.<id> (by suite id), statuses.<context> (by context). A map or pointer field is listed itself too (checks, claim, statuses, suites). The legacy wire names main reads but holds no field of (a record's resettled, a check's updated_at, a suite's run_count) are not listed.
+  The json name of every field of main's State and of every struct it holds (Check, ConcludedRun, Suite, Status, SettlementClaim), one dotted path per line, sorted, found by reflection over main's types (captureStatePaths). A map's entries are written under its key: checks.<name> (keyed by check name), suites.<id> (by suite id), statuses.<context> (by context). A map, pointer or struct field is listed itself too (checks, checks.<name>.concluded, claim, statuses, suites). The legacy wire names main reads but holds no field of (a record's resettled, a check's updated_at, a suite's run_count) are not listed.
 
 state.go.txt
-  packages/envoy/internal/cistore/cistore.go:72-295 at 49c6a355c8d3758573cd917e23fd7599fdb0198b, verbatim: main's State and every type it nests (Check, SettlementClaim, State, Status, Suite, checkRunID).
+  packages/envoy/internal/cistore/cistore.go:72-313 at 11a11906838f22c78780bb55b87d02e3c75d1db0, verbatim: main's State and every type it nests (Check, ConcludedRun, SettlementClaim, State, Status, Suite, checkRunID).
   Its first line names the file and lines; the rest is copied verbatim by the test from the clone's cistore.go, and the test checked that every type State nests, found by reflection, is declared in those lines.
 
 render.go.txt
   packages/envoy/internal/cistore/render.go:8-50 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's check groups (category) and classify, which groups each check of the settlements main published before main took the contract's conclusion classes.
-  Added after an earlier capture at 843acbaa181a3a27152f30c7c6799c7d97766d39, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. The capture test above wrote no file of it, and this capture at 49c6a355c8d3758573cd917e23fd7599fdb0198b left it unchanged: main's classify at 49c6a355c8d3758573cd917e23fd7599fdb0198b uses the contract's conclusion classes and is word for word this build's, while a settlement a release before that change published (which grouped a neutral run as passed) can still stand when this build deploys, so the comparison of groups (buildBeforeClassify) is against this earlier classify.
+  Added after an earlier capture at 843acbaa181a3a27152f30c7c6799c7d97766d39, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. This capture test writes no file of it, and the capture at 11a11906838f22c78780bb55b87d02e3c75d1db0 left it unchanged (plan v60, kept by dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670): a settlement a release before main took the contract's conclusion classes published (which grouped a neutral run as passed) can still stand when this build deploys, so the comparison of groups (buildBeforeClassify) is against this earlier classify.
 
 The capture test, packages/envoy/internal/cistore/capture_main_build_test.go, whole:
 ----- begin capture_main_build_test.go -----
 package cistore
 
-// A throwaway capture for this change: it records the records and settlements main's listener build
-// writes, at the pull request's merge base, into the directory MAIN_BUILD_CAPTURE_DIR names. It is
-// run once in a clone of the merge base and is not committed anywhere.
+// Mixed-build tests need the bytes main stores and publishes, not hand-built expected records.
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -105,6 +119,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -113,9 +128,9 @@ import (
 )
 
 const (
-	captureMergeBase = "49c6a355c8d3758573cd917e23fd7599fdb0198b"
+	captureMergeBase = "11a11906838f22c78780bb55b87d02e3c75d1db0"
 	captureDirEnv    = "MAIN_BUILD_CAPTURE_DIR"
-	captureCommand   = "go test -count=1 -run '^TestCaptureMainBuildRecords$' ./internal/cistore/"
+	captureCommand   = "go test -count=1 -timeout 10m -v -run '^TestCaptureMainBuildRecords$' ./internal/cistore/"
 	captureOwner     = "acme"
 	captureRepo      = "widgets"
 	captureNumber    = "7"
@@ -139,6 +154,9 @@ const (
 	captureLintRun = `{"id": 4002, "name": "lint", "head_sha": "0123456789abcdef0123456789abcdef01234567",
 		"status": "completed", "conclusion": "failure", "started_at": "2026-12-01T09:51:00Z", "completed_at": "2026-12-01T09:56:00Z",
 		"html_url": "https://github.com/acme/widgets/runs/4002", "app": {"id": 57789, "slug": "other-app"}}`
+	captureSkippedLintRun = `{"id": 4004, "name": "lint", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "skipped", "started_at": "2026-12-01T09:51:00Z", "completed_at": "2026-12-01T09:57:00Z",
+		"html_url": "https://github.com/acme/widgets/runs/4004", "app": {"id": 57789, "slug": "other-app"}}`
 	captureNoAppRun = `{"id": 4003, "name": "build", "head_sha": "0123456789abcdef0123456789abcdef01234567",
 		"status": "completed", "conclusion": "success", "started_at": "2026-12-01T09:50:00Z", "completed_at": "2026-12-01T09:55:00Z",
 		"html_url": "https://github.com/acme/widgets/runs/4003"}`
@@ -212,6 +230,7 @@ type captureRig struct {
 func newCaptureRig(t *testing.T, verify bool) *captureRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
+	bustest.ProvisionURL(t, uri, 1)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
@@ -590,6 +609,57 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 			captureEnvelopeStamps(decoded)})
 	})
 
+	t.Run("skipped above failure", func(t *testing.T) {
+		r := newCaptureRig(t, false)
+		failed := captureRun(t, captureLintRun)
+		skipped := captureRun(t, captureSkippedLintRun)
+		r.record(failed, skipped)
+		raw, _ := r.stored()
+		st := captureDecode(t, "skipped-above-failure", raw)
+		wantConcluded := ConcludedRun{CheckRunID: checkRunID(failed.CheckRunID), Conclusion: failed.Conclusion, URL: failed.URL, ObservedAt: failed.ObservedAt}
+		if check := st.Checks["lint"]; len(st.Checks) != 1 || check.CheckRunID != 4004 || check.Status != "completed" ||
+			check.Conclusion != "skipped" || check.AppID != "57789" || check.Concluded != wantConcluded || check.Concluded.CheckRunID != 4002 || check.Concluded.Conclusion != "failure" {
+			t.Fatalf("main did not keep lint's failed run below its skipped run: %s", raw)
+		}
+		r.cachedAtStored()
+		r.fake.Advance(captureDebounce)
+		z := testSummarizer(r.store, captureDebounce)
+		var atPublish []byte
+		pub := publishingRead{next: r.client, read: func() { atPublish, _ = r.stored() }}
+		z.pass(pub, logging.New("capture"), r.fake.Now().UnixMilli())
+		if atPublish == nil {
+			t.Fatal("main's summary loop published no skipped-above-failure settlement")
+		}
+		claimed := captureDecode(t, "skipped-above-failure at publish", atPublish)
+		if claimed.Claim == nil || claimed.Claim.ID != "" || claimed.SettledHash != "" || claimed.SettledEmitted ||
+			claimed.Claim.Hash != st.Hash() || claimed.Generation != st.Generation || !reflect.DeepEqual(claimed.Checks, st.Checks) {
+			t.Fatalf("main's summary pass changed the skipped-above-failure snapshot: %s", atPublish)
+		}
+		marked, _ := r.stored()
+		if after := captureDecode(t, "skipped-above-failure marked", marked); !after.SettledEmitted || after.EmittedCount != 1 ||
+			after.Claim != nil || after.Checks["lint"].Concluded != wantConcluded {
+			t.Fatalf("main did not keep the concluded failure while marking its settlement: %s", marked)
+		}
+		env := r.envelope()
+		decoded, sum := captureDecodeEnvelope(t, "skipped-above-failure.envelope", env)
+		if sum.Generation != st.Generation || sum.Snapshot != st.Hash() {
+			t.Fatalf("the skipped-above-failure settlement is not the recorded snapshot: %+v", sum)
+		}
+		if want := []ConcludedRunRef{{Name: "lint", ID: 4002, Conclusion: "failure", Group: "failed"}}; !slices.Equal(sum.ConcludedRuns, want) {
+			t.Fatalf("the settlement names concluded runs %+v, want %+v", sum.ConcludedRuns, want)
+		}
+		assertCheckRuns(t, sum.CheckRuns, map[string]uint64{"lint": 4004})
+		if !slices.Equal(sum.Skipped.Checks, []string{"lint"}) || sum.Failed.Count != 0 {
+			t.Fatalf("the concluded run changed the check's own group: %+v", sum)
+		}
+		keep(captureFile{"skipped-above-failure.json", raw,
+			fmt.Sprintf("Store.Record of lint run 4002 (App 57789 other-app, completed failure at 2026-12-01T09:56:00Z), then lint run 4004 (the same name and App, completed skipped at 2026-12-01T09:57:00Z), and no build run. This is the unclaimed record as main stored it after those two writes, generation %d. Main's applyCheckRun kept the failed run 4002 as checks.lint.concluded below the skipped run 4004 (cistore.go:1360-1381): its id, conclusion, link and time came from the failed observation, and no field was seeded.", st.Generation),
+			captureStamps(st, false)})
+		keep(captureFile{"skipped-above-failure.envelope.json", env,
+			"The body of the message main's bus client published on " + decoded.Topic + " after one summary pass with ENVOY_CI_VERIFY off and the clock advanced by the 5s debounce. The pass claimed skipped-above-failure.json's snapshot, authorized and published it, then marked it settled and cleared the claim. The test checked the record inside Publish and after MarkSettled. check_runs and the skipped group name lint 4004; concluded_runs names lint 4002, conclusion failure, group failed. Dedupe key " + decoded.DedupeKey + ".",
+			captureEnvelopeStamps(decoded)})
+	})
+
 	t.Run("verified and marked", func(t *testing.T) {
 		r := newCaptureRig(t, true)
 		runs := []contracts.CIObservation{captureRun(t, captureBuildRun), captureRun(t, captureLintRun)}
@@ -630,7 +700,7 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 			t.Fatalf("the settlement is not the verified snapshot: %+v", sum)
 		}
 		keep(captureFile{"verified-and-marked.json", raw,
-			fmt.Sprintf("ENVOY_CI_VERIFY on, as production runs. Store.Record of build and lint; the first pass of main's summary loop claimed the head (claim.verify true, with a claim id ClaimSettlement minted, cistore.go:1633-1645) and wrote its verify request at revision %d; Dispatch's writer read the same runs (Writer.RecordRuns, no change) and answered with Writer.MarkVerified(%d, the bucket's stream); the second pass, a second later, authorized, published and ran MarkSettled. This is the record after the mark: verified_rev %d, verified_stream, settled_emitted true, emitted_count 1, settled_hash the verified snapshot (cistore.go:1838-1839), and the claim cleared (cistore.go:1847). verified_rev is a revision of this run's bucket.", wait.requested, wait.requested, st.VerifiedRev),
+			fmt.Sprintf("ENVOY_CI_VERIFY on, as production runs. Store.Record of build and lint; the first pass of main's summary loop claimed the head (claim.verify true, with a claim id ClaimSettlement minted, cistore.go:1706-1718) and wrote its verify request at revision %d; Dispatch's writer read the same runs (Writer.RecordRuns, no change) and answered with Writer.MarkVerified(%d, the bucket's stream); the second pass, a second later, authorized, published and ran MarkSettled. This is the record after the mark: verified_rev %d, verified_stream, settled_emitted true, emitted_count 1, settled_hash the verified snapshot (cistore.go:1911-1912), and the claim cleared (cistore.go:1920). verified_rev is a revision of this run's bucket.", wait.requested, wait.requested, st.VerifiedRev),
 			captureStamps(st, false)})
 		keep(captureFile{"verified-and-marked.envelope.json", env,
 			"The body of the message main's bus client published on " + decoded.Topic + " in the second pass: the settled checks envelope of verified-and-marked.json's snapshot, dedupe key " + decoded.DedupeKey + ".",
@@ -640,7 +710,9 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 	var statePaths []string
 	captureStatePaths(t, reflect.TypeOf(State{}), "", &statePaths)
 	sort.Strings(statePaths)
-	for _, want := range []string{"checks.<name>.app_id", "checks.<name>.merge_window", "claim.id", "settled_hash"} {
+	for _, want := range []string{"checks.<name>.app_id", "checks.<name>.merge_window", "claim.id", "settled_hash",
+		"checks.<name>.concluded", "checks.<name>.concluded.check_run_id", "checks.<name>.concluded.conclusion",
+		"checks.<name>.concluded.url", "checks.<name>.concluded.observed_at"} {
 		if !slices.Contains(statePaths, want) {
 			t.Fatalf("main's State has no %s: %v", want, statePaths)
 		}
@@ -648,8 +720,9 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 
 	t.Run("every field set", func(t *testing.T) {
 		r := newCaptureRig(t, false)
-		lint := captureRun(t, captureLintRun)
-		r.record(captureRun(t, captureBuildRun), lint)
+		failed := captureRun(t, captureLintRun)
+		lint := captureRun(t, captureSkippedLintRun)
+		r.record(captureRun(t, captureBuildRun), failed, lint)
 		if err := r.store.RecordSuite(t.Context(), captureSuite(t, captureWaitingSuite)); err != nil {
 			t.Fatalf("Store.RecordSuite: %v", err)
 		}
@@ -658,6 +731,10 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 		}
 		written, revision := r.stored()
 		base := captureDecode(t, "the record main wrote before the seed", written)
+		wantConcluded := ConcludedRun{CheckRunID: checkRunID(failed.CheckRunID), Conclusion: failed.Conclusion, URL: failed.URL, ObservedAt: failed.ObservedAt}
+		if check := base.Checks["lint"]; check.CheckRunID != 4004 || check.Conclusion != "skipped" || check.Concluded != wantConcluded {
+			t.Fatalf("main wrote no concluded failure below lint's skipped run before the seed: %s", written)
+		}
 		stream, err := streamIdentity(testnats.Context(t), r.writer.store.kv())
 		if err != nil {
 			t.Fatalf("read the bucket's stream: %v", err)
@@ -703,7 +780,7 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 		}
 		if st.Checks["lint"].AppID != lint.AppID || !st.Checks["lint"].MergeWindow || st.Generation != before.Generation ||
 			st.LastEventAt != before.LastEventAt || !reflect.DeepEqual(st.Claim, before.Claim) || st.SettledHash != before.SettledHash ||
-			st.Hash() != before.Hash() {
+			st.Hash() != before.Hash() || st.Checks["lint"].Concluded != base.Checks["lint"].Concluded {
 			t.Fatalf("main's App-only write moved more than the App: before %s, after %s", seededRaw, raw)
 		}
 		filled := map[string]bool{}
@@ -719,17 +796,17 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 		}
 		keep(captureFile{"every-field-set.json", raw,
 			"A record with every path of state-fields.txt set (not its zero value in at least one entry), for t-fold's TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote. " +
-				"Written by main first: Store.Record of build (run 4001, App 15368) and lint (run 4002, App 57789); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks, suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. " +
-				fmt.Sprintf("Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:265-272 seeds a record's merge-window mark, claim id and settled hash: checks.lint.merge_window true, claim {id \"holder-identity\", hash (the record's snapshot), generation %d (the record's own, main's), claimed_at, verify true}, settled_hash (the record's snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (the record's snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. Main writes claim.id, settled_hash and a run's merge_window on its own paths (cistore.go:1357-1362, 1633-1645, 1838-1839), but no one run of its code writes them all on one record. The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. ", base.Generation) +
-				"Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint with its App 57789, an App-only change (applyCheckRun, cistore.go:1336-1342), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, restoring lint's app_id and dropping run_count, which main's Suite holds no field of (cistore.go:140-146); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.",
+				"Written by main first: Store.Record of build (run 4001, App 15368, completed success), lint (run 4002, App 57789, completed failure) and lint (run 4004, App 57789, completed skipped), so checks.lint is run 4004 and main's applyCheckRun wrote checks.lint.concluded from run 4002: its id, conclusion, link and time (cistore.go:1360-1381); Store.RecordSuite of check suite 5002 (App 15368, completed, action_required, no pull request listed), which main writes in its waiting form (status waiting, no_pull_request true: recordSuite, awaitsApproval); Writer.RecordStatus of the commit status ci/legacy (success, with target_url and description); so owner, repo, number, sha, checks (checks.lint.concluded among them), suites, statuses, last_event_at, generation (advanced by sealRecord at each write that moved the snapshot), webhook, webhook_at and schema are main's. " +
+				fmt.Sprintf("Then seeded with main's own test helper putRecord (empty_suite_test.go:205), as record_fields_test.go:265-272 seeds a record's merge-window mark, claim id and settled hash: checks.lint.merge_window true, claim {id \"holder-identity\", hash (the snapshot of the record main wrote, read before the seed), generation %d (the record's own, main's), claimed_at, verify true}, settled_hash (that snapshot), emitted_count 1, settled_emitted true, overflowed true, verified_rev (the revision of main's last write), verified_stream (the bucket's stream, read with main's streamIdentity), verify_stopped (that snapshot), verify_stops 1 and verify_retry_at; and checks.lint.app_id dropped, as an earlier writer drops it. The seed keeps checks.lint.concluded as main wrote it. Since the seed marks lint as a merge-window run, main's snapshot (Hash) of the seeded record leaves lint and its concluded run out, so it is not the snapshot the seeded claim, settled_hash and verify_stopped hold. Main writes claim.id, settled_hash and a run's merge_window on its own paths (cistore.go:1430-1435, 1706-1718, 1911-1912), but no one run of its code writes them all on one record. The combination (a claim beside settled_emitted, overflowed, a verify stop) is not a state main's loop reaches; each is set so no field is its zero value. putRecord also writes run_count 0 on the suite that is not completed, as a listener before the waiting form kept it. ", base.Generation) +
+				"Last, one of main's own writes that re-arms nothing passed over it: Writer.RecordRuns of lint run 4004 with its App 57789, an App-only change (applyCheckRun, cistore.go:1385-1390), with the clock a minute on. This file is the record that write stored: main decoded the seeded record and encoded it again (encodeRecord), keeping every field, checks.lint.concluded and checks.lint.merge_window among them, restoring lint's app_id and dropping run_count, which main's Suite holds no field of (cistore.go:156-177); its generation, last_event_at, claim, settled_hash and snapshot are those of the seeded record it read. Every path of state-fields.txt is set in it; none could not be set.",
 			captureStamps(st, true)})
 	})
 
 	if t.Failed() {
 		t.Fatal("a case failed; nothing written")
 	}
-	if len(files) != 8 {
-		t.Fatalf("captured %d files, want 8", len(files))
+	if len(files) != 10 {
+		t.Fatalf("captured %d files, want 10", len(files))
 	}
 	clone, err := os.Getwd()
 	if err != nil {
@@ -750,18 +827,20 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 	}
 
 	var doc strings.Builder
-	fmt.Fprintf(&doc, "Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for this change's mixed-build tests (t-fold).\n\n")
-	fmt.Fprintf(&doc, "Merge base: %s, main's \"feat(daemon)!: a tmux pane gets the operator's environment, and panes can run as a Unix user of their own (#9051)\" (git merge-base origin/main HEAD in the feature workspace, after its forward merge of main).\n", captureMergeBase)
-	fmt.Fprintf(&doc, "Clone: %s, made with git clone -q --shared --no-checkout of the feature workspace and git checkout -q --detach %s. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go, whose whole source closes this file; it is committed nowhere.\n", clone, captureMergeBase)
-	fmt.Fprintf(&doc, "Command, run from %s/packages/envoy with the pod's environment (CGO_ENABLED=%s, GOCACHE=%s):\n  %s=%s %s\n", clone, os.Getenv("CGO_ENABLED"), os.Getenv("GOCACHE"), captureDirEnv, dir, captureCommand)
+	fmt.Fprintf(&doc, "Records and settlements as main's listener build writes them, captured from main's own code at the base of the pull request's forward merge of main, for this change's mixed-build tests (t-fold).\n\n")
+	fmt.Fprintf(&doc, "Merge base: %s, main's \"docs(dispatch): say test hooks and test settings belong to test processes (#9372)\": the main commit that pull request #8560's forward merge into head 936a3f17d10e86fdbaa6162c97cb3b19afc6274d takes in (dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670, plan v63), so the merge base of main and the head once that merge is committed.\n", captureMergeBase)
+	fmt.Fprintf(&doc, "Checkout: %s, the builds Job's clone of cybermonklabs/legion at %s, made by agent-infra's legion/remote-test/legion-remote-test.sh --ref %s, whose pod checks that the checkout's HEAD is that commit. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go (%d bytes, sha256 %x), whose whole source closes this file: the Job's command copied it from the Job's pinned input; it is committed nowhere.\n", clone, captureMergeBase, captureMergeBase, len(source), sha256.Sum256(source))
+	fmt.Fprintf(&doc, "Command, run by the Job from %s/packages/envoy with the pod's environment (CGO_ENABLED=%s, GOCACHE=%s, GOMAXPROCS=%s):\n  %s=%s %s\n", clone, os.Getenv("CGO_ENABLED"), os.Getenv("GOCACHE"), os.Getenv("GOMAXPROCS"), captureDirEnv, dir, captureCommand)
 	fmt.Fprintf(&doc, "Run at: %s (UTC, in date -u +%%FT%%TZ's form, read when the test started).\n", ranAt)
-	fmt.Fprintf(&doc, "The files were copied from %s into packages/envoy/internal/cistore/testdata/main-build/ unchanged.\n\n", dir)
-	fmt.Fprintf(&doc, "How. Each case starts its own NATS server (testnats.Start) and opens main's bus client (bus.ConnectOwningStream), main's listener store (Open, through openStoreWithTTL, with cmd/listener's 7-day TTL) and Dispatch's writer (OpenWriter, through dispatchWriter), all on one fake clock standing at %s until the case moves it (WithClock and WithWriterClock of stampsOn). ", captureStart.Format(time.RFC3339))
+	fmt.Fprintf(&doc, "The Job's whole command (legion-remote-test.sh --sh, as the pod's RT_CMD holds it): %s\n", os.Getenv("RT_CMD"))
+	fmt.Fprintf(&doc, "Commits: every file of this directory comes from this capture at %s, except render.go.txt, which is from 843acbaa181a3a27152f30c7c6799c7d97766d39 and was not recaptured (render.go.txt, below, says why). The Job line above was added to this file by hand after the Job ended, since the test cannot read its Job's name or run.\n", captureMergeBase)
+	fmt.Fprintf(&doc, "The Job stored %s in its --artifacts archive, and the files were copied from that archive into packages/envoy/internal/cistore/testdata/main-build/ unchanged.\n\n", dir)
+	fmt.Fprintf(&doc, "How. Each case starts its own NATS server (testnats.Start) and provisions it as the operator's `envoy-infra buckets` create does: bustest.ProvisionURL runs bus.CreateCopiedBucket for every bucket a listener copies, at one copy, the CI bucket with its 7-day age, since at this base no listener creates a bucket it copies (#6699). The case then opens main's bus client (bus.ConnectOwningStream), main's listener store (Open, through openStoreWithTTL, with cmd/listener's 7-day TTL), which opens the provisioned bucket and creates none, and Dispatch's writer (OpenWriter, through dispatchWriter), all on one fake clock standing at %s until the case moves it (WithClock and WithWriterClock of stampsOn). ", captureStart.Format(time.RFC3339))
 	fmt.Fprintf(&doc, "Each observation is a GitHub check_run, check_suite or commit status object mapped by main's own contracts.GithubCIObservation or contracts.GithubStatusObservation and written through main's Store.Record, Store.RecordSuite, Writer.RecordStatus or Writer.RecordRuns; each settlement comes from main's summary loop (summarizer.pass, at cmd/listener's 5s debounce). No State is built by hand but every-field-set.json's seed, named below. ")
 	fmt.Fprintf(&doc, "Each record file holds the exact bytes the bucket %s held at Key(%q, %q, %q, %q) = %s, and each envelope file the exact body of the message main published on %s, each followed by one newline and nothing else. ", bus.CIStateBucket, captureOwner, captureRepo, captureNumber, captureSHA, captureKey(), contracts.GithubSubject(captureOwner, captureRepo, "pr."+captureNumber+".checks"))
 	fmt.Fprintf(&doc, "Before writing, the test decoded each record with main's State and each envelope with main's contracts.Envelope, and its payload with main's Summary, and encoded each again: every re-encoding equals the bytes stored or sent, so the decode loses no field.\n\n")
-	fmt.Fprintf(&doc, "Identities: owner %s, repository %s, pull request %s, head %s; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.\n\n", captureOwner, captureRepo, captureNumber, captureSHA)
-	fmt.Fprintf(&doc, "Main's build and #7974's and #7838's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, claim.id and settled_hash. At the merge base main writes each on its own: ClaimSettlement mints a claim id where verify is on (cistore.go:1633-1645), MarkSettled writes settled_hash for a verified claim and clears the claim (cistore.go:1838-1847), and a store marks a merge-window run only when given that App (WithMergeWindowApp, mergeWindowRun, cistore.go:1357-1362), which this capture does not give. So settled-with-claim.json, written with verify off, holds no claim id and no settled_hash, verified-and-marked.json holds the settled_hash main wrote and no claim, no record of this capture holds a merge-window mark that main wrote, and every-field-set.json holds all four seeded.\n\n")
+	fmt.Fprintf(&doc, "Identities: owner %s, repository %s, pull request %s, head %s; App 15368 (GitHub Actions, slug github-actions) and App 57789 (slug other-app; main's observation keeps no slug). Lint's runs 4002 (completed failure at 2026-12-01T09:56:00Z) and 4004 (completed skipped at 2026-12-01T09:57:00Z) are both App 57789's; run 4004 is a test input, not a GitHub record. The second head 89abcdef0123456789abcdef0123456789abcdef is not used: no case needs another head.\n\n", captureOwner, captureRepo, captureNumber, captureSHA)
+	fmt.Fprintf(&doc, "Main's build and #7974's, #7838's and #9288's fields. state-fields.txt lists checks.<name>.app_id, checks.<name>.merge_window, checks.<name>.concluded with its four fields, claim.id and settled_hash. At this base main writes each on its own: applyCheckRun keeps the newest concluded run of a check's name below its own run while that run has not concluded (cistore.go:1360-1381), ClaimSettlement mints a claim id where verify is on (cistore.go:1706-1718), MarkSettled writes settled_hash for a verified claim and clears the claim (cistore.go:1911-1920), and a store marks a merge-window run only when given that App (WithMergeWindowApp, mergeWindowRun, cistore.go:1430-1435), which this capture does not give. So skipped-above-failure.json and every-field-set.json hold the concluded run main wrote, settled-with-claim.json, written with verify off, holds no claim id and no settled_hash, verified-and-marked.json holds the settled_hash main wrote and no claim, no record of this capture holds a merge-window mark that main wrote, and every-field-set.json holds the merge-window mark, claim id and settled_hash seeded beside main's App ids.\n\n")
 	fmt.Fprintf(&doc, "Files:\n")
 	for _, file := range files {
 		fmt.Fprintf(&doc, "\n%s\n  %s\n  Moments and minted values:\n", file.name, file.about)
@@ -769,8 +848,10 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 			fmt.Fprintf(&doc, "  - %s\n", stamp)
 		}
 	}
-	fmt.Fprintf(&doc, "\nstate-fields.txt\n  The json name of every field of main's State and of every struct it holds (Check, Suite, Status, SettlementClaim), one dotted path per line, sorted, found by reflection over main's types (captureStatePaths). A map's entries are written under its key: checks.<name> (keyed by check name), suites.<id> (by suite id), statuses.<context> (by context). A map or pointer field is listed itself too (checks, claim, statuses, suites). The legacy wire names main reads but holds no field of (a record's resettled, a check's updated_at, a suite's run_count) are not listed.\n")
+	fmt.Fprintf(&doc, "\nstate-fields.txt\n  The json name of every field of main's State and of every struct it holds (Check, ConcludedRun, Suite, Status, SettlementClaim), one dotted path per line, sorted, found by reflection over main's types (captureStatePaths). A map's entries are written under its key: checks.<name> (keyed by check name), suites.<id> (by suite id), statuses.<context> (by context). A map, pointer or struct field is listed itself too (checks, checks.<name>.concluded, claim, statuses, suites). The legacy wire names main reads but holds no field of (a record's resettled, a check's updated_at, a suite's run_count) are not listed.\n")
 	fmt.Fprintf(&doc, "\nstate.go.txt\n  %s  Its first line names the file and lines; the rest is copied verbatim by the test from the clone's cistore.go, and the test checked that every type State nests, found by reflection, is declared in those lines.\n", strings.SplitN(string(stateSource), "\n", 2)[0]+".\n")
+	fmt.Fprintf(&doc, "\nrender.go.txt\n  packages/envoy/internal/cistore/render.go:8-50 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's check groups (category) and classify, which groups each check of the settlements main published before main took the contract's conclusion classes.\n")
+	fmt.Fprintf(&doc, "  Added after an earlier capture at 843acbaa181a3a27152f30c7c6799c7d97766d39, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. This capture test writes no file of it, and the capture at %s left it unchanged (plan v60, kept by dispatch://INFRA-8376/comment/2b2c78e6-b344-4f9b-8567-2960cfa4a670): a settlement a release before main took the contract's conclusion classes published (which grouped a neutral run as passed) can still stand when this build deploys, so the comparison of groups (buildBeforeClassify) is against this earlier classify.\n", captureMergeBase)
 	fmt.Fprintf(&doc, "\nThe capture test, packages/envoy/internal/cistore/capture_main_build_test.go, whole:\n----- begin capture_main_build_test.go -----\n%s----- end capture_main_build_test.go -----\n", source)
 	if err := os.WriteFile(filepath.Join(dir, "capture.txt"), []byte(doc.String()), 0o644); err != nil {
 		t.Fatalf("write capture.txt: %v", err)

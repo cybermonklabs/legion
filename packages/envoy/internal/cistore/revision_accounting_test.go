@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1067,7 +1068,7 @@ func TestTheAccountingStateTable(t *testing.T) {
 
 	t.Run("a source proposal stamped before the deadline and held past it", func(t *testing.T) {
 		cluster := testnats.StartCluster(t, 3)
-		conn := testnats.Connect(t, cluster.Servers[0].URL())
+		conn := bustest.Connect(t, cluster.Servers[0].URL())
 		t.Cleanup(conn.Close)
 		js, err := jetstream.New(conn)
 		if err != nil {

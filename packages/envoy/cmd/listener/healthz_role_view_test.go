@@ -25,7 +25,7 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 	deps := healthyListenerDeps(t, consumer)
 	var state atomic.Pointer[listenerDeps]
 	state.Store(deps)
-	handler := healthzHandler(&state, nil, nil)
+	handler := healthzHandler(&state, nil, nil, nil)
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -64,7 +64,7 @@ func healthyListenerDeps(t *testing.T, consumer string) *listenerDeps {
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
-	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer}
+	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer}
 }
 
 // /healthz names the process's consumer naming mode (ENVOY_CONSUMER_NAMES): the rig's client was

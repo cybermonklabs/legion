@@ -41,6 +41,7 @@ go_test(
         "settlement_test.go",
         "shared_name_settlements_test.go",
         "skipped_decides_test.go",
+        "skipped_says_nothing_test.go",
         "statuses_test.go",
         "tree_steps_test.go",
     ],

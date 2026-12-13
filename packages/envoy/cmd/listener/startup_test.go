@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -395,6 +396,20 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	return callListenerWithinTest(t, ctx, port, method, path, body)
 }
 
+// listenerRequest builds a request to the listener on ctx as the test's shared-token caller.
+func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request
+}
+
 // callContext is the context one request of a test is sent on: it ends where every wait gives up
 // (testwait.GiveUpAt), and its caller cancels it as the request returns, so a request the listener
 // never answers ends there, it has no bound of its own, and a request in a polling wait leaves no
@@ -504,18 +519,19 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
 // seedDueCIRecord stores one commit of owner/repo#number at sha as this build writes it, through
-// the CI store a listener opens (cistore.Open, which creates the CI bucket as the listener creates
-// it) over the CI evidence bucket the caller provisioned first (provisionCIEvidence). Its one check
-// run, build (id 42), completed with conclusion success: a whole read of the head returns it
-// (Store.RecordAnswer), then a webhook's observation of it writes the head's evidence record and,
-// from that, the pull request's record (Store.Record). The read comes first because the store asks
-// a read of a head it holds no evidence of, and writes that request to the CI bucket before the
-// record; after the read the head owes none, so the record is the bucket's first entry, at
-// revision 1. The store's clock runs a minute behind, so the record's last event is a minute old
-// and it has not settled: any summary loop reading the bucket settles it at its first pass after
-// the record reaches its cache, on the next tick of the loop's grid. The store's watch of the
-// bucket ends before this returns, so it leaves no consumer of the bucket. It returns the bucket
-// and the record's key.
+// the CI store a listener opens (cistore.Open, which creates the CI bucket on client's fixture
+// connection, as `envoy-infra buckets` creates a deployment's, so the harness's provisioning finds
+// it there and leaves it as it is) over the CI evidence bucket the caller provisioned first
+// (provisionCIEvidence). Its one check run, build (id 42), completed with conclusion success: a
+// whole read of the head returns it (Store.RecordAnswer), then a webhook's observation of it
+// writes the head's evidence record and, from that, the pull request's record (Store.Record). The
+// read comes first because the store asks a read of a head it holds no evidence of, and writes
+// that request to the CI bucket before the record; after the read the head owes none, so the
+// record is the bucket's first entry, at revision 1. The store's clock runs a minute behind, so the
+// record's last event is a minute old and it has not settled: any summary loop reading the bucket
+// settles it at its first pass after the record reaches its cache, on the next tick of the loop's
+// grid. The store's watch of the bucket ends before this returns, so it leaves no consumer of the
+// bucket. It returns the bucket and the record's key.
 func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha string) (natsgo.KeyValue, string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -718,7 +734,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -828,20 +844,28 @@ func grantBeforeKnownSessions() []string {
 // open the known-session bucket may take to open /v1. Every caller through the port is refused
 // 503 "service starting" until it does, and a listener runs this way on any hub whose grant does
 // not carry the bucket, so the start must not wait the bucket out: a denied JetStream request is
-// dropped rather than refused, so waiting it out costs the whole JetStream wait. A healthy
-// listener opens /v1 in tens of milliseconds; this bound is well above one attempt's wait
-// (session.OpenKnownSessions) and well below the 10 seconds the default wait cost.
-const v1OpenWithoutTheBucket = 5000
+// dropped rather than refused, so waiting it out costs the whole JetStream wait, 10 s on its own.
+// A start opens /v1 about 2 s in, after one attempt's wait (session's knownBucketOpenWait), and
+// 5.2 s in on a loaded machine; a bound under the 10 s wait fails every start that waits it out.
+const v1OpenWithoutTheBucket = 9000
 
 // A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
-// production applies them in - with no restart.
+// production applies them in - with no restart. The bucket is there before the listener starts, as
+// `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
+// carries everything, and the grant is then narrowed to the listener's before it starts.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
-	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), grant.URL, "test-machine", "NATS_NKEY_SEED="+seed)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	// The provisioning and the child take the seed from env; nothing reads this process's
+	// environment for it.
+	env := []string{"NATS_NKEY_SEED=" + seed}
+	provisionListenerServer(t, grant.URL, env)
+	grant.Grant(t, grantBeforeKnownSessions()...)
+	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
+	// for the child to log that the bucket opened, not for the backoff to pass.
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -876,8 +900,9 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	grant := testnats.ListenerGrant(t, machineID)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())

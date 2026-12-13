@@ -75,21 +75,34 @@ type fixtureRun struct {
 	Conclusion string      `json:"conclusion"`
 }
 
+// fixtureConcludedRun is a concluded_runs entry of a settlement as a fixture writes it, and as the
+// listener's payload carries it: the check's name, the id of the older run of that name that
+// concluded, GitHub's conclusion word of that run and the group the listener puts it in, decoded
+// apart from cistore.ConcludedRunRef for the reason a status is (fixtureStatus).
+type fixtureConcludedRun struct {
+	Name       fixtureName `json:"name"`
+	ID         uint64      `json:"id"`
+	Conclusion string      `json:"conclusion"`
+	Group      string      `json:"group"`
+}
+
 // settlementFixture is a fixture of packages/contracts/fixtures/checks-settlement: GitHub's check
 // runs and commit statuses on one head, and the settlement the listener publishes for them. Each
 // group is a list of check names. Passed is compared only where the fixture writes it, since
-// listener-rules.json leaves it out; an absent failed, cancelled or skipped group is an empty one.
+// listener-rules.json leaves it out; an absent failed, cancelled or skipped group is an empty one,
+// and absent concluded_runs are none.
 type settlementFixture struct {
 	VerdictAppID string                       `json:"verdictAppId"`
 	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
 	Statuses     []map[string]any             `json:"statuses"`
 	Settlement   struct {
-		CheckRuns []fixtureRun    `json:"check_runs"`
-		Failed    []fixtureName   `json:"failed"`
-		Cancelled []fixtureName   `json:"cancelled"`
-		Skipped   []fixtureName   `json:"skipped"`
-		Passed    *[]fixtureName  `json:"passed"`
-		Statuses  []fixtureStatus `json:"statuses"`
+		CheckRuns     []fixtureRun          `json:"check_runs"`
+		Failed        []fixtureName         `json:"failed"`
+		Cancelled     []fixtureName         `json:"cancelled"`
+		Skipped       []fixtureName         `json:"skipped"`
+		Passed        *[]fixtureName        `json:"passed"`
+		Statuses      []fixtureStatus       `json:"statuses"`
+		ConcludedRuns []fixtureConcludedRun `json:"concluded_runs"`
 	} `json:"settlement"`
 }
 
@@ -133,7 +146,7 @@ func TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays(t *testing.T) {
 		// The record keeps a terminal status alone, so the fixture's pending one, which the
 		// reconcile's mapping hands its writer, is never recorded there.
 		settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "42", sha: "abcdef1234567890abcdef1234567890abcdef12"},
-			[]string{"pending"})
+			[]string{"pending"}, false)
 	})
 	t.Run("shared-name-apps.json", settlesTheSharedNameSequence)
 }
@@ -153,7 +166,26 @@ func TestTheListenerSettlesACapturedHeadAsItsFixtureSays(t *testing.T) {
 		t.Fatalf("the captured fixture's settlement names %d skipped checks and %d runs of its %d; want skipped checks and a name that ran twice",
 			len(fixture.Settlement.Skipped), len(fixture.Settlement.CheckRuns), len(fixture.CheckRuns))
 	}
-	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "cybermonklabs", repo: "legion", number: "4464", sha: "4198cda5fd0ae76e055089846f40f7be0d10dcf4"}, nil)
+	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "cybermonklabs", repo: "legion", number: "4464", sha: "4198cda5fd0ae76e055089846f40f7be0d10dcf4"}, nil, false)
+}
+
+// The listener settles a head where a job's newest run skipped over an older run of its name that
+// concluded otherwise as packages/contracts/fixtures/checks-settlement/failed-run-under-skipped-run.json
+// says: with graph-only CI a pull_request workflow run skips a job that a workflow_dispatch run of
+// the same head runs, and the skipped job's run can have the higher id. check_runs and the groups
+// name each check's newest run, as for every head, so no check is failed, and concluded_runs names
+// the older run each skipped check keeps, with its group, whichever of the two runs arrived first.
+// A neutral run newer than a failed one decides its check alone, and a neutral run under a skipped
+// one is named in the group skipped, where the listener puts a neutral run. It runs on both paths
+// a run takes into the record: the record's own fold, and the head's evidence record.
+func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing.T) {
+	fixture := readSettlementFixture(t, "failed-run-under-skipped-run.json")
+	if len(fixture.Settlement.ConcludedRuns) == 0 {
+		t.Fatal("the fixture's settlement names no concluded run")
+	}
+	head := fixtureHead{owner: "example-org", repo: "example-repo", number: "43", sha: "1234567890abcdef1234567890abcdef12345678"}
+	t.Run("fold", func(t *testing.T) { settlesAsTheFixtureSays(t, fixture, head, nil, false) })
+	t.Run("evidence", func(t *testing.T) { settlesAsTheFixtureSays(t, fixture, head, nil, true) })
 }
 
 // settlesAsTheFixtureSays delivers a fixture's check runs and statuses on head and fails unless
@@ -165,8 +197,10 @@ func TestTheListenerSettlesACapturedHeadAsItsFixtureSays(t *testing.T) {
 // the test moves past the debounce once every delivery is in the cache (loopClock), so the loop
 // settles the head once, on all of them. That settlement must name the fixture's check_runs
 // entries, each with its name, its run's id and GitHub's conclusion word of that run, the fixture's
-// failed, cancelled and skipped checks, its passed ones where it writes them, and its statuses.
-func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string) {
+// failed, cancelled and skipped checks, its passed ones where it writes them, its statuses and its
+// concluded_runs. With evidence the store and the writer share a CI evidence bucket
+// (fixtureEvidenceBucket), so every delivery reaches the record through the head's evidence record.
+func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string, evidence bool) {
 	t.Helper()
 	names := func(list []fixtureName) []string {
 		out := []string{}
@@ -195,10 +229,17 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	}
 	defer client.Close()
 	c := newLoopClock()
-	store := openListener(t, client.Conn, c.options()...)
+	storeOptions := c.options()
+	writerOptions := []cistore.WriterOption{cistore.WithWriterClock(c.fake)}
+	if evidence {
+		bucket := fixtureEvidenceBucket(t, client)
+		storeOptions = append(storeOptions, cistore.WithEvidenceBucket(bucket))
+		writerOptions = append(writerOptions, cistore.WithWriterEvidenceBucket(bucket))
+	}
+	store := openListener(t, client.Conn, storeOptions...)
 	// The reconcile's writer, which records the statuses Dispatch reads of GitHub into the same
 	// bucket the listener's store settles from, and stamps them on the same clock.
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), cistore.WithWriterClock(c.fake))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), writerOptions...)
 	if err != nil {
 		t.Fatalf("open the reconcile's writer: %v", err)
 	}
@@ -277,22 +318,26 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	if err := json.Unmarshal([]byte(env.Payload), &last); err != nil {
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	// settled is the same payload's check runs and statuses, read apart from cistore.CheckRunRef
-	// and cistore.StatusRef (fixtureRun, fixtureStatus).
+	// settled is the same payload's check runs, statuses and concluded runs, read apart from
+	// cistore.CheckRunRef, cistore.StatusRef and cistore.ConcludedRunRef (fixtureRun, fixtureStatus,
+	// fixtureConcludedRun).
 	var settled struct {
-		CheckRuns []fixtureRun    `json:"check_runs"`
-		Statuses  []fixtureStatus `json:"statuses"`
+		CheckRuns     []fixtureRun          `json:"check_runs"`
+		Statuses      []fixtureStatus       `json:"statuses"`
+		ConcludedRuns []fixtureConcludedRun `json:"concluded_runs"`
 	}
 	if err := json.Unmarshal([]byte(env.Payload), &settled); err != nil {
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
+	wantConcluded := fixture.Settlement.ConcludedRuns
 	passedDiffers := fixture.Settlement.Passed != nil && !slices.Equal(last.Passed.Checks, wantPassed)
 	if !slices.Equal(settled.CheckRuns, wantRuns) || !slices.Equal(last.Failed.Checks, wantFailed) || !slices.Equal(last.Cancelled.Checks, wantCancelled) ||
-		!slices.Equal(last.Skipped.Checks, wantSkipped) || passedDiffers || !slices.Equal(settled.Statuses, wantStatuses) {
-		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\n"+
-			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v",
-			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses,
-			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses)
+		!slices.Equal(last.Skipped.Checks, wantSkipped) || passedDiffers || !slices.Equal(settled.Statuses, wantStatuses) ||
+		!slices.Equal(settled.ConcludedRuns, wantConcluded) {
+		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\n"+
+			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v",
+			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns,
+			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded)
 	}
 }
 
@@ -342,6 +387,24 @@ func (p *fixturePublisher) since(n int) []contracts.Envelope {
 	return slices.Clone(p.envelopes[n:])
 }
 
+// fixtureEvidenceBucket makes the CI evidence bucket on client's server, in memory, as a
+// deployment provisions it, and opens it as the listener's store and Dispatch's writer are given it.
+func fixtureEvidenceBucket(t *testing.T, client *bus.Client) bus.KeyValue {
+	t.Helper()
+	js, err := jetstream.New(client.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateKeyValue(testnats.Context(t), jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, Storage: jetstream.MemoryStorage}); err != nil {
+		t.Fatalf("make the evidence bucket: %v", err)
+	}
+	evidence, err := bus.OpenKeyValue(testnats.Context(t), client.Conn, writerJS(t, client.Connection()), cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatalf("open the evidence bucket: %v", err)
+	}
+	return evidence
+}
+
 // settlesTheSharedNameSequence delivers each step of the shared-name fixture on its head, a minute
 // after the one before on one fake clock, to this build's listener store and Dispatch's writer of
 // one CI bucket and one evidence bucket: its check runs through the listener's real GitHub webhook,
@@ -370,17 +433,7 @@ func settlesTheSharedNameSequence(t *testing.T) {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	js, err := jetstream.New(client.Conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.CreateKeyValue(testnats.Context(t), jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, Storage: jetstream.MemoryStorage}); err != nil {
-		t.Fatalf("make the evidence bucket: %v", err)
-	}
-	evidence, err := bus.OpenKeyValue(ctx, client.Conn, writerJS(t, client.Connection()), cievidence.EvidenceBucketName)
-	if err != nil {
-		t.Fatalf("open the evidence bucket: %v", err)
-	}
+	evidence := fixtureEvidenceBucket(t, client)
 	fake := clocktest.New(time.Date(2026, 12, 7, 11, 15, 0, 0, time.UTC))
 	stamps := clocktest.WithNow(clock.Real(), fake.Now)
 	store := openListener(t, client.Conn, cistore.WithEvidenceBucket(evidence), cistore.WithClock(stamps))

@@ -606,8 +606,8 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || pr == nil {
 		return nil, err
 	}
-	if settled, applied := classify.ApplyCheckSettlement(*pr, settlementCandidate(fact)); !applied ||
-		settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA ||
+	settled, applied := classify.ApplyCheckSettlement(*pr, settlementCandidate(fact))
+	if !applied || settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA ||
 		settledViewOf(settled).changesOnlySkippedRuns(settledViewOf(*pr)) {
 		return nil, nil
 	}
@@ -630,6 +630,17 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
+	// The task names the checks failing and cancelled as the record reads them once the settlement
+	// applies (classify.ApplySettlement), which is what the CI message names too (settledChecks),
+	// rather than the settlement's own lists. The two differ where the settlement is a part of the
+	// head's CI: a check whose latest run GitHub skipped, beside an older run of it that failed -
+	// a pull_request run that skips a job a dispatched run of the same head ran - is failing in the
+	// record and in no list of the settlement, which names it skipped; a failure the settlement
+	// does not report at all stands in the record; and a newer run an earlier settlement reported
+	// decides its name whatever list this one gives it. A worker woken by the settlement reads the
+	// task and not the CI message (tellChecks leaves it out), so the task must not say a check
+	// the head still fails passed or was skipped.
+	fact.Failing, fact.Cancelled = settled.Failing, settled.Cancelled
 	// The claim a role's wake brings back is the claim of the worker on that role's step
 	// (record.WorkerClaim, over one read of the issue's phases rows), which for the architect, whose
 	// row runs no step, is its own. A claim that works the steps of two of the roles is woken once.
@@ -733,8 +744,10 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 }
 
 // settlementDetail names the head and what its settlement came to, which is what the woken role's
-// task carries: the checks the settlement names failed, then the ones it names cancelled, and
-// `passed every check` when it names neither. After either of the first two it names each failed
+// task carries: the checks fact names failed, then the ones it names cancelled, and `passed every
+// check` when it names neither. A woken role's fact names them as the record reads them once the
+// settlement applied (wakeOnSettlement), so a check whose latest run GitHub skipped and whose
+// older run failed is named failed, not skipped. After either of the first two it names each failed
 // commit status of fact.Statuses (record.CommitStatus.Failed), in context order: the
 // settlement's own, or, where the decoder could not read its list, the ones the pull request keeps
 // for the head (wakeOnSettlement). A settlement that names a failed status and neither a failed

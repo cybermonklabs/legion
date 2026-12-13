@@ -91,6 +91,9 @@ const (
 	mainBuildLintRun = `{"id": 4002, "name": "lint", "head_sha": "0123456789abcdef0123456789abcdef01234567",
 		"status": "completed", "conclusion": "failure", "started_at": "2026-12-01T09:51:00Z", "completed_at": "2026-12-01T09:56:00Z",
 		"html_url": "https://github.com/acme/widgets/runs/4002", "app": {"id": 57789, "slug": "other-app"}}`
+	mainBuildSkippedLintRun = `{"id": 4004, "name": "lint", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+		"status": "completed", "conclusion": "skipped", "started_at": "2026-12-01T09:51:00Z", "completed_at": "2026-12-01T09:57:00Z",
+		"html_url": "https://github.com/acme/widgets/runs/4004", "app": {"id": 57789, "slug": "other-app"}}`
 	mainBuildNoAppRun = `{"id": 4003, "name": "build", "head_sha": "0123456789abcdef0123456789abcdef01234567",
 		"status": "completed", "conclusion": "success", "started_at": "2026-12-01T09:50:00Z", "completed_at": "2026-12-01T09:55:00Z",
 		"html_url": "https://github.com/acme/widgets/runs/4003"}`
@@ -337,9 +340,10 @@ func TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote(t *testing.T) {
 	// deliberately changes the projection and re-arms, covered by the restoration test below.
 	observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
 	observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+	observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildSkippedLintRun))
 	key := mainBuildHead.key()
 	putRaw(t, r.store, key, raw)
-	lint := mainBuildRun(t, "check_run", mainBuildLintRun)
+	lint := mainBuildRun(t, "check_run", mainBuildSkippedLintRun)
 	if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{lint}); err != nil {
 		t.Fatal(err)
 	}
@@ -543,10 +547,12 @@ func TestARunTheBuildBeforeWroteIsFoldedIntoTheHeadRecord(t *testing.T) {
 
 // Each pull request's record this build writes holds main's fold of the same runs, entry for entry,
 // byte for byte: the records main stored for testdata/main-build's captured observations
-// (two-checks-with-app-id.json, check-without-app-id.json, suite-holds.json, and every-field-set.json's
-// suite and status), field for field but schema, and, for runs no captured record holds (two Apps'
-// runs of one name in either order, a completion before its queued observation, a pending status
-// newer than a success), the record main's fold writes of them on another head.
+// (two-checks-with-app-id.json, check-without-app-id.json, suite-holds.json, skipped-above-failure.json's
+// checks with their concluded run, and every-field-set.json's suite and status), field for field but
+// schema; the settlement main published of skipped-above-failure.json's runs, whose concluded_runs
+// and snapshot this build's settlement of the same runs names; and, for runs no captured record holds
+// (two Apps' runs of one name in either order, a completion before its queued observation, a pending
+// status newer than a success), the record main's fold writes of them on another head.
 func TestAPullRequestRecordIsTheBuildBeforesFoldOfTheSameRuns(t *testing.T) {
 	for _, tc := range []struct {
 		fixture string
@@ -556,6 +562,10 @@ func TestAPullRequestRecordIsTheBuildBeforesFoldOfTheSameRuns(t *testing.T) {
 		{"two-checks-with-app-id.json", nil, func(t *testing.T, r *bridgeRig) {
 			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
 			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+		}},
+		{"skipped-above-failure.json", []string{"checks", "suites", "statuses"}, func(t *testing.T, r *bridgeRig) {
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildSkippedLintRun))
 		}},
 		{"check-without-app-id.json", nil, func(t *testing.T, r *bridgeRig) {
 			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildNoAppRun))
@@ -569,10 +579,14 @@ func TestAPullRequestRecordIsTheBuildBeforesFoldOfTheSameRuns(t *testing.T) {
 		{"every-field-set.json", []string{"suites", "statuses"}, func(t *testing.T, r *bridgeRig) {
 			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
 			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+			observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildSkippedLintRun))
 			if err := r.store.RecordSuite(t.Context(), mainBuildRun(t, "check_suite", mainBuildWaitingSuite)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := r.writer.RecordStatus(t.Context(), mainBuildStatus(t, mainBuildLegacyStatus)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{mainBuildRun(t, "check_run", mainBuildSkippedLintRun)}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -608,6 +622,25 @@ func TestAPullRequestRecordIsTheBuildBeforesFoldOfTheSameRuns(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("skipped-above-failure.envelope.json", func(t *testing.T) {
+		r := newBridgeRig(t)
+		observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+		observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildSkippedLintRun))
+		published := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), mainBuildHead.key()), "the skipped run above a failure")
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(mainBuildFile(t, "skipped-above-failure.envelope.json"), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var want Summary
+		if err := json.Unmarshal([]byte(envelope.Payload), &want); err != nil {
+			t.Fatal(err)
+		}
+		if len(want.ConcludedRuns) == 0 || !slices.Equal(published.ConcludedRuns, want.ConcludedRuns) || published.Snapshot != want.Snapshot {
+			t.Fatalf("evidence settled concluded_runs %+v snapshot %s; main settled %+v snapshot %s",
+				published.ConcludedRuns, published.Snapshot, want.ConcludedRuns, want.Snapshot)
+		}
+	})
 
 	// Derived from mainBuildBuildRun: a second App's run of build, App 57789 (other-app), at a
 	// higher check-run id; and mainBuildLegacyStatus's context pending a minute after its success.

@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -119,7 +118,7 @@ func openCIWebhookStore(ctx context.Context, client *bus.Client, logger *logging
 		}
 	}()
 
-	options := []cistore.Option{cistore.WithReplicas(replicas), cistore.WithTTL(7 * 24 * time.Hour), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp)}
+	options := []cistore.Option{cistore.WithReplicas(replicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp)}
 	evidence, refused := cistore.OpenEvidenceBucket(ctx, evidenceClient.Conn, evidenceClient.JS())
 	switch {
 	case refused == nil:

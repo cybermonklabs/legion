@@ -103,6 +103,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	natsURL := js.Conn().ConnectedUrl()
 	provisionCIEvidence(t, binaries.natsd, natsURL)
 
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	listener := startListener(t, binaries.listener, natsURL)
 
 	logs := &warnings{}

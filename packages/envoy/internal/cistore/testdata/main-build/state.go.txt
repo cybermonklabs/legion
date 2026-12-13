@@ -1,4 +1,4 @@
-packages/envoy/internal/cistore/cistore.go:72-295 at 49c6a355c8d3758573cd917e23fd7599fdb0198b, verbatim: main's State and every type it nests (Check, SettlementClaim, State, Status, Suite, checkRunID)
+packages/envoy/internal/cistore/cistore.go:72-313 at 11a11906838f22c78780bb55b87d02e3c75d1db0, verbatim: main's State and every type it nests (Check, ConcludedRun, SettlementClaim, State, Status, Suite, checkRunID)
 // checkRunID is a GitHub check-run id. Records written before ids were
 // validated at ingress carry it as a decimal string; new records carry a
 // number. Id-less legacy checks omit the field when they are persisted again.
@@ -41,6 +41,24 @@ type Check struct {
 	// and can re-arm the head once. An earlier-release writer drops the mark, after which the same
 	// run remains ordinary even when a configured listener writes it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
+	// Concluded is the newest run of this name below CheckRunID that concluded (concludes), kept
+	// while the check's own run has not: with graph-only CI a pull_request workflow run skips a job
+	// that a workflow_dispatch run of the same head runs, and the skipped job's check run can have
+	// the higher id, which alone would hide the dispatched run's failure. It decides no group and
+	// no check_runs entry; the settlement names it in concluded_runs while the check's own run is
+	// skipped (SummaryOf). The zero value is none. A listener of the release before ignores it on
+	// read and drops it at its next write, as an earlier writer drops AppID.
+	Concluded ConcludedRun `json:"concluded,omitzero"`
+}
+
+// ConcludedRun is the run a check keeps below its own (Check.Concluded): its id, GitHub's
+// conclusion word of it, its link and when it concluded. It is a value, so two checks still
+// compare whole (applyCheckRun).
+type ConcludedRun struct {
+	CheckRunID checkRunID `json:"check_run_id"`
+	Conclusion string     `json:"conclusion"`
+	URL        string     `json:"url"`
+	ObservedAt string     `json:"observed_at"`
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks

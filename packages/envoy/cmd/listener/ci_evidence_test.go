@@ -115,7 +115,7 @@ func ciEvidenceHealth(t *testing.T, healthy *listenerDeps, refused error) (int, 
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&deps)
 	recorder := httptest.NewRecorder()
-	healthzHandler(&state, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(testwait.Context(t)))
+	healthzHandler(&state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(testwait.Context(t)))
 	var health listenerwire.Health
 	if err := json.Unmarshal(recorder.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode /healthz %q: %v", recorder.Body.String(), err)
