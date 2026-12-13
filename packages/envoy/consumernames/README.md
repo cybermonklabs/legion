@@ -78,6 +78,20 @@ revision:
   `Record.DropRetired(name, deleted, now)`, the rule `Cleanup` drops by: it takes the name out of
   `retired` and `abandoned` together, so the record stays one the stores read, and keeps an
   abandoned name read absent before its `until` and the default settle age after it.
+
+  `Config.CreateTimeout` changes only how the child context of a create is constructed; nil
+  keeps `context.WithTimeout`. Names first takes the persisted `create_within` (or the family's
+  `CreateBound` when none is recorded), subtracts the time since reservation on `Config.Now`,
+  and refuses an exhausted budget without constructing a context or sending a create. The
+  factory receives only the remaining duration, not a new full bound. A custom factory uses
+  that duration on the same clock as `Now`, preserves parent cancellation, and reports a
+  deadline to downstream calls without adding a separate real-clock timeout. Names releases
+  the child on return and keeps the original parent for adoption and retry. `Now` also
+  timestamps reservations and retirements and decides settlement and abandoned-name retention;
+  changing context construction changes none of that arithmetic or the persisted lifetime
+  policy. The bus's fresh session consumers use their client clock for both `Now` and a shown
+  timeout. An unset or explicitly real client clock keeps the native context path, without an
+  extra wrapper, timer or goroutine.
 - **Where records live, and their keys.** A store reads and writes only its own family's
   sentinel and records:
   - The session family keeps its records in the KV bucket `envoy_session_consumers`

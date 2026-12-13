@@ -115,6 +115,12 @@ type Config struct {
 	// create the server applies past it leaves a consumer no record names, a stated limit (README,
 	// "Lifetime"). Required.
 	CreateBound time.Duration
+	// CreateTimeout constructs a create's child context with the remaining reservation budget,
+	// after subtracting elapsed time on Now. Nil uses context.WithTimeout. A custom factory must
+	// use that duration on the same clock as Now, preserve parent cancellation and report a
+	// deadline to downstream calls without adding a separate real-clock timeout. Names cancels
+	// the child when create returns; recovery keeps the original parent context.
+	CreateTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// CheckKey refuses a logical name before anything is written: CheckKey when nil. A
 	// creator takes it from its family's Naming (FamilyNaming), whose rule is the family's own:
 	// CheckDurableKey for a family keyed by DurableKey, Dispatch's two durables, a daemon's
@@ -699,7 +705,11 @@ func (n *Names) boundedCreate(ctx context.Context, create CreateFunc, op Op, sta
 		return nil, fmt.Errorf("consumer names: the create of %s was not sent: its bound %s since its reservation at %s has passed: %w",
 			op.Candidate, within, op.ReservedAt.Format(time.RFC3339Nano), context.DeadlineExceeded)
 	}
-	ctx, cancel := context.WithTimeout(ctx, left)
+	timeout := n.cfg.CreateTimeout
+	if timeout == nil {
+		timeout = context.WithTimeout
+	}
+	ctx, cancel := timeout(ctx, left)
 	defer cancel()
 	return create(ctx, op.Candidate, start)
 }

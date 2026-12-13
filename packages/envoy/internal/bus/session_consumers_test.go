@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -245,18 +246,60 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 // that needs another ack wait sets its own before its consumer is made.
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
-	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	return sessionConsumersOnStreamWith(t, testnats.URL(t), nil, nil)
+}
+
+// sessionConsumersOnStreamWith applies separate owner and consumer profiles after each handle's
+// answered defaults, keeping the qualified session-consumers constructor and the usual ack wait.
+func sessionConsumersOnStreamWith(t *testing.T, uri string, ownerOptions, consumerOptions []ConnectOption) (*Client, *SessionConsumers) {
+	t.Helper()
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, ownerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, consumerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
 	consumers.ackWait = pastTheDeadline(t)
+	return owner, consumers
+}
+
+// consumerReplyOptions holds confirmation flushes and stored acknowledgements on separate clocks,
+// and gives native writes the shared give-up before the connection is constructed.
+func consumerReplyOptions(t *testing.T) []ConnectOption {
+	t.Helper()
+	return []ConnectOption{
+		WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	}
+}
+
+// sessionConsumersForReplies keeps each handle's setup and stream-read clock separate from its
+// flush and acknowledgement clocks. Extra options apply only to the consumers.
+func sessionConsumersForReplies(t *testing.T, options ...ConnectOption) (*Client, *SessionConsumers) {
+	t.Helper()
+	ownerOptions := append(consumerReplyOptions(t), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	consumerOptions := append(consumerReplyOptions(t), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	return sessionConsumersOnStreamWith(t, testnats.URL(t), ownerOptions, append(consumerOptions, options...))
+}
+
+// freshSessionConsumersForReplies adds fresh naming and its selection bucket to the same fixture.
+// The bucket's setup context reports the shared deadline even under -timeout 0.
+func freshSessionConsumersForReplies(t *testing.T) (*Client, *SessionConsumers) {
+	t.Helper()
+	owner, consumers := sessionConsumersForReplies(t, WithConsumerNames(consumernames.ModeFresh))
+	conn, err := testnats.AwaitConnectSeed(t, testnats.URL(t), "", nats.FlusherTimeout(UntilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the selection bucket's client: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	if _, err := consumernames.CreateSessionBucket(testnats.Context(t), conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("create the selection bucket: %v", err)
+	}
 	return owner, consumers
 }
 
@@ -2338,11 +2381,11 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 	t.Parallel()
 	t.Run("fixed mode: an id that names no consumer", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t)
+		_, consumers := sessionConsumersForReplies(t)
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		if floor, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || floor != 0 {
+		if floor, err := consumers.Delete(testnats.Context(t), "ses.no.consumer", nil); err != nil || floor != 0 {
 			t.Fatalf("Delete of an id that names no consumer = %d, %v; want 0, nil", floor, err)
 		}
 		if consumers.ConsumerCallAnswered() {
@@ -2350,11 +2393,11 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		}
 	})
 	t.Run("fresh mode: a key the naming rule refuses", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t)
+		_, consumers := freshSessionConsumersForReplies(t)
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		if floor, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || floor != 0 {
+		if floor, err := consumers.Delete(testnats.Context(t), "ses.no.consumer", nil); err != nil || floor != 0 {
 			t.Fatalf("Delete of a key the naming rule refuses = %d, %v; want 0, nil", floor, err)
 		}
 		if consumers.ConsumerCallAnswered() {
@@ -2362,11 +2405,11 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		}
 	})
 	t.Run("fresh mode: no selection record", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t)
+		_, consumers := freshSessionConsumersForReplies(t)
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		if floor, err := consumers.Delete(testwait.Context(t), "ses_no_selection_record", nil); err != nil || floor != 0 {
+		if floor, err := consumers.Delete(testnats.Context(t), "ses_no_selection_record", nil); err != nil || floor != 0 {
 			t.Fatalf("Delete of a session with no selection record = %d, %v; want 0, nil", floor, err)
 		}
 		if consumers.ConsumerCallAnswered() {
@@ -2374,9 +2417,9 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		}
 	})
 	t.Run("a request the grant refuses", func(t *testing.T) {
-		conn, _ := grantedClient(t, clocktest.New(time.Now()))
+		conn, _ := grantedClientWith(t, movedAtTheGiveUp(t, clocktest.New(time.Now())), consumerReplyOptions(t))
 		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
-		if _, err := consumers.Info(testwait.Context(t), "ses_without_the_grant"); !errors.Is(err, ErrConsumerNotGranted) {
+		if _, err := consumers.Info(testnats.Context(t), "ses_without_the_grant"); !errors.Is(err, ErrConsumerNotGranted) {
 			t.Fatalf("Info without the consumer grant = %v; want ErrConsumerNotGranted", err)
 		}
 		if consumers.ConsumerCallAnswered() {
@@ -2384,11 +2427,11 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		}
 	})
 	t.Run("control: a not-found consumer answer", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t)
+		_, consumers := sessionConsumersForReplies(t)
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		if _, err := consumers.Info(testwait.Context(t), "ses_missing_consumer"); !errors.Is(err, ErrSessionConsumerNotFound) {
+		if _, err := consumers.Info(testnats.Context(t), "ses_missing_consumer"); !errors.Is(err, ErrSessionConsumerNotFound) {
 			t.Fatalf("Info of a missing consumer = %v; want ErrSessionConsumerNotFound", err)
 		}
 		if !consumers.ConsumerCallAnswered() {
@@ -2402,8 +2445,8 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	t.Parallel()
 	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t)
-		ctx := testwait.Context(t)
+		_, consumers := sessionConsumersForReplies(t)
+		ctx := testnats.Context(t)
 		if floor, answered, err := consumers.DeleteAnswered(ctx, "ses_missing_answer", nil); floor != 0 || !answered || err != nil {
 			t.Fatalf("DeleteAnswered of a missing consumer = %d, %t, %v; want 0, true, nil", floor, answered, err)
 		}
@@ -2417,8 +2460,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("fixed mode: answered delete from listed info", func(t *testing.T) {
-		_, consumers := sessionConsumersOnStream(t)
-		ctx := testwait.Context(t)
+		_, consumers := sessionConsumersForReplies(t)
+		ctx := testnats.Context(t)
 		const sessionID = "ses_answered_delete"
 		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
 			t.Fatalf("ensure the consumer: %v", err)
@@ -2435,8 +2478,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("fresh mode: current reply then no-call cleanups", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t)
-		ctx := testwait.Context(t)
+		_, consumers := freshSessionConsumersForReplies(t)
+		ctx := testnats.Context(t)
 		const sessionID = "ses_fresh_answered_delete"
 		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
 			t.Fatalf("ensure the fresh consumer: %v", err)
@@ -2454,9 +2497,9 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("a real request the grant refuses", func(t *testing.T) {
-		conn, _ := grantedClient(t, clocktest.New(time.Now()))
+		conn, _ := grantedClientWith(t, movedAtTheGiveUp(t, clocktest.New(time.Now())), consumerReplyOptions(t))
 		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
-		floor, answered, err := consumers.DeleteAnswered(testwait.Context(t), "ses_denied_delete", nil)
+		floor, answered, err := consumers.DeleteAnswered(testnats.Context(t), "ses_denied_delete", nil)
 		if floor != 0 || answered || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
 			t.Fatalf("denied DeleteAnswered = %d, %t, %v; want 0, false, ErrConsumerNotGranted wrapping ErrPublishDenied", floor, answered, err)
 		}
@@ -2465,8 +2508,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 	t.Run("concurrent replies belong to their own operation", func(t *testing.T) {
-		_, consumers, _ := freshSessionConsumersOnStream(t)
-		ctx, cancel := context.WithCancel(testwait.Context(t))
+		_, consumers := freshSessionConsumersForReplies(t)
+		ctx, cancel := context.WithCancel(testnats.Context(t))
 		defer cancel()
 		const sessionID = "ses_concurrent_reply"
 		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {

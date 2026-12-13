@@ -1,7 +1,7 @@
 # A test of `internal/bus` sets the bus's durations on its own client
 
 A test of `packages/envoy/internal/bus` waits out no duration of the bus's own code that it depends on.
-The two exceptions are `pause(bucketAppliedInterval)` and the per-try real-clock bound of `resentWriteWait`, described below.
+The exceptions below identify supporting real-clock waits and the per-try real-clock bound of `resentWriteWait`.
 
 Each other timer of the bus's own code that a test depends on runs on a clock that the test gives its client, or in `testwait.Bubble` over work with no real I/O.
 The test uses `clock.Clock`, which `clocktest` fakes.
@@ -21,6 +21,14 @@ This covers the foreground constructor and the background hook (`readDeployedSub
 An omitted or explicit `clock.Real()` keeps the native path without an extra timer.
 `WithRequestWait` does not change this initial bound.
 Later periodic, direct and judgement reads keep their existing bounds.
+
+`WithClock` also runs the fresh session-consumer create's remaining reservation budget.
+`newFreshSessions` takes that client clock once for both `consumernames.Config.Now` and `CreateTimeout`, using `clock.WithShownTimeout` for a non-real clock.
+Names still owns the ten-second `CreateBound` and persisted `CreateWithin`: it subtracts elapsed reservation time before constructing the child, and an exhausted reservation sends nothing.
+The child observes parent cancellation and reports a deadline without a separate real-clock fallback timer.
+Names cancels the child on return and uses the original parent for adoption and retry.
+The same `Now` also drives reservation, retirement and settlement arithmetic; the lifetime and skew policy stay unchanged.
+An unset or explicit `clock.Real()` keeps `time.Now` and native `context.WithTimeout`, with no extra wrapper, timer, goroutine or per-create factory closure.
 
 `TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects` gives its client a stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock` before construction.
 It still requires the constructor's snapshot before publishing.
@@ -72,6 +80,16 @@ Synchronous stored publishes pass `nats.RetryAttempts(0)` after the caller's opt
 The SDK's default `PublishMsg` retry loop therefore does not run on that path.
 The bus owns resends through `sentAgainWhileNoStream`, including the stream and assignment reads and `pause(noStreamPause(...))`.
 The SDK retry defaults do not describe those waits or supply an exception for them.
+
+`TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline` keeps its later client's fake and acknowledgement fake stationary while the first connection's stream reconciliation may still run.
+Its real `pause(noStreamPause(...))`, `STREAM.INFO` and conditional `STREAM.NAMES` classification limits, and their real elapsed measurements and adaptive limits are unasserted supporting operations.
+The pause is foreground work whose completion a later publish may need, not a detached tail.
+An answer or abandonment of either classification read can change whether that publish retries internally or returns its no-stream answer.
+`nearEnd` reads the shared caller deadline and its existing 100 ms margin, not the held fake acknowledgement deadline.
+The first publish still must fail while the server is down with `context.DeadlineExceeded` and a retained deadline-exceeded acknowledgement context.
+The later shared wait requires a successful publish, but asserts no pause duration, retry count, read expiry, intermediate error, `Resent` or margin boundary.
+Real delays can consume that guard; these operations are not fake-owned, unreachable, observed-expired or proven expiry-independent.
+This distinction covers only this root and these operations, not direct retry tests or other callers.
 
 The no-stream retry spans of `writtenOn` and `writtenWithin`, their retry-send bounds and `pause(noStreamPause(...))` stay on the time package's clock.
 They do not follow the owning client's `WithClock`.
@@ -258,6 +276,29 @@ Its unconnected-client control uses `testport.Refused(t)`, which holds a port th
 `TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce` gives its stream owner and session-consumers client options through separate calls to `answered`.
 In a bounded run, the owner's stationary acknowledgement fake covers the later control write, and the session-consumers client's own fake covers the retried resume write and later resume record.
 The row advances neither acknowledgement clock.
+
+`TestOnlyAConsumerRequestTheServerAnsweredIsRecorded` and `TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation` use `sessionConsumersForReplies` for their fixed branches and `freshSessionConsumersForReplies` only for their already-fresh branches.
+Both adapters use `sessionConsumersOnStreamWith`, the single construction body behind the live zero-option `sessionConsumersOnStream` convenience.
+Owner and consumers receive separate `answered` calls and separate option profiles, and consumers still pass the qualified `ConnectSessionConsumers` server-version check and retain `ackWait = pastTheDeadline(t)`.
+Each eligible handle gets its own stationary client clock, window clock and acknowledgement clock before construction.
+The client clock owns setup guards, stream-state reads and fresh-create reservations; the acknowledgement clock owns resume-floor writes.
+`consumerReplyOptions` sets the independent window and acknowledgement clocks and `WithWriteDeadline(UntilGiveUp(t))`.
+The window clock selects `FlushWithContext` in `flushWithin` for these ordinary confirmed requests too, so a caller or create-child cancellation can end a withheld-PONG wait when the connection lock is available.
+This does not change production's default `FlushTimeout` path or make every SDK connection-lock wait cancellable.
+The separate read-lock grace and worker-lifetime rules still apply.
+
+The fresh adapter adds fresh mode only to consumers and configures the raw bucket connection with `nats.FlusherTimeout(UntilGiveUp(t))` before connecting.
+It creates the bucket with `testnats.Context(t)`.
+All operation contexts in these two roots also use that shared shown context, with the concurrent branch retaining its explicit derived cancellation and both goroutine joins.
+The shown deadline prevents selection-store, consumer-request and modern SDK no-deadline fallbacks, including under `-timeout 0`.
+Explicit acknowledgement and window options also remain set under `-timeout 0`, when `answered` supplies none.
+The native write spans retain `UntilGiveUp`'s positive one-day fallback there.
+
+The denied branches use internal-package `grantedClientWith`, the same authenticated construction body behind the live zero-option `grantedClient` convenience.
+The supplied client clock remains separate from `consumerReplyOptions`' window and acknowledgement clocks.
+Grant subjects, seed-only environment and cleanup remain the original helper's; client options are a separate argument from `allow ...string`.
+Omitted options on either shared fixture add no client clock, window clock or native write setting, and keep the existing `answered` behavior.
+The excluded fresh fixture and external-package granted fixture do not change.
 
 `storedOn` and `newestMsgID` verify the resume records through independent raw connections, each with `conn.JetStream(testnats.MaxWait(t))`.
 `testnats.MaxWait(t)` sets each context's native request wait to the test's shared give-up span, with its existing fallback under `-timeout 0`; the bus clients' `answered` options do not configure these raw connections.

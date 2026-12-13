@@ -208,25 +208,23 @@ func (c *shortAcknowledgementClock) passed() bool {
 	return ctx != nil && errors.Is((*ctx).Err(), context.DeadlineExceeded)
 }
 
-// A publish before the client's first connection waits within its own deadline and then fails, as
-// one does while the client reconnects; the same client publishes once its server answers. The
-// publish's own deadline is the one its acknowledgement clock arms (shortAcknowledgementClock,
-// 300 ms). The bound a publish that names none takes besides (publishBound) runs on the client's
-// clock (WithClock), a fake the row moves only once the client has closed, and that nothing else
-// moves before the test's give-up (bus.MovedAtTheGiveUp), so nothing but the publish's own deadline
-// can end it. The server stays down until the publish has returned, so a publish that waited past
-// that deadline for the connection would not return while the row's wait for it lasts
-// (testwait.Returns), and that wait fails naming it. The publish that returns fails with
-// context.DeadlineExceeded, and the row reads right after it that its deadline had passed, so it
-// ended at that deadline and not before. The client's other timers wait on the fake too, and the
-// row needs none of them to fire: the server answers each read of the stream's ensure, and the
-// client reads no refusal of a credential once it has connected. nats.go connects the client a
-// shortened reconnect wait after the server is back (bus.ShortReconnectWait), and the row waits for
-// a publish that succeeds. Each publish after the first waits to the test's give-up (PublishWithin
-// on testwait.Context) and arms its acknowledgement bound on a fake whose moment stands still and
-// that nothing moves before that give-up (shortAcknowledgementClock's later clock), so no bound of
-// the bus's ends it: the row waits for each to return through the shared wait (testwait.Returns),
-// which names a publish that does not.
+// A publish before the client's first connection ends at its own acknowledgement deadline
+// (shortAcknowledgementClock, 300 ms), with context.DeadlineExceeded and that retained context
+// already deadline-exceeded. The server stays down until the publish returns, so waiting past
+// that deadline for a connection would leave testwait.Returns waiting. The separate outer
+// publishBound stays on the client's stationary fake.
+//
+// After restart, the row waits for the first connection and retries PublishWithin through the
+// shared wait until one succeeds. The stream may still be reconciling. The client fake and later
+// acknowledgement fake remain held, but the no-stream retry pause, STREAM.INFO and conditional
+// STREAM.NAMES classification limits and adaptive elapsed measurements remain real. Those are
+// foreground supporting operations whose completion a publish may need. nearEnd reads the shared
+// caller deadline and its 100 ms margin, not the held fake acknowledgement deadline.
+//
+// The later oracle asserts successful publication, not pause duration, retry count, read expiry,
+// an intermediate error, Resent or the margin boundary. An unsuccessful publish is tried again.
+// Real supporting delays can still consume the shared guard; their timers are not fake-owned or
+// proven expiry-independent. The client's shortened reconnect wait only makes redial prompt.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
