@@ -181,6 +181,7 @@ export function ComponentDetails({
             markdown={component.prose}
             surface="component-prose"
             tree={component.prose_tree}
+            wholeText
           />
         </div>
       )}

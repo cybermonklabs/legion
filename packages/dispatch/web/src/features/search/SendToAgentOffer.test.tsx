@@ -58,6 +58,7 @@ function issueDetails(
     artifacts: [],
     assignee: null,
     blocked_by: [],
+    needs: [],
     children: [],
     claim,
     closed_at: null,

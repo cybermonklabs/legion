@@ -188,6 +188,7 @@ export function IssueComponentsLine({
       surface="issue-components-reason"
       tree={issue.components_reason_tree}
       variant="inline"
+      wholeText
     />
   );
   const chips = [

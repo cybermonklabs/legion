@@ -1,5 +1,5 @@
 import { useFootInset } from "@legion/design/hooks/useFootInset";
-import { type ReactNode, useRef } from "react";
+import { memo, type ReactNode, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer";
@@ -44,10 +44,24 @@ import type { SlotProps } from "../slot-props";
 export function FootSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const place: BoxPlace = {
-    documentOpen: address.document !== undefined,
-    viewOn: address.preset !== "conversation",
-  };
+  return (
+    <FootContents
+      documentOpen={address.document !== undefined}
+      issue={issue}
+      threads={address.preset === "threads"}
+      viewOn={address.preset !== "conversation"}
+    />
+  );
+}
+
+/** Address changes reach the tree reads and the box only when the footer mode changes. */
+const FootContents = memo(function FootContents({
+  documentOpen,
+  issue,
+  threads,
+  viewOn,
+}: Pick<SlotProps, "issue"> & BoxPlace & { readonly threads: boolean }): ReactNode {
+  const place: BoxPlace = { documentOpen, viewOn };
   // The issue's one tree, read as the outline reads it (`useOutlineReads`, as the view row does),
   // so it costs no request: the box reads off it which entries and statements a draft it keeps
   // can go back to. Until every read the tree is built from holds its answer and its names are
@@ -61,7 +75,6 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   // the marks of its rows (R7). A view on keeps the read mark out already (`place.viewOn`), and a
   // held target still draws the box under every other view (`useComposerShown`), so under
   // Threads the slot mounts no box at all.
-  const threads = address.preset === "threads";
   const wrapper = useRef<HTMLDivElement>(null);
   useFootInset(wrapper, shown && !threads, "page");
   return (
@@ -87,4 +100,4 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
       )}
     </>
   );
-}
+});

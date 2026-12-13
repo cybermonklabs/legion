@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  With `ENVOY_CI_VERIFY=on`, a head whose GitHub Actions check suite GitHub leaves `in_progress`
+  after all of its check runs completed is no longer held unanswered for good: the verify loop
+  holds the answer while a run of the suite is unfinished and for 2 minutes after the suite's
+  newest change (the latest of its `updated_at` and its runs' `completed_at`), then answers from a
+  later read that finds no run unfinished and none added, and logs one INFO line,
+  `ci verify answered past an open GitHub Actions suite whose runs all completed`, naming the
+  repository, the head, the suite and its newest change. Another App's suite that has not
+  completed and has runs still holds the answer. The held line, `ci verify held its answer: GitHub
+  still runs a check suite of the head`, now names the reason and when the head is read again, and
+  prints the suite's id in decimal digits rather than as a float such as `1.29499110207e+11`.
+time: 2026-12-11T21:35:30Z
+custom:
+    Issue: verify-past-settled-actions-suite

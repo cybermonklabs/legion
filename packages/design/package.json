@@ -161,6 +161,11 @@
       "bun": "./src/components/ConfirmDialog.tsx",
       "default": "./src/components/ConfirmDialog.tsx"
     },
+    "./components/after-components": {
+      "types": "./src/components/after-components.ts",
+      "bun": "./src/components/after-components.ts",
+      "default": "./src/components/after-components.ts"
+    },
     "./components/focus-place": {
       "types": "./src/components/focus-place.ts",
       "bun": "./src/components/focus-place.ts",
