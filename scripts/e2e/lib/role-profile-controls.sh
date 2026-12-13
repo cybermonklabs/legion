@@ -42,7 +42,7 @@ control_mutation() {
       ;;
     replace-keeps-role-text)
       mutation_file=packages/daemon/internal/daemon/specs.go
-      mutation_sed='s#^\tif mode == prompts\.Replace {$#\tif false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
+      mutation_sed='s#^\([[:space:]]*\)if mode == prompts\.Replace {$#\1if false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
       mutation_mark='// the negative control: replace keeps the role text'
       mutation_count=2
       ;;

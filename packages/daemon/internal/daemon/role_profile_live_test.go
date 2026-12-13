@@ -358,13 +358,23 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.front = serveRoleProfileDispatch(t, r)
 	r.buildScratch()
 	r.github = r.serveGitHub()
+	provision := ""
 	if r.tmux {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
+		provision = r.natsURL
 	} else {
 		r.natsURL = r.startNATS()
+		// fixturebuckets provisions only a server on loopback, and NATS_URLS names the bridge address
+		// the pods dial; startNATS binds every interface, so loopback reaches the same server.
+		_, port, err := net.SplitHostPort(strings.TrimPrefix(r.natsURL, "nats://"))
+		if err != nil {
+			t.Fatalf("read the port of the run's NATS %s: %v", r.natsURL, err)
+		}
+		provision = "nats://" + net.JoinHostPort("127.0.0.1", port)
 	}
+	testbuild.ProvisionFixtureBuckets(t, provision)
 	r.startListener()
 	if r.tmux {
 		r.prepareTmux()
