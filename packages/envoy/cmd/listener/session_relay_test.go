@@ -1074,13 +1074,19 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		standIn.reply(probe, "not-a-reply")
 	}
 	later, _ := rig.storeEvent(t, agent)
+	answer := resume
 	if resume == "registration" {
+		// A same-epoch registration earns the paused relay one probe at once, on the consumer it
+		// has; the session's answer to that probe takes the full restart.
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	} else {
-		standIn.reply(probe, resume)
+		probe = standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{probe}, first)
+		requireSameConsumer(t, "a same-epoch registration's probe", before, readConsumer())
+		answer = relayReplyReceived
 	}
+	standIn.reply(probe, answer)
 	frames := standIn.receive(t, 3)
-	if resume != relayReplyDone || frames[0].item.EventID == first.EventID {
+	if answer != relayReplyDone || frames[0].item.EventID == first.EventID {
 		frames = append(frames, standIn.receive(t, 1)...)
 		requireFrames(t, frames, first, barrier, hidden, later)
 	} else {
@@ -1282,7 +1288,9 @@ func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
 	}
 }
 
-// A registration resumes a paused relay at once, long before its backoff would send again.
+// A registration resumes a paused relay at once, long before its backoff would send again: it
+// sends the unanswered message again as the pause's probe, and the session's answer to it takes
+// the restart at the ack floor that sends the message stored during the pause.
 func TestSessionConsumerUnreachableSessionResumesAtOnceWhenItRegisters(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigOnFakeClock(t)
@@ -1292,7 +1300,13 @@ func TestSessionConsumerUnreachableSessionResumesAtOnceWhenItRegisters(t *testin
 	requireRelayStillPaused(t, fake, deadline, standIn)
 	standIn.silent.Store(false)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	requireFrames(t, standIn.receive(t, 2), e1, e2)
+	probe := standIn.receive(t, 1)[0]
+	next := standIn.receive(t, 1)[0]
+	// received can wake the rewind before done advances the old consumer's floor.
+	if next.item.EventID == e1.EventID {
+		next = standIn.receive(t, 1)[0]
+	}
+	requireFrames(t, []relayedFrame{probe, next}, e1, e2)
 	rig.noneThroughMarker(t, standIn, sessionID)
 	requireOnePause(t, rig, sessionID)
 }
