@@ -2017,7 +2017,13 @@ type snapshotPartsHold struct {
 // top-level test ends at the latest.
 func (r *snapshotRun) holdParts(tr *snapshotTranscript, database, project string) *snapshotPartsHold {
 	r.t.Helper()
-	conn, err := pgx.Connect(context.Background(), database)
+	// The daemon's DSN can carry pgxpool's keys (pool_max_conns), which pgx.Connect would send to
+	// the server as settings it refuses; pgxpool.ParseConfig takes them out.
+	config, err := pgxpool.ParseConfig(database)
+	if err != nil {
+		r.t.Fatalf("parse the store DSN of %s's daemon: %v", project, err)
+	}
+	conn, err := pgx.ConnectConfig(context.Background(), config.ConnConfig)
 	if err != nil {
 		r.t.Fatalf("connect to the store of %s's daemon: %v", project, err)
 	}
