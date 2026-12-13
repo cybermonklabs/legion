@@ -23,7 +23,8 @@
 // holds. `--rows FILE` takes psql's output and refuses a file without that row, or one whose rows
 // fall short of its counts: a statement cancelled at its timeout prints no row, and fails the
 // census rather than counting part of it. Yjs updates that a room holds in memory and has not
-// stored are in no snapshot, and the report names them as unknown exposure.
+// stored, and edits that a tab holds and has not sent, are in no snapshot, and the report names
+// both as unknown exposure.
 //
 // ## Running it
 //
@@ -776,8 +777,8 @@ export interface CensusReport {
   readonly classes: readonly ClassCount[];
   readonly bounds: readonly Bound[];
   readonly unknown: readonly Unknown[];
-  /** Whether every text of the one snapshot was read by every reader. The unstored updates of
-   *  rooms stay unknown exposure whatever the run, and a bound stays a bound. */
+  /** Whether every text of the one snapshot was read by every reader. Rooms' unstored updates and
+   *  tabs' unsent edits stay unknown exposure whatever the run, and a bound stays a bound. */
   readonly complete: boolean;
 }
 
@@ -821,6 +822,10 @@ export function censusReport(snapshot: Snapshot, tally: Tally, browser: boolean)
     {
       what: "live documents' unstored updates",
       why: "a room can hold Yjs updates in memory that it has not stored, and no database snapshot holds them",
+    },
+    {
+      what: "tabs' unsent edits",
+      why: "a tab can hold edits it made against the base tree and has not sent, and no stored source holds them",
     },
   ];
   if (!browser) {
