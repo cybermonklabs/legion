@@ -1,0 +1,25 @@
+//go:build e2e
+
+// The control tree's testwait has no Context. This is the bound the head's testwait.Context gives
+// a call that takes a context: the test binary's deadline less the 30 s a wait leaves its test to
+// fail in and run its cleanups, none under -timeout 0, and cancelled when the test ends. It waits
+// for nothing itself; each call it bounds still waits for its own answer.
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func versionNewsWaitContext(t *testing.T) context.Context {
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		return ctx
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-30*time.Second))
+	t.Cleanup(cancel)
+	return ctx
+}

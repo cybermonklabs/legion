@@ -1,0 +1,33 @@
+//go:build e2e
+
+// The control tree's supervisor queues no mark behind a claim's events, and the copied
+// acknowledgement helper waits for one (supervisor.drained). control_compat instruments the
+// tree's pump to hand each stream.Drained here, and its feeder to close the mark in place of
+// handling it. The feeder handles one inbox entry at a time, so it takes the mark only once the
+// Handle of every event posted before it, and the wakeIssue that follows a turn's end, have
+// returned, as the head's feeder closes its own mark. A supervision that is stopping, or a claim
+// it does not supervise, has no event left to handle, so the mark is closed at once there.
+package daemon
+
+import (
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// versionNewsDrainMark embeds supervise.Event only so that it can enter the inbox, whose entries
+// are events; the instrumented feeder never hands it to the machine.
+type versionNewsDrainMark struct {
+	supervise.Event
+	done chan<- struct{}
+}
+
+func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.machines[token]
+	if s.stopped || !ok {
+		close(done)
+		return
+	}
+	m.inbox.put(versionNewsDrainMark{done: done})
+}

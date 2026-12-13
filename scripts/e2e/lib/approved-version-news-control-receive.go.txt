@@ -1,0 +1,39 @@
+//go:build e2e
+
+// The control tree's testwait has no Receive. This is the head's testwait.Receive: one receive
+// from ch, a value or its close, bounded only by the test binary's deadline less the 30 s a wait
+// leaves its test to fail in, with no end under -timeout 0. A receive that has not come by then
+// fails the test, naming what it waited for; nothing else ends the wait.
+package daemon
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+func versionNewsReceive[T any](t *testing.T, what string, ch <-chan T) T {
+	t.Helper()
+	var expired <-chan time.Time
+	if deadline, bounded := t.Deadline(); bounded {
+		timer := time.NewTimer(time.Until(deadline.Add(-30 * time.Second)))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case value := <-ch:
+		return value
+	case <-expired:
+	}
+	select {
+	case value := <-ch:
+		return value
+	default:
+	}
+	text := fmt.Sprintf("testwait: %s: gave up waiting for %s 30s before the test binary's deadline", t.Name(), what)
+	_, _ = os.Stderr.WriteString(text + "\n")
+	t.Fatal(text)
+	var zero T
+	return zero
+}

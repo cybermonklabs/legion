@@ -613,8 +613,10 @@ const partOneDriverFiles = [
 ].map((name) => assignment(name).slice(`${name}=`.length));
 // The head's definition of each seam of another package that control_compat reads the base tree
 // for, by its path in the tree: phase.Verifying, workflow.Engine's PromotedScope, OpenFact and
-// StartArchitect, the test shim's serve and api.HandoffCompleteRequest's PlanRating. A tree that
-// holds them all needs no adaptation of the copied part-one files.
+// StartArchitect, the test shim's serve, the owed-pass timer and the supervisor's handover,
+// api.HandoffCompleteRequest's PlanRating, testwait's Context and Receive, and the drain marks of
+// the supervisor and the worker stream. A tree that holds them all needs no adaptation of the
+// copied part-one files and no instrumentation of its own.
 const headSeams: Record<string, string> = {
   "packages/daemon/internal/phase/phase.go":
     'package phase\n\nconst (\n\tVerifying Phase = "verifying"\n)\n',
@@ -622,9 +624,14 @@ const headSeams: Record<string, string> = {
     "package workflow\n\nfunc (e *Engine) PromotedScope() {}\n\nfunc (e *Engine) OpenFact() {}\n\nfunc (e *Engine) StartArchitect() {}\n",
   "packages/daemon/internal/daemon/shim_test.go": "package daemon\n\nfunc (s *shim) serve() {}\n",
   "packages/daemon/internal/daemon/admission_test.go":
-    "package daemon\n\ntype overrides struct {\n\towedPasses func(*owedPassTimer)\n}\n",
+    "package daemon\n\ntype overrides struct {\n\towedPasses func(*owedPassTimer)\n\tsupervising func(*supervisor)\n}\n",
+  "packages/daemon/internal/daemon/supervisor.go":
+    "package daemon\n\nfunc (s *supervisor) drained() {}\n",
   "packages/daemon/internal/api/handoff.go":
     "package api\n\ntype HandoffCompleteRequest struct {\n\tPlanRating *int\n}\n",
+  "packages/daemon/internal/testwait/testwait.go":
+    "package testwait\n\nfunc Context() {}\n\nfunc Receive[T any]() {}\n",
+  "packages/daemon/internal/stream/listener.go": "package stream\n\nfunc (l *Listener) Drain() {}\n",
 };
 
 /** Writes FILES, each a path under TREE and its text, into TREE. */
@@ -647,11 +654,13 @@ check=base-tree root=${JSON.stringify(checkout)}
 ${assignment("driver_file")}
 ${assignment("steps_file")}
 ${assignment("seed_file")}
+${assignment("settlement_file")}
 ${assignment("settlement_admission_file")}
 ${note}
 ${fail}
 ${fn("control_compat")}
 ${fn("control_adapt")}
+${fn("control_instrument")}
 control_compat ${JSON.stringify(tree)}`,
   ]);
   const out = result.stdout.toString();
@@ -754,8 +763,9 @@ describe("the control's seam files", () => {
 });
 
 /** Runs control_compat over a scratch base tree that defines the three seams of package daemon
- * and none of the head's seams of other packages, whose Dispatch refuses an issue on a repository
- * no mapping gives its project, and that holds part one's driver files as COPIED gives each by its
+ * and none of the head's seams of other packages, holds the lines of its own package daemon the
+ * control instruments and a package stream, whose Dispatch refuses an issue on a repository no
+ * mapping gives its project, and that holds part one's driver files as COPIED gives each by its
  * path, and answers the tree, the run's output and its exit. */
 function controlAdapt(copied: (path: string) => string) {
   const tree = scratch();
@@ -766,6 +776,11 @@ function controlAdapt(copied: (path: string) => string) {
       "package daemon\n\nfunc recordTaskAt() error { return nil }\n",
     "packages/daemon/internal/daemon/claims_test.go":
       "package daemon\n\nfunc versionNewsPluginContract() int { return 0 }\n",
+    "packages/daemon/internal/daemon/daemon.go":
+      "package daemon\n\ntype overrides struct {\n}\n\nfunc run() {\n\t\tworkflow.attach(s)\n\t\tfor ev := range s.stream.Events() {\n\t\t}\n}\n",
+    "packages/daemon/internal/daemon/supervisor.go":
+      "package daemon\n\nfunc add() {\n\t\t\tif err := m.Handle(working, ev); err != nil {\n\t\t\t}\n}\n",
+    "packages/daemon/internal/stream/listener.go": "package stream\n",
     "packages/envoy/internal/dispatch/api/issue_repo.go":
       'package api\n\nconst refusal = "REPO_NOT_MAPPED"\n',
   });

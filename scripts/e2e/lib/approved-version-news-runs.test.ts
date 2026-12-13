@@ -329,9 +329,10 @@ const mergedForward: History = ({ git, commit }, c0) => {
  * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
  * script and the libraries it sources, this checkout's part two driver (sessions_file), part one's
  * driver and acknowledgement files and the Go of each control seam, each at the
- * path it has here, a placeholder of packages/envoy, which the control's base must hold, and the
- * two prompt files part two's base arm takes, with no news mark. HISTORY builds the rest on that
- * commit.
+ * path it has here, a placeholder of packages/envoy, which the control's base must hold, the
+ * head's store transaction and fact turn, contract getter, testwait bounds, supervisor handover
+ * and drain marks, so the control adapts no acknowledgement helper there, and the two prompt files
+ * part two's base arm takes, with no news mark. HISTORY builds the rest on that commit.
  */
 function scratchCheckout(dir: string, history: History) {
   const checkout = join(dir, "checkout");
@@ -356,7 +357,13 @@ function scratchCheckout(dir: string, history: History) {
   }
   write({
     [join("packages", "envoy", "go.mod")]: "module fixture/envoy\n",
-    "packages/daemon/internal/store/commit.go": "package store\n\nfunc Transact() {}\n",
+    "packages/daemon/internal/store/commit.go":
+      "package store\n\nfunc Transact() {}\n\nfunc (p *Pool) FactTurn() {}\n",
+    "packages/daemon/internal/testwait/testwait.go":
+      "package testwait\n\nfunc Context() {}\n\nfunc Receive[T any]() {}\n",
+    "packages/daemon/internal/daemon/supervisor.go":
+      "package daemon\n\ntype overrides struct {\n\tsupervising func(*supervisor)\n}\n\nfunc (s *supervisor) drained() {}\n",
+    "packages/daemon/internal/stream/listener.go": "package stream\n\nfunc (l *Listener) Drain() {}\n",
     "packages/daemon/internal/api/contracts.go":
       "package api\n\nfunc DaemonAPIVersion() int { return 1 }\n",
     [reviewerPrompt]: unmarked,

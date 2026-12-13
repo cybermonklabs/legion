@@ -1,0 +1,30 @@
+//go:build e2e
+
+// The control tree's worker stream has no drain mark, and the copied acknowledgement helper reads
+// through a fake peer's frames with one (Listener.Drain). This is the head's mark: a Drained
+// queued behind every event the listener has queued, which the instrumented pump hands to the
+// claim's inbox (supervisor.drained). An event a connection queues after the call comes after
+// the mark, and a listener that has ended queues nothing more, so its answer is closed at once.
+// It is no agent fact, and no frame is read or handled differently for it.
+package stream
+
+import "github.com/sjawhar/legion/daemon/internal/claim"
+
+type Drained struct {
+	Claim claim.Token
+	Done  chan<- struct{}
+}
+
+func (Drained) isEvent() {}
+
+func (l *Listener) Drain(token claim.Token) <-chan struct{} {
+	done := make(chan struct{})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		close(done)
+		return done
+	}
+	l.events.push(Drained{Claim: token, Done: done})
+	return done
+}

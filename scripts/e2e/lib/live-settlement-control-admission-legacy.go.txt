@@ -1,0 +1,39 @@
+//go:build e2e
+
+// The control tree's admission pass runs inside each fact's transaction, under the lock every
+// fact applies under (intake.SerializeFacts), and the tree has neither an owed-pass timer nor a
+// fact turn. Taking that lock in an otherwise empty transaction on the tree's own pool follows
+// every fact transaction that held it, admission included, without applying a new fact or
+// running another pass. The caller has already observed the triggering response or consumed
+// event, and the outbox wait still requires each committed effect to record its outcome. The
+// lock wait ends 30 s before the test binary's deadline, as the head's testwait bounds a wait,
+// since a tree with no fact turn may have no testwait.Context either.
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+)
+
+func proofAdmissionBarrier(_ *overrides) func(*testing.T, *supervisor) bool {
+	return func(t *testing.T, s *supervisor) bool {
+		t.Helper()
+		ctx := context.Background()
+		if deadline, bounded := t.Deadline(); bounded {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline.Add(-30*time.Second))
+			defer cancel()
+		}
+		if err := pgx.BeginFunc(ctx, s.store.Pool(), func(tx pgx.Tx) error {
+			return intake.SerializeFacts(ctx, tx)
+		}); err != nil {
+			t.Fatalf("read through the synchronous admission transaction: %v", err)
+		}
+		return true
+	}
+}

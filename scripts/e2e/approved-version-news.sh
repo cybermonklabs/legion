@@ -437,11 +437,11 @@ news_base() {
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
 # builds, the base's version of each of the three seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
-# //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all three beside the basis tests (basis_stays_scratch_dispatch_test.go), a file the
-# control does not copy. Each seam's Go is a file under scripts/e2e/lib whose name ends .go.txt,
-# which no Go tool reads there, and the control copies it where TREE's package daemon defines no
-# function of that name. A missing test helper does not identify the base's production APIs:
+# //go:build e2e. The head defines all three beside the basis tests
+# (basis_stays_scratch_dispatch_test.go), a file the control does not copy. Each seam's Go is a
+# file under scripts/e2e/lib whose name ends .go.txt, which no Go tool reads there, and the
+# control copies it where TREE's package daemon defines no function of that name. A missing test
+# helper does not identify the base's production APIs:
 # seedTransact uses store.Transact where it exists (approved-version-news-control-transact-store.go.txt),
 # otherwise intake.WithCommitHooks and Pool.Begin must both exist for the commit-hook adapter
 # (approved-version-news-control-transact.go.txt). Both forms keep hooks tied to the real commit.
@@ -474,11 +474,37 @@ news_base() {
 # refuses an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
 # so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
 # boot's repository to its project just before the boot's fixture creates the trees.
+#
+# The copied acknowledgement helpers read the base's own admission, outbox, supervisor and worker
+# stream. Each part a base lacks is chosen by the API the base holds, never by its commit:
+#   - a base with no owed-pass timer runs its admission pass inside each fact's transaction, so a
+#     control file of its own replaces the admission helper: where the base's store has
+#     Pool.FactTurn and Transact, live-settlement-control-admission.go.txt takes the fact turn and
+#     then the fact lock in a transaction; otherwise live-settlement-control-admission-legacy.go.txt
+#     takes the fact lock (intake.SerializeFacts) in a transaction on the base's own pool, as that
+#     base's own serialized writes do;
+#   - testwait.Context and testwait.Receive: control_adapt points the helpers' calls at
+#     approved-version-news-control-context.go.txt and approved-version-news-control-receive.go.txt,
+#     the head's bounds of a wait by the test binary's deadline, which acknowledge nothing;
+#   - overrides.supervising, which hands a whole-daemon test its supervisor: control_instrument adds
+#     the field to the base's overrides and calls it where the head's run does, once the workflow is
+#     attached and before supervision restores any claim;
+#   - the drain marks (supervisor.drained and stream.Listener.Drain): the control writes
+#     approved-version-news-control-drain.go.txt into package daemon and
+#     approved-version-news-control-stream-drain.go.txt into package stream, and control_instrument
+#     has the base's pump hand each stream mark to the claim's inbox, and its feeder close an inbox
+#     mark in place of handling it, once every event before the mark was handled and its wakeIssue
+#     returned.
+# The last two change the scratch tree's packages daemon and stream, never this checkout's. The
+# instrumented code acts only on the handover and the marks the copied helper asks for, so the
+# base's daemon decides every event as the base does.
 control_compat() {
-  local tree=$1 daemon_dir store_dir api_dir seam fn source file use
+  local tree=$1 daemon_dir store_dir api_dir testwait_dir stream_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
   store_dir=$tree/packages/daemon/internal/store
   api_dir=$tree/packages/daemon/internal/api
+  testwait_dir=$tree/packages/daemon/internal/testwait
+  stream_dir=$tree/packages/daemon/internal/stream
   for seam in \
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
@@ -491,18 +517,11 @@ control_compat() {
         seedTransact)
           if grep -q -E '^func Transact\(' "$store_dir"/*.go 2>/dev/null; then
             source=approved-version-news-control-transact-store.go.txt
-          else
-            grep -q -E '^func WithCommitHooks\(' "$tree"/packages/daemon/internal/intake/*.go 2>/dev/null &&
-              grep -q -E '^func \(p \*Pool\) Begin\(' "$store_dir"/*.go 2>/dev/null ||
-              fail "the base lacks store.Transact and the intake.WithCommitHooks with store.Pool.Begin API the control's transaction adapter needs"
           fi
           ;;
         versionNewsPluginContract)
           if grep -q -E '^func DaemonAPIVersion\(\)' "$api_dir"/*.go 2>/dev/null; then
             source=approved-version-news-control-contract-getter.go.txt
-          else
-            grep -q -E '^const[[:space:]]+DaemonAPIVersion[[:space:]]*=' "$api_dir"/*.go 2>/dev/null ||
-              fail "the base declares api.DaemonAPIVersion as neither a getter nor a constant the control's contract adapter supports"
           fi
           ;;
       esac
@@ -511,9 +530,14 @@ control_compat() {
     fi
   done
   if ! grep -q -E '^[[:space:]]*owedPasses[[:space:]]+func\(\*owedPassTimer\)' "$daemon_dir"/*.go; then
-    cp "$root/scripts/e2e/lib/live-settlement-control-admission.go.txt" "$tree/$settlement_admission_file" ||
+    source=live-settlement-control-admission-legacy.go.txt
+    if grep -q -E '^func \(p \*Pool\) FactTurn\(' "$store_dir"/*.go 2>/dev/null &&
+      grep -q -E '^func Transact\(' "$store_dir"/*.go 2>/dev/null; then
+      source=live-settlement-control-admission.go.txt
+    fi
+    cp "$root/scripts/e2e/lib/$source" "$tree/$settlement_admission_file" ||
       fail "could not write the synchronous-admission acknowledgement adapter"
-    note "wrote $tree/$settlement_admission_file: the base's admission pass runs in the fact transaction, with no owed-pass timer"
+    note "wrote $tree/$settlement_admission_file from $source: the base's admission pass runs in the fact transaction, with no owed-pass timer"
   fi
   local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
   grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
@@ -540,6 +564,27 @@ control_compat() {
     control_adapt "$tree" repository "the base's Dispatch refuses an issue on a repository that no mapping gives its project" \
       '^([[:space:]]*)fixture\(\)$' '\1versionNewsMapRepository(r); fixture()'
   fi
+  grep -q -E '^func Context\(' "$testwait_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" context "the base lacks testwait.Context" 'testwait\.Context\(' 'versionNewsWaitContext('
+  grep -q -E '^func Receive\[' "$testwait_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" receive "the base lacks testwait.Receive" 'testwait\.Receive\(' 'versionNewsReceive('
+  grep -q -E '^[[:space:]]*supervising[[:space:]]+func\(' "$daemon_dir"/*.go 2>/dev/null ||
+    control_instrument "$tree" "the base hands a whole-daemon test no supervisor (overrides.supervising)" \
+      '^type overrides struct \{$' '&\nsupervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))' \
+      '^([[:space:]]*)workflow\.attach\(s\)$' '&\n\1if o.supervising != nil { o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) { return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...) }) }'
+  if ! grep -q -E '^func \(s \*supervisor\) drained\(' "$daemon_dir"/*.go 2>/dev/null; then
+    file=$daemon_dir/approved_version_news_control_drain.go
+    cp "$root/scripts/e2e/lib/approved-version-news-control-drain.go.txt" "$file" || fail "could not write $file"
+    note "wrote $file, since the base's supervisor queues no mark behind a claim's events (supervisor.drained)"
+    control_instrument "$tree" "the base's supervisor queues no mark behind a claim's events (supervisor.drained)" \
+      '^([[:space:]]*)for ev := range s\.stream\.Events\(\) \{$' '&\n\1if mark, marked := ev.(stream.Drained); marked { s.supervisor.drained(mark.Claim, mark.Done); continue }' \
+      '^([[:space:]]*)if err := m\.Handle\(working, ev\); err != nil \{$' '\1if mark, marked := ev.(versionNewsDrainMark); marked { close(mark.done); continue }\n&'
+  fi
+  if ! grep -q -E '^func \(l \*Listener\) Drain\(' "$stream_dir"/*.go 2>/dev/null; then
+    file=$stream_dir/approved_version_news_control_drain.go
+    cp "$root/scripts/e2e/lib/approved-version-news-control-stream-drain.go.txt" "$file" || fail "could not write $file"
+    note "wrote $file, since the base's worker stream queues no drain mark (stream.Listener.Drain)"
+  fi
 }
 
 # control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied
@@ -547,9 +592,10 @@ control_compat() {
 # seam of another package the base lacks (control_compat). Where SEAM is not -, the seam file
 # scripts/e2e/lib/approved-version-news-control-SEAM.go.txt is written into TREE's package daemon
 # as approved_version_news_control_SEAM_live_test.go. Each FROM, an extended regular expression,
-# is then replaced by its TO wherever it stands in the copied driver, steps and seed files. A FROM
-# that none of them holds fails the run, naming it: the head then calls the seam in a way the
-# control does not adapt, and the driver would not build or run over the base.
+# is then replaced by its TO wherever it stands in the copied driver, steps, seed and
+# acknowledgement files. A FROM that none of them holds fails the run, naming it: the head then
+# calls the seam in a way the control does not adapt, and the driver would not build or run over
+# the base.
 control_adapt() {
   local tree=$1 seam=$2 why=$3 from to file found
   shift 3
@@ -562,7 +608,7 @@ control_adapt() {
     from=$1 to=$2
     shift 2
     found=no
-    for file in "$driver_file" "$steps_file" "$seed_file"; do
+    for file in "$driver_file" "$steps_file" "$seed_file" "$settlement_file" "$settlement_admission_file"; do
       if grep -q -E "$from" "$tree/$file"; then
         sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
         found=yes
@@ -572,6 +618,34 @@ control_adapt() {
       fail "the copied part-one files hold no $from, which the control adapts since $why: read how the head's driver reads that seam now"
   done
   note "adapted the copied part-one files, since $why"
+}
+
+# control_instrument TREE WHY FROM TO [FROM TO ...] instruments the base's own package daemon in
+# TREE for WHY, a clause that names what the copied acknowledgement helpers need of the base and it
+# lacks (control_compat). Each FROM, an extended regular expression, is replaced by its TO in each
+# Go file of that package that is not a test file and holds it, and the transcript names each file
+# it changes. A FROM that no such file holds fails the run, naming it: the control then has no
+# place to instrument, and the helpers would not build or acknowledge anything over the base.
+control_instrument() {
+  local tree=$1 why=$2 from to file found
+  shift 2
+  while [ $# -ge 2 ]; do
+    from=$1 to=$2
+    shift 2
+    found=no
+    for file in "$tree"/packages/daemon/internal/daemon/*.go; do
+      case "$file" in
+        *_test.go) continue ;;
+      esac
+      if grep -q -E "$from" "$file"; then
+        sed -i -E "s/$from/$to/g" "$file" || fail "could not instrument $file, though $why"
+        note "instrumented $file, since $why"
+        found=yes
+      fi
+    done
+    [ "$found" = yes ] ||
+      fail "the base's package daemon holds no $from, which the control instruments since $why"
+  done
 }
 
 # jwt_exp TOKEN prints the exp claim of the JWT TOKEN, the second it ends at, read from its payload
