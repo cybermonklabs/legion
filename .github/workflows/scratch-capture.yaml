@@ -3,7 +3,7 @@ on:
   push:
     branches: [scratch/capture]
 env:
-  HEAD_SHA: 49acf69753bac4b18b4e098d0695e5a965cd79d2
+  HEAD_SHA: 26cab20463a60574fb2be314c7703d1d0321a671
   ARCHIVES: //packages/envoy:smoke_image_archive //packages/envoy/infra/host/heldportwrapper:heldport_image_archive
   CANARY: //tools/runtimeids:runtimeids_lib
 jobs:
@@ -63,6 +63,8 @@ jobs:
               --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER \
               --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT $ARCHIVES > "$out/$name.analysis" 2>&1
             git diff --exit-code -- MODULE.bazel.lock
+            cat "$(bazel info output_base)"/external/*image_runtime_inputs/identity.json > "$out/$name.identity.json"
+            cat "$(bazel info output_base)"/external/*image_runtime_inputs/builder.json > "$out/$name.builder.json"
             env "$@" bazel aquery --config=ci --output=text \
               --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER \
               --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT \
@@ -73,7 +75,7 @@ jobs:
               "mnemonic(\"GoCompilePkg\", $CANARY)" > "$out/$name.canary.aquery" 2> "$out/$name.canary.aquery.stderr"
             grep 'ActionKey:' "$out/$name.archives.aquery" > "$out/$name.archives.keys"
             grep 'ActionKey:' "$out/$name.canary.aquery" > "$out/$name.canary.keys"
-            echo "== $name"; cat "$out/$name.archives.keys" "$out/$name.canary.keys"
+            echo "== $name"; cat "$out/$name.identity.json" "$out/$name.builder.json" "$out/$name.archives.keys" "$out/$name.canary.keys"
           }
           unset SOURCE_DATE_EPOCH DISPATCH_BUILD LEGION_ID_DOCKER_SERVER LEGION_ID_BUILDX LEGION_ID_BUILDKIT
           analyse empty
@@ -84,8 +86,10 @@ jobs:
           test "$(wc -l < "$out/empty.archives.keys")" -eq 2
           cmp "$out/empty.canary.keys" "$out/first.canary.keys"
           cmp "$out/first.canary.keys" "$out/second.canary.keys"
-          if cmp -s "$out/first.archives.keys" "$out/second.archives.keys"; then echo "::error::the archive keys did not move with the build values"; exit 1; fi
-          if cmp -s "$out/empty.archives.keys" "$out/first.archives.keys"; then echo "::error::the archive keys did not move with the build values"; exit 1; fi
+          jq -e 'to_entries | all(.value == "")' "$out/empty.identity.json"
+          jq -e '.SOURCE_DATE_EPOCH == "1765584000" and .DISPATCH_BUILD == "1111111111111111111111111111111111111111" and .LEGION_ID_BUILDKIT == "v1:sha256:3333"' "$out/first.identity.json"
+          jq -e '.SOURCE_DATE_EPOCH == "1765670400" and .DISPATCH_BUILD == "2222222222222222222222222222222222222222" and .LEGION_ID_BUILDKIT == "v1:sha256:6666"' "$out/second.identity.json"
+          jq -e '.builder == "legion-oci" and (.docker | startswith("/"))' "$out/first.builder.json"
       - name: Run the archive tools' Go tests
         if: ${{ !cancelled() }}
         working-directory: head
