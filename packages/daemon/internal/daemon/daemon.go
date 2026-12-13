@@ -1123,6 +1123,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			endPreVerdict(err)
 		} else {
 			restoredEarly = &restored
+			s.reconcileBootOrphans(preVerdict)
 		}
 	}
 	<-probeDone
