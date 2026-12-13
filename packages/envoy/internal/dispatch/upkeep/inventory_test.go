@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // WriteRouteIndex walks the same declaration table the production mux uses.
@@ -120,12 +121,6 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 	check("agent file upload", []string{"document_version"}, func() {
 		f.agentUpload(t, "/api/v1/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
 	})
-	var untouched struct{ Artifact model.Artifact }
-	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
-		map[string]string{"name": "untouched.md", "content": ""}, http.StatusCreated), &untouched))
-	check("remove untouched document", []string{"document_version"}, func() {
-		f.request(t, http.MethodDelete, "/api/v1/artifacts/"+untouched.Artifact.ID, nil, http.StatusNoContent)
-	})
 	f.upload(t, issue.Key, "verification.md", ":::check{#audit surface=\"cli\" run=\"go test\"}\nCheck the inventory.\n:::\n")
 	check("check result", []string{"result"}, func() {
 		f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]string{
@@ -228,11 +223,52 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 	check("v2 primary rebuild", []string{"issue_text", "document_version"}, func() {
 		f.request(t, http.MethodPost, v2Doc+"/rebuilds", map[string]string{"markdown": "Version two repaired."}, http.StatusOK)
 	})
-	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issueV2.Key+"/artifacts",
-		map[string]string{"name": "untouched-v2.md", "content": ""}, http.StatusCreated), &untouched))
-	check("v2 remove untouched document", []string{"document_version"}, func() {
-		f.request(t, http.MethodDelete, "/api/v2/artifacts/"+untouched.Artifact.ID, nil, http.StatusNoContent)
-	})
+	for _, version := range []int{1, 2} {
+		prefix := fmt.Sprintf("/api/v%d", version)
+		var document struct{ Artifact model.Artifact }
+		must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+			map[string]string{"name": fmt.Sprintf("restore-v%d.md", version), "content": "Before the pending edit."},
+			http.StatusCreated), &document))
+		id := document.Artifact.ID
+		path := prefix + "/artifacts/" + id
+		const versionCount = `select count(*) from artifact_versions where artifact_id=$1`
+		const pendingCount = `select count(*) from doc_settlements_pending where artifact_id=$1`
+		versions := number(t, f, versionCount, id)
+		const edited = "An edit left pending across the deletion."
+		func() {
+			tx := begin(t, f, pgx.ReadCommitted)
+			ctx, ledger := f.documents.Join(t.Context(), tx)
+			defer ledger.Discard()
+			_, err := f.documents.ReplaceText(ctx, id, edited, model.Actor{Kind: "user", ID: "alice"}, nil)
+			must(t, err)
+			must(t, ledger.Commit(t.Context()))
+		}()
+		if number(t, f, versionCount, id) != versions || number(t, f, pendingCount, id) != 1 {
+			t.Fatal("the edit must remain unsettled before the delete")
+		}
+		check(prefix+" delete a document without removing its versions", nil, func() {
+			f.request(t, http.MethodDelete, path, nil, http.StatusNoContent)
+			if got := number(t, f, versionCount, id); got != versions {
+				t.Fatalf("delete left %d versions, want the same %d", got, versions)
+			}
+		})
+		check(prefix+" restore and settle the pending edit", []string{"document_version"}, func() {
+			f.request(t, http.MethodPost, path+"/restores", map[string]any{}, http.StatusOK)
+			// Replace only the hour-long fixture timer; run the settlement the restore armed.
+			f.documents.SettleNow(id)
+			testwait.Until(t, "the restored document to owe no settlement", func() (int, bool) {
+				pending := number(t, f, pendingCount, id)
+				return pending, pending == 0
+			})
+			if got := number(t, f, versionCount, id); got != versions+1 {
+				t.Fatalf("restore's settlement left %d versions, want %d", got, versions+1)
+			}
+			latest := textAt(t, f, `select markdown from artifact_versions where artifact_id=$1 order by number desc limit 1`, id)
+			if !strings.Contains(latest, edited) {
+				t.Fatalf("restore's settled version %q does not hold the pending edit %q", latest, edited)
+			}
+		})
+	}
 	for _, row := range []struct {
 		api, original string
 		issue         model.Issue
@@ -451,7 +487,7 @@ POST /artifacts/{id}/versions # document_version, issue_text for the primary doc
 POST /issues/{key}/artifacts/{slug}/versions # document_version, issue_text for the primary document
 POST /projects/{key}/artifacts/{slug}/versions # document_version
 POST /artifacts/{id}/rebuild # document_version, issue_text for the primary document
-DELETE /artifacts/{id} # document_version
+POST /artifacts/{id}/restores # document_version if its restored settlement saves an edit
 POST /issues/{key}/results # result
 POST /issues/{key}/handoffs/{phase} # handoff
 POST /projects/{key}/architecture-sources/{owner}/{repo}/sync # component
@@ -476,7 +512,7 @@ POST /agents/{session_id}/artifacts # document_version
 POST /artifacts/{id}/edits # document_version, issue_text for the primary document
 POST /artifacts/{id}/versions # document_version, issue_text for the primary document
 POST /artifacts/{id}/rebuilds # document_version, issue_text for the primary document
-DELETE /artifacts/{id} # document_version
+POST /artifacts/{id}/restores # document_version if its restored settlement saves an edit
 POST /issues/{key}/results # result
 POST /issues/{key}/handoffs # handoff
 POST /projects/{key}/architecture-syncs # component
@@ -496,6 +532,7 @@ PUT /asks/{id}/state # document_version, issue_text if it settles a primary docu
 var noUpkeepInputWrites = map[int]string{
 	1: `POST /agents/{session_id}/interrupts
 POST /agents/{session_id}/messages
+DELETE /artifacts/{id}
 PATCH /artifacts/{id}
 POST /artifacts/{id}/approval-requests
 POST /artifacts/{id}/blocks/{block_id}/keep
@@ -594,6 +631,7 @@ PUT /settings/delivery
 POST /signins/{id}/revoke`,
 	2: `POST /agents/{session_id}/interrupts
 POST /agents/{session_id}/messages
+DELETE /artifacts/{id}
 PATCH /artifacts/{id}
 POST /artifacts/{id}/approval-requests
 POST /artifacts/{id}/plan-reviews
