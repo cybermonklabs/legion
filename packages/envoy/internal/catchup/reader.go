@@ -272,13 +272,15 @@ type framed struct {
 // (a reader), and sends each item it reads that is in its view as a catch-up frame on f.live,
 // through the storage client (sendItem); an item a merged read's view excludes is passed over, so
 // the read goes on past it to the tail. The reader takes no acknowledgement and keeps no state on
-// disk. Its read ends at the first item above the tail, at the item after which the reader holds no
-// more, when a pull takes none and the reader then holds none, or, for a merged read, at the item in
-// its view that its page's byte budget holds back; a pull that takes none while the reader still
-// holds some is made again, so a read never ends before its tail by a pull that came back empty. A
-// delivery the reader lost never skips an item: the reader reads again from just after the last
-// item it answered (bus.Reader.Next). At ctx's deadline the read ends with boundEnded; at ctx's
-// other end it fails.
+// disk. Its read ends at the first item above the tail, once the stream's leader holds no item
+// under the filter after the last item the reader answered up to the tail (bus.Client.NextBySubject),
+// or, for a merged read, at the item in its view that its page's byte budget holds back. The
+// reader's consumer may sit on a copy of the stream that has not yet applied an item the leader
+// stored before the capture, and that copy reports nothing pending: a read that ended there would
+// account for the tail without the item, so the reader pulls again until its copy delivers it, as
+// it does after a pull that came back empty while it still held some. A delivery the reader lost
+// never skips an item: the reader reads again from just after the last item it answered
+// (bus.Reader.Next). At ctx's deadline the read ends with boundEnded; at ctx's other end it fails.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	out := framed{last: f.start}
 	if f.start >= f.tail {
@@ -290,6 +292,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 		return s.endedOr(ctx, out, fmt.Errorf("make a reader of %s from %d: %w", f.filter, f.start+1, err))
 	}
 	defer s.closeReader(ctx, reader)
+	read := f.start
 	for {
 		if ctx.Err() != nil {
 			return s.endedOr(ctx, out, ctx.Err())
@@ -311,9 +314,18 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			if out.pageEnded {
 				return out, nil
 			}
+			read = msg.Sequence
 		}
 		if pending == 0 {
-			return out, nil
+			next, err := s.store.NextBySubject(ctx, native.MailboxStream, f.filter, read+1)
+			switch {
+			case errors.Is(err, bus.ErrNoMessage):
+				return out, nil
+			case err != nil:
+				return s.endedOr(ctx, out, fmt.Errorf("read the next item of %s after %d from the leader: %w", f.filter, read, err))
+			case next.Sequence > f.tail:
+				return out, nil
+			}
 		}
 		if len(batch) == 0 {
 			pause := time.NewTimer(retryPause)

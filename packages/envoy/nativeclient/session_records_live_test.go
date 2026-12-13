@@ -663,11 +663,12 @@ func TestLibsVMergedViewARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosi
 	if r.writer.RegistrationStream() == restoredStream {
 		t.Fatalf("the planted registration_stream %s is the stream's own", restoredStream)
 	}
-	r.writer.Position(liveSession, r.ctx, native.NativePosition{
+	revision := r.writer.Position(liveSession, r.ctx, native.NativePosition{
 		MailboxStreamID: identity, RegistrationSeq: registration, RegistrationStream: restoredStream,
 		MailboxSeq: seqs[0], ReadSeq: seqs[0], SourceStreamID: "source-stream", SourceSeq: 1,
 		AccountedSeq: seqs[0], AccountedAt: time.Now().Add(-time.Minute).UTC(), Outcome: native.OutcomeHandled,
 	})
+	r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
 	tap := newWireTap()
 	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
 	register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)

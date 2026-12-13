@@ -189,7 +189,7 @@ func (r *liveRig) unrecordedPosition() uint64 {
 // positionAt writes the context's position under r.registration and returns its revision.
 func (r *liveRig) positionAt() uint64 {
 	r.t.Helper()
-	return r.writer.Position(liveSession, r.ctx, native.NativePosition{
+	revision := r.writer.Position(liveSession, r.ctx, native.NativePosition{
 		MailboxStreamID: r.writer.MailboxIdentity(),
 		RegistrationSeq: r.registration,
 		SourceStreamID:  "source-stream",
@@ -197,6 +197,8 @@ func (r *liveRig) positionAt() uint64 {
 		AccountedAt:     time.Now().UTC(),
 		Outcome:         native.OutcomeRegistered,
 	})
+	r.cluster.AwaitStreamStored(r.t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
+	return revision
 }
 
 // store stores a session copy in the context's mailbox and returns its sequence.
