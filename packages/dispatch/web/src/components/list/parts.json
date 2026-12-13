@@ -512,6 +512,13 @@
       ]
     },
     {
+      "file": "features/artifacts/DeletedDocument.tsx",
+      "part": "age",
+      "rule": "outside-the-set",
+      "reason": "The absolute instant a document was deleted, in its 'Deleted by <who> at <time>' sentence, not an age.",
+      "elements": [{ "kind": "JsxOpeningElement", "text": "<time dateTime={deleted.at}>" }]
+    },
+    {
       "file": "components/list/holder.tsx",
       "part": "age",
       "rule": "outside-the-set",
