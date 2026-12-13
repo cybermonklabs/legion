@@ -172,7 +172,7 @@ func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedCla
 			})
 		case v.idWords && kind == "contended":
 			bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
-				RuleID: "P16-holder-id", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimHolderOf(t, base.Answers[name].Body),
+				RuleID: "P16-holder-id", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimRowHolder(t, base, r4PreparedClaimRoutePrefix(name)),
 			})
 		case v.idWords && kind == "unreachable-listener":
 			answerCfg := bToH.AnswerConfigs[name]
@@ -193,30 +193,48 @@ func r4PreparedClaimPermitted(t *testing.T, kind, source string, v r4PreparedCla
 					RuleID: "P16-title-stored", Location: r4TableLocation(table, row.Key, "response.error"), Kind: r4TransformLoneCRToLF, Slot: v.title,
 				})
 			case v.idWords && kind == "contended" && stored != "":
-				body, _ := json.Marshal(response)
 				bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
-					RuleID: "P16-holder-id-stored", Location: r4TableLocation(table, row.Key, "response.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimHolderOf(t, body),
+					RuleID: "P16-holder-id-stored", Location: r4TableLocation(table, row.Key, "response.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimRowHolder(t, base, strings.TrimSuffix(table, "|request_keys")),
 				})
 			}
 		}
 	}
 }
 
-// r4PreparedClaimHolderOf is the holder id a claim refusal's claim member names: the row's holder
-// as the answer read it, which the text names too.
-func r4PreparedClaimHolderOf(t *testing.T, body []byte) string {
+// r4PreparedClaimRoutePrefix is the variant and route an answer name begins with.
+func r4PreparedClaimRoutePrefix(name string) string {
+	parts := strings.SplitN(name, "|", 3)
+	if len(parts) < 2 {
+		return name
+	}
+	return parts[0] + "|" + parts[1]
+}
+
+// r4PreparedClaimRowHolder is the holder id the issue's stored claim row named right after the
+// route's first answer: the fact a contended refusal's text names, read from the database rather
+// than from the answer under comparison.
+func r4PreparedClaimRowHolder(t *testing.T, obs *r4Observation, routePrefix string) string {
 	t.Helper()
-	var answer struct {
-		Claim struct {
-			Actor struct {
-				ID string `json:"id"`
-			} `json:"actor"`
-		} `json:"claim"`
+	rows := obs.Tables[routePrefix+"|claim_row"]
+	if len(rows) != 1 {
+		t.Fatalf("%s: %d stored claim rows read after the answer, want 1", routePrefix, len(rows))
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.Claim.Actor.ID == "" {
-		t.Fatalf("the claim refusal names no claim actor: %v", err)
+	claimedBy, _ := rows[0].Columns["claimed_by"].(map[string]any)
+	id, _ := claimedBy["id"].(string)
+	if id == "" {
+		t.Fatalf("%s: the stored claim row names no holder", routePrefix)
 	}
-	return answer.Claim.Actor.ID
+	return id
+}
+
+// r4PreparedStoredHolder reads the holder id issueKey's claim row names now.
+func r4PreparedStoredHolder(t *testing.T, s *r4PreparedStack, issueKey string) string {
+	t.Helper()
+	var id string
+	if err := s.Pool.QueryRow(context.Background(), `select coalesce(claimed_by->>'id', '') from issues where key = $1`, issueKey).Scan(&id); err != nil || id == "" {
+		t.Fatalf("%s read stored claim holder: id_empty=%t err=%v", s.Role, id == "", err)
+	}
+	return id
 }
 
 func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, source string) {
@@ -278,6 +296,8 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				if ans.status != wantStatus || ans.code() != wantCode {
 					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, ans.status, ans.code(), wantStatus, wantCode)
 				}
+				r4PreparedObserveRows(t, obs, prefix+"|claim_row", []string{"key"}, stack, `
+					select row_to_json(r)::text from (select key, claimed_by from issues where key = $1) r`, issueKey)
 				// The stack starts no listener, and an unset ENVOY_URL defaults to this machine's
 				// (cmd/dispatch boot_config_features.go), so deps.Envoy is never nil in a process and
 				// the 503 is fetchHolderLiveness's ErrUnavailable branch (issue_claim.go): the envoy
@@ -374,6 +394,8 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 				ownKey, hKey  string
 				claim         r4PreparedHistoricalClaim
 				storedAnswers []byte
+				// holder is the id the claim row named when the producer stored its answers.
+				holder string
 			}
 			var all []stored
 			for _, claim := range r4PreparedHistoricalClaims {
@@ -394,6 +416,11 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 						t.Fatalf("%s did not store CLAIM_CONTENDED for %s (code=%s)", producer.Name, claim.name, ans.code())
 					}
 					entry.storedAnswers = ans.body
+					holder := r4PreparedStoredHolder(t, stack, issueKey)
+					if entry.holder != "" && holder != entry.holder {
+						t.Fatalf("%s %s: the two stored answers were made against different claim holders", producer.Name, claim.name)
+					}
+					entry.holder = holder
 				}
 				release()
 				if errorText, _ := r4PreparedDecodeMember(entry.storedAnswers, "error").(string); claim.loneCR != r4PreparedHoldsLoneCR(errorText) {
@@ -433,10 +460,10 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 				if !entry.claim.loneCR {
 					continue
 				}
-				for name, answer := range pObs.Answers {
+				for name := range pObs.Answers {
 					if strings.HasPrefix(name, entry.claim.name+"|") {
 						bToH.Permitted = append(bToH.Permitted, r4PermittedTransform{
-							RuleID: "P16-holder-id-replay", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformWholeIdentifier, Slot: r4PreparedClaimHolderOf(t, answer.Body),
+							RuleID: "P16-holder-id-replay", Location: r4JSONLocation(name, "$.error"), Kind: r4TransformWholeIdentifier, Slot: entry.holder,
 						})
 					}
 				}

@@ -220,6 +220,14 @@ func r4PreparedIDMember(path string) bool {
 // comparator holds to one-to-one, and its location into ids; each time's location goes into times,
 // which the comparator binds to the operation's window. Every other value stays an exact comparison.
 func r4PreparedBindGenerated(binder *identifierIDBinder, path string, left, right any, ids map[string]string, times map[string]identifierTimestampBinding) error {
+	// A location the case declared from its own stored facts keeps that declaration, so a value
+	// that is not the stored one still fails rather than being paired here.
+	if _, declared := ids[path]; declared {
+		return nil
+	}
+	if _, declared := times[path]; declared {
+		return nil
+	}
 	switch lv := left.(type) {
 	case map[string]any:
 		rv, ok := right.(map[string]any)
@@ -441,66 +449,6 @@ func r4PreparedObserveRequestKey(t *testing.T, obs *r4Observation, table, rowKey
 	}
 	r4PreparedObserveRow(obs, table, rowKey, decoded.(map[string]any))
 	return true
-}
-
-// r4PreparedWB1Sent is the recipients compatibility list v1's WB-1 expects under its
-// direct-message pattern for a write that sent one copy to each session: known, one attempted
-// session item per copy with no item session_id, whose one attempt names the copy's message,
-// target and session, attempt 1, not kept, in the write's mode, and the write's message.created
-// events in id order. Message ids, sessions, modes, attempt numbers and event ids come from
-// base's stored rows; each attempt's state is read from stated, the B answer or stored answer the
-// rule is for, because it is a state of the instant that answer was made. It answers false where
-// stated carries no write_recipients.
-func r4PreparedWB1Sent(t *testing.T, base *r4Observation, stated []byte, eventsTable, deliveriesTable string) (expectedWriteRecipients, bool) {
-	t.Helper()
-	var answered struct {
-		WriteRecipients *struct {
-			Items []struct {
-				Attempts []struct {
-					ItemID string `json:"item_id"`
-					State  string `json:"state"`
-				} `json:"attempts"`
-			} `json:"items"`
-		} `json:"write_recipients"`
-	}
-	if err := json.Unmarshal(stated, &answered); err != nil || answered.WriteRecipients == nil {
-		return expectedWriteRecipients{}, false
-	}
-	states := map[string]string{}
-	for _, item := range answered.WriteRecipients.Items {
-		for _, attempt := range item.Attempts {
-			states[attempt.ItemID] = attempt.State
-		}
-	}
-	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
-	for _, row := range base.Tables[eventsTable] {
-		if row.Columns["type"] != "message.created" {
-			continue
-		}
-		id, err := row.Columns["id"].(json.Number).Int64()
-		if err != nil {
-			t.Fatalf("%s event id: %v", eventsTable, err)
-		}
-		want.EventIDs = append(want.EventIDs, id)
-	}
-	for _, row := range base.Tables[deliveriesTable] {
-		messageID, _ := row.Columns["message_id"].(string)
-		sessionID, _ := row.Columns["session_id"].(string)
-		delivery, _ := row.Columns["delivery"].(string)
-		attempt, err := row.Columns["attempt"].(json.Number).Int64()
-		if err != nil {
-			t.Fatalf("%s attempt: %v", deliveriesTable, err)
-		}
-		session := sessionID
-		want.Items = append(want.Items, expectedRecipientItem{
-			Kind: "session", ID: sessionID, State: "attempted",
-			Attempts: []expectedRecipientAttempt{{
-				ItemID: messageID, Target: "session:" + sessionID, State: states[messageID], Delivery: delivery,
-				SessionID: &session, Kept: false, Attempt: attempt,
-			}},
-		})
-	}
-	return want, true
 }
 
 // r4PreparedDecodeMember is the top-level member name of a JSON object body, nil when the body is
