@@ -229,7 +229,7 @@ values = json.loads(context.read_text())
 if values is None:
     sys.exit(9)
 if projected:
-    values['LEGION_RUNNER_TOOLS'] += ':'+Path(shutil.which('jq')).read_bytes().hex()
+    values['LEGION_RUNNER_TOOLS'] += ':'+Path(shutil.which('ar')).read_bytes().hex()
 for name, value in values.items():
     print(name+'='+value)
 '''
@@ -414,7 +414,7 @@ class ConsumerBoundary(unittest.TestCase):
         response=json.loads((root/'runtime-context.json').read_text())
         response['LEGION_RUNNER_TOOLS']=runner
         write(root,'host/'+name+'/templates/runtime-context.json',json.dumps(response))
-        write(root,'host/'+name+'/bin/jq','#!/bin/sh\n# '+tool+'\nexit 0\n',True)
+        write(root,'host/'+name+'/bin/ar','#!/bin/sh\n# '+tool+'\nexit 0\n',True)
         return dict(PATH=str(directory/'bin')+os.pathsep+self.env['PATH'],GIT_TEMPLATE_DIR=str(directory/'templates'))
 
     def project_runtime(self,first,later):
