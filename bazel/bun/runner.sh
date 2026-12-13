@@ -155,13 +155,20 @@ fi
 
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
-if [ "$junit" = true ]; then
-  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
-fi
-
 cd "$ws/$directory"
 status=0
-"${command[@]}" || status=$?
+if compgen -G '/run/systemd/system/docker.service.d/90-pi-netns-pi-netns-private-*-net-*-pid-*.conf' >/dev/null; then
+  if [ "$junit" = true ]; then
+    (exec python3 -B "$TEST_SRCDIR/_main/.github/scripts/pi_netns_protocol.py" --exec-test --bun-junit "$directory" -- "${command[@]}") || status=$?
+  else
+    (exec python3 -B "$TEST_SRCDIR/_main/.github/scripts/pi_netns_protocol.py" --exec-test "${command[@]}") || status=$?
+  fi
+else
+  if [ "$junit" = true ]; then
+    command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
+  fi
+  "${command[@]}" || status=$?
+fi
 
 for output_file in "${output_files[@]}"; do
   if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then

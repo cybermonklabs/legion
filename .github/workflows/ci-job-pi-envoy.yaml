@@ -86,6 +86,31 @@ jobs:
           job: pi-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-envoy
+          bazel: ${{ fromJSON(inputs.ci-ok-changes).outputs.namespace_prototype == 'true' && format('{0}/.github/scripts/pi-netns-prototype.py', github.workspace) || 'bazel' }}
+      - name: Select only checked current-run firewall configuration
+        id: namespace_firewall_artifact
+        if: always() && fromJSON(inputs.ci-ok-changes).outputs.namespace_prototype == 'true'
+        shell: bash
+        run: |
+          python3 -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, ".github/scripts")
+          from pi_netns_protocol import checked_firewall_artifact
+          path = checked_firewall_artifact(Path(os.environ["RUNNER_TEMP"]) / "bazel-test/pi-envoy-pi-envoy-1",
+                                          os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+          print("firewall_path=" + (str(path) if path is not None else ""))
+          PY
+      - name: Keep prototype-only facts and checked firewall configuration; no ownership check proven
+        if: always() && fromJSON(inputs.ci-ok-changes).outputs.namespace_prototype == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-envoy-namespace-prototype-only
+          path: |
+            ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1/namespace-prototype.json
+            ${{ steps.namespace_firewall_artifact.outputs.firewall_path }}
+          retention-days: 7
+          if-no-files-found: error
       # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
       # its BEP file; a pass Bazel reused keeps its tarball there too. A run that does not reach the
       # pack target has no tarball, and uploads none. Nothing in CI reads it.
