@@ -96,7 +96,7 @@ func nhcInstall(w nhcWitness) func(*pmdoc.Node) (*pmdoc.Node, error) {
 
 // The texts of the missing inputs, as every row that needs one names it.
 const (
-	nhcNeedsPreparation = "needs --preparation (LINUX-3832's preparation build)"
+	nhcNeedsPreparation = "needs --preparation (the separate preparation build)"
 	nhcNeedsLegacy      = "needs --legacy-producer (a build from before migration 0041_document_update_classes, the only producer of authentic case-B state)"
 )
 
