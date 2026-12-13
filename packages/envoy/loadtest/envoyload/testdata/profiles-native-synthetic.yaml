@@ -61,7 +61,36 @@ versions:
     native_inputs:
       context_cap: {value: "4", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
       replicas: {value: "3", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
-      mailboxes_soft_limit: {value: "1073741824", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
-      notifications_soft_limit: {value: "1073741824", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
       reading_age: {value: "2s", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
-      writer_bytes: {value: "8388608", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      clock_rate_error: {value: "0.0001", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      reserved_streams:
+        ENVOY_MAILBOXES:
+          inventory_source: "synthetic declared inventory, including provisioned role-service cells"
+          hard_limit: {value: "1000000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          writers:
+            - class: fanout
+              writer_bytes: {value: "1000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+              cells: {value: "32", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+            - class: role_service
+              writer_bytes: {value: "100000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+              cells: {value: "2", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          c:
+            - {owner: synthetic-reservation-owner, value: "10000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          d:
+            - {owner: synthetic-replacement-owner, value: "20000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          soft_limit: {value: "967770000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+        ENVOY_NOTIFICATIONS:
+          inventory_source: "synthetic declared inventory, including provisioned role-service cells"
+          hard_limit: {value: "1000000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          writers:
+            - class: fanout
+              writer_bytes: {value: "2000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+              cells: {value: "33", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+            - class: role_service
+              writer_bytes: {value: "100000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+              cells: {value: "2", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          c:
+            - {owner: synthetic-reservation-owner, value: "10000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          d:
+            - {owner: synthetic-replacement-owner, value: "20000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+          soft_limit: {value: "933770000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}

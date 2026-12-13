@@ -53,9 +53,10 @@ type NativeSessionOps interface {
 	// Live opens session sid's context ctx's live subject and hands deliver each copy in the order
 	// it arrives, until the returned close.
 	Live(sid, ctx string, deliver func(*nats.Msg)) (closeLive func() error, err error)
-	// Register commits a registration of the context accepting topics, its head key's write as
-	// the catch-up service makes it, and answers the registration once its sourced head landed.
-	Register(ctx context.Context, sid, ctxID string, topics []string) (NativeRegistration, error)
+	// Register commits a registration of the context, of the person scope of projects, accepting
+	// topics: its head key's write as the catch-up service makes it, and answers the registration
+	// once its sourced head landed.
+	Register(ctx context.Context, sid, ctxID string, projects, topics []string) (NativeRegistration, error)
 	// Retire commits the context's retirement.
 	Retire(ctx context.Context, sid, ctxID string) error
 	// WritePosition writes the context's position conditional on revision, and answers the
@@ -92,8 +93,10 @@ type NATSNativeOps struct {
 	contexts map[string]*nativeHead
 }
 
-// nativeHead is one context's head key as this writer last wrote it.
+// nativeHead is one context's head key as this writer last wrote it. mu orders the writes of one
+// context, so that contexts register at once and each head's writes stay in revision order.
 type nativeHead struct {
+	mu       sync.Mutex
 	parts    uint64
 	revision uint64
 	head     *listenerwire.CatchupContextHead
@@ -144,11 +147,11 @@ func (o *NATSNativeOps) Live(sid, ctx string, deliver func(*nats.Msg)) (func() e
 	return func() error { conn.Close(); return nil }, nil
 }
 
-func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, topics []string) (NativeRegistration, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	c, err := o.contextLocked(ctx, sid, ctxID)
-	if err != nil {
+func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, projects, topics []string) (NativeRegistration, error) {
+	c := o.head(sid, ctxID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := o.storeAuthority(ctx, sid, ctxID, projects, c); err != nil {
 		return NativeRegistration{}, err
 	}
 	before := map[string]bool{}
@@ -214,10 +217,10 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, topics 
 }
 
 func (o *NATSNativeOps) Retire(ctx context.Context, sid, ctxID string) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	c := o.contexts[sid+"/"+ctxID]
-	if c == nil || c.head == nil {
+	c := o.head(sid, ctxID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.head == nil {
 		return fmt.Errorf("native sessions: %s/%s holds no registration to retire", sid, ctxID)
 	}
 	id, err := nativeChangeID()
@@ -301,29 +304,39 @@ func (o *NATSNativeOps) ReadMailbox(ctx context.Context, sid, ctxID string, afte
 	return nil
 }
 
-// contextLocked is the writer's record of sid's context ctxID, storing its authority parts on its
-// first use.
-func (o *NATSNativeOps) contextLocked(ctx context.Context, sid, ctxID string) (*nativeHead, error) {
-	if c := o.contexts[sid+"/"+ctxID]; c != nil {
-		return c, nil
+// head is the writer's record of sid's context ctxID, made empty on its first use.
+func (o *NATSNativeOps) head(sid, ctxID string) *nativeHead {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	c := o.contexts[sid+"/"+ctxID]
+	if c == nil {
+		c = &nativeHead{}
+		o.contexts[sid+"/"+ctxID] = c
 	}
-	projects := []string{o.cfg.Project}
+	return c
+}
+
+// storeAuthority stores the authority parts of sid's context ctxID, of the person scope of
+// projects, before its first head. The caller holds c.mu.
+func (o *NATSNativeOps) storeAuthority(ctx context.Context, sid, ctxID string, projects []string, c *nativeHead) error {
+	if c.parts > 0 {
+		return nil
+	}
 	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, native.ProjectScopePerson, false, projects)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for n, part := range parts {
 		key, err := native.ContextAuthorityKey(sid, ctxID, uint64(n))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if _, err := o.heads.Put(ctx, key, part); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	c := &nativeHead{parts: uint64(len(parts))}
-	o.contexts[sid+"/"+ctxID] = c
-	return c, nil
+	c.parts = uint64(len(parts))
+	return nil
 }
 
 // topicDigest stores topic's text under its digest's key of the context and answers the digest.
@@ -451,19 +464,24 @@ func nativeChangeID() (string, error) {
 
 // NativeSessionsConfig is what NativeSessions needs: the session operations, the run's seed, from
 // which each session draws its answers on a stream of its own, and the clock its transcripts read,
-// nil for time.Now.
+// nil for time.Now. Registered and Retired, where set, take each context's committed registration,
+// with what it follows, and each retirement's start: the harness's own record of who may receive
+// a message (nativeLedger).
 type NativeSessionsConfig struct {
-	Ops  NativeSessionOps
-	Seed int64
-	Now  func() time.Time
+	Ops        NativeSessionOps
+	Seed       int64
+	Now        func() time.Time
+	Registered func(sid, ctx string, projects, follows []string, reg NativeRegistration)
+	Retired    func(sid, ctx string, at time.Time)
 }
 
-// NativeSessions is the session driver on the native path (README.md, "The session driver"): each
-// simulated session holds one context of the person scope of the project, which it registers
-// through its head key, reads the copies of through its live subject in stored order, and receipts
-// through its position, and it sends by a stored publish. A copy whose subject predecessor is past
-// the last copy the context handled is read from the mailbox first, from the context's position
-// through a short-lived reader closed at its captured tail.
+// NativeSessions is the session driver on the native path (README.md, "The native driver"): each
+// simulated session holds the contexts its spec names (one of the person scope of the project
+// where it names none), which it registers through their head keys, reads the copies of through
+// their live subjects in stored order, and receipts through their positions, and it sends by a
+// stored publish. A copy whose subject predecessor is past the last copy the context handled is
+// read from the mailbox first, from the context's position through a short-lived reader closed at
+// its captured tail.
 type NativeSessions struct {
 	cfg     NativeSessionsConfig
 	now     func() time.Time
@@ -474,31 +492,42 @@ type NativeSessions struct {
 	sessions      map[string]*nativeSession
 	frames        []FrameTranscript
 	registrations []RegistrationTranscript
+	stops         []StopTranscript
 }
 
 var (
 	_ Sessions           = (*NativeSessions)(nil)
 	_ SessionConnections = (*NativeSessions)(nil)
+	_ workloadDriver     = (*NativeSessions)(nil)
 )
 
 // nativeSession is one running simulated session.
 type nativeSession struct {
 	id       string
-	ctx      string
 	instance string
-	closer   func() error
 
 	mu           sync.Mutex
-	rng          interface{ Float64() float64 }
 	draw         func() string
 	policy       AnswerPolicy
 	topics       []string
+	contexts     []*nativeContext
+	lastAnswer   time.Time
+	gaps         GapTracker
+	disconnected bool
+}
+
+// nativeContext is one context of a session: its id, its scope's projects, the subjects it follows
+// beside its session's topics, its live subject's close, its registration in force and the last
+// copy it handled.
+type nativeContext struct {
+	ctx          string
+	projects     []string
+	follows      []string
+	closer       func() error
 	registration NativeRegistration
 	lastSeq      uint64
 	revision     uint64
 	repeats      uint64
-	lastAnswer   time.Time
-	gaps         GapTracker
 }
 
 // NewNativeSessions refuses a config with no operations or a zero seed.
@@ -516,17 +545,38 @@ func NewNativeSessions(cfg NativeSessionsConfig) (*NativeSessions, error) {
 	return &NativeSessions{cfg: cfg, now: now, readers: make(chan struct{}, nativeMailboxReaders), sessions: map[string]*nativeSession{}}, nil
 }
 
+// contextsOf are the contexts spec names, or one of the person scope of the driver's project.
+func (s *NativeSessions) contextsOf(spec SessionSpec) ([]*nativeContext, error) {
+	wanted := spec.Contexts
+	if len(wanted) == 0 {
+		wanted = []SessionContext{{Projects: []string{s.cfg.Ops.Project()}}}
+	}
+	contexts := make([]*nativeContext, 0, len(wanted))
+	for _, c := range wanted {
+		projects := slices.Compact(slices.Sorted(slices.Values(c.Projects)))
+		id, err := native.ContextID(spec.ID, native.ProjectScopePerson, false, projects)
+		if err != nil {
+			return nil, fmt.Errorf("native sessions: %s: %w", spec.ID, err)
+		}
+		if slices.ContainsFunc(contexts, func(o *nativeContext) bool { return o.ctx == id }) {
+			return nil, fmt.Errorf("native sessions: %s names one context twice", spec.ID)
+		}
+		contexts = append(contexts, &nativeContext{ctx: id, projects: projects, follows: slices.Clone(c.Follows)})
+	}
+	return contexts, nil
+}
+
 func (s *NativeSessions) StartSession(ctx context.Context, spec SessionSpec) error {
 	if err := spec.Policy.Validate(); err != nil {
 		return fmt.Errorf("native sessions: %s: %w", spec.ID, err)
 	}
-	ctxID, err := native.ContextID(spec.ID, native.ProjectScopePerson, false, []string{s.cfg.Ops.Project()})
+	contexts, err := s.contextsOf(spec)
 	if err != nil {
-		return fmt.Errorf("native sessions: %s: %w", spec.ID, err)
+		return err
 	}
 	rng := profileRNG(s.cfg.Seed, "answers/"+spec.ID)
-	sess := &nativeSession{id: spec.ID, ctx: ctxID, instance: spec.ID + "-" + strconv.FormatInt(s.now().UnixNano(), 36),
-		policy: spec.Policy, topics: slices.Clone(spec.Topics)}
+	sess := &nativeSession{id: spec.ID, instance: spec.ID + "-" + strconv.FormatInt(s.now().UnixNano(), 36),
+		policy: spec.Policy, topics: slices.Clone(spec.Topics), contexts: contexts}
 	sess.draw = func() string { return sess.policy.draw(rng) }
 	s.mu.Lock()
 	switch {
@@ -539,19 +589,21 @@ func (s *NativeSessions) StartSession(ctx context.Context, spec SessionSpec) err
 	}
 	s.sessions[spec.ID] = sess
 	s.mu.Unlock()
-	if err := s.open(sess); err != nil {
+	fail := func(err error) error {
+		s.closeLive(sess)
 		s.forget(spec.ID)
 		return err
 	}
-	if err := s.register(ctx, sess, spec.Topics); err != nil {
-		_ = sess.closer()
-		s.forget(spec.ID)
-		return err
+	for _, c := range contexts {
+		if err := s.open(sess, c); err != nil {
+			return fail(err)
+		}
+	}
+	if err := s.register(ctx, sess, spec.Topics, contexts); err != nil {
+		return fail(err)
 	}
 	if err := s.cfg.Ops.WritePresence(ctx, native.Presence{SessionID: spec.ID, ClientInstanceID: sess.instance, Plugin: "envoy-load-native", PluginVersion: "1"}); err != nil {
-		_ = sess.closer()
-		s.forget(spec.ID)
-		return fmt.Errorf("native sessions: the presence of %s: %w", spec.ID, err)
+		return fail(fmt.Errorf("native sessions: the presence of %s: %w", spec.ID, err))
 	}
 	return nil
 }
@@ -562,26 +614,53 @@ func (s *NativeSessions) forget(id string) {
 	s.mu.Unlock()
 }
 
-// open opens sess's live subject; an absent session opens none, so it reads nothing.
-func (s *NativeSessions) open(sess *nativeSession) error {
+// open opens c's live subject; an absent session opens none, so it reads nothing.
+func (s *NativeSessions) open(sess *nativeSession, c *nativeContext) error {
 	sess.mu.Lock()
 	absent := sess.policy.Absent
 	sess.mu.Unlock()
 	if absent {
-		sess.closer = func() error { return nil }
+		c.closer = func() error { return nil }
 		return nil
 	}
-	closer, err := s.cfg.Ops.Live(sess.id, sess.ctx, func(msg *nats.Msg) { s.deliver(sess, msg.Header) })
+	closer, err := s.cfg.Ops.Live(sess.id, c.ctx, func(msg *nats.Msg) { s.deliver(sess, c, msg.Header) })
 	if err != nil {
-		return fmt.Errorf("native sessions: the live subject of %s: %w", sess.id, err)
+		return fmt.Errorf("native sessions: the live subject of %s/%s: %w", sess.id, c.ctx, err)
 	}
-	sess.closer = closer
+	c.closer = closer
 	return nil
 }
 
-// register commits sess's registration of topics and records its answer.
-func (s *NativeSessions) register(ctx context.Context, sess *nativeSession, topics []string) error {
-	reg, err := s.cfg.Ops.Register(ctx, sess.id, sess.ctx, topics)
+// closeLive closes the live subject of each of sess's contexts that one opened.
+func (s *NativeSessions) closeLive(sess *nativeSession) error {
+	var errs []error
+	for _, c := range sess.contexts {
+		if c.closer != nil {
+			errs = append(errs, c.closer())
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// register commits the registration of each of contexts, its follows beside topics, as one
+// registration of the session, which the session's transcript records once.
+func (s *NativeSessions) register(ctx context.Context, sess *nativeSession, topics []string, contexts []*nativeContext) error {
+	var errs []error
+	for _, c := range contexts {
+		follows := append(slices.Clone(c.follows), topics...)
+		reg, err := s.cfg.Ops.Register(ctx, sess.id, c.ctx, c.projects, follows)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", c.ctx, err))
+			continue
+		}
+		sess.mu.Lock()
+		c.registration = reg
+		sess.mu.Unlock()
+		if s.cfg.Registered != nil {
+			s.cfg.Registered(sess.id, c.ctx, c.projects, follows, reg)
+		}
+	}
+	err := errors.Join(errs...)
 	transcript := RegistrationTranscript{SessionID: sess.id, At: s.now().UTC(), Topics: slices.Clone(topics), Status: 200}
 	if err != nil {
 		transcript.Status, transcript.Err = 0, err.Error()
@@ -593,79 +672,79 @@ func (s *NativeSessions) register(ctx context.Context, sess *nativeSession, topi
 		return fmt.Errorf("native sessions: register %s: %w", sess.id, err)
 	}
 	sess.mu.Lock()
-	sess.registration, sess.topics = reg, slices.Clone(topics)
+	sess.topics = slices.Clone(topics)
 	sess.mu.Unlock()
 	return nil
 }
 
-// deliver handles one frame of sess's context in stored order: a repeat it has handled is passed
-// over, and a frame whose predecessor is past the last it handled waits until the mailbox's copies
-// between them are read and handled.
-func (s *NativeSessions) deliver(sess *nativeSession, headers map[string][]string) {
+// deliver handles one frame of c in stored order: a repeat it has handled is passed over, and a
+// frame whose predecessor is past the last it handled waits until the mailbox's copies between
+// them are read and handled.
+func (s *NativeSessions) deliver(sess *nativeSession, c *nativeContext, headers map[string][]string) {
 	frame, err := native.DecodeFrame(headers)
 	if err != nil {
 		return
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if frame.Sequence <= sess.lastSeq {
-		sess.repeats++
+	if frame.Sequence <= c.lastSeq {
+		c.repeats++
 		return
 	}
-	if frame.Kind == native.FrameKindRepublished && frame.LastSequence > sess.lastSeq {
-		after := sess.lastSeq
+	if frame.Kind == native.FrameKindRepublished && frame.LastSequence > c.lastSeq {
+		after := c.lastSeq
 		sess.mu.Unlock()
-		err := s.readMailbox(context.Background(), sess, after)
+		err := s.readMailbox(context.Background(), sess, c, after)
 		sess.mu.Lock()
-		if err != nil || frame.Sequence <= sess.lastSeq {
+		if err != nil || frame.Sequence <= c.lastSeq {
 			return
 		}
 	}
-	s.handleLocked(sess, frame)
+	s.handleLocked(sess, c, frame)
 }
 
-// readMailbox reads sess's mailbox after after, holding one of the driver's readers.
-func (s *NativeSessions) readMailbox(ctx context.Context, sess *nativeSession, after uint64) error {
+// readMailbox reads c's mailbox after after, holding one of the driver's readers.
+func (s *NativeSessions) readMailbox(ctx context.Context, sess *nativeSession, c *nativeContext, after uint64) error {
 	s.readers <- struct{}{}
 	defer func() { <-s.readers }()
-	return s.cfg.Ops.ReadMailbox(ctx, sess.id, sess.ctx, after, func(headers map[string][]string) {
+	return s.cfg.Ops.ReadMailbox(ctx, sess.id, c.ctx, after, func(headers map[string][]string) {
 		frame, err := native.DecodeFrame(headers)
 		if err != nil {
 			return
 		}
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
-		if frame.Sequence > sess.lastSeq {
-			s.handleLocked(sess, frame)
+		if frame.Sequence > c.lastSeq {
+			s.handleLocked(sess, c, frame)
 		}
 	})
 }
 
-// handleLocked handles frame, the next of sess's context: a copy is answered by the word the
-// session's policy draws, and every answer but nak and silence writes the context's position; a
-// registration marker writes a registered position. The caller holds sess.mu.
-func (s *NativeSessions) handleLocked(sess *nativeSession, frame native.Frame) {
+// handleLocked handles frame, the next of c: a copy is answered by the word the session's policy
+// draws, and every answer but nak and silence writes the context's position; a registration
+// marker writes a registered position. The caller holds sess.mu.
+func (s *NativeSessions) handleLocked(sess *nativeSession, c *nativeContext, frame native.Frame) {
 	position := native.NativePosition{
 		MailboxStreamID: frame.MailboxStreamID, MailboxSubject: frame.Subject, MailboxSeq: frame.Sequence,
-		RegistrationSeq: sess.registration.Seq, RegistrationStream: sess.registration.Stream, ReadSeq: frame.Sequence,
-		Repeats: sess.repeats,
+		RegistrationSeq: c.registration.Seq, RegistrationStream: c.registration.Stream, ReadSeq: frame.Sequence,
+		Repeats: c.repeats,
 	}
-	sess.lastSeq = frame.Sequence
+	c.lastSeq = frame.Sequence
 	switch frame.Item.Type {
 	case native.ItemTypeMarker:
 		position.Outcome = native.OutcomeRegistered
-		s.writePositionLocked(sess, position)
+		_ = s.writePositionLocked(c, position)
 		return
 	case native.ItemTypeGap:
 		sess.gaps.RecordFrameGap(true)
-		s.record(FrameTranscript{SessionID: sess.id, Subject: frame.Subject, StoredAt: frame.StoredAt(), ReceivedAt: s.now().UTC(), GapHeader: true})
+		s.record(FrameTranscript{SessionID: sess.id, Context: c.ctx, Subject: frame.Subject, StoredAt: frame.StoredAt(), ReceivedAt: s.now().UTC(), GapHeader: true})
 		return
 	case native.ItemTypeCopy:
 	default:
 		return
 	}
 	copied := frame.Item.Copy
-	transcript := FrameTranscript{SessionID: sess.id, ReplySubject: frame.Subject, Subject: copied.OriginSubject, StreamID: copied.SourceStreamID,
+	transcript := FrameTranscript{SessionID: sess.id, Context: c.ctx, ReplySubject: frame.Subject, Subject: copied.OriginSubject, StreamID: copied.SourceStreamID,
 		Delivered: 1, StoredAt: frame.StoredAt(), ReceivedAt: s.now().UTC(), GapHeader: frame.GapBefore != nil}
 	if copied.SourceSeq != nil {
 		transcript.StreamSeq = *copied.SourceSeq
@@ -683,21 +762,21 @@ func (s *NativeSessions) handleLocked(sess *nativeSession, frame native.Frame) {
 	sess.lastAnswer = transcript.AnsweredAt
 	if word != bus.RelayReplyNak {
 		position.SourceStreamID, position.SourceSeq, position.Outcome = copied.SourceStreamID, transcript.StreamSeq, native.OutcomeHandled
-		if err := s.writePositionLocked(sess, position); err != nil {
+		if err := s.writePositionLocked(c, position); err != nil {
 			transcript.AnswerErr = err.Error()
 		}
 	}
 	s.record(transcript)
 }
 
-// writePositionLocked writes position conditional on the revision sess wrote last. The caller holds
-// sess.mu.
-func (s *NativeSessions) writePositionLocked(sess *nativeSession, position native.NativePosition) error {
-	revision, err := s.cfg.Ops.WritePosition(context.Background(), position, sess.revision)
+// writePositionLocked writes position conditional on the revision c wrote last. The caller holds
+// its session's mu.
+func (s *NativeSessions) writePositionLocked(c *nativeContext, position native.NativePosition) error {
+	revision, err := s.cfg.Ops.WritePosition(context.Background(), position, c.revision)
 	if err != nil {
 		return err
 	}
-	sess.revision = revision
+	c.revision = revision
 	return nil
 }
 
@@ -717,24 +796,95 @@ func (s *NativeSessions) session(id string) (*nativeSession, error) {
 	return sess, nil
 }
 
-// StopSession retires the session's context, as a native client's stop does, and closes its live
-// connection.
+// retire commits the retirement of sess's context c, first handing its start to Retired.
+func (s *NativeSessions) retire(ctx context.Context, sess *nativeSession, c *nativeContext) error {
+	if s.cfg.Retired != nil {
+		s.cfg.Retired(sess.id, c.ctx, s.now().UTC())
+	}
+	return s.cfg.Ops.Retire(ctx, sess.id, c.ctx)
+}
+
+// StopSession retires each of the session's contexts, as a native client's stop does, and closes
+// their live subjects. The stop's delete is its retirements' answer.
 func (s *NativeSessions) StopSession(ctx context.Context, sessionID string) error {
 	sess, err := s.session(sessionID)
 	if err != nil {
 		return err
 	}
 	s.forget(sessionID)
-	return errors.Join(s.cfg.Ops.Retire(ctx, sess.id, sess.ctx), sess.closer())
+	began := s.now().UTC()
+	var errs []error
+	for _, c := range sess.contexts {
+		errs = append(errs, s.retire(ctx, sess, c))
+	}
+	err = errors.Join(errs...)
+	answer := StopAnswer{Status: 200, AnsweredAt: s.now().UTC(), TookMS: float64(s.now().Sub(began)) / float64(time.Millisecond)}
+	if err != nil {
+		answer.Status, answer.Err = 0, err.Error()
+	}
+	s.mu.Lock()
+	s.stops = append(s.stops, StopTranscript{SessionID: sess.id, ClientInstanceID: sess.instance, StartedAt: began, RoleHandBacks: []RoleHandBack{}, Delete: answer})
+	s.mu.Unlock()
+	return errors.Join(err, s.closeLive(sess))
 }
 
-// FollowTopics registers the session's context again with topics, in place of its earlier ones.
+// FollowTopics registers each of the session's contexts again with topics beside its follows, in
+// place of its earlier topics.
 func (s *NativeSessions) FollowTopics(ctx context.Context, sessionID string, topics []string) error {
 	sess, err := s.session(sessionID)
 	if err != nil {
 		return err
 	}
-	return s.register(ctx, sess, topics)
+	return s.register(ctx, sess, topics, sess.contexts)
+}
+
+// ReshapeContexts makes the running session's contexts those of spec: it retires each context
+// spec no longer names, opens and registers each new one, and registers again each whose follows
+// changed, keeping its topics.
+func (s *NativeSessions) ReshapeContexts(ctx context.Context, spec SessionSpec) error {
+	sess, err := s.session(spec.ID)
+	if err != nil {
+		return err
+	}
+	wanted, err := s.contextsOf(spec)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	topics, current := slices.Clone(sess.topics), sess.contexts
+	sess.mu.Unlock()
+	var kept, changed, added []*nativeContext
+	for _, w := range wanted {
+		i := slices.IndexFunc(current, func(c *nativeContext) bool { return c.ctx == w.ctx })
+		switch {
+		case i < 0:
+			added = append(added, w)
+		case slices.Equal(current[i].follows, w.follows):
+			kept = append(kept, current[i])
+		default:
+			current[i].follows = w.follows
+			kept, changed = append(kept, current[i]), append(changed, current[i])
+		}
+	}
+	var errs []error
+	for _, c := range current {
+		if !slices.Contains(kept, c) {
+			errs = append(errs, s.retire(ctx, sess, c))
+			if c.closer != nil {
+				errs = append(errs, c.closer())
+			}
+		}
+	}
+	for _, c := range added {
+		errs = append(errs, s.open(sess, c))
+	}
+	sess.mu.Lock()
+	sess.contexts = append(kept, added...)
+	sess.mu.Unlock()
+	if len(changed)+len(added) > 0 {
+		errs = append(errs, s.register(ctx, sess, topics, append(changed, added...)))
+	}
+	return errors.Join(errs...)
 }
 
 func (s *NativeSessions) SendDirect(ctx context.Context, from, to, text string) error {
@@ -783,6 +933,21 @@ func (s *NativeSessions) SetAnswerPolicy(sessionID string, policy AnswerPolicy) 
 	return nil
 }
 
+// SetRegistrationInterval refuses an interval of 0 or less and otherwise keeps nothing: a native
+// session registers only when the schedule registers it, and its presence is its liveness.
+func (s *NativeSessions) SetRegistrationInterval(sessionID string, d time.Duration) error {
+	if d <= 0 {
+		return fmt.Errorf("native sessions: %s: the registration interval must be above 0", sessionID)
+	}
+	_, err := s.session(sessionID)
+	return err
+}
+
+// BindRole is refused: a native run starts no role service, so its sessions hold no role.
+func (s *NativeSessions) BindRole(_ context.Context, sessionID, role string) error {
+	return fmt.Errorf("native sessions: %s cannot hold role %s: a native run starts no role service", sessionID, role)
+}
+
 func (s *NativeSessions) Transcripts() []FrameTranscript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -795,7 +960,22 @@ func (s *NativeSessions) Registrations() []RegistrationTranscript {
 	return slices.Clone(s.registrations)
 }
 
-// Close closes every session's live connection and retires none, as the run's end does.
+// Stops are the stops of the record period, each with its retirements' answer as its delete.
+func (s *NativeSessions) Stops() []StopTranscript {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.stops)
+}
+
+// ResetRecords begins a new record period: the frames, registrations and stops so far are no
+// longer the period's.
+func (s *NativeSessions) ResetRecords() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.frames, s.registrations, s.stops = nil, nil, nil
+}
+
+// Close closes every session's live subjects and retires none, as the run's end does.
 func (s *NativeSessions) Close() error {
 	s.mu.Lock()
 	s.closed = true
@@ -804,38 +984,75 @@ func (s *NativeSessions) Close() error {
 	s.mu.Unlock()
 	var errs []error
 	for _, sess := range sessions {
-		errs = append(errs, sess.closer())
+		errs = append(errs, s.closeLive(sess))
 	}
 	return errors.Join(errs...)
 }
 
-// DisconnectSession closes the session's live connection and keeps its context and position.
+// Abandon is Close, which retires nothing: the cluster ends with the Job.
+func (s *NativeSessions) Abandon() { _ = s.Close() }
+
+// Arrivals, driverLedger and connectionGapRecords are the records only an observer other than
+// core reads, which a native run refuses (nativeRun): each is empty.
+func (s *NativeSessions) Arrivals() []RelayFrameArrival { return []RelayFrameArrival{} }
+
+func (s *NativeSessions) driverLedger() DriverLedger {
+	return DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}}
+}
+
+func (s *NativeSessions) connectionGapRecords() ([]ConnectionGap, []SubscriptionDrop) {
+	return []ConnectionGap{}, []SubscriptionDrop{}
+}
+
+// DisconnectSession closes the session's live subjects and keeps its contexts and positions.
 func (s *NativeSessions) DisconnectSession(_ context.Context, sessionID string) error {
 	sess, err := s.session(sessionID)
 	if err != nil {
 		return err
 	}
-	return sess.closer()
+	sess.mu.Lock()
+	sess.disconnected = true
+	sess.mu.Unlock()
+	return s.closeLive(sess)
 }
 
-// ReconnectSession opens the session's live subject again and reads its mailbox from its position
-// through a short-lived reader closed at its captured tail.
+// Disconnected is whether the session's live subjects are closed by DisconnectSession.
+func (s *NativeSessions) Disconnected(sessionID string) (bool, error) {
+	sess, err := s.session(sessionID)
+	if err != nil {
+		return false, err
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.disconnected, nil
+}
+
+// ReconnectSession opens each of the session's live subjects again and reads each context's
+// mailbox from its position through a short-lived reader closed at its captured tail.
 func (s *NativeSessions) ReconnectSession(ctx context.Context, sessionID string) error {
 	sess, err := s.session(sessionID)
 	if err != nil {
 		return err
 	}
-	if err := s.open(sess); err != nil {
-		return err
+	var errs []error
+	for _, c := range sess.contexts {
+		if err := s.open(sess, c); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		sess.mu.Lock()
+		after := c.lastSeq
+		sess.mu.Unlock()
+		errs = append(errs, s.readMailbox(ctx, sess, c, after))
 	}
 	sess.mu.Lock()
-	after := sess.lastSeq
+	sess.disconnected = false
 	sess.mu.Unlock()
-	return s.readMailbox(ctx, sess, after)
+	return errors.Join(errs...)
 }
 
 // MoveSession is a reconnect: a native session holds no listener, so a move changes only its
-// connection.
+// connections.
 func (s *NativeSessions) MoveSession(ctx context.Context, sessionID, _ string) error {
 	if err := s.DisconnectSession(ctx, sessionID); err != nil {
 		return err
@@ -845,3 +1062,18 @@ func (s *NativeSessions) MoveSession(ctx context.Context, sessionID, _ string) e
 
 // RegisterListener has nothing to record: a native session registers with no listener.
 func (s *NativeSessions) RegisterListener(string, string, string) error { return nil }
+
+// contextsOfSession are the context ids of the running session id, nil where none runs.
+func (s *NativeSessions) contextsOfSession(id string) []string {
+	sess, err := s.session(id)
+	if err != nil {
+		return nil
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	ids := make([]string, len(sess.contexts))
+	for i, c := range sess.contexts {
+		ids[i] = c.ctx
+	}
+	return ids
+}

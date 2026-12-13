@@ -277,8 +277,11 @@ type EventContext struct {
 	SendNoJSRequests  func(context.Context, float64) (NoJSRequests, error)
 	Faults            *FaultContext
 	Probe             ProbeControl
-	retired           map[string]bool
-	nextSession       int
+	// Native is a native run's own makers' context (workload_native.go), nil on the listener:
+	// kill_delivering_replica kills a fanoutproto replica, and reconnect_all reads mailboxes.
+	Native      *nativeEventContext
+	retired     map[string]bool
+	nextSession int
 }
 
 func (e *EventContext) now() time.Time {
@@ -553,9 +556,17 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 	own := map[string]bool{}
 	switch event.Name {
 	case "kill_delivering_replica", "rolling_restart":
+		if e.Native != nil && event.Name == "kill_delivering_replica" {
+			err = e.Native.killDeliveringReplica(ctx, e, event, &record)
+			break
+		}
 		err = e.moveReplica(ctx, event, &record, own)
 	case "reconnect_all":
 		own = nil
+		if e.Native != nil {
+			err = e.Native.reconnectAll(ctx, e, &record)
+			break
+		}
 		replicas := e.liveReplicas()
 		if len(replicas) < 2 {
 			return record, errors.New("reconnect_all needs two live replicas")

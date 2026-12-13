@@ -151,22 +151,50 @@ type ContextBucket struct {
 }
 
 // NativeInputs are the settings of fan-out a native run takes from the reading its version is
-// built from (profiles_native.go): each is fan-out's own setting, with no default.
+// built from (profiles_native.go), each with no default: the context cap, the replicas, τ and its
+// clock-rate error ρ, and the soft limit S of each reserved stream the run writes, with every term
+// of S = M − (O + C + D) (INFRA-7055, "Reserved settling capacity").
 type NativeInputs struct {
-	ContextCap             *NativeInput `yaml:"context_cap,omitempty" json:"context_cap,omitempty"`
-	Replicas               *NativeInput `yaml:"replicas,omitempty" json:"replicas,omitempty"`
-	MailboxesSoftLimit     *NativeInput `yaml:"mailboxes_soft_limit,omitempty" json:"mailboxes_soft_limit,omitempty"`
-	NotificationsSoftLimit *NativeInput `yaml:"notifications_soft_limit,omitempty" json:"notifications_soft_limit,omitempty"`
-	ReadingAge             *NativeInput `yaml:"reading_age,omitempty" json:"reading_age,omitempty"`
-	WriterBytes            *NativeInput `yaml:"writer_bytes,omitempty" json:"writer_bytes,omitempty"`
+	ContextCap      *NativeInput               `yaml:"context_cap,omitempty" json:"context_cap,omitempty"`
+	Replicas        *NativeInput               `yaml:"replicas,omitempty" json:"replicas,omitempty"`
+	ReadingAge      *NativeInput               `yaml:"reading_age,omitempty" json:"reading_age,omitempty"`
+	ClockRateError  *NativeInput               `yaml:"clock_rate_error,omitempty" json:"clock_rate_error,omitempty"`
+	ReservedStreams map[string]*ReservedStream `yaml:"reserved_streams,omitempty" json:"reserved_streams,omitempty"`
 }
 
 // NativeInput is one input as its reading states it: the value as written, its source and its
-// capture.
+// capture. A zero term of a soft limit also holds its evidence.
 type NativeInput struct {
-	Value   string `yaml:"value" json:"value"`
-	Source  string `yaml:"source" json:"source"`
-	Capture string `yaml:"capture" json:"capture"`
+	Value    string `yaml:"value" json:"value"`
+	Source   string `yaml:"source" json:"source"`
+	Capture  string `yaml:"capture" json:"capture"`
+	Evidence string `yaml:"evidence,omitempty" json:"evidence,omitempty"`
+}
+
+// ReservedStream is one reserved stream's soft limit S and its terms: M, the hard byte limit the
+// run's hub sets; O, from the writers of the inventory InventorySource names; and C and D, the
+// terms the writers' owners declare.
+type ReservedStream struct {
+	InventorySource string           `yaml:"inventory_source" json:"inventory_source"`
+	HardLimit       *NativeInput     `yaml:"hard_limit,omitempty" json:"hard_limit,omitempty"`
+	Writers         []ReservedWriter `yaml:"writers,omitempty" json:"writers,omitempty"`
+	C               []OwnerTerm      `yaml:"c,omitempty" json:"c,omitempty"`
+	D               []OwnerTerm      `yaml:"d,omitempty" json:"d,omitempty"`
+	SoftLimit       *NativeInput     `yaml:"soft_limit,omitempty" json:"soft_limit,omitempty"`
+}
+
+// ReservedWriter is one declared writer class of a reserved stream: its B_w, and its cells, K_max
+// for role-service cells, free cells included.
+type ReservedWriter struct {
+	Class       string       `yaml:"class" json:"class"`
+	WriterBytes *NativeInput `yaml:"writer_bytes,omitempty" json:"writer_bytes,omitempty"`
+	Cells       *NativeInput `yaml:"cells,omitempty" json:"cells,omitempty"`
+}
+
+// OwnerTerm is the C or D term one writer owner declares for a reserved stream.
+type OwnerTerm struct {
+	Owner       string `yaml:"owner" json:"owner"`
+	NativeInput `yaml:",inline"`
 }
 
 // The native path's axes, which only a native run requires.
@@ -698,13 +726,16 @@ type ProfileRecipients struct {
 }
 
 // ProfileMessage is one stored message. FamilyRecipients, where the profile holds a histogram of
-// its family, is how many contexts it is drawn to reach.
+// its family, is how many contexts it is drawn to reach; Subject, set by a native run's plan, is
+// the subject it is stored on there.
 type ProfileMessage struct {
 	At               time.Duration
 	Family           string
 	Recipients       []ProfileRecipients
 	FamilyRecipients *int
+	Subject          string
 }
+
 type ProfileRoleSend struct {
 	At   time.Duration
 	Role int

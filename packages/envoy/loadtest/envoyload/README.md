@@ -36,9 +36,9 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 
 | Interface | Where | What it holds |
 | --- | --- | --- |
-| The run file | "The run file", below; `runs/*.yaml` | the builds, phases, profile version, scale or steps, axis multipliers, events, fault, settle bound, executor and expected failures; `driver` names the session driver, and only `listener` is accepted |
+| The run file | "The run file", below; `runs/*.yaml` | the builds, phases, profile version, scale or steps, axis multipliers, events, fault, settle bound, executor and expected failures; `driver` names the session driver, `listener` or `native` |
 | The profiles file | `profiles.yaml` and `loadgen envoy-profiles` ("The profiles file") | every axis with its measure; the resolver's schedule names sessions, follows, sends and answers, never a transport |
-| The session driver | `sessions.go`, the interface `Sessions` ("The session driver") | the workload and the events call only it; `sessions_listener.go` is its one implementation |
+| The session driver | `sessions.go`, the interface `Sessions` ("The session driver") | the workload and the events call only it; `sessions_listener.go` is the listener's implementation and `sessions_native.go` the native path's, whose session operations all go through `NativeSessionOps` ("The native driver") |
 | The event catalogue | `events.go` and the catalogue below, between its markers | the events, planted faults and drive events of side A |
 | The probe and its control | `workload.go`, the interface `ProbeControl` and `EventContext.Probe` ("The probe") | the probe the driver starts beside a listener, its settings and identities, and the control through which a maker or a hook reads a generation's output, kills it and starts the next |
 | The observer driver handle | `workload.go`, `LoadDriver` and `DriverView` ("The observer driver handle") | the five moments of a load run at which a registered observer's hooks run, the reads of the running driver, the reader cases' driver-held parts and the operation clients that its hooks get, and the one interposition in a `gauge_binding_expiry` run's listener NATS path |
@@ -182,6 +182,18 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
 
    The render prints the run id it gives this run, and refuses a run file that breaks a rule of "The run file".
 
+   A run file with `driver: native` ("The native run files") renders only from three more inputs, and the render refuses each one that is missing, naming its flag, and writes no Job:
+
+   ```sh
+     -profiles <measured profiles file> -benchmark-commit <commit> \
+     -nats-image '<registry>/nats@sha256:<digest>' -nats-version <version>
+   ```
+
+   `-profiles` is the measured profiles file, which the render stages whole into the run file with its name and SHA-256 (`measured_profiles`), so the record keeps the inputs the run read.
+   `-benchmark-commit` is the commit whose `cmd/fanoutproto` the run builds; the run file writes `commit: benchmark` for it, and the render refuses any other commit there.
+   `-nats-image` is the production NATS image, by its digest, whose `usr/local/bin/nats-server` each node of the cluster runs; `-nats-version` is the version production runs, and the cluster does not start when that binary reports another.
+   A committed run file that writes any of the three itself is refused.
+
    Before the manager dry run, follow the heavy-work procedure: read the live kind measurements and justify the run's resource requests and limits.
    Put any per-run resource changes in the rendered file, not in `job.yaml.tmpl`.
    Update that file's `size.<label-domain>/source` and per-container sizing JSON with the kind row read, any available earlier per-container measurements, and each allocation's justification.
@@ -294,7 +306,7 @@ expect_fail: []
 | --- | --- | --- |
 | `checks` | required | The ids of the checks this run serves (`h-v-job`, …). The record keeps the list. |
 | `variant` | `normal` | Every check has `normal` and `pre_counter_baseline` (a build before the delivery change, whose receipt and move comparisons are `not_available`); each requires the check's clauses that name no variant in `Only`. A check has another variant where a clause of its manifest in `clauses.go` names it in `Only`, and the table `variantKinds` there gives it its kind: a *case* variant requires only the clauses that name it, and an *addition* variant requires the normal clauses and its own. The case variants are `invalid_build` (the run names a build that cannot be fetched, and its check requires the stored failure, the build error and no offered load: `job.invalid-build`), `repair_window` (`h-v-counters`: `counters.repair-window`), `census_eligibility` (`h-v-recipients`: `recipients.eligibility`), `census_record_loss` (`recipients.record-loss` and `recipients.committed-uncounted`), `census_full_erasure` (`recipients.full-erasure`), `census_same_sequence` (`recipients.full-erasure` and `recipients.baseline-clock`), `gauge_two_process` (`h-v-traffic`: `traffic.binding-gauges`) and `gauge_binding_expiry` (`traffic.binding-freshness`). The one addition variant is `unrelayed_plant` (the never-relayed plant control of `h-v-events`: its normal clauses and `events.unrelayed-population`). A run of a variant of the table is refused, naming the check, where a check's manifest has no clause of that variant, since the judge could never pass it. Any other variant is refused with the table's variants listed. The judge reads each record alone: a check whose clauses are split across case runs passes only when the record of each of its run files passes its own variant's clauses. A variant is fixed in the run file, never chosen after a run. |
-| `driver` | `listener` | The session driver. Every other value is refused. |
+| `driver` | `listener` | The session driver: `listener` ("The session driver") or `native` ("The native driver"). Every other value is refused. |
 | `executor` | `load` | `load` runs the phases below. `external_test` runs the `external_test` command instead ("External tests"). Another side may register an executor by name. |
 | `external_test` | none | The command of an external test. Required with `executor: external_test`; a registered executor supplies its own descriptor through the same execution boundary. |
 | `results_folder` | the render's `-results-folder` | The `<folder>` of the results path. The render's flag sets the effective value. |
@@ -322,7 +334,7 @@ Each entry of `builds` is one program under test.
 
 | Field | Default | What it sets |
 | --- | --- | --- |
-| `program` | required | The program: `listener`, `dispatch` or `probe`, built from its main package under `cmd/` (`cmd/listener`, `cmd/dispatch`, `cmd/envoy-probe`); an image carries it as `usr/local/bin/envoy-<program>`. A build of any other program is refused (`BuildSpec.Validate`). |
+| `program` | required | The program: `listener`, `dispatch` or `probe`, built from its main package under `cmd/` (`cmd/listener`, `cmd/dispatch`, `cmd/envoy-probe`); an image carries it as `usr/local/bin/envoy-<program>`. A native run's builds are `fanoutproto` (`cmd/fanoutproto`, from a commit) and `nats-server`, which only a digest names and whose image carries it as `usr/local/bin/nats-server` ("The native run files"). A build of any other program is refused (`BuildSpec.Validate`). |
 | `commit` | one of `commit` and `digest` | A commit to build from: `bun run gen:go`, then `go build`. `head` is resolved by the render to `-harness-commit`. `baseline` is resolved by the render before submission, never by the worker: the commit `git merge-base origin/main <harness commit>` while that commit lacks `packages/envoy/cmd/listener/testdata/served-series.txt` (the delivery change adds it), else the first parent of the oldest first-parent commit of `origin/main` that holds that file. The record keeps the resolved commit. |
 | `digest` | one of `commit` and `digest` | An image digest, fetched with `crane export`. |
 | `settings` | `{}` | Environment settings of the program, by name. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment. A probe build sets only the probe's timing, `ENVOY_PROBE_INTERVAL` and `ENVOY_PROBE_RECEIPT_BOUND`, each a positive duration: the driver sets each other setting of package probe (its `*Setting` constants), each of which names a resource of the run ("The probe"), and a probe build that sets one of them, or any other setting, is refused, naming it. A listener build that names `ENVOY_OBSERVATION_ADDR` is refused, naming it: the driver sets it ("The observer driver handle"). |
@@ -340,7 +352,7 @@ Each entry of `builds` is one program under test.
 | Field | Default | What it sets |
 | --- | --- | --- |
 | `name` | required | The phase's name in the record. |
-| `profile` | required | A version of the profiles file. |
+| `profile` | required, and refused on a native run | A version of the profiles file. A native run names none: each of its phases reads the one version of the measured profiles file the render staged, and a file that holds another number of versions is refused. |
 | `scale` | `"1"` | `"1"`, `"10"` (the ten-times rule), `fanout` or `topics` (the two stress profiles). Refused beside `steps`. |
 | `steps` | none | The stepped schedule: the multiples of the one-times profile, one step each. R4's runs use `[1, 2, 4, 6, 8, 10]`. |
 | `step_duration` | required with `steps` | Each step's duration after its ramp. |
@@ -406,6 +418,54 @@ Preparation interrupted by that deadline writes `cut_short` with its failures an
 Finalization stops every child the setup started.
 Caller cancellation or a preparation failure before the work deadline writes `failed`.
 Another side may register an executor that calls the same primitive: side B registers `api_accounting` for its API proof, documented in `COUNTERS.md`.
+
+### The native run files
+
+A run file with `driver: native` runs fan-out's benchmark prototype, `cmd/fanoutproto`, on the native path ("The native driver"), and holds the arm under test in `native`:
+
+```yaml
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20903
+native:
+  layout: scan
+  partitions: 4
+  stopped_replicas: 1
+builds:
+  - program: fanoutproto
+    commit: benchmark
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: one-times
+    scale: "1"
+    ramp: 2m
+    duration: 15m
+settle:
+  bound: 2m
+```
+
+`native.layout` is `scan`, the partition-scanning arm, or `router`, the read-once arm; `native.partitions` is at least 1; `native.stopped_replicas` is how many of fan-out's replicas the driver stops once all are ready, before the first phase, and must leave one serving.
+The number of replicas, the context cap, the reading age, its clock-rate error and the reserved-capacity terms are `native_inputs` of the measured version, not fields of the run file ("The profiles file").
+`commit: benchmark` and the `nats-server` build's digest and version are the render's inputs ("Running a run").
+
+A native run starts no listener, role service or Dispatch, so it refuses `session_assignment`, `dispatch: on`, every observer but `core`, a phase multiplier on an axis it does not offer, a build or program of the listener, Dispatch or the probe, and a `fanoutproto` setting the driver sets (`fanoutDriverSettings` in `run_native.go`), naming each.
+Its events are `kill_delivering_replica`, `kill_nats_server` and `reconnect_all`, and its one planted fault is `paused_former_holder` ("The native driver").
+`kill_delivering_replica` takes no `machine_id`: its `owner` is `partitions` (the default) or, on the read-once arm alone, `router`.
+
+The files under `runs/native/<layout>/` are the output of one generator, `nativeRunFiles` in `runs_native_test.go`; `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` renders a selection of them with synthetic measured inputs and checks the run each becomes: its arm, partition count, seed, stopped replica, benchmark commit, scales, events and fault.
+For each layout and each engineering seed (20903, 20904 and 20905), `nativeRunFiles` writes `load-p<n>-s<seed>.yaml` at every partition count from 1 to 32, with a one-times and a ten-times phase of 15 minutes each.
+At each bracket count (1, 2, 4, 8, 16 and 32), the generator writes one file for each stress profile and fault: `broad-follow`, `reconnect-all`, `kill-delivering-replica`, `kill-nats-server` and `paused-former-holder`, plus `kill-router-owner` on the read-once arm.
+Run every file twice, as separate Jobs with the same seed, for one complete repeat of the paired matrix.
+Every file stops one replica.
+The load at every count has its own file; a stress profile or fault at a count outside the bracket, below the first passing count, runs from the bracket file of the same kind with only `native.partitions` changed, and the evidence records the rendered file.
+Write them again after a change to the generator:
+
+```sh
+go test -run '^TestWriteNativeRunFiles$' ./loadtest/envoyload -args -write-native-runs
+```
 
 ## Programs and their identities
 
@@ -501,7 +561,8 @@ It starts and stops a session, follows topics, sends a direct, role or topic mes
 Each session writes a transcript: each frame with its stored sequence, its time, its `Envoy-Delivered`, `Envoy-Gap` and `Envoy-Stored-At` headers and its reply subject; each registration answer with the listener that gave it and its `gap`; and each reply it sent.
 A gap notice counts once as the client reads it: an answer's gap and the next frame's gap for the same resume point are one notice.
 
-`sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener, and answers each word at the shares the run's seed draws.
+`sessions_listener.go` is the listener's implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener, and answers each word at the shares the run's seed draws.
+`sessions_native.go` is the native path's ("The native driver").
 Each session has a client instance id, minted at its start (its first delivery epoch) and kept by a move.
 Its registrations and its role claims (`POST /v1/roles/set`) name it.
 
@@ -538,6 +599,31 @@ A step that drops a held role and keeps its holder is refused, since only a stop
 A step that drops a session that holds a role is refused too, since the workload's record of the roles does not follow a stop's hand-back.
 The run's end closes every session's connection and stops none: it hands back no role and deletes no session, since the cluster ends with the Job.
 Each session's own registration is a keep-alive, sent only after 1.5 of its schedule's intervals with no registration, so the schedule's registrations alone make `registrations_per_s`.
+
+### The native driver
+
+`NativeSessions` (`sessions_native.go`) implements `Sessions` and `SessionConnections` on the native path, for a run with `driver: native`.
+Every session operation goes through one interface, `NativeSessionOps`: a context's registration as catch-up makes it, its retirement, its live subject, its mailbox reads, its receipts and position writes, and its presence.
+`NATSNativeOps` is its implementation with the harness's own NATS calls, so that the Go client library and the callout credentials can replace those calls in one place.
+A native session holds one or more contexts, each a registration of the person scope of its projects, and each frame of its transcript names its context.
+A session registers with no listener: a move changes only its connection, and it holds no role.
+
+Before any program starts, the run's setup provisions the native path's two accounts, the store account and the session account (`internal/nativeaccounts`), each user with its own nkey, and checks that the production image's `nats-server` reports the render's `-nats-version`.
+It then applies fan-out's stores from their fixed settings with `internal/topology.Apply`: ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES, `envoy_fanout`, its liveness bucket, presence, session positions, transfers and `envoy_context_records`, with the context records' source, and declares the arm's durables under their canonical names (`ApplyNativeSetup` in `native_setup.go`).
+The record keeps the setup and its changes in `cluster.native_setup`.
+The driver then starts `native_inputs.replicas` replicas of `fanoutproto`, `fanoutproto-0` to `fanoutproto-<N-1>`, all as fan-out's one storage user, each ready once it logs its start, with the broker stand-in as its Cipher (`ENVOY_FANOUT_CIPHER_URL`), and stops `native.stopped_replicas` of them with SIGTERM, the last started first, so that every phase runs with that many replicas stopped (`replica_stopped`).
+
+Each step lays out its sessions' contexts and the subject of each message so that each message of a family reaches the number of contexts its histogram drew, through that family's own routing class (`planNative` in `workload_native.go`).
+A topic family's message goes on a subject that exactly that many contexts follow; a GitHub event goes on a repository that exactly that many contexts follow and that the broker stand-in answers for the workload's project; direct mail and a sender notice go to a session with at least that many contexts, under a project that exactly that many of its contexts see.
+A family that fan-out copies nowhere is stored at its rate with no recipient.
+A draw that no context set can meet, or that is above the context cap, fails the step, naming it.
+The absent contexts are sessions of their own that read nothing, so each copy to them is retained, never received.
+`nativeLedger` (`recipients_native.go`) is the run's record of who may receive each stored message, from the registrations in force when it was stored, and the counts read it in place of the listener's ledger.
+
+On a native run `kill_delivering_replica` reads `envoy_fanout`'s owner records just before the kill and SIGKILLs the replica that owns the partitions of the recipients of the messages in flight; on the read-once arm, `owner: router` kills the holder of `owner.router`.
+Its record gives the owners before and after and, for every partition the kill affected, the time until it copies again.
+`reconnect_all` closes every session's live subjects at once; each reconnects and reads its mailbox from its position.
+`paused_former_holder` pauses (SIGSTOP) a replica that owns partitions until another replica takes them, publishes to its recipients while it is paused, and then resumes it, so the copy and mailbox fences must refuse its writes.
 
 ## The event catalogue
 
@@ -819,7 +905,7 @@ Then, from the copy's `packages/envoy`, `go test -count=1 -run '^TestTheEvaluato
 `loadtest/envoyload/profiles.yaml` holds every version of the profile.
 A version that is not built from a 7-day reading of production is marked `provisional`; the first version, `provisional-measure-2026-12-01`, is built from the earlier measurement of production, and each axis names its section of that reading or `assumed` with its basis.
 A version built from a 7-day reading is not provisional, and its name holds the reading's first day (`r1-2026-12-14`).
-`TestEveryCommittedProfileVersionHoldsEveryAxis` loads every committed version and names each axis a version lacks.
+`TestEveryCommittedProfileVersionHoldsEveryAxis` loads every committed version and names each axis a version lacks, apart from the native path's three, which only a native run requires.
 
 ```yaml
 schema: 1
@@ -850,9 +936,63 @@ versions:
       webhook_deliveries_per_s: {value: {<route>: {<event>: <n>}}, source: <section>}
       burst: {value: <n>, source: <section>}
       question_map_per_s: {value: 85, source: <section>}
+      recipients_per_message_by_family: {value: {<family>: [{recipients: <n>, share: <fraction>}]}, source: <section>, capture: <capture>}
+      absent_contexts: {value: <n>, source: <section>, capture: <capture>}
+      contexts_per_session: {value: [{contexts: <n>, share: <fraction>}], source: <section>, capture: <capture>}
+    native_inputs:
+      context_cap: {value: "<n>", source: <section>, capture: <capture>}
+      replicas: {value: "<n>", source: <section>, capture: <capture>}
+      reading_age: {value: "<duration>", source: <section>, capture: <capture>}
+      clock_rate_error: {value: "<fraction 0 <= rho < 1>", source: <section>, capture: <capture>}
+      reserved_streams:
+        ENVOY_MAILBOXES:
+          inventory_source: <document declaring this stream's writer inventory>
+          hard_limit: {value: "<M bytes>", source: <section>, capture: <capture>}
+          writers:
+            - class: fanout
+              writer_bytes: {value: "<fan-out B_w bytes>", source: <section>, capture: <capture>}
+              cells: {value: "<declared fan-out writers on this stream>", source: <section>, capture: <capture>}
+            - class: <another declared writer class>
+              writer_bytes: {value: "<B_w bytes>", source: <section>, capture: <capture>}
+              cells: {value: "<K_max, free cells included>", source: <section>, capture: <capture>}
+          c:
+            - {owner: <owner>, value: "<C bytes>", source: <section>, capture: <capture>}
+          d:
+            - {owner: <owner>, value: "<D bytes>", source: <section>, capture: <capture>}
+          soft_limit: {value: "<S bytes>", source: <section>, capture: <capture>}
+        ENVOY_NOTIFICATIONS:
+          # The same fields, with this stream's own inventory and terms.
 ```
 
-Each axis holds `value` and exactly one of `source` and `assumed`.
+Each axis holds `value` and exactly one of `source` and `assumed`, and may name its `capture`, the file or command its source was read from; a `capture` beside `assumed` is refused.
+A `null` value is a missing value, never a measured zero: `absent_contexts: {value: 0, …}` is a measured empty population.
+
+The last three axes and `native_inputs` are the native path's.
+A native run reads the one version of its measured profiles file, and `RequireMeasuredNative` (`profiles_native.go`) refuses, naming each: a provisional version; an axis the native run offers that is assumed or names no capture; each native axis the version lacks; a family histogram of a family `bus.SubjectFamily` does not name, a routed family stored with no histogram, or a family fan-out copies nowhere whose histogram names a recipient; and each `native_inputs` entry that is missing, has no source or capture, or is not a value fan-out's settings table takes.
+No value stands in for a missing one.
+The profile explicitly declares τ as `reading_age` and ρ as `clock_rate_error`, with source and capture for each.
+The recorded default of τ is 2 seconds ([INFRA-7055 v67, reserved settling capacity](dispatch://INFRA-7055/artifact/spec@v67)); the driver never fills it in.
+The render requires a finite ρ with 0 ≤ ρ < 1. It records ρ but passes no clock-rate error to fan-out's admitter.
+
+For each reserved stream, `reserved_streams` declares S and every term of S = M − (O + C + D).
+M is the stream's `hard_limit`, which the setup applies as its `MaxBytes`.
+O is the sum of `cells × writer_bytes` over the declared and provisioned ordinary writers, using the inventory named by `inventory_source`.
+For role-service cells, `cells` is K_max, including free cells.
+C and D each list the terms their owners declare, with the owner, value, source and capture.
+Not starting a writer or offering no traffic does not remove its contribution: standing metadata, reservations and replacement allowances remain.
+A zero term requires an `evidence` field stating why the declared topology and reservation state give it no contribution.
+
+The render refuses each missing term by name, an inventory with no source, a stream with no `fanout` writer, arithmetic overflow, a nonpositive S, or a recorded S that differs from M − (O + C + D).
+Each stream has its own fan-out B_w; no other issue supplies it.
+Fan-out's B_w is the ordinary stored bytes one declared writer may have unreflected, and one declared writer is one partition owner on one stream, plus on the read-once arm the router's writer on ENVOY_NOTIFICATIONS (INFRA-8633 plan v29, decision 26).
+So fan-out's `cells` on ENVOY_MAILBOXES must be at least `native.partitions`, and on ENVOY_NOTIFICATIONS at least `native.partitions`, plus 1 on the read-once arm; the render refuses a lower count at that stream's `writers[fanout].cells`.
+A Deployment replica's count never stands for these writers.
+The most one replica can hold unreflected, B_w times the writers it owns, is information for a reader of the record only: no setting carries it.
+Fan-out's two B_w values are passed separately as `ENVOY_FANOUT_MAILBOXES_WRITER_BYTES` and `ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES`, and each computed S goes to that stream's `ENVOY_FANOUT_*_SOFT_LIMIT`.
+The profile's terms and their sources stay in the staged measured file and in the resolved profiles.
+Production's S comes from INFRA-7052's sizing, not from a benchmark run's value.
+`testdata/profiles-native-synthetic.yaml` holds synthetic values for tests alone; no run file reads it.
+
 `rules` holds for every version: `ten_times` multiplies each axis by `multiplier` but the axes in `keep`, so the recipient and topic distributions stay; each stress profile is the ten-times profile with its one `axis` multiplied again by its `multiplier`.
 `envoy-profiles show -scale` names them `10`, `fanout` and `topics`, beside `1`.
 
@@ -873,6 +1013,11 @@ The run measures each axis from the harness's own record over a phase's steady w
 | `webhook_deliveries_per_s` | deliveries a second by route and event | deliveries a second by route and event |
 | `burst` | stored messages in the busiest minute | the stored messages of the busiest minute |
 | `question_map_per_s` | requests a second | question-map requests a second |
+| `recipients_per_message_by_family` | a distribution of recipient contexts for each subject family | for each family, the histogram of the eligible contexts `nativeLedger` gave each message stored in the window |
+| `absent_contexts` | contexts | the mean of the 10-second counts of the absent contexts registered |
+| `contexts_per_session` | a distribution | the mean of the 10-second means of the contexts of each live session |
+
+On a native run the record writes each axis it does not offer, `recipients_per_message_by_kind`, `roles_held`, `role_sends_per_s`, `webhook_deliveries_per_s` and `question_map_per_s`, as `null`, and names it with its reason under `phases[].offered.not_offered`: the run starts no listener, role service or Dispatch.
 
 Each axis scales alone: the resolver keeps every axis independent of the others.
 A multiplier of 2 on a distribution axis doubles each value, so its mean doubles and its shape stays.
@@ -892,6 +1037,7 @@ go run ./loadtest envoy-profiles show -version <version> -scale 10
 
 `compare` reads a traffic reading's `quantities`, whose entries each carry `id`, `value`, `unit`, `window`, `source`, `command` and `object`, one entry for each quantity and statistic.
 For each axis it takes the entry this table names, and names each axis whose value differs from it by more than 20% (for the two distribution axes, by the statistics their entries give).
+It compares none of the native path's three axes, which come from readings of their own, not from the traffic table.
 `testdata/traffic-one-axis-25.json` is the form it reads.
 
 | Axis | Traffic entry |

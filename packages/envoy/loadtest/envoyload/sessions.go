@@ -92,18 +92,29 @@ func (p AnswerPolicy) draw(rng *rand.Rand) string {
 
 // SessionSpec is one simulated session: its id, the instance of the listener it is assigned to,
 // the topics it follows, how it answers, and how often it registers again (0 for
-// DefaultRegistrationInterval).
+// DefaultRegistrationInterval). Contexts are a native session's contexts; the listener's sessions
+// hold none.
 type SessionSpec struct {
 	ID                   string
 	Listener             string
 	Topics               []string
 	Policy               AnswerPolicy
 	RegistrationInterval time.Duration
+	Contexts             []SessionContext
 }
 
-// FrameTranscript is one relay frame a session read and its answer.
+// SessionContext is one context of a native session: the projects of its person scope, and the
+// subjects it follows beside its session's topics.
+type SessionContext struct {
+	Projects []string
+	Follows  []string
+}
+
+// FrameTranscript is one relay frame a session read and its answer. Context is the native
+// context whose mailbox the copy is in, "" on the listener.
 type FrameTranscript struct {
 	SessionID string
+	Context   string `json:",omitempty"`
 	// ListenerInstance is the listener the session was assigned to when the frame came.
 	ListenerInstance string
 	// ReplyInbox is the inbox of the listener connection that asked for the answer: the frame's
@@ -266,12 +277,27 @@ type LostDelivery struct {
 	StoredAt  time.Time `json:"stored_at"`
 }
 
+// eligibility is the harness's own record of who may receive each stored message: the listener's
+// RecipientLedger, or a native run's nativeLedger.
+type eligibility interface {
+	EligibleRecipients(msg StoredMessage) EligibleResult
+}
+
+// frameRecipient is the recipient a frame shows receiving its copy: its session on the listener,
+// and on the native path the session's context, <sid>/<ctx>, as nativeLedger names it.
+func frameRecipient(f FrameTranscript) string {
+	if f.Context == "" {
+		return f.SessionID
+	}
+	return f.SessionID + "/" + f.Context
+}
+
 // CountStorageToReceipt counts each stored message's deliveries, by the eligible recipients ledger
 // gives it, against the frames of the transcripts. A delivery with no frame is lost, never left
 // out, and goes to OnLost where it is set, unless its recipient is in absentSessions, when it
 // counts as absent; a second frame of the same message to the same recipient makes the delivery
 // delivered twice and adds no delivery.
-func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger *RecipientLedger, frames []FrameTranscript, absentSessions map[string]bool) StorageToReceiptSummary {
+func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger eligibility, frames []FrameTranscript, absentSessions map[string]bool) StorageToReceiptSummary {
 	type delivery struct {
 		session string
 		seq     uint64
@@ -282,7 +308,7 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 	}
 	receipts := make(map[delivery]receipt, len(frames))
 	for _, f := range frames {
-		d := delivery{f.SessionID, f.StreamSeq}
+		d := delivery{frameRecipient(f), f.StreamSeq}
 		r := receipts[d]
 		if r.frames == 0 || f.ReceivedAt.Before(r.first) {
 			r.first = f.ReceivedAt

@@ -1,0 +1,24 @@
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20905
+native:
+  layout: scan
+  partitions: 4
+  stopped_replicas: 1
+builds:
+  - program: fanoutproto
+    commit: benchmark
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: reconnect-all
+    scale: "1"
+    ramp: 2m
+    duration: 15m
+    events:
+      - event: reconnect_all
+        at: 9m
+settle:
+  bound: 2m

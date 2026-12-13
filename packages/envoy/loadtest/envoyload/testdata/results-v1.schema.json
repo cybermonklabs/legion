@@ -1088,7 +1088,7 @@
       }
     },
     "offered": {
-      "$comment": "The measure of each profile axis over the phase's steady window, from the ramp's end to the phase's end, taken from the harness's own record and never from a program's metric.",
+      "$comment": "The measure of each profile axis over the phase's steady window, from the ramp's end to the phase's end, taken from the harness's own record and never from a program's metric. On a native run an axis it does not offer is null, and not_offered names each such axis with its reason; the native path's own axes are recipients_per_message_by_family, absent_contexts and contexts_per_session.",
       "type": "object",
       "required": [
         "live_sessions",
@@ -1114,17 +1114,38 @@
           }
         },
         "stored_per_s_by_family": { "$ref": "#/$defs/rates_by_name" },
-        "recipients_per_message_by_kind": { "$ref": "#/$defs/rates_by_name" },
+        "recipients_per_message_by_kind": { "oneOf": [{ "$ref": "#/$defs/rates_by_name" }, { "type": "null" }] },
         "registrations_per_s": { "type": "number" },
         "topics_per_session": { "type": "number" },
-        "roles_held": { "type": "number" },
-        "role_sends_per_s": { "type": "number" },
+        "roles_held": { "$ref": "#/$defs/nullable_number" },
+        "role_sends_per_s": { "$ref": "#/$defs/nullable_number" },
         "webhook_deliveries_per_s": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": { "$ref": "#/$defs/rates_by_name" }
         },
         "burst": { "$ref": "#/$defs/count" },
-        "question_map_per_s": { "type": "number" }
+        "question_map_per_s": { "$ref": "#/$defs/nullable_number" },
+        "recipients_per_message_by_family": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["mean", "buckets"],
+            "properties": {
+              "mean": { "type": "number" },
+              "buckets": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["recipients", "share"],
+                  "properties": { "recipients": { "type": "number" }, "share": { "type": "number" } }
+                }
+              }
+            }
+          }
+        },
+        "absent_contexts": { "type": "number" },
+        "contexts_per_session": { "type": "number" },
+        "not_offered": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } }
       }
     },
     "counts": {

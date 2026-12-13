@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -186,6 +187,8 @@ type loadWorkload struct {
 	// in a run that declares them (LoadDriver.operationClients). prepareCluster fills it before the
 	// first moment, and nothing changes it after.
 	operationUsers map[string]AuthUserSpec
+	// native is a native run's state (workload_native.go), nil for a run on the listener.
+	native *nativeWorkload
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -334,6 +337,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 		return nil, fmt.Errorf("load workload: event bracket hook %d has no function", i)
 	}
 	w := newLoadWorkload(oc, opts)
+	w.native = newNativeWorkload(oc.Run)
 	w.setupHooks = hooks
 	w.probeControl = newWorkloadProbe(w)
 	for _, target := range []*string{&w.secret, &w.apiToken, &w.webhookSecret} {
@@ -542,12 +546,24 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	for i := range eventSessions {
 		sessionIDs = append(sessionIDs, fmt.Sprintf("load-event-%08d", i+1))
 	}
-	for _, id := range sessionIDs {
-		user, err := NewSessionUser(id, w.secret)
-		if err != nil {
+	if w.native != nil {
+		// A native run's sessions sign as session users of the session account, the absent
+		// contexts' sessions among them, numbered from 1 (nativeAbsentSessionID).
+		_, absent, _ := nativeMaxima(w.oc.Run.Phases, w.native.run.Settings.ContextCap)
+		for i := range absent {
+			sessionIDs = append(sessionIDs, nativeAbsentSessionID(i+1))
+		}
+		if err := w.native.prepareUsers(sessionIDs); err != nil {
 			return nil, err
 		}
-		w.auth.Users = append(w.auth.Users, user)
+	} else {
+		for _, id := range sessionIDs {
+			user, err := NewSessionUser(id, w.secret)
+			if err != nil {
+				return nil, err
+			}
+			w.auth.Users = append(w.auth.Users, user)
+		}
 	}
 	// A run that selects an observer other than core has the observer user, whose grant taps each
 	// generation's inbox, its operation user's among them; a core-only run has none.
@@ -591,6 +607,9 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			ProfPort: server.ProfPort, ClusterPort: server.ClusterPort,
 			StoreDir: filepath.Join(w.oc.WorkDir, "nats", server.Name), Routes: routes,
 		}, "auth")
+		if w.native != nil {
+			opts.NativeAccounts = w.native.accounts
+		}
 		config, err := RenderServerConfig(natsConfTemplate, opts)
 		if err != nil {
 			return nil, err
@@ -601,6 +620,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 		configs = append(configs, name)
 		configBytes = append(configBytes, config...)
+	}
+	if w.native != nil {
+		if err := w.checkNATSVersion(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if w.opts.StartCluster != nil {
 		if err := w.opts.StartCluster(ctx, w.auth, configs); err != nil {
@@ -619,6 +643,10 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	accounts := []map[string]any{}
 	for _, name := range w.auth.Accounts() {
 		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
+	}
+	if w.native != nil {
+		accounts = append(accounts, map[string]any{"name": nativeaccounts.StoreAccount, "jetstream": true},
+			map[string]any{"name": nativeaccounts.SessionAccount, "jetstream": false})
 	}
 	// cluster is what preparation observed: nil until a server answers, then each server that
 	// answered, and the stream once its read is stored. An error from there on answers it as well,
@@ -664,6 +692,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	if w.conn == nil {
 		return cluster, errors.New("load cluster: observer_server is not a configured server")
 	}
+	if w.native != nil {
+		if err := w.provisionNative(readyCtx, cluster); err != nil {
+			return cluster, err
+		}
+	}
 	var err error
 	w.js, err = jetstream.New(w.conn)
 	if err != nil {
@@ -677,10 +710,14 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	readStarted := time.Now().UTC()
 	for {
 		attemptCtx, attemptCancel := context.WithTimeout(readyCtx, 5*time.Second)
-		stream, err = w.js.CreateOrUpdateStream(attemptCtx, jetstream.StreamConfig{
-			Name: bus.Stream, Subjects: append(bus.StreamCarriedSubjects(), "notifications.load.>"), Replicas: len(w.opts.Servers),
-			Storage: jetstream.FileStorage, Retention: jetstream.LimitsPolicy,
-		})
+		if w.native != nil {
+			stream, err = w.js.Stream(attemptCtx, bus.Stream)
+		} else {
+			stream, err = w.js.CreateOrUpdateStream(attemptCtx, jetstream.StreamConfig{
+				Name: bus.Stream, Subjects: append(bus.StreamCarriedSubjects(), "notifications.load.>"), Replicas: len(w.opts.Servers),
+				Storage: jetstream.FileStorage, Retention: jetstream.LimitsPolicy,
+			})
+		}
 		attemptCancel()
 		if err == nil {
 			break
@@ -800,7 +837,15 @@ func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
 		}
 		identities[user.InstanceID] = identity
 	}
-	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: map[string][]string{workloadProject: {"example/load"}}})
+	repositories := map[string][]string{workloadProject: {"example/load"}}
+	if w.native != nil {
+		// fanoutproto's partition-0 authority writer reads the workload's project's repositories
+		// here, as Cipher's: each GitHub audience's, whose events every context follows by the plan.
+		_, _, audiences := nativeMaxima(w.oc.Run.Phases, w.native.run.Settings.ContextCap)
+		repositories[workloadProject] = append(repositories[workloadProject], audiences...)
+		w.native.ledger = newNativeLedger(repositories)
+	}
+	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: repositories})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1011,6 +1056,9 @@ func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generatio
 // Dispatch once its /healthz answers ok with NATS, and the probe once its /metrics answers 200,
 // since it serves no /readyz. A generation whose process ends first fails the wait, naming it.
 func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, program string) error {
+	if program == programFanout {
+		return w.waitFanout(ctx, replica.InstanceID)
+	}
 	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
 	path := "/readyz"
@@ -2294,8 +2342,12 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		return out, err
 	}
 	var err error
-	if err := w.prepareEvaluator(workCtx); err != nil {
-		return out, err
+	// The rule evaluator scrapes the listener's, Dispatch's and the probe's /metrics, none of which a
+	// native run starts, so a native run prepares none.
+	if w.native == nil {
+		if err := w.prepareEvaluator(workCtx); err != nil {
+			return out, err
+		}
 	}
 	// A return before the run's end stops the evaluator as the run's end does.
 	defer func() {
@@ -2338,9 +2390,15 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.moment(workCtx, MomentServersServe, ""); err != nil {
 		return out, err
 	}
+	if w.native != nil {
+		if err := w.startNativeReplicas(workCtx); err != nil {
+			return out, err
+		}
+	}
 	for _, program := range w.oc.Run.Run.Programs {
-		// The probe starts after the setup hooks and the route probe, below.
-		if program.Program == programProbe || (program.Program == programDispatch && !w.oc.Run.Dispatch) {
+		// The probe starts after the setup hooks and the route probe, below; a native run's
+		// fanoutproto replicas have started above.
+		if program.Program == programProbe || program.Program == programFanout || (program.Program == programDispatch && !w.oc.Run.Dispatch) {
 			continue
 		}
 		if len(program.Generations) == 0 {
@@ -2375,8 +2433,10 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.moment(workCtx, MomentFirstGenerationsReady, ""); err != nil {
 		return out, err
 	}
-	if err := w.startEvaluator(workCtx); err != nil {
-		return out, err
+	if w.evaluator != nil {
+		if err := w.startEvaluator(workCtx); err != nil {
+			return out, err
+		}
 	}
 	if w.oc.Run.Dispatch {
 		if err := w.seedDispatch(workCtx); err != nil {
@@ -2386,7 +2446,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.sampleProcesses(workCtx); err != nil {
 		return out, err
 	}
-	profiles, err := committedProfiles()
+	profiles, err := w.profilesFile()
 	if err != nil {
 		return out, err
 	}
@@ -2514,11 +2574,28 @@ func dropConcurrency(knobs map[string]any) (int, error) {
 	return n, nil
 }
 
+// workloadDriver is the session driver a load run's sessions run on, the listener's or the native
+// path's: Sessions and SessionConnections, the role binds, keep-alive interval and record period
+// the workload sets, and the records it reads.
+type workloadDriver interface {
+	Sessions
+	SessionConnections
+	BindRole(ctx context.Context, sessionID, role string) error
+	SetRegistrationInterval(sessionID string, d time.Duration) error
+	Stops() []StopTranscript
+	ResetRecords()
+	Disconnected(sessionID string) (bool, error)
+	Abandon()
+	Arrivals() []RelayFrameArrival
+	driverLedger() DriverLedger
+	connectionGapRecords() ([]ConnectionGap, []SubscriptionDrop)
+}
+
 // workloadSessions is the run's sessions, which carry from step to step. mu guards specs, roles,
 // registrations, step, preparing and dropStops, since the schedule starts sessions and binds roles
 // concurrently (StartConcurrency).
 type workloadSessions struct {
-	*ListenerSessions
+	workloadDriver
 	work *loadWorkload
 	mu   sync.Mutex
 	// specs is each running session's spec as its schedule gave it, with its assigned listener.
@@ -2585,6 +2662,9 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 			break
 		}
 	}
+	if native := s.work.native; native != nil && len(spec.Contexts) == 0 {
+		spec.Contexts = native.contextsFor(spec.ID)
+	}
 	s.mu.Lock()
 	current, carried := s.specs[spec.ID]
 	s.mu.Unlock()
@@ -2593,7 +2673,7 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	}
 	start := spec
 	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
-	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.StartSession(ctx, start) }); err != nil {
+	if err := retryTransientListener(ctx, func() error { return s.workloadDriver.StartSession(ctx, start) }); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -2617,7 +2697,7 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	s.mu.Unlock()
 	slices.Sort(held)
 	for _, role := range held {
-		if err := s.ListenerSessions.BindRole(ctx, spec.ID, role); err != nil {
+		if err := s.workloadDriver.BindRole(ctx, spec.ID, role); err != nil {
 			return err
 		}
 	}
@@ -2630,8 +2710,16 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 // registrations draw them anew, and a registration that narrows them is the costly call, a change
 // of the session consumer's filter. No session starts, so the tracker records no start.
 func (s *workloadSessions) carrySession(ctx context.Context, current, spec SessionSpec) error {
-	if spec.Listener != current.Listener {
+	if spec.Listener != current.Listener && s.work.native == nil {
 		if err := s.MoveSession(ctx, spec.ID, spec.Listener); err != nil {
+			return err
+		}
+	}
+	// A native session's contexts are its step's plan's: they follow the step's audiences.
+	if reshape, ok := s.workloadDriver.(interface {
+		ReshapeContexts(context.Context, SessionSpec) error
+	}); ok && !slices.EqualFunc(spec.Contexts, current.Contexts, sameSessionContext) {
+		if err := reshape.ReshapeContexts(ctx, spec); err != nil {
 			return err
 		}
 	}
@@ -2656,7 +2744,7 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 }
 
 func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
-	if err := s.ListenerSessions.StopSession(ctx, id); err != nil {
+	if err := s.workloadDriver.StopSession(ctx, id); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -2776,7 +2864,7 @@ func retryTransientListener(ctx context.Context, fn func() error) error {
 }
 
 func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
-	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.FollowTopics(ctx, id, topics) }); err != nil {
+	if err := retryTransientListener(ctx, func() error { return s.workloadDriver.FollowTopics(ctx, id, topics) }); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -2790,11 +2878,11 @@ func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics [
 
 func (s *workloadSessions) SendRole(ctx context.Context, from, role, text string) error {
 	s.work.tracker.RecordRoleSend(time.Now().UTC())
-	return s.ListenerSessions.SendRole(ctx, from, role, text)
+	return s.workloadDriver.SendRole(ctx, from, role, text)
 }
 
 func (s *workloadSessions) MoveSession(ctx context.Context, id, listener string) error {
-	if err := s.ListenerSessions.MoveSession(ctx, id, listener); err != nil {
+	if err := s.workloadDriver.MoveSession(ctx, id, listener); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -2806,7 +2894,7 @@ func (s *workloadSessions) MoveSession(ctx context.Context, id, listener string)
 }
 
 func (s *workloadSessions) SetAnswerPolicy(id string, policy AnswerPolicy) error {
-	if err := s.ListenerSessions.SetAnswerPolicy(id, policy); err != nil {
+	if err := s.workloadDriver.SetAnswerPolicy(id, policy); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -2837,20 +2925,36 @@ func (s *workloadSessions) spec(id string) (SessionSpec, bool) {
 }
 
 // absentSessions is the set of running sessions whose answer policy reads no frame
-// (AnswerPolicy.Absent).
+// (AnswerPolicy.Absent); on a native run, their contexts, <sid>/<ctx>, the recipients the native
+// ledger names (nativeAbsent).
 func (s *workloadSessions) absentSessions() map[string]bool {
 	absent := map[string]bool{}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for id, spec := range s.specs {
 		if spec.Policy.Absent {
 			absent[id] = true
 		}
 	}
+	s.mu.Unlock()
+	if s.work.native != nil {
+		return s.work.nativeAbsent(s, absent)
+	}
 	return absent
 }
 
+// eligibility is the run's own record of who may receive each stored message: the native ledger
+// on a native run, and the recipient ledger on the listener.
+func (w *loadWorkload) eligibility() eligibility {
+	if w.native != nil {
+		return w.native.ledger
+	}
+	return w.ledger
+}
+
 func (w *loadWorkload) liveReplicas() []ReplicaProcess {
+	if w.native != nil {
+		return w.nativeReplicas()
+	}
 	var replicas []ReplicaProcess
 	for _, program := range w.oc.Run.Run.Programs {
 		if program.Program != programListener || program.Edge {
@@ -3328,34 +3432,57 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		// The corpus replays in place of the profile's webhook axis (README "replay_rate_per_s").
 		schedule.Webhooks = nil
 	}
+	if w.native != nil {
+		schedule = nativeSchedule(schedule)
+		plan, err := planNative(&schedule, w.native.run.Settings.ContextCap)
+		if err != nil {
+			return fmt.Errorf("load workload: phase %s step %d: %w", phase.Name, index, err)
+		}
+		w.native.mu.Lock()
+		w.native.plan = plan
+		w.native.mu.Unlock()
+	}
 	// The run's first step makes the session driver, and each later step carries its sessions: it
 	// stops the sessions its schedule drops (beginStep), starts those it adds, and the run's end
 	// abandons them (abandonSessions).
 	if w.sessions == nil {
-		listeners := map[string]*listenerclient.Client{}
-		for _, replica := range w.liveReplicas() {
-			listeners[replica.InstanceID] = w.clients[replica.InstanceID]
-		}
-		driver, err := NewListenerSessions(ListenerSessionsConfig{
-			Connect: func(id string) (*nats.Conn, error) {
-				user, ok := w.auth.User("session-" + id)
-				if !ok {
-					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
-				}
-				return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
-			}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
-		})
-		if err != nil {
-			return err
+		var driver workloadDriver
+		if w.native != nil {
+			native, err := w.newNativeDriver(schedule.Seed)
+			if err != nil {
+				return err
+			}
+			driver = native
+		} else {
+			listeners := map[string]*listenerclient.Client{}
+			for _, replica := range w.liveReplicas() {
+				listeners[replica.InstanceID] = w.clients[replica.InstanceID]
+			}
+			listener, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect: func(id string) (*nats.Conn, error) {
+					user, ok := w.auth.User("session-" + id)
+					if !ok {
+						return nil, fmt.Errorf("load workload: no authorization for session %s", id)
+					}
+					return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
+				}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
+			})
+			if err != nil {
+				return err
+			}
+			driver = listener
 		}
 		w.recordMu.Lock()
-		w.sessions = &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+		w.sessions = &workloadSessions{workloadDriver: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
 		w.recordMu.Unlock()
 	}
 	sessions := w.sessions
 	eventContext := &EventContext{Sessions: sessions, Replicas: w.liveReplicas(), SettleBound: w.oc.Run.Settle,
 		ObserverServer: w.oc.Run.Run.ObserverServer, ReplicaController: workloadReplicas{work: w, sessions: sessions},
 		NATSController: w.opts.NATSController, BracketHooks: slices.Clone(w.opts.EventBracketHooks)}
+	if w.native != nil {
+		eventContext.Native = &nativeEventContext{work: w, sessions: sessions}
+	}
 	// A run that names no probe leaves the interface nil, never a nil *workloadProbe in it.
 	if w.probeControl != nil {
 		eventContext.Probe = w.probeControl
@@ -3427,6 +3554,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := sessions.beginStep(ctx, fmt.Sprintf("phase %s step %d", phase.Name, index), schedule); err != nil {
 		return err
 	}
+	if w.native != nil {
+		if err := w.startAbsent(ctx, sessions, w.native.plan); err != nil {
+			return err
+		}
+	}
 	// The step prepares first: its sessions start and its roles bind. Its window is its schedule's
 	// (README "ramp" and "duration"): it starts when the schedule's clock starts, its steady window
 	// at the ramp's end, and it ends with the schedule, before the settle, so neither the
@@ -3459,8 +3591,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sessions.recordRegistrations()
 		sessions.mu.Lock()
 		live, held := len(sessions.specs), len(sessions.roles)
+		if w.native != nil {
+			live -= len(w.native.plan.absent)
+		}
 		sessions.mu.Unlock()
 		w.tracker.RecordGaugeSample(time.Now().UTC(), live, held)
+		if w.native != nil {
+			w.recordNativeGauge(sessions)
+		}
 		start, err := w.sampleConsumers(ctx, previous)
 		if err != nil {
 			return start, err
@@ -3536,6 +3674,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		frames := sessions.Transcripts()
 		comparisonCut := time.Now().UTC()
 		stored := []StoredMessage{}
+		eligibleByFamily := map[string][]int{}
 		var bytesRead uint64
 		for _, message := range w.tracker.StoredAfter(firstSeq) {
 			if message.StoredAt.Before(rampEnd) || !message.StoredAt.Before(ended) {
@@ -3543,7 +3682,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			}
 			stored = append(stored, message)
 			bytesRead += uint64(message.Bytes)
-			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
+			result := w.eligibility().EligibleRecipients(message)
+			w.tracker.RecordEligibleRecipients(message.StreamSeq, result.ByKind)
+			eligibleByFamily[bus.SubjectFamily(message.Subject)] = append(eligibleByFamily[bus.SubjectFamily(message.Subject)], len(result.Recipients))
 		}
 		absent := sessions.absentSessions()
 		accounting := DeliveryAccounting{Registrations: registrations}
@@ -3552,7 +3693,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if fault != nil && phase.Fault.Name == "drop_after_storage" {
 			accounting.OnLost = func(lost LostDelivery) { cut.Lost = append(cut.Lost, lost) }
 		}
-		counts := accounting.CountStorageToReceipt(stored, w.ledger, frames, absent)
+		counts := accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
 			select {
@@ -3630,7 +3771,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
-			"offered":  w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
+			"offered":  w.phaseOffered(rampEnd, ended, eligibleByFamily), "counts": counts,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
@@ -3724,6 +3865,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 	}
 	options.Message = func(ctx context.Context, message ProfileMessage) error {
+		if w.native != nil {
+			id := fmt.Sprintf("load-%d", w.readID.Add(1))
+			return w.publishOffered(ctx, message.Subject, listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
+				Topic: message.Subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"})
+		}
 		client, err := firstClient()
 		if err != nil {
 			return err
@@ -3886,7 +4032,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			Outstanding: []LostDelivery{}, Absent: []string{}}
 		absent := sessions.absentSessions()
 		settle.LiveWork = (DeliveryAccounting{OnLost: func(lost LostDelivery) { settle.Outstanding = append(settle.Outstanding, lost) }}).
-			CountStorageToReceipt(w.tracker.StoredAfter(firstSeq), w.ledger, sessions.Transcripts(), absent)
+			CountStorageToReceipt(w.tracker.StoredAfter(firstSeq), w.eligibility(), sessions.Transcripts(), absent)
 		settle.Absent = append(settle.Absent, slices.Sorted(maps.Keys(absent))...)
 	}
 	factor, err := strconv.ParseFloat(profile.Scale, 64)
@@ -3925,7 +4071,7 @@ func (w *loadWorkload) bindRole(ctx context.Context, sessions *workloadSessions,
 	if _, ok := sessions.spec(id); !ok {
 		return fmt.Errorf("load workload: role holder %s is absent", id)
 	}
-	if err := sessions.ListenerSessions.BindRole(ctx, id, role); err != nil {
+	if err := sessions.workloadDriver.BindRole(ctx, id, role); err != nil {
 		return err
 	}
 	sessions.mu.Lock()
@@ -3947,7 +4093,7 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 		if len(stored) == 0 {
 			return nil
 		}
-		counts := (DeliveryAccounting{}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
+		counts := (DeliveryAccounting{}).CountStorageToReceipt(stored, w.eligibility(), sessions.Transcripts(), absent)
 		if counts.Lost == 0 || !time.Now().Before(until) {
 			return nil
 		}
@@ -3963,7 +4109,7 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 // faults on the step's sessions and the run's stream, whose waits are the event context e's.
 func (w *loadWorkload) faultContext(sessions *workloadSessions, e *EventContext) *FaultContext {
 	return &FaultContext{ReadListenerMetrics: w.readListenerMetrics, CountAtSendBuild: w.countAtSendBuild,
-		LosePublishAnswer: w.losePublishAnswer(sessions, e), PauseFormerHolder: w.pauseFormerHolder(sessions),
+		LosePublishAnswer: w.losePublishAnswer(sessions, e), PauseFormerHolder: w.pauseFormerHolderOf(sessions),
 		TransferUnreadMail: w.transferUnreadMail(sessions), ExpireStream: w.expireStream(sessions)}
 }
 
@@ -4091,7 +4237,7 @@ func faultRoleSessions(sessions *workloadSessions) (role, former, next, sender s
 // from sender through its listener, and records each send as sender read it.
 func publishMarked(ctx context.Context, sessions *workloadSessions, act *StoreFaultAct, sender string, first, count int) {
 	for i := first; i < first+count; i++ {
-		err := sessions.ListenerSessions.SendRole(ctx, sender, act.Role, fmt.Sprintf("%s %d", act.Marker, i))
+		err := sessions.workloadDriver.SendRole(ctx, sender, act.Role, fmt.Sprintf("%s %d", act.Marker, i))
 		act.Sends = append(act.Sends, faultSend(sender, contracts.RoleTopicPrefix+act.Role, err, time.Now().UTC()))
 	}
 }
@@ -4310,7 +4456,7 @@ func (w *loadWorkload) expireStream(sessions *workloadSessions) StoreFaultInject
 					return err
 				}
 				for i := range faultMessages {
-					sendErr := sessions.ListenerSessions.SendDirect(ctx, sender, target, fmt.Sprintf("%s %d", act.Marker, i))
+					sendErr := sessions.workloadDriver.SendDirect(ctx, sender, target, fmt.Sprintf("%s %d", act.Marker, i))
 					act.Sends = append(act.Sends, faultSend(sender, target, sendErr, time.Now().UTC()))
 				}
 				act.Stored, err = w.markedMessages(ctx, act.Fence, act.Marker, func(subject string) bool { return onAgentSubject(subject, target) })

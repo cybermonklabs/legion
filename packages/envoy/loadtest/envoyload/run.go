@@ -1232,7 +1232,13 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 	switch {
 	case e.Event == "kill_delivering_replica" && rf.Driver == DriverNative:
 		if _, named := params["machine_id"]; named {
-			c.add("%s: machine_id is refused on a native run: the kill takes the fanoutproto replica that owns the partitions of the recipients of the messages in flight", where)
+			c.add("%s: machine_id is refused on a native run: the kill takes its replica by the owner records", where)
+		}
+		switch owner := eventString(params, "owner"); {
+		case owner == "" || owner == killOwnerPartitions:
+		case owner == killOwnerRouter && rf.Native != nil && rf.Native.Layout == NativeLayoutRouter:
+		default:
+			c.add("%s: owner %q is not %s, or %s on the read-once arm", where, owner, killOwnerPartitions, killOwnerRouter)
 		}
 	case e.Event == "kill_delivering_replica", e.Event == "rolling_restart":
 		machine := eventString(params, "machine_id")

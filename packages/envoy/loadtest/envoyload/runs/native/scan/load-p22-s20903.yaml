@@ -5,9 +5,10 @@ seed: 20903
 native:
   layout: scan
   partitions: 22
+  stopped_replicas: 1
 builds:
   - program: fanoutproto
-    commit: head
+    commit: benchmark
   - program: nats-server
 programs:
   - program: fanoutproto

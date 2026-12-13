@@ -5,9 +5,10 @@ seed: 20905
 native:
   layout: router
   partitions: 10
+  stopped_replicas: 1
 builds:
   - program: fanoutproto
-    commit: head
+    commit: benchmark
   - program: nats-server
 programs:
   - program: fanoutproto

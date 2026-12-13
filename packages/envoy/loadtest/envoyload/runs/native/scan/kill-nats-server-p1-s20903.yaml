@@ -1,0 +1,26 @@
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20903
+native:
+  layout: scan
+  partitions: 1
+  stopped_replicas: 1
+builds:
+  - program: fanoutproto
+    commit: benchmark
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: kill-nats-server
+    scale: "1"
+    ramp: 2m
+    duration: 15m
+    events:
+      - event: kill_nats_server
+        at: 9m
+        server: nats-2
+        down_for: 1m
+settle:
+  bound: 2m

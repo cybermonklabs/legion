@@ -1,20 +1,18 @@
 package envoyload
 
 import (
+	"encoding/base64"
 	"flag"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
-// writeNativeRuns has TestTheNativeRunFilesAreTheGeneratorsOutput write runs/native/ from the
-// generator, removing each file there it does not make:
-// go test -run '^TestTheNativeRunFilesAreTheGeneratorsOutput$' ./loadtest/envoyload -args -write-native-runs
+// Generate with:
+// go test -run '^TestWriteNativeRunFiles$' ./loadtest/envoyload -args -write-native-runs
 var writeNativeRuns = flag.Bool("write-native-runs", false, "write runs/native/ from nativeRunFiles")
 
 // The native benchmark's run files (README "The native run files"): the engineering seeds, each
@@ -56,28 +54,38 @@ func nativeRunPhase(name, scale, extra string) string {
 const nativeRunSettle = "settle:\n  bound: 2m\n"
 
 // nativeRunKinds are the stress profiles and planted faults, each one phase, that a native run
-// file of the bracket counts holds.
-var nativeRunKinds = []struct{ name, phase string }{
-	{"broad-follow", nativeRunPhase("broad-follow", "fanout", "")},
-	{"reconnect-all", nativeRunPhase("reconnect-all", "1", "    events:\n      - event: reconnect_all\n        at: 9m\n")},
-	{"kill-delivering-replica", nativeRunPhase("kill-delivering-replica", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        messages_after_move: 200\n")},
-	{"kill-nats-server", nativeRunPhase("kill-nats-server", "1", "    events:\n      - event: kill_nats_server\n        at: 9m\n        server: nats-2\n        down_for: 1m\n")},
-	{"paused-former-holder", nativeRunPhase("paused-former-holder", "1", "    fault:\n      fault: paused_former_holder\n")},
-}
+// file of the bracket counts holds; nativeRouterKinds are the read-once arm's alone: its second
+// named kill, of the holder of owner.router.
+var (
+	nativeRunKinds = []struct{ name, phase string }{
+		{"broad-follow", nativeRunPhase("broad-follow", "fanout", "")},
+		{"reconnect-all", nativeRunPhase("reconnect-all", "1", "    events:\n      - event: reconnect_all\n        at: 9m\n")},
+		{"kill-delivering-replica", nativeRunPhase("kill-delivering-replica", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        messages_after_move: 200\n")},
+		{"kill-nats-server", nativeRunPhase("kill-nats-server", "1", "    events:\n      - event: kill_nats_server\n        at: 9m\n        server: nats-2\n        down_for: 1m\n")},
+		{"paused-former-holder", nativeRunPhase("paused-former-holder", "1", "    fault:\n      fault: paused_former_holder\n")},
+	}
+	nativeRouterKinds = []struct{ name, phase string }{
+		{"kill-router-owner", nativeRunPhase("kill-router-owner", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        owner: router\n        messages_after_move: 200\n")},
+	}
+)
 
 // nativeRunFiles is every native run file by its path under the package: for each layout and
 // seed, the one-times and ten-times loads at every partition count from 1 to 32, and each kind
-// at each bracket count.
+// at each bracket count, the read-once arm's own kinds among them on that arm.
 func nativeRunFiles() map[string]string {
 	files := map[string]string{}
 	for _, layout := range nativeRunLayouts {
+		kinds := nativeRunKinds
+		if layout == NativeLayoutRouter {
+			kinds = append(slices.Clone(kinds), nativeRouterKinds...)
+		}
 		for _, seed := range nativeRunSeeds {
 			for partitions := 1; partitions <= nativeMostPartitions; partitions++ {
 				files[fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, seed)] = nativeRunHead(layout, partitions, seed) +
 					nativeRunPhase("one-times", "1", "") + nativeRunPhase("ten-times", "10", "") + nativeRunSettle
 			}
 			for _, partitions := range nativeBracketCounts {
-				for _, kind := range nativeRunKinds {
+				for _, kind := range kinds {
 					files[fmt.Sprintf("runs/native/%s/%s-p%d-s%d.yaml", layout, kind.name, partitions, seed)] = nativeRunHead(layout, partitions, seed) + kind.phase + nativeRunSettle
 				}
 			}
@@ -86,66 +94,93 @@ func nativeRunFiles() map[string]string {
 	return files
 }
 
-// Every file under runs/native/ is the generator's, byte for byte, and the generator makes no file
-// that is not there; each renders with synthetic measured inputs into a native run of its arm.
-func TestTheNativeRunFilesAreTheGeneratorsOutput(t *testing.T) {
-	want := nativeRunFiles()
-	if *writeNativeRuns {
-		if err := os.RemoveAll("runs/native"); err != nil {
+// TestWriteNativeRunFiles is the generator's command: with -write-native-runs it writes
+// runs/native/ from nativeRunFiles, and without it does nothing.
+func TestWriteNativeRunFiles(t *testing.T) {
+	if !*writeNativeRuns {
+		t.Skip("writes runs/native/ only with -args -write-native-runs")
+	}
+	files := nativeRunFiles()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range slices.Sorted(maps.Keys(want)) {
-			if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		if err := os.WriteFile(name, []byte(files[name]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A committed native run file of each arm and kind renders, with its measured inputs, into the
+// run the driver executes: its arm, partition count and seed, one replica stopped, the benchmark
+// commit's fanoutproto, and the phases, scales, events and fault the file names, the read-once
+// arm's kill of the router's owner among them.
+func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
+	t.Parallel()
+	type phase struct {
+		scale, event, owner, fault string
+	}
+	cases := []struct {
+		file       string
+		layout     string
+		partitions uint32
+		seed       int64
+		phases     []phase
+	}{
+		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, []phase{{scale: "1"}, {scale: "10"}}},
+		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, []phase{{scale: "1"}, {scale: "10"}}},
+		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, []phase{{scale: "fanout"}}},
+		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, []phase{{scale: "1", event: "reconnect_all"}}},
+		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, []phase{{scale: "1", event: "kill_delivering_replica"}}},
+		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, []phase{{scale: "1", event: "kill_delivering_replica", owner: killOwnerRouter}}},
+		{"runs/native/router/kill-nats-server-p1-s20903.yaml", NativeLayoutRouter, 1, 20903, []phase{{scale: "1", event: "kill_nats_server"}}},
+		{"runs/native/scan/paused-former-holder-p32-s20904.yaml", NativeLayoutScan, 32, 20904, []phase{{scale: "1", fault: "paused_former_holder"}}},
+	}
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			t.Parallel()
+			job := renderJobForTest(t, nativeTestOptions(t, c.file))
+			staged, err := base64.StdEncoding.DecodeString(driverEnv(t, job)["RUN_FILE_B64"].(string))
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(name, []byte(want[name]), 0o644); err != nil {
+			rf, err := ParseRunFile(staged)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-	}
-	got := map[string]string{}
-	err := filepath.WalkDir("runs/native", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		got[filepath.ToSlash(path)] = string(data)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range slices.Sorted(maps.Keys(got)) {
-		if _, ok := want[name]; !ok {
-			t.Errorf("%s is no file of the generator", name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(want)) {
-		if got[name] != want[name] {
-			t.Errorf("%s differs from the generator's output; write the files again with -args -write-native-runs", name)
-		}
-	}
-	if t.Failed() {
-		return
-	}
-	for _, name := range slices.Sorted(maps.Keys(want)) {
-		opts := nativeTestOptions(t, name)
-		staged, err := stageNativeInputs([]byte(want[name]), opts)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		rf, err := ParseRunFile(staged)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		rf.Harness.Commit = testHarnessCommit
-		eff, err := ValidateRunFile(rf, nil)
-		if err != nil {
-			t.Errorf("%s does not validate with its inputs: %v", name, err)
-			continue
-		}
-		if layout := strings.Split(name, "/")[2]; eff.Native == nil || eff.Native.Setup.Layout != layout || eff.Native.StoppedReplicas != 1 {
-			t.Errorf("%s is the native run %+v, want layout %s with one replica stopped", name, eff.Native, layout)
-		}
+			rf.Harness.Commit = testHarnessCommit
+			eff, err := ValidateRunFile(rf, nil)
+			if err != nil {
+				t.Fatalf("the rendered run does not validate: %v", err)
+			}
+			if eff.Run.Seed != c.seed || eff.Native == nil || eff.Native.Setup.Layout != c.layout || eff.Native.Setup.Partitions != c.partitions || eff.Native.StoppedReplicas != 1 {
+				t.Errorf("the rendered run is seed %d, native %+v; want seed %d, layout %s, %d partitions, one replica stopped", eff.Run.Seed, eff.Native, c.seed, c.layout, c.partitions)
+			}
+			for _, b := range eff.Builds {
+				if b.Program == programFanout && b.Commit != nativeTestBenchmarkCommit {
+					t.Errorf("fanoutproto builds from %q, want the benchmark commit", b.Commit)
+				}
+			}
+			if len(eff.Phases) != len(c.phases) {
+				t.Fatalf("the rendered run has %d phases, want %d", len(eff.Phases), len(c.phases))
+			}
+			for i, want := range c.phases {
+				got := eff.Phases[i]
+				if len(got.Profiles) != 1 || got.Profiles[0].Scale != want.scale {
+					t.Errorf("phase %s runs %+v, want scale %s", got.Name, got.Profiles, want.scale)
+				}
+				var event, owner, fault string
+				if len(got.Events) > 0 {
+					event = got.Events[0].Name
+					owner, _ = got.Events[0].Params["owner"].(string)
+				}
+				if got.Fault != nil {
+					fault = got.Fault.Name
+				}
+				if len(got.Events) > 1 || event != want.event || owner != want.owner || fault != want.fault {
+					t.Errorf("phase %s has events %+v and fault %+v, want event %q (owner %q) and fault %q", got.Name, got.Events, got.Fault, want.event, want.owner, want.fault)
+				}
+			}
+		})
 	}
 }

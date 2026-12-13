@@ -480,6 +480,9 @@ func (f *dropFault) arm(context.Context) error {
 	}
 	f.rec.Fields["every"] = every
 	admitter, ok := f.e.Sessions.(frameAdmitter)
+	if driven, wraps := f.e.Sessions.(interface{ admitter() (frameAdmitter, bool) }); wraps {
+		admitter, ok = driven.admitter()
+	}
 	if !ok {
 		return f.fail(errors.New("drop_after_storage needs a sessions driver with a frame admission filter"))
 	}

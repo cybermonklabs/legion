@@ -1,0 +1,25 @@
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20905
+native:
+  layout: scan
+  partitions: 8
+  stopped_replicas: 1
+builds:
+  - program: fanoutproto
+    commit: benchmark
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: kill-delivering-replica
+    scale: "1"
+    ramp: 2m
+    duration: 15m
+    events:
+      - event: kill_delivering_replica
+        at: 9m
+        messages_after_move: 200
+settle:
+  bound: 2m

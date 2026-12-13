@@ -41,14 +41,48 @@ func nativeRoutedFamily(family string) bool {
 	return slices.Contains(nativeTopicFamilies, family) || slices.Contains(nativeSessionFamilies, family) || family == nativeGitHubFamily
 }
 
-// NativeSettings are a version's native inputs as fan-out's settings table takes them.
+// NativeSettings are a version's native inputs as the run applies them: M of each reserved stream
+// on the run's hub, S and fan-out's B_w of each as fan-out's settings, fan-out's declared writer
+// count on each, and τ; ρ is checked and recorded only, since fan-out's admitter takes no
+// clock-rate error.
 type NativeSettings struct {
-	ContextCap             int
-	Replicas               int
-	MailboxesSoftLimit     uint64
-	NotificationsSoftLimit uint64
-	ReadingAge             time.Duration
-	WriterBytes            uint64
+	ContextCap                 int
+	Replicas                   int
+	MailboxesHardLimit         int64
+	NotificationsHardLimit     int64
+	MailboxesSoftLimit         uint64
+	NotificationsSoftLimit     uint64
+	ReadingAge                 time.Duration
+	ClockRateError             float64
+	MailboxesWriterBytes       uint64
+	NotificationsWriterBytes   uint64
+	MailboxesFanoutWriters     uint64
+	NotificationsFanoutWriters uint64
+}
+
+// fanoutWriterShortfalls refuses, by stream and path, a declared fan-out writer count below the
+// writers setup starts on that stream. B_w bounds one declared writer, which is one partition
+// owner on one stream, and on the read-once arm also the router's writer on ENVOY_NOTIFICATIONS
+// (plan v29, decision 26); a service replica's count never stands for them.
+func fanoutWriterShortfalls(setup NativeSetup, s NativeSettings) []error {
+	router := uint64(0)
+	if setup.Layout == NativeLayoutRouter {
+		router = 1
+	}
+	var errs []error
+	for _, w := range []struct {
+		stream             string
+		declared, required uint64
+	}{
+		{native.MailboxStream, s.MailboxesFanoutWriters, uint64(setup.Partitions)},
+		{bus.Stream, s.NotificationsFanoutWriters, uint64(setup.Partitions) + router},
+	} {
+		if w.declared < w.required {
+			errs = append(errs, fmt.Errorf("native_inputs.reserved_streams.%s.writers[%s].cells %d is below the %d fan-out writers a %s run of %d partitions starts on that stream",
+				w.stream, fanoutWriterClass, w.declared, w.required, setup.Layout, setup.Partitions))
+		}
+	}
+	return errs
 }
 
 // RequireMeasuredNative is the native inputs of version, the version a native run reads, once it
@@ -56,8 +90,9 @@ type NativeSettings struct {
 // axis a native run offers whose value is assumed, or that names no capture; each native axis it
 // lacks; a family histogram for a family bus.SubjectFamily does not name, a stored family a routed
 // class carries with no histogram, and a family fan-out copies nowhere whose histogram names a
-// recipient; and each of native_inputs that is missing, has no source or capture, or is not a
-// value fan-out's settings table takes. It never puts a value in place of a missing one.
+// recipient; and each of native_inputs that is missing, has no source or capture, is not a value
+// fan-out's settings table takes, or is a soft limit its terms do not give (readReservedStream).
+// It never puts a value in place of a missing one.
 func RequireMeasuredNative(version ProfileVersion) (NativeSettings, error) {
 	var errs []error
 	refuse := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
@@ -109,8 +144,8 @@ func RequireMeasuredNative(version ProfileVersion) (NativeSettings, error) {
 	return settings, nil
 }
 
-// nativeSettings reads each of inputs as fan-out's settings table reads its row (cmd/fanoutproto's
-// readSettings), refusing by name each that is missing, unsourced or not such a value.
+// nativeSettings reads inputs, refusing by name each that is missing, unsourced or not such a
+// value. τ has a recorded default of 2 seconds, which the profile must still declare.
 func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 	if inputs == nil {
 		inputs = &NativeInputs{}
@@ -118,16 +153,14 @@ func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 	var s NativeSettings
 	var errs []error
 	read := func(name string, input *NativeInput, parse func(string) error) {
-		switch {
-		case input == nil || strings.TrimSpace(input.Value) == "":
-			errs = append(errs, fmt.Errorf("native_inputs.%s is missing: fan-out's setting has no default", name))
-		case strings.TrimSpace(input.Source) == "" || strings.TrimSpace(input.Capture) == "":
-			errs = append(errs, fmt.Errorf("native_inputs.%s needs its source and its capture", name))
-		default:
-			if err := parse(strings.TrimSpace(input.Value)); err != nil {
-				errs = append(errs, fmt.Errorf("native_inputs.%s %q: %w", name, input.Value, err))
+		raw, err := readNativeInput("native_inputs."+name, input)
+		if err == nil {
+			err = parse(raw)
+			if err != nil {
+				err = fmt.Errorf("native_inputs.%s %q: %w", name, raw, err)
 			}
 		}
+		errs = append(errs, err)
 	}
 	whole := func(into *int, low, high int) func(string) error {
 		return func(raw string) error {
@@ -139,20 +172,8 @@ func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 			return nil
 		}
 	}
-	bytes := func(into *uint64) func(string) error {
-		return func(raw string) error {
-			n, err := strconv.ParseUint(raw, 10, 64)
-			if err != nil || n == 0 {
-				return errors.New("want a positive whole number of bytes")
-			}
-			*into = n
-			return nil
-		}
-	}
 	read("context_cap", inputs.ContextCap, whole(&s.ContextCap, 1, native.SessionContextsMaxIDs))
 	read("replicas", inputs.Replicas, whole(&s.Replicas, 1, math.MaxInt32))
-	read("mailboxes_soft_limit", inputs.MailboxesSoftLimit, bytes(&s.MailboxesSoftLimit))
-	read("notifications_soft_limit", inputs.NotificationsSoftLimit, bytes(&s.NotificationsSoftLimit))
 	read("reading_age", inputs.ReadingAge, func(raw string) error {
 		d, err := time.ParseDuration(raw)
 		if err != nil || d <= 0 {
@@ -161,7 +182,25 @@ func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 		s.ReadingAge = d
 		return nil
 	})
-	read("writer_bytes", inputs.WriterBytes, bytes(&s.WriterBytes))
+	read("clock_rate_error", inputs.ClockRateError, func(raw string) error {
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil || n < 0 || n >= 1 || math.IsNaN(n) || math.IsInf(n, 0) {
+			return errors.New("want a finite clock-rate error from 0 inclusive to 1 exclusive")
+		}
+		s.ClockRateError = n
+		return nil
+	})
+	for _, stream := range slices.Sorted(maps.Keys(inputs.ReservedStreams)) {
+		if stream != native.MailboxStream && stream != bus.Stream {
+			errs = append(errs, fmt.Errorf("native_inputs.reserved_streams.%s: the run writes no such reserved stream", stream))
+		}
+	}
+	mailboxes, err := readReservedStream(native.MailboxStream, inputs.ReservedStreams[native.MailboxStream])
+	errs = append(errs, err)
+	notifications, err := readReservedStream(bus.Stream, inputs.ReservedStreams[bus.Stream])
+	errs = append(errs, err)
+	s.MailboxesHardLimit, s.MailboxesSoftLimit, s.MailboxesWriterBytes, s.MailboxesFanoutWriters = mailboxes.hard, mailboxes.soft, mailboxes.writer, mailboxes.writerCells
+	s.NotificationsHardLimit, s.NotificationsSoftLimit, s.NotificationsWriterBytes, s.NotificationsFanoutWriters = notifications.hard, notifications.soft, notifications.writer, notifications.writerCells
 	return s, errors.Join(errs...)
 }
 

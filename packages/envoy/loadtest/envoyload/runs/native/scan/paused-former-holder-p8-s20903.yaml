@@ -1,0 +1,23 @@
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20903
+native:
+  layout: scan
+  partitions: 8
+  stopped_replicas: 1
+builds:
+  - program: fanoutproto
+    commit: benchmark
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: paused-former-holder
+    scale: "1"
+    ramp: 2m
+    duration: 15m
+    fault:
+      fault: paused_former_holder
+settle:
+  bound: 2m

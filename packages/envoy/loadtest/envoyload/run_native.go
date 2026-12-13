@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -23,7 +24,21 @@ var fanoutDriverSettings = []string{
 	"ENVOY_FANOUT_LAYOUT", "ENVOY_FANOUT_NATS_URLS", "ENVOY_FANOUT_CREDENTIALS_FILE", "ENVOY_FANOUT_HOLDER",
 	"ENVOY_FANOUT_PARTITIONS", "ENVOY_FANOUT_CONTEXT_CAP", "ENVOY_FANOUT_PROJECTS", "ENVOY_FANOUT_CIPHER_URL",
 	"ENVOY_FANOUT_CIPHER_TOKEN_FILE", "ENVOY_FANOUT_MAILBOXES_SOFT_LIMIT", "ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT",
-	"ENVOY_FANOUT_READING_AGE", "ENVOY_FANOUT_WRITER_BYTES",
+	"ENVOY_FANOUT_READING_AGE", "ENVOY_FANOUT_MAILBOXES_WRITER_BYTES", "ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES",
+}
+
+// nativeInputEnv are the settings of each replica that come from the measured version's native
+// inputs: each reserved stream's S and fan-out's own B_w on it, and τ. ρ is no setting of
+// fanoutproto: its admitter takes no clock-rate error, so the run checks and records ρ only.
+func nativeInputEnv(s NativeSettings) map[string]string {
+	return map[string]string{
+		"ENVOY_FANOUT_CONTEXT_CAP":                strconv.Itoa(s.ContextCap),
+		"ENVOY_FANOUT_MAILBOXES_SOFT_LIMIT":       strconv.FormatUint(s.MailboxesSoftLimit, 10),
+		"ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT":   strconv.FormatUint(s.NotificationsSoftLimit, 10),
+		"ENVOY_FANOUT_READING_AGE":                s.ReadingAge.String(),
+		"ENVOY_FANOUT_MAILBOXES_WRITER_BYTES":     strconv.FormatUint(s.MailboxesWriterBytes, 10),
+		"ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES": strconv.FormatUint(s.NotificationsWriterBytes, 10),
+	}
 }
 
 // profilesOf is the profiles file rf's phases resolve against: the committed one for a run on the
@@ -166,6 +181,9 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 		native.Settings = *settled
 		if native.StoppedReplicas >= settled.Replicas {
 			c.add("native.stopped_replicas %d leaves none of native_inputs.replicas %d serving", native.StoppedReplicas, settled.Replicas)
+		}
+		for _, err := range fanoutWriterShortfalls(native.Setup, *settled) {
+			c.add("%w", err)
 		}
 	}
 	eff.Native = native

@@ -42,7 +42,7 @@ func TestTheNativeDriverDeliversAFollowedTopicAndADirectMessageWithReceipts(t *t
 	const topic = "notifications.team.native-driver"
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{scan.Durable(0)}, SessionIDs: []string{sender, recipient}})
 	operator := rig.Connect(t, 0, rig.Operator)
-	if _, err := ApplyNativeSetup(testwait.Context(t), operator, NativeSetup{Layout: NativeLayoutScan, Partitions: 1}); err != nil {
+	if _, err := ApplyNativeSetup(testwait.Context(t), operator, NativeSetup{Layout: NativeLayoutScan, Partitions: 1}, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
 		t.Fatalf("the run's native setup: %v", err)
 	}
 	startFanoutProto(t, rig)
@@ -105,6 +105,15 @@ func TestTheNativeDriverDeliversAFollowedTopicAndADirectMessageWithReceipts(t *t
 	js, err := jetstream.New(operator)
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
+	}
+	for name, want := range map[string]int64{native.MailboxStream: 64 << 20, "ENVOY_NOTIFICATIONS": 32 << 20} {
+		stream, err := js.Stream(testwait.Context(t), name)
+		if err != nil {
+			t.Fatalf("read the setup's stream %s: %v", name, err)
+		}
+		if got := stream.CachedInfo().Config.MaxBytes; got != want {
+			t.Errorf("%s's hard limit is %d, want the setup's M %d", name, got, want)
+		}
 	}
 	positions, err := js.KeyValue(testwait.Context(t), native.PositionsBucket)
 	if err != nil {
@@ -183,7 +192,8 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig) {
 		"ENVOY_FANOUT_MAILBOXES_SOFT_LIMIT=" + unbounded,
 		"ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT=" + unbounded,
 		"ENVOY_FANOUT_READING_AGE=1h",
-		"ENVOY_FANOUT_WRITER_BYTES=" + unbounded,
+		"ENVOY_FANOUT_MAILBOXES_WRITER_BYTES=" + unbounded,
+		"ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES=" + unbounded,
 	}
 	cmdtest.Start(t, "fanoutproto", cmd)
 }

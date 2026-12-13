@@ -43,13 +43,23 @@ func (s NativeSetup) Validate() error {
 	return nil
 }
 
+// NativeStreamLimits are M, the hard byte limits the run's hub sets on the two reserved streams,
+// from which each soft limit S is computed.
+type NativeStreamLimits struct {
+	Mailboxes, Notifications int64
+}
+
 // ApplyNativeSetup applies the native stores from their fixed settings through the provisioning
-// applier and declares the arm's durables from its canonical builders, before fanoutproto starts.
-// The context-record bucket's source follows fanouttest.ContextHeads: the server's source stores
-// the heads, with Nats-Stream-Source provenance, rather than a publisher imitating it.
-func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup) ([]reconcile.Change, error) {
+// applier, with limits as the reserved streams' byte limits, and declares the arm's durables from
+// its canonical builders, before fanoutproto starts. The context-record bucket's source follows
+// fanouttest.ContextHeads: the server's source stores the heads, with Nats-Stream-Source
+// provenance, rather than a publisher imitating it.
+func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup, limits NativeStreamLimits) ([]reconcile.Change, error) {
 	if err := setup.Validate(); err != nil {
 		return nil, err
+	}
+	if limits.Mailboxes <= 0 || limits.Notifications <= 0 {
+		return nil, fmt.Errorf("native setup: the reserved streams' hard byte limits %+v must each be above 0", limits)
 	}
 	if conn == nil {
 		return nil, errors.New("native setup: no store-account connection")
@@ -62,6 +72,7 @@ func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup) (
 	if err != nil {
 		return nil, err
 	}
+	// Source: fanouttest.declared's ENVOY_NOTIFICATIONS, which no exported setting declares.
 	notifications := topology.Store{Stream: &nats.StreamConfig{
 		Name: bus.Stream,
 		Subjects: append(bus.StreamCarriedSubjects(),
@@ -70,13 +81,15 @@ func ApplyNativeSetup(ctx context.Context, conn *nats.Conn, setup NativeSetup) (
 			native.AgentInputCutSubject, "private.*."+contracts.LegionWakeSubject("*")),
 		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
 		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
-		Storage: nats.FileStorage, Replicas: 3, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
+		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
 	}}
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: mailboxIdentity}
+	mailboxes.Stream.MaxBytes = limits.Mailboxes
 	stores := []topology.Store{notifications, mailboxes,
 		topology.FanoutStateFixedSettings(), topology.FanoutLivenessFixedSettings(),
 		topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings(), topology.TransfersFixedSettings(),
+		// Source: fanouttest.ContextHeads's envoy_context_records, which no exported setting declares.
 		{Bucket: &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket, History: 1, Storage: nats.FileStorage, Replicas: 3}},
 	}
 	changes, err := reconcile.Apply(ctx, conn, stores, reconcile.FixedNames)

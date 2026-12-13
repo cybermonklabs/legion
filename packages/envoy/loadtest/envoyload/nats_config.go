@@ -145,6 +145,10 @@ type ServerConfigOptions struct {
 	// AccountUsers, when set, gives each named account its users, each a user entry with that
 	// name alone. It and AuthIncludePath exclude each other.
 	AccountUsers map[string][]string
+	// NativeAccounts, when set, is an accounts block (nativeaccounts.Accounts) whose accounts the
+	// config adds beside the render's: a native run's store and session accounts, with their nkey
+	// users. No account of it may share a name with one of the render.
+	NativeAccounts string
 }
 
 // RenderServerConfig is baseTemplate, the chart's render (natsConfTemplate), with one server's
@@ -241,6 +245,23 @@ func RenderServerConfig(baseTemplate string, opts ServerConfigOptions) (string, 
 	if opts.AuthIncludePath != "" {
 		for name, account := range accounts {
 			account[includeKey] = filepath.Join(opts.AuthIncludePath, name+".conf")
+		}
+	}
+	if opts.NativeAccounts != "" {
+		added, err := parseNATSConf(opts.NativeAccounts)
+		if err != nil {
+			return "", fmt.Errorf("the native accounts: %w", err)
+		}
+		native, ok := added["accounts"].(map[string]any)
+		if !ok || len(native) == 0 {
+			return "", errors.New("the native accounts hold no accounts block")
+		}
+		all := cfg["accounts"].(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(native)) {
+			if _, taken := all[name]; taken {
+				return "", fmt.Errorf("the native account %s is an account of the render already", name)
+			}
+			all[name] = native[name]
 		}
 	}
 
