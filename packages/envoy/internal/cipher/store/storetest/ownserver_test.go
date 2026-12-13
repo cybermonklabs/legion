@@ -192,7 +192,11 @@ func serverPrograms() (initdb, postgres string, err error) {
 			return "", "", fmt.Errorf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", postgresEnv)
 		}
 		postgres = filepath.Join(root, filepath.FromSlash(rel))
-		initdb = filepath.Join(filepath.Dir(postgres), "initdb")
+		out, err := exec.Command("pg_config", "--bindir").Output()
+		if err != nil {
+			return "", "", fmt.Errorf("find the pinned initdb with pg_config --bindir: %w", err)
+		}
+		initdb = filepath.Join(strings.TrimSpace(string(out)), "initdb")
 		for _, program := range []string{initdb, postgres} {
 			info, err := os.Stat(program)
 			switch {
