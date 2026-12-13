@@ -383,8 +383,8 @@ for pair in "${labels[@]}"; do
   [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
   seen["label:$key"]=1
 done
-[ -n "${seen[label:owner]:-}" ] || refuse "--label owner=<login> (or a label=owner=<login> line of --job-settings) is required: the login of the person who answers for the run, written as the label owner on the Job and on its pod template; it has no default"
-if [ -z "${seen[label:project]:-}" ]; then
+[ -n "${seen["label:owner"]:-}" ] || refuse "--label owner=<login> (or a label=owner=<login> line of --job-settings) is required: the login of the person who answers for the run, written as the label owner on the Job and on its pod template; it has no default"
+if [ -z "${seen["label:project"]:-}" ]; then
   [ -n "${LEGION_PROJECT:-}" ] || refuse "--label project=<key> (or a label=project=<key> line of --job-settings) is required where LEGION_PROJECT is unset or empty: the key of the project the run is for, written as the label project on the Job and on its pod template"
   [[ $LEGION_PROJECT =~ $owner_project_shape ]] || refuse "LEGION_PROJECT=$LEGION_PROJECT breaks the rule of a label value: $owner_project_rule"
   labels+=("project=$LEGION_PROJECT")

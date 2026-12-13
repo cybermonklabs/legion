@@ -63,7 +63,7 @@ for key in owner project; do
   jq -e --arg key "$key" '
     .[$key] | if type == "string" then test("^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\\z") else false end
   ' "$settings" >/dev/null ||
-    refuse "settings $key=$(jq -c --arg key "$key" '.[$key]' "$settings") is required and must follow the rule of a label value: $label_rule"
+    refuse "settings $key is required and must follow the rule of a label value: $label_rule. Received: $(jq -c --arg key "$key" '.[$key]' "$settings")"
 done
 [ -n "$session" ] || refuse '--session or OMP_SESSION_ID is required'
 if [ -e "$out" ] || [ -L "$out" ]; then

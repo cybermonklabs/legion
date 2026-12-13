@@ -51,6 +51,9 @@ go_test(
 
 # keep
 exports_files(
-    ["r7.yaml", "r8.yaml"],
+    [
+        "r7.yaml",
+        "r8.yaml",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
