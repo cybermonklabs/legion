@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -19,18 +20,19 @@ import (
 // A pull request of a renamed repository is recorded under the name the daemon first read it by,
 // and GitHub sends its events under the new one. The fact's scope names the pull request by the
 // new name, which no row records (the tree scope compares repositories without case, not under
-// renames), so its shared take is refused (LGT03) and the fact runs exclusive, where the engine
-// finds the row under the configured rename and applies the synchronize. The same fact of a pull
-// request recorded under the name the fact carries takes its tree, shared: the instrument sees a
-// shared take, so the renamed case's exclusive take is the scope's doing.
+// renames), so its take holds no tree (treelock.ForPullRequestIfRecorded); the engine's read finds
+// the row under the configured rename, which ends that attempt (treelock.ErrConditionFailed), and
+// the fact runs exclusive, where it applies the synchronize. The same fact of a pull request
+// recorded under the name the fact carries takes its tree, shared, once: the instrument sees a
+// shared take of a tree, so the renamed case's exclusive take is the scope's doing.
 func TestARenamedRepositorysPullRequestFactRunsExclusive(t *testing.T) {
 	// Not parallel: treelock.UseHooks sets the process's one hook.
 	for _, tc := range []struct {
 		name, recorded string
-		want           []treelock.Kind
+		want           []string
 	}{
-		{"recorded under the old name", "sjawhar/legion", []treelock.Kind{treelock.KindExclusive}},
-		{"recorded under the fact's name", "cybermonklabs/legion", []treelock.Kind{treelock.KindTrees}},
+		{"recorded under the old name", "sjawhar/legion", []string{"trees []", "exclusive []"}},
+		{"recorded under the fact's name", "cybermonklabs/legion", []string{"trees [LEGION-208]"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -42,9 +44,10 @@ func TestARenamedRepositorysPullRequestFactRunsExclusive(t *testing.T) {
 			seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: tc.recorded, Number: 42, Branch: "legion/LEGION-209", Base: "main",
 				HeadSHA: "own-head", State: record.PullRequestOpen, Failing: []string{}, Generation: 1})
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), RepositoryRenames: renamedLegion}, nil)
-			var kinds []treelock.Kind
-			restore := treelock.UseHooks(treelock.Hooks{AfterTake: func(_ context.Context, scope treelock.Scope, _ []string) error {
-				kinds = append(kinds, scope.Kind)
+			var kinds []string
+			restore := treelock.UseHooks(treelock.Hooks{AfterTake: func(_ context.Context, scope treelock.Scope, roots []string) error {
+				kinds = append(kinds, fmt.Sprintf("%s %v", map[treelock.Kind]string{treelock.KindExclusive: "exclusive", treelock.KindTrees: "trees",
+					treelock.KindNone: "none"}[scope.Kind], roots))
 				return nil
 			}})
 			defer restore()
