@@ -662,6 +662,16 @@ export class IssueTreeBuilder {
 
   /** The tree of `given`, which is `buildIssueTree(given)`. */
   tree(given: IssueTreeReads): TreeNode {
+    const steps = this.steps(given);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
+  }
+
+  /** The tree of `given` (`tree`), built in three steps that yield between them: the context
+   *  its names and documents give, the drafts of the reads' items, and the tree assembled from
+   *  them. A caller that runs each step in a task of its own builds no tree in one task. */
+  *steps(given: IssueTreeReads): Generator<undefined, TreeNode, undefined> {
     const reads = this.#recall.reads(given);
     const last = this.#last;
     if (last !== undefined && sameFields(READ_FIELDS, last.reads, reads)) return last.root;
@@ -674,9 +684,11 @@ export class IssueTreeBuilder {
       reads.viewer,
       this.#recall.context
     );
+    yield;
     const messages = this.#outline.of(reads.messages);
     const outline = messages === undefined ? reads : { ...reads, messages };
     const drafts = treeDrafts(outline, frame, context, this.#drafts);
+    yield;
     const root = assemble(reads.issue, [...drafts.values()], context.chipOf, this.#assembly);
     this.#last = { reads, root };
     return root;

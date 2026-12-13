@@ -57,6 +57,10 @@ body: |-
   each answer, and an answer that changes no node keeps the tree as it was, so the names read's
   answer draws again only what shows a changed name. The names store names a cited post in the
   render that takes the page's names, in one pass rather than in a pass of its own.
+  The tree with the names, and the names the page publishes, are prepared in short tasks after
+  the task that receives the names answer, so that task builds no tree. Every part of the page
+  draws the prepared result in one later task. A newer answer stops an older preparation, so no
+  part draws names that a newer answer has replaced.
 time: 2026-12-09T09:32:54Z
 custom:
     Issue: pr8625

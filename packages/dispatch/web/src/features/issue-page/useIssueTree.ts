@@ -7,7 +7,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
@@ -20,7 +20,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type { IssueDetails, ReferenceTarget } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
@@ -34,6 +34,7 @@ import {
   type TreeNode,
   TreeRecall,
 } from "./issue-tree";
+import { PreparedSnapshot } from "./prepared-snapshot";
 import { addAskedReference, citedReferences } from "./row-references";
 import { NO_TARGET_NAMING } from "./target-naming";
 import { askState } from "./tree-drafts";
@@ -45,7 +46,7 @@ import {
   NO_FAILED_READS,
   SOURCE_LINES,
 } from "./tree-read-state";
-import { Remembered, RememberedLast } from "./tree-recall";
+import { Remembered, RememberedLast, sameFields, sameItems } from "./tree-recall";
 import { useLineRefusals } from "./useLineRefusals";
 
 /** The issue's tree, and how far the reads it is built from have got. */
@@ -96,22 +97,24 @@ export interface IssueTreeView {
    *  new one (`NamesFailure.failure`). A refresh that fails over an answer a read holds counts
    *  nothing (`standsFailed`). */
   readonly namesFailure: NamesFailure | undefined;
-  /** Whether the names the tree is built from are held: the batched names read has answered
-   *  (`useIssueTree`). That read is always made: the root's words write the issue's own key
-   *  (`issue-tree.ts`'s `assemble`), and a key written bare is an address the read names
-   *  (`row-references.ts`'s `citedReferences`). It alone gives a plan task's and a callout's
-   *  words, as what it answers for the block's own address, which it is given (`tree-drafts.ts`'s
-   *  `addDocumentBlocks`): until it answers such a node has none, and a view that reads the
-   *  nodes' words - a words filter's count, or its line that nothing holds the words - waits on
-   *  it. The one more read is no part of this: it names only what a block's words cite that the
-   *  batched read was not given, which is no node's own address, so it gives no node its words.
-   *  The batched read's last answer stands while its read of a new set of addresses is out or
-   *  has failed (`namesFailure`), so the names stay held then; where its very first read fails
-   *  it holds none, and this is false until it answers. */
+  /** Whether the names the tree is built from are held: a generation prepared from the batched
+   *  names read's answer is drawn (`useIssueTree`). That read is always made: the root's words
+   *  write the issue's own key (`issue-tree.ts`'s `assemble`), and a key written bare is an
+   *  address the read names (`row-references.ts`'s `citedReferences`). It alone gives a plan
+   *  task's and a callout's words, as what it answers for the block's own address, which it is
+   *  given (`tree-drafts.ts`'s `addDocumentBlocks`): until its answer is drawn such a node has
+   *  none, and a view that reads the nodes' words - a words filter's count, or its line that
+   *  nothing holds the words - waits on it. It is true in the very render that draws `root` with
+   *  those words and `published` with those names. The one more read is no part of this: it names
+   *  only what a block's words cite that the batched read was not given, which is no node's own
+   *  address, so it gives no node its words. The last generation stands while a read of a new set
+   *  of addresses is out or has failed (`namesFailure`), so the names stay held then; where the
+   *  very first read fails none is held, and this is false until it answers. */
   readonly namesHeld: boolean;
   /** What the page publishes of its batched read (`usePublishReferenceNames`), which the view
    *  that draws the tree's rows hands them as well, in the render that draws them
-   *  (`PublishedReferenceNames`), so no row reads a reference the page is asking for. */
+   *  (`PublishedReferenceNames`), so no row reads a reference the page is asking for. It is of the
+   *  generation of names `root` is built with. */
   readonly published: PublishedReferences;
   readonly root: TreeNode;
 }
@@ -251,6 +254,9 @@ function nodeReferencesOf(node: TreeNode): readonly string[] {
 interface SharedTree {
   readonly first: IssueTreeBuilder;
   readonly named: IssueTreeBuilder;
+  /** The tree with its names, what the page publishes of them and what the one more read names,
+   *  prepared outside the render that took the answers they come from (`prepareNames`). */
+  readonly names: PreparedSnapshot<NamesInput, NamesSnapshot>;
   readonly published: RememberedLast<
     [Omit<PublishedReferences, "asked">, readonly string[], readonly string[]],
     PublishedReferences
@@ -268,6 +274,134 @@ interface SharedTree {
    *  changes no node leaves the drawn tree the object it was, though another builder built it. */
   readonly root: RememberedLast<[TreeNode], TreeNode>;
   readonly unnamed: IssueTreeBuilder;
+}
+
+/** What the tree with its names is prepared from (`prepareNames`): the source reads and the
+ *  addresses the unnamed tree holds (`refs`), the set the batched names read was asked for
+ *  (`askedFor`) and its answer (`first`), the one more read's answer (`more`), and the origins a
+ *  node's words are read against. */
+interface NamesInput {
+  readonly askedFor: readonly string[];
+  readonly first: readonly ReferenceTarget[];
+  readonly more: readonly ReferenceTarget[] | undefined;
+  readonly origins: readonly string[];
+  readonly reads: IssueTreeReads;
+  readonly refs: readonly string[];
+}
+
+/** One prepared generation of the names, which every consumer of the tree draws whole: the tree
+ *  built with them, what the page publishes of them, and what the named tree's words cite that
+ *  the batched read was not given (`extra`), which the one more read names. */
+interface NamesSnapshot {
+  readonly extra: readonly string[];
+  readonly published: PublishedReferences;
+  readonly root: TreeNode;
+}
+
+/** Whether two inputs of the names' preparation hold the very same answers: each consumer passes
+ *  the answers its own observers hold, which are the cache's one object for each read, but each
+ *  holds its documents' blocks in a list of its own. */
+function sameNamesInput(one: NamesInput, other: NamesInput): boolean {
+  return (
+    one.askedFor === other.askedFor &&
+    one.first === other.first &&
+    one.more === other.more &&
+    one.origins === other.origins &&
+    one.refs === other.refs &&
+    sameFields(SOURCE_FIELDS, one.reads, other.reads) &&
+    sameDocuments(one.reads.documents, other.reads.documents)
+  );
+}
+
+/** The source reads a tree is built from, each compared by identity, but the documents' blocks. */
+const SOURCE_FIELDS = [
+  "asks",
+  "comments",
+  "coverage",
+  "decisions",
+  "issue",
+  "messages",
+  "results",
+  "viewer",
+] as const satisfies readonly (keyof IssueTreeReads)[];
+
+/** Whether two lists of documents' blocks hold the same documents' very same blocks. */
+function sameDocuments(
+  one: readonly DocumentBlocks[] | undefined,
+  other: readonly DocumentBlocks[] | undefined
+): boolean {
+  if (one === other) return true;
+  if (one === undefined || other === undefined || one.length !== other.length) return false;
+  return one.every(
+    (document, at) =>
+      document.artifactId === other[at]?.artifactId && document.blocks === other[at]?.blocks
+  );
+}
+
+/**
+ * The tree with the names `input` holds, in steps the shared tree runs in tasks of their own
+ * (`PreparedSnapshot`): the tree with the batched read's names, built in the builder's own steps
+ * (`IssueTreeBuilder.steps`); what its words cite that the read was not given (`extra`) and both
+ * reads' names together; what the page publishes of them; the tree with both reads' names, built
+ * the same way; and that tree kept as the tree drawn last where it holds the same (`root`). Its
+ * `extra` is the last published one's (`held`) where it holds the same addresses.
+ *
+ * A typed block's words come from the batched read's answer, so what they cite is known only once
+ * the tree is built with it. An address leaves `extra` only once the batched read is asked for it
+ * (`askedFor`), not once the tree holds it some other way (`refs`): while the gate is shut, a
+ * comment that cites it brings it into the tree's own set and not into the batched read's, which
+ * keeps the set it was given until the gate opens, and an address measured against the tree's set
+ * left the one more read with no read asked for it - every read then held an answer, and the line
+ * left the page with the focus its Retry held. An address the tree holds some other way comes
+ * into `extra` only where it was in it already: the batched read names it once the gate opens,
+ * and no second read is asked for it meanwhile.
+ *
+ * Both answers make the names, the one more read's standing for an address both name that it is
+ * asked for now (`extra`), and the batched read's for every other: an answer the one more read
+ * gave for an older set, kept while its new set loads or after that read fails, may name an
+ * address the batched read has taken over since, whose name it holds from before.
+ */
+function* prepareNames(
+  tree: Omit<SharedTree, "names">,
+  input: NamesInput,
+  held: NamesSnapshot | undefined
+): Generator<undefined, NamesSnapshot, undefined> {
+  const firstTree = yield* tree.first.steps({ ...input.reads, targets: input.first });
+  yield;
+  const asked = new Set(input.askedFor);
+  const inTree = new Set(input.refs);
+  const before = new Set(held?.extra ?? NO_REFS);
+  const cited = tree.references.of(firstTree, undefined, input.origins);
+  const found = cited.filter(
+    (reference) => !asked.has(reference) && (!inTree.has(reference) || before.has(reference))
+  );
+  const extra = held !== undefined && sameItems(held.extra, found) ? held.extra : found;
+  const added = input.more ?? [];
+  const askedMore = new Set(extra);
+  const named =
+    added.length === 0
+      ? input.first
+      : [
+          ...new Map(
+            [
+              ...added.filter((target) => !askedMore.has(target.ref)),
+              ...input.first,
+              ...added.filter((target) => askedMore.has(target.ref)),
+            ].map((target) => [target.ref, target])
+          ).values(),
+        ];
+  yield;
+  const naming = tree.recall.naming({
+    documents: input.reads.documents,
+    issue: input.reads.issue,
+    targets: named,
+  });
+  const published = tree.published.of(naming, input.refs, extra);
+  yield;
+  const built =
+    named === input.first ? firstTree : yield* tree.named.steps({ ...input.reads, targets: named });
+  yield;
+  return { extra, published, root: tree.root.of(built) };
 }
 
 /** How many issues' trees a page keeps (`sharedTree`): the issue it draws and the last few it
@@ -302,7 +436,7 @@ function sharedTree(client: QueryClient, key: string): SharedTree {
   }
   const recall = new TreeRecall(true);
   let root: TreeNode | undefined;
-  const made: SharedTree = {
+  const tree: Omit<SharedTree, "names"> = {
     first: new IssueTreeBuilder(recall),
     named: new IssueTreeBuilder(recall),
     published: new RememberedLast(true, publishedReferences),
@@ -314,6 +448,11 @@ function sharedTree(client: QueryClient, key: string): SharedTree {
     }),
     unnamed: new IssueTreeBuilder(recall),
   };
+  const names: PreparedSnapshot<NamesInput, NamesSnapshot> = new PreparedSnapshot(
+    sameNamesInput,
+    (input) => prepareNames(tree, input, names.value())
+  );
+  const made: SharedTree = { ...tree, names };
   rememberUpTo(trees, SHARED_TREES_KEPT, key, made);
   return made;
 }
@@ -416,9 +555,13 @@ export const issueMessagesQuery = (key: string) =>
  * contents, Details and each view - calls this hook, and all of them share one computation of it
  * (`sharedTree`): one builder for each of the three trees above, the tree before its names, with
  * the first names read's answer and with both, each of which builds its tree again from what
- * changed since its last build and nothing else (`IssueTreeBuilder`), and hands the tree it built
- * to each caller that renders after another with the same answers. No surface builds a tree of
- * its own, and no answer has the whole tree built again.
+ * changed since its last build and nothing else (`IssueTreeBuilder`). The tree before its names
+ * is built by the first caller that renders after a read answers and handed to every other. Once
+ * the names have answered, the trees with them, what they cite and what the page publishes of
+ * them are one generation prepared in tasks after the one that told the answer, and drawn by
+ * every surface in a task of its own (`SharedTree.names`): TanStack Query tells every observer
+ * of an answer in one task, and React draws them all in it, so that task builds no tree. No
+ * surface builds a tree of its own, and no answer has the whole tree built again.
  */
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
@@ -607,50 +750,25 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () => (firstAnswer === undefined ? undefined : (firstAnswer.targets ?? [])),
     [firstAnswer]
   );
-  const firstTree = useMemo(
-    () => (first === undefined ? unnamed : shared.first.tree({ ...reads, targets: first })),
-    [first, reads, shared, unnamed]
-  );
-  // What the named tree's words cite that the first read was not given: a typed block's words
-  // come from that read's answer, so what they cite is known only now (above). An empty set is
-  // no request; the names already in hand stand while a new non-empty set loads and after its
-  // read fails, and the line stays while a read under a new set is out, as above
+  // Every consumer draws one prepared generation of the names, the tree built with them among it
+  // (`SharedTree.names`): an answer of the reads the names come from is prepared in tasks after
+  // the one that tells it, so the render it causes draws the generation drawn before. Until the
+  // first generation is published, the tree draws with no names, as before the names answer.
+  const prepared = useSyncExternalStore(shared.names.subscribe, shared.names.value);
+  // What the named tree's words cite that the batched read was not given (`prepareNames`): an
+  // empty set is no request; the names already in hand stand while a new non-empty set loads
+  // and after its read fails, and the line stays while a read under a new set is out, as above
   // (`useLineRefusals`).
-  //
-  // An address leaves this set only once the first read is asked for it (`askedFor`), not once
-  // the tree holds it some other way (`refs`): while the gate is shut, a comment that cites it
-  // brings it into the tree's own set and not into the first read's, which keeps the set it was
-  // given until the gate opens, and an address measured against the tree's set left the one
-  // more read with no read asked for it - every read then held an answer, and the line left the
-  // page with the focus its Retry held. An address the tree holds some other way comes into this
-  // set only as before, where it was in it already: the first read names it once the gate opens,
-  // and no second read is asked for it meanwhile. The set this held last (`kept`) is written
-  // during render, as `useLastAnswer`'s ref is, with the set of that render.
-  const kept = useRef<readonly string[]>([]);
-  const extra = useMemo(() => {
-    if (first === undefined) return [];
-    const asked = new Set(askedFor);
-    const held = new Set(refs);
-    const before = new Set(kept.current);
-    const cited = shared.references.of(firstTree, undefined, origins);
-    return cited.filter(
-      (reference) => !asked.has(reference) && (!held.has(reference) || before.has(reference))
-    );
-  }, [askedFor, first, firstTree, origins, refs, shared]);
-  kept.current = extra;
+  const extra = prepared?.extra ?? NO_REFS;
   const moreQuery = useMemo(() => referenceTargetsQuery(extra), [extra]);
   const moreHash = useMemo(() => hashKey(moreQuery.queryKey), [moreQuery]);
   const more = useQuery({ ...moreQuery, ...EVENT_FRESH });
-  // Both answers, the second's standing for an address both name that it is asked for now
-  // (`extra`), and the first's for every other: an answer the second gave for an older set,
-  // kept while its new set loads or after that read fails, may name an address the first read
-  // has taken over since, whose name it holds from before. Where nothing is left for the second
-  // read to name, the answer it gave before is dropped, as the set it answered last becomes none,
-  // which holds no answer: its query is disabled and never answers again, so that answer would
-  // have the page publish for good a name for an address no read asks for any more. A link
-  // beside the tree draws a published name in place of the one it reads of its own, and the
-  // feed refreshes a names read only for an address its key holds (`referenceNameTargets`), so
-  // no event would ever move that name.
+  // Where nothing is left for the second read to name, the answer it gave before is dropped, as
+  // the set it answered last becomes none, which holds no answer: its query is disabled and
+  // never answers again, so that answer would have the page publish for good a name for an
+  // address no read asks for any more. A link beside the tree draws a published name in place
+  // of the one it reads of its own, and the feed refreshes a names read only for an address its
+  // key holds (`referenceNameTargets`), so no event would ever move that name.
   const moreAnswered = extra.length === 0 || more.data !== undefined;
   const moreAnsweredSet = useLastAnswered(extra, moreAnswered);
   const moreHeld = useQuery({
@@ -658,23 +776,22 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     ...EVENT_FRESH,
     enabled: false,
   });
-  const moreAnswer = more.data ?? moreHeld.data;
-  const named = useMemo(() => {
-    const added = moreAnswer?.targets ?? [];
-    if (first === undefined || added.length === 0) return first;
-    const asked = new Set(extra);
-    const ordered = [
-      ...added.filter((target) => !asked.has(target.ref)),
-      ...first,
-      ...added.filter((target) => asked.has(target.ref)),
-    ];
-    return [...new Map(ordered.map((target) => [target.ref, target])).values()];
-  }, [extra, first, moreAnswer]);
-  // Whether the names the tree is built from are held (`IssueTreeView.namesHeld`): the first
-  // read holds an answer. It is always made, since the root's words cite the issue's own key.
-  // The one more read is no part of it: it names only what a block's words cite, and gives no
-  // node its words.
-  const namesHeld = first !== undefined;
+  const moreTargets = (more.data ?? moreHeld.data)?.targets;
+  const namesInput = useMemo(
+    (): NamesInput | undefined =>
+      first === undefined
+        ? undefined
+        : { askedFor, first, more: moreTargets, origins, reads, refs },
+    [askedFor, first, moreTargets, origins, reads, refs]
+  );
+  useEffect(() => {
+    if (namesInput !== undefined) shared.names.request(namesInput);
+  }, [namesInput, shared]);
+  // Whether the names the tree is built from are held (`IssueTreeView.namesHeld`): a generation
+  // prepared from the first read's answer is drawn. That read is always made, since the root's
+  // words cite the issue's own key. The one more read is no part of it: it names only what a
+  // block's words cite, and gives no node its words.
+  const namesHeld = prepared !== undefined;
   // The names stand failed, the names in hand standing through it (above), from a failure of a
   // names read that holds no answer under its set until every one of them asked for holds one,
   // by one count of their failures (`useLineRefusals`), so the line says a failure again only
@@ -728,30 +845,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // answer on. A chip's reading is read from the issue, the documents' blocks and the names alone
   // (`treeContext`), so it is built from those and nothing else: an answer of any other read - an
   // ask, a comment, the coverage, the reader's login - names nothing new.
-  const naming = useMemo(
-    () =>
-      named === undefined
-        ? NO_TARGET_NAMING
-        : shared.recall.naming({ documents: documents.blocks, issue, targets: named }),
-    [documents.blocks, issue, named, shared]
-  );
-  // The tree is read anew whenever any of its reads answers, and so is each set of references
-  // published from it; the store hands readers the set it already holds where a new one holds
-  // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
-  // again.
+  //
+  // Before the first generation, the page publishes no names and every reference it asks for.
   const published = useMemo(
-    () => shared.published.of(naming, refs, extra),
-    [extra, naming, refs, shared]
+    () => prepared?.published ?? shared.published.of(NO_TARGET_NAMING, refs, NO_REFS),
+    [prepared, refs, shared]
   );
   usePublishReferenceNames(published);
-  const built = useMemo(
-    () =>
-      named === undefined || named === first
-        ? firstTree
-        : shared.named.tree({ ...reads, targets: named }),
-    [first, firstTree, named, reads, shared]
+  const root = useMemo(
+    () => prepared?.root ?? shared.root.of(unnamed),
+    [prepared, shared, unnamed]
   );
-  const root = useMemo(() => shared.root.of(built), [built, shared]);
   const conversation = useMemo(
     (): IssueTreeView["reads"] => ({
       asks: own.data.asks,

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -40,7 +41,7 @@ import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import * as treeDraftModel from "./tree-drafts";
 import { nodesInOrder } from "./tree-keys";
-import { useIssueTree } from "./useIssueTree";
+import { type IssueTreeView, useIssueTree } from "./useIssueTree";
 import { check, result } from "./verification-filter/verification-fixtures";
 
 /** The name the page published for `reference`, as a surface under the store reads it, or
@@ -513,8 +514,13 @@ test("a names read that fails for a tree that grew keeps the names in hand, and 
       await Promise.resolve();
     });
     await waitFor(() => expect(view.result.current.tree.namesFailure).toBeDefined());
+    // The grown tree is drawn with the names in hand once its generation is prepared.
+    await waitFor(() =>
+      expect(
+        nodesInOrder(view.result.current.tree.root).some((node) => node.id === second.id)
+      ).toBe(true)
+    );
     const grown = view.result.current.tree.root;
-    expect(nodesInOrder(grown).some((node) => node.id === second.id)).toBe(true);
     expect(taskWords(grown)).toBe(TASK_WORDS);
     expect(view.result.current.name).toBe("The cited issue");
 
@@ -1497,7 +1503,8 @@ test("one more read that fails while the first holds says so, and its Retry asks
     out = undefined;
     await act(async () => again.resolve());
     await waitFor(() => expect(view.result.current.tree.namesFailure).toBeUndefined());
-    expect(view.result.current.name).toBe("The cited issue");
+    // The answer's names are drawn once their generation is prepared.
+    await waitFor(() => expect(view.result.current.name).toBe("The cited issue"));
     expect(asked).toHaveLength(3);
     view.unmount();
   } finally {
@@ -2475,5 +2482,165 @@ test("a delete after a grown tree's names read failed names the deleted line, ne
     });
   } finally {
     page.restore();
+  }
+});
+
+test("a names answer is prepared before a separate task draws its words for every consumer", async () => {
+  const answer = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
+  const stubs = stubTreeReads(() => answer.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const seen: { readonly body: IssueTreeView; readonly row: IssueTreeView }[] = [];
+  const view = renderHook(
+    () => {
+      const body = useIssueTree(issue);
+      const row = useIssueTree(issue);
+      seen.push({ body, row });
+      return body;
+    },
+    { wrapper }
+  );
+  let notifications: HeldNotifications | undefined;
+  try {
+    await waitFor(() => expect(view.result.current.readsSettled).toBe(true));
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    notifications = holdNotifications();
+    const query = client
+      .getQueryCache()
+      .findAll({ queryKey: ["reference-targets"] })
+      .find((query) => query.state.fetchStatus === "fetching");
+    if (query === undefined) throw new Error("the fixture has no names read in flight");
+    const refs = query.queryKey[1] as string[];
+    await act(async () => answer.resolve(namedTargets(refs)));
+    notifications.tell();
+    expect(
+      taskWords(view.result.current.root),
+      "the task that told the names answer also derived and drew its words"
+    ).not.toBe(TASK_WORDS);
+    await waitFor(() => expect(taskWords(view.result.current.root)).toBe(TASK_WORDS));
+    expect(view.result.current.namesHeld).toBe(true);
+    for (const { body, row } of seen) {
+      expect(body.root, "two consumers drew different names generations").toBe(row.root);
+      expect(body.published, "names and rows came from different generations").toBe(row.published);
+      expect(body.namesHeld).toBe(taskWords(body.root) === TASK_WORDS);
+      expect(row.namesHeld).toBe(body.namesHeld);
+    }
+  } finally {
+    view.unmount();
+    notifications?.tell();
+    answer.resolve({ targets: [] });
+    client.clear();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+test("an overtaken names preparation never draws its old words over the newer answer", async () => {
+  const stubs = stubTreeReads(async (refs) => namedTargets(refs));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const seen: (string | undefined)[] = [];
+  const view = renderHook(
+    () => {
+      const root = useIssueTree(issue).root;
+      seen.push(taskWords(root));
+      return root;
+    },
+    { wrapper }
+  );
+  try {
+    await waitFor(() => expect(taskWords(view.result.current)).toBe(TASK_WORDS));
+    const query = client
+      .getQueryCache()
+      .findAll({ queryKey: ["reference-targets"] })
+      .find((query) =>
+        (query.state.data as { targets?: ReferenceTarget[] } | undefined)?.targets?.some(
+          (target) => target.ref === TASK_REF
+        )
+      );
+    if (query === undefined) throw new Error("the fixture has no answered names read");
+    const original = query.state.data as { targets: ReferenceTarget[] };
+    const changed = (words: string) => ({
+      targets: original.targets.map((target) =>
+        target.ref === TASK_REF ? { ...target, name: words } : target
+      ),
+    });
+    seen.length = 0;
+    act(() => {
+      client.setQueryData(query.queryKey, changed("Overtaken words."));
+    });
+    act(() => {
+      client.setQueryData(query.queryKey, changed("The newer words."));
+    });
+    await waitFor(() => expect(taskWords(view.result.current)).toBe("The newer words."));
+    expect(seen, "an overtaken preparation was published").not.toContain("Overtaken words.");
+  } finally {
+    view.unmount();
+    client.clear();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+test("names prepared at once for two issues each draw only their own issue's words", async () => {
+  const otherKey = "CORE-2";
+  const otherPlan = { ...plan, id: "artifact-plan-2", issue_key: otherKey };
+  const other: IssueDetails = {
+    ...issue,
+    artifacts: [otherPlan],
+    key: otherKey,
+    number: 2,
+    plan_artifact_id: otherPlan.id,
+  };
+  const otherTask = `dispatch://${otherKey}/artifact/${PLAN}#b-t1`;
+  const stubs = stubTreeReads(async (refs) => namedTargets(refs));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const view = renderHook(
+    () => ({ first: useIssueTree(issue).root, second: useIssueTree(other).root }),
+    { wrapper }
+  );
+  try {
+    await waitFor(() => {
+      expect(taskWords(view.result.current.first)).toBe(TASK_WORDS);
+      expect(taskWords(view.result.current.second)).toBe(`words of ${otherTask}`);
+    });
+    const answered = (task: string) => {
+      const query = client
+        .getQueryCache()
+        .findAll({ queryKey: ["reference-targets"] })
+        .find((one) =>
+          (one.state.data as { targets?: ReferenceTarget[] } | undefined)?.targets?.some(
+            (target) => target.ref === task
+          )
+        );
+      if (query === undefined) throw new Error(`no names read answered ${task}`);
+      return query;
+    };
+    const renamed = (task: string, words: string) => {
+      const query = answered(task);
+      const held = query.state.data as { targets: ReferenceTarget[] };
+      client.setQueryData(query.queryKey, {
+        targets: held.targets.map((target) =>
+          target.ref === task ? { ...target, name: words } : target
+        ),
+      });
+    };
+    act(() => {
+      renamed(TASK_REF, "The first issue's newer words.");
+      renamed(otherTask, "The second issue's newer words.");
+    });
+    await waitFor(() => {
+      expect(taskWords(view.result.current.first)).toBe("The first issue's newer words.");
+      expect(taskWords(view.result.current.second)).toBe("The second issue's newer words.");
+    });
+  } finally {
+    view.unmount();
+    client.clear();
+    for (const stub of stubs) stub.mockRestore();
   }
 });
