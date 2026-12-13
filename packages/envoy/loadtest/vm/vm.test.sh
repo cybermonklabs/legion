@@ -640,6 +640,15 @@ printf 'chown\t%s\t%s\n' "${FAKE_SSH_TARGET:-local}" "$*" >>"$FAKE_DIR/actions.l
 exit 0
 EOF
 
+cat >"$bin/fixturebuckets" <<'EOF'
+#!/usr/bin/env bash
+# The fake fixturebuckets: records the machine it ran on and its argv. The copy up puts on the
+# NATS machine is this same script, so the line says which machine ran it, against which URL.
+set -u
+printf 'fixturebuckets\t%s\t%s\n' "${FAKE_SSH_TARGET:-local}" "$*" >>"$FAKE_DIR/actions.log"
+exit 0
+EOF
+
 chmod +x "$bin"/*
 export PATH="$bin:$PATH"
 
@@ -1231,6 +1240,9 @@ reader_mode() {
     "$remote/app/loadgen")
       printf '755\tthe load machine, which executes it\n'
       ;;
+    "$remote/app/fixturebuckets")
+      printf '755\tthe NATS machine, which executes it\n'
+      ;;
     "$remote"/app/env/*.env)
       printf '600\tdocker, as root, before the container starts, which is why a credential needs nothing looser\n'
       ;;
@@ -1264,10 +1276,10 @@ for role in dispatch dispatch-listener hub-listener load-listener-1 load-listene
   grep -qF "	$remote/app/env/$role.env" <<<"$put_files" ||
     fail "up put no environment file on $role's machine: $put_files"
 done
-for file in "$remote/app/stub-embed.pem" "$remote/app/loadgen" "$run_secrets/embed-key"; do
+for file in "$remote/app/stub-embed.pem" "$remote/app/loadgen" "$remote/app/fixturebuckets" "$run_secrets/embed-key"; do
   grep -qF "	$file" <<<"$put_files" || fail "up put no $file on a machine: $put_files"
 done
-pass "every file up puts on a machine is at the mode its own reader needs: the certificate 644 for the container's user, every credential 600, the loadgen copy executable"
+pass "every file up puts on a machine is at the mode its own reader needs: the certificate 644 for the container's user, every credential 600, the loadgen and fixturebuckets copies executable"
 
 # The sibling question, which is the one that matters: the certificate is one of the paths up
 # hands a container, and every other one is read by somebody too. They are read out of the
