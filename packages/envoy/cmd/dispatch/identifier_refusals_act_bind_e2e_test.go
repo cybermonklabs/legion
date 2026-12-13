@@ -35,8 +35,10 @@ type actRowCaseRecord struct {
 	NodeAddress      string
 	DecisionBlockID  string
 	BroadcastBody    string
+	BroadcastID      string
 	MessageBody      string
 	DefinitionDocID  string
+	DefinitionID     string
 	MarkKind         string
 	MarkTargetID     string
 }
@@ -179,12 +181,64 @@ func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
 		leftAns, rightAns httpAnswer, binder *identifierIDBinder,
 	) {
 		t.Helper()
+		lRec := actRowGetCase(seq, leftStack)
+		rRec := actRowGetCase(seq, rightStack)
+		actRowBindCasePathIDs(lRec, rRec, binder)
 		if len(leftAns.body) == 0 || len(rightAns.body) == 0 {
 			return
 		}
-		lRec := actRowGetCase(seq, leftStack)
-		rRec := actRowGetCase(seq, rightStack)
+		if entry.Method == http.MethodGet || entry.Method == http.MethodHead {
+			lRoot, lErr := decodeStrictJSON(leftAns.body)
+			rRoot, rErr := decodeStrictJSON(rightAns.body)
+			if lErr == nil && rErr == nil {
+				if built.IDPaths == nil {
+					built.IDPaths = map[string]string{}
+				}
+				if built.TimestampPaths == nil {
+					built.TimestampPaths = map[string]identifierTimestampBinding{}
+				}
+				actRowBindReadExplicit(context.Background(), entry, lRec, rRec,
+					actRowSnapshotKnownSeeds(leftStack), actRowSnapshotKnownSeeds(rightStack),
+					leftStack.Pool, rightStack.Pool, lRoot, rRoot, built, binder)
+			}
+		}
 		actRowBindExplicit(t, entry, lRec, rRec, leftStack.Pool, rightStack.Pool, leftAns.body, rightAns.body, built, binder)
+	}
+}
+
+func actRowBindCasePathIDs(lRec, rRec actRowCaseRecord, binder *identifierIDBinder) {
+	pairs := []struct {
+		source string
+		l, r   string
+	}{
+		{"agent_tokens.id", lRec.AgentTokenID, rRec.AgentTokenID},
+		{"asks.id", lRec.AskID, rRec.AskID},
+		{"artifacts.id", lRec.ArtifactID, rRec.ArtifactID},
+		{"artifacts.id", lRec.PrimaryDocID, rRec.PrimaryDocID},
+		{"comments.id", lRec.CommentID, rRec.CommentID},
+		{"messages.id", lRec.MessageID, rRec.MessageID},
+		{"broadcasts.id", lRec.BroadcastID, rRec.BroadcastID},
+		{"definitions.id", lRec.DefinitionID, rRec.DefinitionID},
+	}
+	for _, p := range pairs {
+		if p.l != "" && p.r != "" {
+			_ = binder.BindPair(p.l, p.r, p.source)
+		}
+	}
+}
+
+func actRowBindPersonActTokenID(
+	ctx context.Context, lPool, rPool *pgxpool.Pool,
+	lRoot, rRoot any, built *identifierBuiltRequest, binder *identifierIDBinder, paths ...string,
+) {
+	var lTokID, rTokID string
+	lErr := lPool.QueryRow(ctx, `SELECT id::text FROM agent_tokens WHERE owner = $1 AND name = 'idref-person'`, idRefPersonEmail).Scan(&lTokID)
+	rErr := rPool.QueryRow(ctx, `SELECT id::text FROM agent_tokens WHERE owner = $1 AND name = 'idref-person'`, idRefPersonEmail).Scan(&rTokID)
+	if lErr != nil || rErr != nil {
+		return
+	}
+	for _, p := range paths {
+		actRowBindExactID(built, binder, lRoot, rRoot, p, "agent_tokens.id", lTokID, rTokID)
 	}
 }
 
@@ -280,6 +334,7 @@ func actRowBindCommentRow(
 		artifactID       *string
 		anchorArtifactID *string
 		anchorBlockID    *string
+		anchorMarkID     *string
 		createdAt        time.Time
 		editedAt         *time.Time
 		resolvedAt       *time.Time
@@ -288,10 +343,10 @@ func actRowBindCommentRow(
 	load := func(pool *pgxpool.Pool, id string) (commentRow, bool) {
 		var row commentRow
 		err := pool.QueryRow(ctx, `
-			SELECT artifact_id::text, anchor->>'artifact_id', anchor->>'block_id',
+			SELECT artifact_id::text, anchor->>'artifact_id', anchor->>'block_id', anchor->>'mark_id',
 			       created_at, edited_at, resolved_at, deleted_at
 			FROM comments WHERE id = $1::uuid`, id).Scan(
-			&row.artifactID, &row.anchorArtifactID, &row.anchorBlockID,
+			&row.artifactID, &row.anchorArtifactID, &row.anchorBlockID, &row.anchorMarkID,
 			&row.createdAt, &row.editedAt, &row.resolvedAt, &row.deletedAt,
 		)
 		return row, err == nil
@@ -311,6 +366,11 @@ func actRowBindCommentRow(
 	if lRow.anchorBlockID != nil && rRow.anchorBlockID != nil {
 		actRowBindExactID(built, binder, lRoot, rRoot, "$.anchor.block_id", "comments.anchor.block_id", *lRow.anchorBlockID, *rRow.anchorBlockID)
 	}
+	if lRow.anchorMarkID != nil && rRow.anchorMarkID != nil {
+		actRowBindExactID(built, binder, lRoot, rRoot, "$.anchor.mark_id", "comments.anchor.mark_id", *lRow.anchorMarkID, *rRow.anchorMarkID)
+	}
+	actRowBindPersonActTokenID(ctx, lPool, rPool, lRoot, rRoot, built, binder,
+		"$.author.act.token_id", "$.resolved_by.act.token_id", "$.deleted_by.act.token_id")
 	actRowBindExactTS(built, lRoot, rRoot, "$.created_at", "comments.created_at", &lRow.createdAt, &rRow.createdAt, true)
 	actRowBindExactTS(built, lRoot, rRoot, "$.edited_at", "comments.edited_at", lRow.editedAt, rRow.editedAt, false)
 	actRowBindExactTS(built, lRoot, rRoot, "$.resolved_at", "comments.resolved_at", lRow.resolvedAt, rRow.resolvedAt, false)
@@ -380,6 +440,9 @@ func actRowBindAskRow(
 	if lRow.answerID != nil && rRow.answerID != nil {
 		actRowBindExactID(built, binder, lRoot, rRoot, "$.answer.id", "asks.answer.id", *lRow.answerID, *rRow.answerID)
 	}
+	actRowBindExactID(built, binder, lRoot, rRoot, "$.mark.id", "asks.id", lRec.AskID, rRec.AskID)
+	actRowBindPersonActTokenID(ctx, lPool, rPool, lRoot, rRoot, built, binder,
+		"$.author.act.token_id", "$.asked_of_by.act.token_id", "$.answer.act.token_id", "$.resolution.actor.act.token_id")
 	actRowBindExactTS(built, lRoot, rRoot, "$.created_at", "asks.created_at", &lRow.createdAt, &rRow.createdAt, true)
 	actRowBindExactTS(built, lRoot, rRoot, "$.edited_at", "asks.edited_at", lRow.editedAt, rRow.editedAt, false)
 	actRowBindExactTS(built, lRoot, rRoot, "$.asked_of_at", "asks.asked_of_at", lRow.askedOfAt, rRow.askedOfAt, false)
@@ -868,9 +931,6 @@ func actRowBindMarkRow(
 	}
 }
 
-// TestActRowComparisonRejectsWrongRowBindings proves consumer-visible negative controls:
-// substituting another valid row's ID, timestamp, anchor.block_id, or minted token from
-// the same table fails comparison, and undeclared dynamic fields are never guessed.
 func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

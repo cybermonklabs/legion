@@ -128,6 +128,7 @@ func actRowEnsurePersonalApproveToken(t *testing.T, stack *identifierRoleStack) 
 			t.Fatalf("%s decode minted person+approve token: err=%v body=%s", stack.Role, err, string(ans.body))
 		}
 		st.personalApproveToken = out.Token
+		actRowNoteTokenName(stack, "actrow-approve")
 	}
 	// Touch last_used_at before the refusal effect snapshot so authentication within the
 	// one-minute update window does not mutate agent_tokens during a refused request.
@@ -447,6 +448,7 @@ func actRowSeedIssue(t *testing.T, env *identifierCaseEnv, title string) actRowS
 		r.IssueKey = out.Key
 		r.PrimaryDocID = out.PrimaryArtifactID
 	})
+	actRowNoteIssueKey(env.Stack, out.Key)
 	return actRowSeededIssue{Key: out.Key, PrimaryDocID: out.PrimaryArtifactID}
 }
 
@@ -520,6 +522,7 @@ func actRowSeedAsk(t *testing.T, env *identifierCaseEnv, issueKey, question stri
 		t.Fatalf("%s decode seeded ask: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
 	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.AskID = out.ID })
+	actRowNoteAsk(env.Stack, issueKey, question, out.ID, actRowGetCase(env.Seq, env.Stack).PrimaryDocID)
 	return out.ID
 }
 
@@ -539,6 +542,7 @@ func actRowSeedPersonComment(t *testing.T, env *identifierCaseEnv, issueKey, tex
 		t.Fatalf("%s decode seeded comment: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
 	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.CommentID = out.ID })
+	actRowNoteComment(env.Stack, issueKey, text, out.ID)
 	return out.ID
 }
 
@@ -560,6 +564,7 @@ func actRowSeedSuggestionComment(t *testing.T, env *identifierCaseEnv, issueKey,
 		t.Fatalf("%s decode seeded suggestion comment: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
 	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.CommentID = out.ID })
+	actRowNoteComment(env.Stack, issueKey, "Replace quick with brisk.", out.ID)
 	return out.ID
 }
 
@@ -599,6 +604,7 @@ func actRowSeedAgentToken(t *testing.T, env *identifierCaseEnv, label string) st
 		t.Fatalf("%s decode seeded agent token: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
 	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.AgentTokenID = out.ID })
+	actRowNoteTokenName(env.Stack, fmt.Sprintf("actrow-target-%s-%d", label, env.Seq))
 	return out.ID
 }
 

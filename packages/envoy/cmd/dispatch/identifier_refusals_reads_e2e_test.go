@@ -152,6 +152,7 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 					t.Fatalf("decode reader broadcast: err=%v", err)
 				}
 				f.BroadcastID = out.ID
+				actRowNoteBroadcastBody(env.Stack, "Reader fixture broadcast.")
 				env.Stack.quiesce(t, "after seed reader broadcast")
 			}
 			path = strings.ReplaceAll(path, "{id}", f.BroadcastID)
@@ -169,6 +170,7 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 					t.Fatalf("decode reader definition: err=%v", err)
 				}
 				f.DefinitionID = out.ID
+				actRowNoteDefinitionID(env.Stack, out.ID)
 			}
 			path = strings.ReplaceAll(path, "{id}", f.DefinitionID)
 		case strings.Contains(entry.Pattern, "/me/marks/"):
@@ -184,6 +186,8 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 			r.ArtifactID = f.ProjectDocID
 			r.AskID = f.AskID
 			r.CommentID = f.CommentID
+			r.BroadcastID = f.BroadcastID
+			r.DefinitionID = f.DefinitionID
 		})
 	}
 	if strings.HasPrefix(entry.Branch, "pinned=true/") {
@@ -203,8 +207,15 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	}
 	path = actRowAppendQueryParam(path, "session", session)
 	req := identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
-	if entry.Method == http.MethodHead && (entry.Pattern == "/api/v1/me/replies" || entry.Pattern == "/api/v2/me/threads" || entry.Pattern == "/api/v2/asks") {
-		req.HeadVolatileTimestamps = []string{"$.as_of"}
+	hasAsOf := entry.Pattern == "/api/v1/me/replies" || entry.Pattern == "/api/v2/me/threads" || entry.Pattern == "/api/v2/asks"
+	is403 := strings.HasSuffix(entry.Branch, "broker-other-session") || (strings.HasSuffix(entry.Branch, "broker-own-session") && form == "interior")
+	if hasAsOf && !is403 {
+		req.TimestampPaths = map[string]identifierTimestampBinding{
+			"$.as_of": {SourceColumn: "response.as_of"},
+		}
+		if entry.Method == http.MethodHead {
+			req.HeadVolatileTimestamps = []string{"$.as_of"}
+		}
 	}
 	return req
 }
@@ -259,12 +270,12 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	dirtyValue, _ := actRowSessionValue(form, cred, idRefBrokerSession)
 	cleanValue, _ := actRowSessionValue("ordinary", cred, idRefBrokerSession)
 	want := entry.Status
+	cleanForm := "ordinary"
 	if cred == actRowCredBrokerOwn && form == "interior" {
-		cleanValue, want = actRowOtherSession, http.StatusForbidden
+		cleanValue, want, cleanForm = actRowOtherSession, http.StatusForbidden, form
 	}
-	clean := actRowBuildRead(t, env, entry, "ordinary", cred, cleanValue, nil)
+	clean := actRowBuildRead(t, env, entry, cleanForm, cred, cleanValue, nil)
 	dirty := actRowBuildRead(t, env, entry, form, cred, dirtyValue, nil)
-	clean.Credential, dirty.Credential = credPersonalPerson, credPersonalPerson
 	if cred != actRowCredPersonal {
 		clean.Credential, dirty.Credential = credBrokerPerson, credBrokerPerson
 	}
@@ -313,10 +324,8 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		warnings: len(parsed.Warnings),
 	}
 	cmp := compareIdentifierAnswers(capture.clean, capture.dirty, identifierComparisonConfig{
-		Mode: compareBToH,
-		TimestampPaths: map[string]identifierTimestampBinding{
-			"$.as_of": {SourceColumn: "response.as_of"},
-		},
+		Mode:           compareBToH,
+		TimestampPaths: clean.TimestampPaths,
 	})
 	if !cmp.Equal {
 		t.Errorf("%s %s (%s): CR read differs from clean baseline: %s", stack.Role, entry.ID, form, strings.Join(cmp.Differences, "; "))
@@ -354,9 +363,38 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 						if hasW && wObs.dirty.Status != headObs.dirty.Status {
 							t.Errorf("%s (%s): status drifted W=%d H=%d", entry.ID, form, wObs.dirty.Status, headObs.dirty.Status)
 						}
-						if baseObs.dirty.Status != headObs.dirty.Status {
-							t.Errorf("%s (%s): status drifted B=%d H=%d", entry.ID, form, baseObs.dirty.Status, headObs.dirty.Status)
+						compareReadPair := func(label string, leftObs, rightObs identifierObservedAnswer) {
+							leftBody, rightBody := leftObs.Body, rightObs.Body
+							if entry.Method == http.MethodHead && leftObs.PairedGET != nil && rightObs.PairedGET != nil {
+								leftBody, rightBody = leftObs.PairedGET.Body, rightObs.PairedGET.Body
+							}
+							built := identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
+							binder := newIdentifierIDBinder()
+							lRec := actRowGetCase(900002, h.Base)
+							rRec := actRowGetCase(900002, h.Head)
+							actRowBindCasePathIDs(lRec, rRec, binder)
+							if len(leftBody) > 0 && len(rightBody) > 0 {
+								if lRoot, lErr := decodeStrictJSON(leftBody); lErr == nil {
+									if rRoot, rErr := decodeStrictJSON(rightBody); rErr == nil {
+										actRowBindReadExplicit(context.Background(), entry, lRec, rRec,
+											actRowSnapshotKnownSeeds(h.Base), actRowSnapshotKnownSeeds(h.Head),
+											h.Base.Pool, h.Head.Pool, lRoot, rRoot, &built, binder)
+									}
+								}
+								actRowBindExplicit(t, entry, lRec, rRec, h.Base.Pool, h.Head.Pool, leftBody, rightBody, &built, binder)
+							}
+							res := compareIdentifierAnswers(leftObs, rightObs, identifierComparisonConfig{
+								Mode:           compareBToH,
+								IDBinder:       binder,
+								IDPaths:        built.IDPaths,
+								TimestampPaths: built.TimestampPaths,
+							})
+							if !res.Equal {
+								t.Errorf("%s (%s %s) B-to-H comparison failed:\n  %s", entry.ID, form, label, strings.Join(res.Differences, "\n  "))
+							}
 						}
+						compareReadPair("clean", baseObs.clean, headObs.clean)
+						compareReadPair("cr", baseObs.dirty, headObs.dirty)
 					}
 				})
 			}

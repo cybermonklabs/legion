@@ -206,6 +206,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			tokName := fmt.Sprintf("actrow-created-%d", env.Seq)
 			body["name"] = tokName
 			actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.CreatedTokenName = tokName })
+			actRowNoteTokenName(env.Stack, tokName)
 		}
 		if entry.Method != http.MethodDelete {
 			body["scopes"] = []string{"person"}
@@ -226,6 +227,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		body["body"], body["delivery"] = bcBody, "steer"
 		body["session_ids"] = []string{actRowEnsureBroadcastSession(t, env.Stack)}
 		actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.BroadcastBody = bcBody })
+		actRowNoteBroadcastBody(env.Stack, bcBody)
 	case strings.Contains(pattern, "/subscribers/"):
 		var topic string
 		if strings.Contains(pattern, "/issues/") {
