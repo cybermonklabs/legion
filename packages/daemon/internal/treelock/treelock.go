@@ -54,6 +54,14 @@ type Scope struct {
 	PullRequests                          []PullRequestRef
 	Heads                                 []HeadRef
 	Base                                  *BaseRef
+	// IssueKeys are issues whose own key, `issue/<key>`, the take holds beside the tree keys: the
+	// key of an issue that is not recorded, which a resting step's writers and readers of an
+	// unrecorded ancestor all hold (ProjectReadOfAncestors, the design_gates fence).
+	IssueKeys []string
+	// Projects are projects whose barriers the take holds beside its own and those of the trees
+	// it resolves: the projects an earlier attempt of the same write resolved (spec R2), and for
+	// an exclusive take every project whose barrier it takes, in exclusive mode.
+	Projects []string
 	// unfenced is SharedUnfencedForTests: the shared barrier with no write fence and no read
 	// fence.
 	unfenced bool
@@ -67,6 +75,9 @@ func (s Scope) needsResolve() bool {
 
 // Exclusive is the scope of a write that crosses trees: the barrier exclusive.
 func Exclusive() Scope { return Scope{Kind: KindExclusive} }
+
+// ExclusiveOf is Exclusive holding, also exclusive, the barriers of projects besides its own.
+func ExclusiveOf(projects ...string) Scope { return Scope{Kind: KindExclusive, Projects: projects} }
 
 // None is the scope of a write that writes no tree: the barrier shared and no key.
 func None() Scope { return Scope{Kind: KindNone} }
@@ -156,12 +167,24 @@ func countsInFacts(tx pgx.Tx) bool {
 type heldKey struct{}
 type allowReadKey struct{}
 
-// hold is a transaction's one successful take: its mode and the roots it resolved.
+// hold is a transaction's one successful take: its mode, the roots it resolved, the issue keys and
+// the projects whose barriers it holds.
 type hold struct {
-	kind     Kind
-	roots    []string
-	base     *BaseRef
-	unfenced bool
+	kind      Kind
+	roots     []string
+	issueKeys []string
+	projects  []string
+	base      *BaseRef
+	unfenced  bool
+}
+
+// Projects are the projects whose barriers the record's take holds, its own included where the
+// take resolved them; nil before a take.
+func (h *Held) Projects() []string {
+	if h == nil || h.taken == nil {
+		return nil
+	}
+	return h.taken.projects
 }
 
 // covers is whether the hold has the key of every root.
@@ -277,27 +300,29 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 				return err
 			}
 		}
-		if !current.covers(roots) {
+		if !current.covers(roots) || slices.ContainsFunc(scope.IssueKeys, func(key string) bool { return !slices.Contains(current.issueKeys, key) }) {
 			return ErrNeedsExclusive
 		}
 		return runAfterTake(ctx, scope, current.roots)
 	}
-	var roots []string
+	var roots, projects []string
 	if scope.Kind == KindExclusive {
 		waiting := exclusiveWaitOf(ctx)
-		_, err := tx.Exec(ctx, takeExclusive, h.project)
+		_, err := tx.Exec(ctx, takeExclusive, h.project, nonNil(scope.Projects))
 		endExclusiveWait(waiting)
 		if err != nil {
 			return fmt.Errorf("take exclusive barrier: %w", err)
 		}
+		projects = scope.Projects
 	} else {
 		repos, numbers, err := pullRequestArgs(scope.PullRequests)
 		if err != nil {
 			return err
 		}
 		headRepos, headBranches := headArgs(scope.Heads)
-		if err := tx.QueryRow(ctx, "select legion_take_trees($1, $2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::text[], $8::text[], $9::text[])",
-			h.project, scope.Issues, scope.OptionalIssues, scope.Trees, repos, numbers, scope.Claims, headRepos, headBranches).Scan(&roots); err != nil {
+		if err := tx.QueryRow(ctx, "select roots, projects from legion_take_trees($1, $2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])",
+			h.project, scope.Issues, scope.OptionalIssues, scope.Trees, repos, numbers, scope.Claims, headRepos, headBranches,
+			nonNil(scope.IssueKeys), nonNil(scope.Projects)).Scan(&roots, &projects); err != nil {
 			return fmt.Errorf("take tree barrier and keys: %w", err)
 		}
 		if scope.unfenced {
@@ -308,14 +333,23 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			}
 		}
 	}
-	h.taken = &hold{kind: scope.Kind, roots: roots, base: scope.Base, unfenced: scope.unfenced}
+	h.taken = &hold{kind: scope.Kind, roots: roots, issueKeys: scope.IssueKeys, projects: projects, base: scope.Base, unfenced: scope.unfenced}
 	startFlight(scope.Kind, roots)
 	return runAfterTake(ctx, scope, roots)
 }
 
-// takeExclusive takes a project's barrier exclusive and then the key every project's exclusive
-// holders share (legion_take_exclusive). Go sends it only from this package.
-const takeExclusive = "select legion_take_exclusive($1)"
+// nonNil is values, or an empty slice for nil, which PostgreSQL reads as '{}' and never as null.
+func nonNil(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
+// takeExclusive takes, exclusive, the barrier of a project and of each other project it names, in
+// one sorted order, and then the key every project's exclusive holders share
+// (legion_take_exclusive). Go sends it only from this package.
+const takeExclusive = "select legion_take_exclusive($1, $2::text[])"
 
 // HoldExclusiveForTests takes in tx what an exclusive take takes, project's barrier exclusive and
 // the shared key, for a test's holder that a write under test must wait behind
@@ -325,7 +359,7 @@ func HoldExclusiveForTests(ctx context.Context, tx pgx.Tx, project string) error
 	if !testing.Testing() {
 		panic("treelock: HoldExclusiveForTests outside a test binary")
 	}
-	if _, err := tx.Exec(ctx, takeExclusive, project); err != nil {
+	if _, err := tx.Exec(ctx, takeExclusive, project, []string{}); err != nil {
 		return fmt.Errorf("hold project %s's barrier exclusive for a test: %w", project, err)
 	}
 	return nil
@@ -443,6 +477,29 @@ func ProjectReadOfBase(ctx context.Context, repo, branch string) error {
 	return ProjectRead(ctx)
 }
 
+// ProjectReadOfAncestors guards a read of the steps of every tree that rest on or wait on
+// ancestors (record's GatesRestingOn, GatesByPendingAsk, GatesForBasisArtifact): nil where the held
+// shared scope holds, for each ancestor, its tree's key, or its issue key where it is not recorded,
+// since every writer of a step resting on an ancestor holds that key (the design_gates fence);
+// ProjectRead otherwise.
+func ProjectReadOfAncestors(ctx context.Context, tx pgx.Tx, ancestors ...string) error {
+	h := HeldOf(ctx)
+	if len(ancestors) == 0 || h == nil || h.taken == nil || h.taken.kind != KindTrees || h.taken.unfenced {
+		return ProjectRead(ctx)
+	}
+	var uncovered int
+	if err := tx.QueryRow(ctx, `select count(*) from unnest($1::text[]) a
+		where not exists (select 1 from issues i where i.key = a and i.tree = any($2::text[]))
+		  and not (a = any($3::text[]) and not exists (select 1 from issues i where i.key = a))`,
+		ancestors, nonNil(h.taken.roots), nonNil(h.taken.issueKeys)).Scan(&uncovered); err != nil {
+		return fmt.Errorf("read the trees of the ancestors %v: %w", ancestors, err)
+	}
+	if uncovered == 0 {
+		return nil
+	}
+	return ErrNeedsExclusive
+}
+
 // AllowProjectRead is ctx under which ProjectRead allows a project-wide read for reason, which the
 // context keeps. It has one named use, the repository-cache refresh (M7), whose caller the
 // claimwalk test lists with this reason; a read with no reason is a programming error.
@@ -472,18 +529,32 @@ var fallbacks = map[string]struct {
 
 // Next is the scope of the attempt after one that failed with err: LGT02, 40P01 and 40001 keep the
 // scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02 and ErrNeedsExclusive
-// move to Exclusive at once. An Exclusive scope, an AfterTake hook's error, any other error, or
-// attempt >= MaxAttempts answers ok = false.
+// move to Exclusive at once. LGT04, an exclusive operation's write to a tree of a project whose
+// barrier it does not hold, runs the operation again exclusive holding that project's barrier too
+// (the error's detail), once for each project, whatever the attempt. An Exclusive scope otherwise,
+// an AfterTake hook's error, any other error, or attempt >= MaxAttempts answers ok = false. The
+// exclusive scope Next answers keeps scope's Projects; the runner adds the projects the failed
+// attempt's take resolved.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var hookErr afterTakeError
-	if errors.As(err, &hookErr) || scope.Kind == KindExclusive || attempt >= MaxAttempts {
+	if errors.As(err, &hookErr) {
+		return Scope{}, "", false
+	}
+	var pgerr *pgconn.PgError
+	isPG := errors.As(err, &pgerr)
+	if isPG && pgerr.Code == "LGT04" {
+		if scope.Kind != KindExclusive || pgerr.Detail == "" || slices.Contains(scope.Projects, pgerr.Detail) {
+			return Scope{}, "", false
+		}
+		return ExclusiveOf(append(slices.Clone(scope.Projects), pgerr.Detail)...), "fence", true
+	}
+	if scope.Kind == KindExclusive || attempt >= MaxAttempts {
 		return Scope{}, "", false
 	}
 	if errors.Is(err, ErrNeedsExclusive) {
-		return Exclusive(), "needs exclusive", true
+		return ExclusiveOf(scope.Projects...), "needs exclusive", true
 	}
-	var pgerr *pgconn.PgError
-	if !errors.As(err, &pgerr) {
+	if !isPG {
 		return Scope{}, "", false
 	}
 	fallback, known := fallbacks[pgerr.Code]
@@ -493,5 +564,5 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if fallback.sameScopeFirst && attempt < 2 {
 		return scope, fallback.reason, true
 	}
-	return Exclusive(), fallback.reason, true
+	return ExclusiveOf(scope.Projects...), fallback.reason, true
 }
