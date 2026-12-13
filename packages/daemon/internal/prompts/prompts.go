@@ -280,7 +280,8 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }
 
-// ComposeStep puts a deployment-defined role's prompt between the shared pod and common guidance.
+// ComposeStep puts a deployment-defined role's prompt, or a plan role's prompt from the issue's
+// plan, between the shared pod and common guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
 	return c.composeStep(promptFile)
