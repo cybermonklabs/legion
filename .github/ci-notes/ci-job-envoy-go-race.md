@@ -14,6 +14,7 @@ The session consumers and the listener refuse 2.10.29, so the v2.10.29 target ru
 The linked target is the runner for both tests in `internal/dispatch/legion/forced_order_quiet_test.go`:
 
 - `TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`.
+
 - `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted`.
 
 They hold `stream.signal` after a publish is acknowledged and before the intake's durable counts the message.
