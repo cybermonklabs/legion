@@ -647,7 +647,11 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // installs only while that generation is still current, and is discarded the same way otherwise:
 // whatever moved the generation began a read of its own. A resumed watch is discarded as well once
 // the proof it resumed on no longer holds: whatever invalidated it starts the whole read that
-// replaces it. A discarded watcher is stopped at once and read until it closes. A watch that
+// replaces it. A watch that began before a disconnect is discarded and not tried again through its
+// connection: the reconnect that follows owns the replacement. A whole read whose setup began before
+// a rollback that is still pending is discarded and set up again with a fresh read of the stream on
+// the same connection, since its stream read would become the new revision space's reference. A
+// discarded watcher is stopped at once and read until it closes. A watch that
 // installs arms its generation's stream probe and its scan's idle wait, a resumed one its resume
 // deadline too, and counts the read of the stream it made as the latest confirmation of it
 // (confirmedAt). The install of the first read of a new revision space -- another stream, or a
@@ -814,10 +818,6 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 		w.retireAttempt(chosen)
 		return fmt.Errorf("create the %s watcher: the subscription ended during certification", w.name)
 	}
-	if wentBack {
-		w.retireAttempt(chosen)
-		return w.watch(run, kv, expect, false)
-	}
 	sub := chosen.sub
 	w.applyMu.Lock()
 	w.mu.Lock()
@@ -839,6 +839,20 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 			w.logEnd(lateStop(sub.stop(), endCause))
 		}
 		return nil
+	}
+	if disconnects != w.disconnects {
+		// What it would install could never complete (completes), and the reconnect that follows
+		// the disconnect sets up the replacement.
+		w.mu.Unlock()
+		w.applyMu.Unlock()
+		sub.retireWithin(run, w.after)
+		return nil
+	}
+	if wentBack {
+		w.mu.Unlock()
+		w.applyMu.Unlock()
+		w.retireAttempt(chosen)
+		return w.watch(run, kv, expect, false)
 	}
 	// A newer watch already switched to a recreated bucket and its watcher is running. This
 	// watcher may be on the old stream, so installing it would begin a read of the old bucket over
@@ -862,6 +876,14 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 		w.applyMu.Unlock()
 		sub.retireWithin(run, w.after)
 		return nil
+	}
+	if !s.resume && w.resetPending && s.proofGeneration != w.proofGeneration {
+		// The setup's stream read predates the rollback, so its LastSeq would become the reference
+		// of the revision space this install begins.
+		w.mu.Unlock()
+		w.applyMu.Unlock()
+		w.retireAttempt(chosen)
+		return w.watch(run, kv, expect, false)
 	}
 	previous := w.watcher
 	replaced := !w.stream.IsZero() && !w.sameStreamLocked(state)

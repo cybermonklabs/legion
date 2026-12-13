@@ -156,25 +156,33 @@ func TestAFullSetupPredatingRollbackRetriesBeforeBeginRead(t *testing.T) {
 		return candidate.step(ctx, kv, opts...)
 	}
 	setup := scripted(r.kv, step)
+	metadata := &heldAnswers{JetStream: r.kv.Streams()}
+	answered, releaseMetadata := metadata.hold(t)
 	generation := kvwatch.Generation(r.w)
 	finished := make(chan error, 1)
-	go func() { finished <- kvwatch.RereadOn(r.w, setup.handle(), generation) }()
-	wait(t, entered, "the full setup to pass its high stream read but not start its certification bracket")
-	if setup.watches() != 1 || len(r.cache.reads()) != 1 {
-		t.Fatalf("full setup gate did not precede BeginRead: watches %d, reads %+v", setup.watches(), r.cache.reads())
+	go func() { finished <- kvwatch.RereadOn(r.w, metadata.handle(setup.handle()), generation) }()
+	wait(t, answered, "the full setup's high stream answer before its certification budget is armed")
+	if setup.watches() != 0 || len(r.cache.reads()) != 1 {
+		t.Fatalf("setup metadata gate did not precede the create: watches %d, reads %+v", setup.watches(), r.cache.reads())
 	}
 	t.Cleanup(func() {
+		releaseMetadata()
 		let()
 		r.w.Stop()
 		r.w.End(testwait.Context(t))
 	})
 	r.rollBack(t)
 	r.observing()
-	point := r.w.ReadPoint()
 	state, err := r.kv.ReadStreamState(testwait.Context(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	releaseMetadata()
+	wait(t, entered, "the full setup to decide on its stale high stream answer before the certification bracket")
+	if setup.watches() != 1 || len(r.cache.reads()) != r.reads {
+		t.Fatalf("create gate did not precede BeginRead: watches %d, reads %+v", setup.watches(), r.cache.reads())
+	}
+	point := r.w.ReadPoint()
 	if !r.w.ObserveRollback(point, state) {
 		t.Fatal("the same-identity rollback did not invalidate the held full setup")
 	}
