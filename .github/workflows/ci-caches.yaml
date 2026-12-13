@@ -86,15 +86,7 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
-      # host-go reader is daemon-go's forced-order targets: the host `go test -tags odatrace -race
-      # ./internal/testnats/` that forced-order.sh runs takes from it the race standard library,
-      # the packages it shares with these five and their vet facts, and compiles the rest
-      # (nats-server, from a hooked copy in a directory of its own, and what imports it) itself. A
-      # fill of only what that `go test` shares leaves no vet facts (the reader then vetted 258
-      # packages, 9.1 s of CPU, in the pod), and the download it saves is not measured, so the
-      # fill stays the five packages' race build. The race units themselves are Bazel runs
-      # (--config=race), whose objects Bazel's caches hold.
+      # x64 test binaries are compiled, never run; forced-order host-go builds reuse their objects.
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -184,7 +176,7 @@ jobs:
           KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy: listener and natsd on both legs, paired checkers on their x64 reader's leg.
+  # go-envoy: listener, natsd and fixturebuckets on both legs, paired checkers on their x64 reader's leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
     if: (inputs.only || 'all') == 'all'
@@ -226,9 +218,9 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The two binaries envoy-e2e-local and envoy-session-stall build.
-      - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+      # The three binaries envoy-e2e-local and envoy-session-stall build.
+      - name: Build the listener, natsd and fixturebuckets of the envoy module
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # Module-mode checker inputs, through the reader's helper so its build settings match.
@@ -316,8 +308,8 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
       # The envoy job's build of the same name, so this entry holds those objects too.
-      - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+      - name: Build the listener, natsd and fixturebuckets of the envoy module
+        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # Build and start envoy's test binaries, running no test and needing no Postgres or image.
