@@ -70,7 +70,8 @@ const ownerLogText = "Position: seq, each event's place in its owner's log. afte
 	"past the last seq answers the newest page. limit 1 to 200 (default 200). For a reader who sees every project, offset " +
 	"skips that many events once and total is the exact count of the events the filters keep. For any other reader, " +
 	"read-time masks can leave events out: limit and offset count the events that reader is answered, additional indexed " +
-	"reads continue in the page's direction until the page holds limit events or its range is exhausted, and total is null. " +
+	"reads continue in the page's direction until the page holds limit events or its range is exhausted, and total is null; " +
+	"its offset reads through every event before it, so it walks the log more cheaply by after or before. " +
 	"A short page is the last in its range. An after above the log's last seq, or an after or a before that is no " +
 	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
 	"seq; more than 50 ids is 400 INVALID_QUERY."
@@ -273,7 +274,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		events, err = s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
 	} else {
 		events, err = s.readVisibleEventPage(r.Context(), s.requestReader(r), where, arguments,
-			eventWalk{order: byID, descending: order.Descending, limit: query.Limit, skip: query.Offset})
+			eventWalk{order: byID, descending: order.Descending, limit: query.Limit, skip: query.Offset, largestRead: maxEventReplay})
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -361,7 +362,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		answer.Items, err = s.readEventRows(ctx, s.deps.Store.Pool, who, statement, arguments...)
 	} else {
 		answer.Items, err = s.readVisibleEventPage(ctx, who, where, arguments,
-			eventWalk{order: bySeq, descending: read.sort.Descending, limit: read.page.Limit, skip: read.page.Offset})
+			eventWalk{order: bySeq, descending: read.sort.Descending, limit: read.page.Limit, skip: read.page.Offset, largestRead: maxEventPage})
 	}
 	if err != nil {
 		return logPage[model.Event]{}, err

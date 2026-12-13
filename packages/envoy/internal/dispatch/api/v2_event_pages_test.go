@@ -462,12 +462,24 @@ func eventRefillSeqs(t *testing.T, events []map[string]json.RawMessage) []int {
 
 func eventRefillGet(t *testing.T, w hiddenParentWorld, trace *poolStatements, login string) func(string) *httptest.ResponseRecorder {
 	t.Helper()
+	read := eventRefillRead(t, w, trace, login)
+	return func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		response, _ := read(target)
+		return response
+	}
+}
+
+// eventRefillRead answers GET target as login with the number of the request's statements that
+// read the events table.
+func eventRefillRead(t *testing.T, w hiddenParentWorld, trace *poolStatements, login string) func(string) (*httptest.ResponseRecorder, int) {
+	t.Helper()
 	viewer := personViewer(t, w.database, login)
 	path := "restricted"
 	if viewer.SeesEveryProject() {
 		path = "full"
 	}
-	return func(target string) *httptest.ResponseRecorder {
+	return func(target string) (*httptest.ResponseRecorder, int) {
 		t.Helper()
 		request := drivenRequest(newDispatchRequest(t, http.MethodGet, target, nil, login))
 		from := trace.count()
@@ -496,7 +508,7 @@ func eventRefillGet(t *testing.T, w hiddenParentWorld, trace *poolStatements, lo
 			route = "document"
 		}
 		t.Logf("%s reader=%s path=%s statements=%d event_statements=%d target=%s", route, login, path, statements, eventReads, target)
-		return response
+		return response, eventReads
 	}
 }
 
@@ -856,7 +868,9 @@ func TestRestrictedEventPagesKeepFiltersAndVisibleOffset(t *testing.T) {
 
 // An issue's and a document's v2 log, walked by offset, answer a restricted reader each event it
 // is answered exactly once, in the order its cursor walk does, with a null total on every page; a
-// reader who sees every project is answered the exact total.
+// reader who sees every project is answered the exact total. A restricted page reads its skip at
+// most maxEventPage rows at a time: past those reads and its first, each read a page still needs
+// is owed to at least one hidden event, and one more read can find the end of the log.
 func TestOwnerEventLogsWalkEveryVisibleEventOnceByOffset(t *testing.T) {
 	t.Parallel()
 	w, trace, _, _ := newEventRefillWorld(t)
@@ -872,7 +886,7 @@ func TestOwnerEventLogsWalkEveryVisibleEventOnceByOffset(t *testing.T) {
 		{"document", "/api/v2/artifacts/" + document.ID + "/events"},
 	}
 	full := eventRefillGet(t, w, trace, "alice")
-	visible := map[string][]int{}
+	visible, hiddenEvents := map[string][]int{}, map[string]int{}
 	for _, log := range logs {
 		response := full(log.base + "?sort=seq&limit=200")
 		items := eventRefillItems(t, response)
@@ -888,12 +902,13 @@ func TestOwnerEventLogsWalkEveryVisibleEventOnceByOffset(t *testing.T) {
 				visible[log.name] = append(visible[log.name], seq)
 			}
 		}
+		hiddenEvents[log.name] = len(items) - len(visible[log.name])
 		if len(visible[log.name]) < 5 {
 			t.Fatalf("%s fixture has %d visible events, want at least five", log.name, len(visible[log.name]))
 		}
 	}
 	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
-	get := eventRefillGet(t, w, trace, "bob")
+	read := eventRefillRead(t, w, trace, "bob")
 	for _, log := range logs {
 		for _, descending := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/descending=%t", log.name, descending), func(t *testing.T) {
@@ -913,7 +928,17 @@ func TestOwnerEventLogsWalkEveryVisibleEventOnceByOffset(t *testing.T) {
 							query.Set("sort", "-seq")
 						}
 						next(query, offset, cursor)
-						response := get(log.base + "?" + query.Encode())
+						response, reads := read(log.base + "?" + query.Encode())
+						if query.Has("offset") {
+							bound := (offset+maxEventPage-1)/maxEventPage + 1 + hiddenEvents[log.name]
+							if hiddenEvents[log.name] > 0 {
+								bound++
+							}
+							if reads > bound {
+								t.Fatalf("restricted page %s made %d event reads, want at most %d for an offset of %d in a log of %d hidden events",
+									query.Encode(), reads, bound, offset, hiddenEvents[log.name])
+							}
+						}
 						if total := string(decodeBody[logAnswer](t, response).Total); total != "null" {
 							t.Fatalf("restricted page %s answers total %s, want null", query.Encode(), total)
 						}
@@ -989,6 +1014,10 @@ func TestEventLogsWalkEveryVisibleEventOnce(t *testing.T) {
 		t.Fatalf("fixture's child.added events %d and %d are not among the hidden events %v", firstHidden, lastHidden, left)
 	}
 	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+	// The world's run ends with two visible events; two more give a walk by two pages past its first.
+	for _, title := range []string{"Third visible after the hidden run", "Fourth visible after the hidden run"} {
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-1", map[string]any{"title": title}, http.StatusOK)
+	}
 	awaitBackgroundWrites(t, w.served)
 	whole := eventRefillIDs(t, eventRefillItems(t, full("/api/v1/events/log?after=0&limit=1000")))
 	if len(whole) >= 1000 {

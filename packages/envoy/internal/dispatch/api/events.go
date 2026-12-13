@@ -593,20 +593,24 @@ var (
 )
 
 // eventWalk is how readVisibleEventPage pages: by order, descending or not, at most limit events
-// after the first skip the reader would be answered.
+// after the first skip the reader would be answered. largestRead is the route's largest page, the
+// most rows one read asks for while events remain to skip.
 type eventWalk struct {
-	order      eventOrder
-	descending bool
-	limit      int
-	skip       int
+	order       eventOrder
+	descending  bool
+	limit       int
+	skip        int
+	largestRead int
 }
 
 // readVisibleEventPage reads one page of the events where selects for a reader whose masks
-// (prepareEventRows) can leave events out of the rows read. It reads limit rows at a time, each
-// read past the last row examined before it, and keeps the visible events after the first skip
-// of them until the page holds limit or a read comes back short. So a short page is the last of
-// where's range, and an offset or a cursor at the page's last event counts only answered events:
-// a page full in the middle of a read leaves the rest of that read to the next page.
+// (prepareEventRows) can leave events out of the rows read. Each read goes past the last row
+// examined before it and asks for limit rows, or, while events remain to skip, for the rest of the
+// skip and limit together, up to largestRead, so a skip of n costs about n/largestRead reads
+// rather than n/limit. The page keeps the visible events after the first skip of them until it
+// holds limit or a read comes back short. So a short page is the last of where's range, and an
+// offset or a cursor at the page's last event counts only answered events: a page full in the
+// middle of a read leaves the rest of that read to the next page.
 func (s *server) readVisibleEventPage(ctx context.Context, who model.Actor, where string, arguments []any, walk eventWalk) ([]model.Event, error) {
 	comparison, direction, edge := ">", "asc", int64(0)
 	if walk.descending {
@@ -619,6 +623,11 @@ func (s *server) readVisibleEventPage(ctx context.Context, who model.Actor, wher
 	events := make([]model.Event, 0, walk.limit)
 	skip := walk.skip
 	for {
+		read := walk.limit
+		if skip > 0 {
+			read = max(walk.limit, min(skip+walk.limit, walk.largestRead))
+		}
+		arguments[edgeArgument+1] = read
 		source, err := s.readStoredEventRows(ctx, s.deps.Store.Pool, statement, arguments...)
 		if err != nil {
 			return nil, err
@@ -635,7 +644,7 @@ func (s *server) readVisibleEventPage(ctx context.Context, who model.Actor, wher
 		skip -= skipped
 		visible = visible[skipped:]
 		events = append(events, visible[:min(len(visible), walk.limit-len(events))]...)
-		if len(events) == walk.limit || len(source) < walk.limit {
+		if len(events) == walk.limit || len(source) < read {
 			return events, nil
 		}
 	}

@@ -19,7 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"times its page for a reader near the oldest event (measured 2026-11-16), so a reader pages by after until a page " +
 			"comes back short. For a reader who does not see every project, read-time masks can leave events out: limit and " +
 			"offset count the events that reader is answered, and additional reads continue in the page's direction, never past " +
-			"the horizon, until the page holds limit events, so a short page is still the last. An after above the highest " +
+			"the horizon, until the page holds limit events, so a short page is still the last; its offset reads through every " +
+			"event before it, so it walks the log more cheaply by after or before. An after above the highest " +
 			"event id written, or an after or a before that is no integer of 0 " +
 			"or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the " +
 			"credential of the write it records proved it (a browser's person, a broker-issued token's session), and no " +
