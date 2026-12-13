@@ -21,7 +21,9 @@ beforeAll(async () => {
   patched = locate(packageDirectory);
   const git = await gitBinary(root);
   const env = { ...process.env, ...versionControlEnvironment(join(root, "home")) };
-  const { patchedDependencies } = JSON.parse(readFileSync(join(repository, "package.json"), "utf8")) as {
+  const { patchedDependencies } = JSON.parse(
+    readFileSync(join(repository, "package.json"), "utf8")
+  ) as {
     patchedDependencies: Record<string, string>;
   };
   for (const { name } of packages) {
