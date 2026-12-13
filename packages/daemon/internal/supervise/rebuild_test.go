@@ -707,7 +707,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		},
 		{
 			name: "idle: an operator's suspension, over the memory of a task's sends", claim: queuedClaim(),
-			before: func(h *harness) *orderedConn { h.reach(StateIdle); return nil },
+			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			memory: func(m *Machine) {
 				m.waitAnswer = keptAnswer{id: "outbox:41", outcome: runtime.OutcomeAgentBusy, why: busyWords}
 				m.answeredFailures, m.answeredTask = 2, epoch
