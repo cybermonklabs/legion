@@ -48,6 +48,7 @@ export function PinnedTab({
                 )}
                 surface="margin-pinned-conversation"
                 tree={conversation.tree}
+                wholeText
               />
               <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
                 <AgentName actor={conversation.author} inline /> ·{" "}
