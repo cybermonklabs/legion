@@ -448,7 +448,9 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{
 			commit: idRefGitHubCommit, treeSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: r4PreparedArchTitleFiles(""),
 		})
-		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archtitle-" + name})
+		// A listener answers the interests read that names the sync event's audience; without one
+		// write_recipients reads unknown (api/write_recipients.go, writeRecipients).
+		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archtitle-" + name, Listener: true})
 		defer s.stop(t)
 		r4PreparedSeedArchSource(t, s, r4PreparedArchTitleProject, r4PreparedArchTitleRepo, nil)
 		if name == "delivery-live" {

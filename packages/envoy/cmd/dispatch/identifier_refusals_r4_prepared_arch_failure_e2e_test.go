@@ -273,7 +273,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	runOnce := func(role r4PreparedRole) (*r4Observation, string, bool) {
 		joined := true
 		obs := r4PreparedNewObservation(role.Name)
-		opts := r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archfail-" + name}
+		// A listener answers the interests read that names the sync event's audience; without one
+		// write_recipients reads unknown (api/write_recipients.go, writeRecipients).
+		opts := r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archfail-" + name, Listener: true}
 		if name == "leased-loop" {
 			opts.Env = map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"}
 		}
