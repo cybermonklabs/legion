@@ -264,7 +264,14 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	}
 	for _, token := range rd.stopped {
 		c := rd.before[token]
-		if c.issue == "" {
+		if token == m.controllerToken() {
+			registered := m.claimsNow()[token].registered
+			t.Logf("the controller %s has %d registrations after the %s release and boot, had %d before: delta %d",
+				token, registered, rd.name, c.registered, registered-c.registered)
+			if registered != c.registered+1 {
+				t.Errorf("the controller %s registered %d times after the %s release and boot, want one",
+					token, registered-c.registered, rd.name)
+			}
 			continue
 		}
 		_, agent, _ := token.Cut()

@@ -27,6 +27,8 @@ import (
 // facts: the line the shim wrote is the frame's own members and nothing else, so no commit, file or
 // description of the workspace rides along. The read runs no git and sends no commit: every git
 // the shim starts is recorded (recordingGit), and the read's record stays empty.
+// Both fixture groups keep every head visible (git.abandon-unreachable-commits = false), and
+// check the relevant heads with requireVisibleHead before asking the shim.
 //
 // The first cases are in the layout a pod's provisioning makes (podWorkspace). The first is what
 // every pod reads when its roles have pushed everything: the pod's shared clone holds a workspace
@@ -34,12 +36,10 @@ import (
 // subtract each commit with no change and no description would count it.
 //
 // The cases after them are made as TestWorkspaceWorkReadsTheIssuePodLayout makes its own
-// (workFixture), in a clone that keeps every head visible (git.abandon-unreachable-commits =
-// false), and each first holds its head to be a visible head (requireVisibleHead), so a head read
-// as nothing is one the read left out, not one jj hid. They hold the rule for a head that no
-// working copy and no bookmark reaches: it is the issue's work when it has a change and no
-// description, or, until the issue's pull request merges, when its `Omp-Session` trailer names a
-// session the read is given or its `Dispatch` trailer names the issue; any other is another's.
+// (workFixture). They hold the rule for a head that no working copy and no bookmark reaches: it is
+// the issue's work when it has a change and no description, or, until the issue's pull request
+// merges, when its `Omp-Session` trailer names a session the read is given or its `Dispatch`
+// trailer names the issue; any other is another's.
 func TestTheShimReadsUnpushedWork(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -96,7 +96,14 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPodWorkspace(t)
+			f.run(f.clone, "jj", "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
 			tc.work(f)
+			visible := workFixture{t: t, home: f.home, clone: f.clone, ws: f.ws}
+			for _, dir := range []string{f.ws, f.clone} {
+				head := f.run(dir, "jj", "log", "-R", dir, "-r", "@", "--no-graph", "-T", "commit_id")
+				visible.requireVisibleHead(head, "the case's working-copy head in "+dir)
+				t.Logf("visible head %s in %s", head, dir)
+			}
 			requireUnpushed(t, f.home, f.ws, f.env, unpushedRequest("read-1"), tc.want)
 		})
 	}
