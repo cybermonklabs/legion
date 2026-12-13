@@ -5,7 +5,7 @@ const note = "---\ntitle: Alpha\ndepends_on: {beta: build, gamma: runtime}\n---\
 const mark = "\uFEFF";
 
 test("a note that starts with one byte order mark writes the edges it writes without the mark", () => {
-  const want = [
+  const want: [string, string][] = [
     ["beta", "build"],
     ["gamma", "runtime"],
   ];
