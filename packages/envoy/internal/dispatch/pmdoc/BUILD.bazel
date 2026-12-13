@@ -169,6 +169,7 @@ go_test(
         "helper_contracts_test.go",
         "indented_code_test.go",
         "insert_test.go",
+        "issue_attribute_test.go",
         "kept_helpers_test.go",
         "layout_inserted_deleted_test.go",
         "layout_test.go",

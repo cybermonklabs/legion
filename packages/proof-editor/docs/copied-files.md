@@ -56,11 +56,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 20. `src/block-schema.ts`'s `remarkTypedBlocks` reads its source through `markdownSource` from `./typed-block-drawing`, and `src/lib-headless.ts`'s default mode runs `remarkUnfitTypedBlocks` after `remarkTypedBlocks`, as the `'strict'` mode of the parse list's typed-block step (59).
 
 21. Asks whose content breaks the ask's rule.
-    `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins, which `src/lib-headless.ts`'s `typedBlocks: 'live'` installs for the live editor's engine (85).
+    `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins, which `src/lib-headless.ts`'s `typedBlocks: 'live'` installs for the live editor's engine (86).
     `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
     `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxAskContentCheck` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
+    `canRetype` takes no unused schema argument, and its sole call in `blockMenuItems` passes none.
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
@@ -92,16 +93,16 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     So it offers no Comment, Suggest or Ask on a selection and writes no mark from one, records no authorship on what a person types, and its `commentOnSelection` answers false; `CreateProofEditorOptions` and `commentOnSelection`'s comment say so.
     Dispatch sets it for a priority's description, which it saves as markdown; `tests/proof-marks.test.ts` holds both settings.
 
-29. A bare `dispatch://` address is read whole by the headless engine and by the live editor's paste and `setMarkdown`: `remarkKeepAddressesWhole` from `./whole-addresses` runs right after remark-gfm, as a plugin of the parse list that `src/lib-headless.ts` registers (59), which the live editor reads through (85).
+29. A bare `dispatch://` address is read whole by the headless engine and by the live editor's paste and `setMarkdown`: `remarkKeepAddressesWhole` from `./whole-addresses` runs right after remark-gfm, as a plugin of the parse list that `src/lib-headless.ts` registers (59), which the live editor reads through (86).
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
 31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it right before `commonmark`, with a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
-    The live editor writes through that writer (85), so its writes take the pass too.
+    The live editor writes through that writer (86), so its writes take the pass too.
     The pass also drops a strong, emphasis or strikethrough that holds nothing once its empty texts are gone, so a mark over no words is written as nothing, and, through legion's own `./undelimitable-marks`, it writes a strong, emphasis or strikethrough as no mark where U+000B or U+0085 stands right inside its delimiter run, or where U+0085 right outside the run keeps the browser's engine from opening or closing it and the mark overlaps another whose run it could pair with; it writes the other marks of such a paragraph with one marker for touching marks of one type and nested so that no junction of their runs stands beside either character, since neither character can be written as a reference that the reader decodes as itself.
-    A mark that the engine loses beside U+0085, with no overlapping mark, keeps its delimiters (83).
+    A mark that the engine loses beside U+0085, with no overlapping mark, keeps its delimiters (84).
     For its U+0085 spelling trials, the pass reads through the same engine syntax reader as the hard-break handlers, including the reader's mark-span transforms.
 
 33. The order of each file's `import` and `export … from` declarations, of the names each one lists, and the blank lines between them, as Biome's assist (`organizeImports`) sets it.
@@ -116,21 +117,21 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 38. Soft breaks read as lines.
     `src/dispatch-soft-breaks.ts` adds `remarkSoftBreakAsLine`, which splits a text node at each soft break around a `break` node (`splitSoftBreaks`).
-    `src/lib-headless.ts`'s `parseMarkdown` takes a `softBreaks` policy (`SoftBreaks`, `'space'` by default), whose `'line'` installs it through the parse list's soft-break step (59), and whose `'inline'`, the live editor's paste and suggestion accept (85), reads a soft break as the commonmark preset's hard break drawn as a space, with a processor built for each policy (`buildProcessor`).
+    `src/lib-headless.ts`'s `parseMarkdown` takes a `softBreaks` policy (`SoftBreaks`, `'space'` by default), whose `'line'` installs it through the parse list's soft-break step (59), and whose `'inline'`, the live editor's paste and suggestion accept (86), reads a soft break as the commonmark preset's hard break drawn as a space, with a processor built for each policy (`buildProcessor`).
     `src/tests/soft-break-import.test.ts` has the case for `'line'`.
 
-39. A reference-style link reads as the inline link its definition gives: `remarkInlineLinksWithSource` from legion's own `./reference-source` runs after `remarkHtmlBlockParagraphs` in `src/lib-headless.ts`'s parse, which the live editor reads through (85), as a plugin of the parse list (59), in place of the commonmark preset's own registration.
+39. A reference-style link reads as the inline link its definition gives: `remarkInlineLinksWithSource` from legion's own `./reference-source` runs after `remarkHtmlBlockParagraphs` in `src/lib-headless.ts`'s parse, which the live editor reads through (86), as a plugin of the parse list (59), in place of the commonmark preset's own registration.
     It runs the unchanged `remark-inline-links` transform, then restores the parsed reference's position and data onto its replacement by sibling-array identity and replacement order, so syntax readers keep source facts without changing the dependency's output contract.
 
 40. Raw HTML.
-    `remarkStrictHtmlFlow` after the directive plugin and `remarkHtmlBlockParagraphs` after the mark plugins, both from `./html-blocks`, run in `src/lib-headless.ts`'s parse, which the live editor reads through (85), as plugins of the parse list (59): a complete HTML tag opens no block while it interrupts (`src/html-flow.ts`), and a block of HTML reads as a paragraph of its characters.
+    `remarkStrictHtmlFlow` after the directive plugin and `remarkHtmlBlockParagraphs` after the mark plugins, both from `./html-blocks`, run in `src/lib-headless.ts`'s parse, which the live editor reads through (86), as plugins of the parse list (59): a complete HTML tag opens no block while it interrupts (`src/html-flow.ts`), and a block of HTML reads as a paragraph of its characters.
     `src/lib-headless.ts`'s `parseMarkdown` takes a `rawHtml` policy (`RawHtml`, `'refuse'` by default), whose `'text'` installs `remarkRawHtmlAsText` from `./raw-html` through the parse list's raw-HTML step (59), so an HTML comment draws as nothing.
 
 41. Marks on inline leaves, and links inside links.
-    Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, the live editor's `parserCtx` and `setMarkdown` among them (85), and each that `src/lib.ts`'s `setDocumentJSON` reads, goes through `withoutLeafMarks` from `./editor/schema/leaf-marks`, so no inline leaf carries a mark.
-    `remarkHoistNestedLinks` from `./nested-links` runs in `src/lib-headless.ts`'s parse, which the live editor reads through (85), as a plugin of the parse list (59), so a link inside a link label stands beside the runs around it.
+    Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, the live editor's `parserCtx` and `setMarkdown` among them (86), and each that `src/lib.ts`'s `setDocumentJSON` reads, goes through `withoutLeafMarks` from `./editor/schema/leaf-marks`, so no inline leaf carries a mark.
+    `remarkHoistNestedLinks` from `./nested-links` runs in `src/lib-headless.ts`'s parse, which the live editor reads through (86), as a plugin of the parse list (59), so a link inside a link label stands beside the runs around it.
 
-42. A refused parse or write leaves no broken parser or writer behind: `src/lib-headless.ts`'s `parseMarkdown` drops the parser of a policy whose parse threw, and its doc comment says why; its `serializeMarkdown` builds its writer at its first write and drops it after a write that threw, so the next write builds a fresh one, with a comment saying why; the live editor's `parserCtx` and `setMarkdown` parse, and its `serializerCtx` writes, through them (85).
+42. A refused parse or write leaves no broken parser or writer behind: `src/lib-headless.ts`'s `parseMarkdown` drops the parser of a policy whose parse threw, and its doc comment says why; its `serializeMarkdown` builds its writer at its first write and drops it after a write that threw, so the next write builds a fresh one, with a comment saying why; the live editor's `parserCtx` and `setMarkdown` parse, and its `serializerCtx` writes, through them (86).
     `tests/writer-after-refusal.test.ts` holds the write's half, in the headless engine and in the live editor's save.
 
 43. `src/lib-headless.ts`'s `milkdownMarkOpens` counts the marks its parse has opened, through `countMarkOpens` and `withCountedRunner` on each node and mark spec of its schema, for `tests/dispatch-marks.test.ts`.
@@ -162,7 +163,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 52. `src/lib.css` holds the rule that ends a peer's caret label at the caret (`.proof-collab-cursor__label--inward`), which `./collab-cursor-plugin` puts on a label that would pass the end of its box.
 
 53. Readings, and the ask node that holds an ask's answer.
-    In `src/block-schema.ts`: the `ask` attribute kind, read through `askReferenceProblem` from `./block-pointers`; a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
+    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 78); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
     In `src/typed-block-commands.ts`: `validateValue`'s `ask` case, `dispatchUnlessRefused`'s `otherIssueRefusal`, and a block menu that offers no type naming parents.
     In `src/lib.ts`: the comment on `documentRef` naming `otherIssueRefusal`, and the pass of `documentRef` to `blockSchemaPlugins`.
     In the suites: `src/tests/block-schema.test.ts`'s cases for the ask attribute, the attribute markdown never carries, the reading, the ask or decision holding readings, and the refusal of another issue; and `src/tests/typed-block-commands.test.ts`'s insert case, whose ask holds no `state`.
@@ -178,7 +179,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 58. `src/lib.ts` installs `clipboardPastePlugin` from `./clipboard-paste`, the paste behaviour a patch of `@milkdown/plugin-clipboard` used to hold, right before `gfm`, with a comment saying why: its paste handler answers before the gfm preset's table plugins and Milkdown's clipboard plugin.
 
 59. One list of remark plugins.
-    `src/lib-headless.ts` registers every remark plugin of its parse from the one list of `./remark-plugins`, legion's own, in its order, and imports none of the plugins the list registers; the live editor reads a body through it (85), so the live editor and every display surface read a body alike.
+    `src/lib-headless.ts` registers every remark plugin of its parse from the one list of `./remark-plugins`, legion's own, in its order, and imports none of the plugins the list registers; the live editor reads a body through it (86), so the live editor and every display surface read a body alike.
     `src/lib.ts` uses `commonmark` and `gfm` without the remark plugins Milkdown registers in them, each `$remark` whole, its options' context with it, so the paragraph's writer writes an empty paragraph and an empty cell as the headless engine writes them (`PRESET_REMARK_PLUGINS`, `commonmarkPreset` and `gfmPreset`), with a comment saying why, and registers none of the fork's `$remark` plugins (`remarkProofMarksPlugin`, whose import from `proof-sdk-upstream` is gone, `remarkDispatchMarksPlugin`, `libraryRemarkFrontmatterPlugin`, `libraryRemarkDirectivePlugin` and the typed-block step) nor any plugin of the list.
     `src/lib-headless.ts`'s `buildProcessor` registers the list through `applyParseRemarkPlugins` in place of its chain of `.use(...)` calls and its policy branches, and its `serializeProcessor` registers the list's syntax extensions through `applySerializerRemarkPlugins`, in the list's order, in place of remark-gfm, remark-frontmatter and `remarkContainerDirectives`, each with a comment saying why.
     `src/dispatch-soft-breaks.ts`'s comment on `isSoftBreak` says that the one list's soft-break step is either that transform or `remarkLineBreak`'s reading (`'inline'`), never both, so where the transform runs a soft break is a line ending in a text node.
@@ -235,7 +236,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It writes every other task as the preset writes it.
     It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, without that paragraph, so the block's first line goes on the sub-item's marker line and stays right after the words.
     It writes the first item of a list that stands right after a table in a tight list item, where that item opens with an empty paragraph and then another block, without that paragraph too (`opensListRightAfterTable`), so that no marker stands alone on the line right after the table's last row, which a server build before the one engine would take as a row of the table.
-    `src/lib-headless.ts` gives its markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`, in `serializeProcessor`'s remark-stringify options, and the live editor writes through that writer (85).
+    `src/lib-headless.ts` gives its markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`, in `serializeProcessor`'s remark-stringify options, and the live editor writes through that writer (86).
     It changes the lines between a list item's blocks in five places.
     It writes no blank line after an item's empty first paragraph, before any block: that paragraph is written as nothing, the marker stands alone on its line, and CommonMark lets an item begin with at most one blank line, so a blank line there would end the item at its marker and every later block would read back outside it.
     It writes one blank line between a quote or a list that ends in a paragraph holding text and a block that cannot open on the line after it, and between two quotes, so that block does not read back as a lazy line of that paragraph or as more of the quote.
@@ -257,6 +258,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `authoredTrackerPlugin` from `./authored-tracker`, legion's own, in place of upstream's.
     It marks only the text a keystroke left in the document, mapped through that keystroke's transactions, so a block's marker that an input rule takes on an empty line (`## `, three backticks and a space, `> `) puts no authorship mark on the next block.
+    It also marks, as typed, the current text of a one-line composition begun over a selection, where a read of that composition leaves it at the selection's mapped start, and the full text of a one-line `insertText` over a selection inside one text block where the browser's edit leaves it, so letters the input shares with the selected text carry the mark too; it stops following a composition at a line break, a restart or any other change of the document.
 
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
@@ -264,7 +266,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
-74. `src/lib-headless.ts` imports `hardBreakHandlers` from `./hard-break-before-html` and spreads what it answers for the engine's own syntax read without the typed-block step in its markdown writer's `handlers`, in `serializeProcessor`'s remark-stringify options, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module; the live editor writes through that writer (85).
+74. `src/lib-headless.ts` imports `hardBreakHandlers` from `./hard-break-before-html` and spreads what it answers for the engine's own syntax read without the typed-block step in its markdown writer's `handlers`, in `serializeProcessor`'s remark-stringify options, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module; the live editor writes through that writer (86).
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as a backslash, a line ending, then the HTML, four spaces past the paragraph's content where the engine opens a block of HTML at the start of the line.
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
 
@@ -283,15 +285,23 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
     Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
 
-78. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+78. The scalar `issue` attribute.
+    `src/block-schema.ts`'s `parseAttribute` and `src/typed-block-commands.ts`'s `validateValue` call `assertScalarReference` from legion's own `./block-pointers` for both `ask` and `issue`, which throws the attribute's refusal with the reason `scalarReferenceProblem` gives for an invalid value.
+    `scalarReferenceProblem` selects `askReferenceProblem` or `issueReferenceProblem` and keeps the command's non-string refusal.
+    Issue scalars accept exactly one canonical `dispatch://<KEY>`, including a different child issue.
+    They refuse a path, pin, query, fragment or non-string value.
+    The existing staged-attribute default remains `null`, and the scalar markdown and DOM serializers keep the reference whole.
+    `tests/issue-scalar.test.ts` covers command, paste, roundtrip and creation boundaries.
 
-79. A table cell whose column aligns nowhere holds `"none"`.
+79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+
+80. A table cell whose column aligns nowhere holds `"none"`.
     `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
     Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
     Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
 
-80. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
-    `src/lib-headless.ts` imports `proofMarkHandler` from `./proof-mark-writer` in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, with a comment naming `./proof-mark-writer.ts` above its writer's `proofMark` and `dispatchMark` handlers; the live editor writes through that writer (85).
+81. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
+    `src/lib-headless.ts` imports `proofMarkHandler` from `./proof-mark-writer` in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, with a comment naming `./proof-mark-writer.ts` above its writer's `proofMark` and `dispatchMark` handlers; the live editor writes through that writer (86).
     `src/dispatch-marks.ts` imports `writeSpanMark` and `spanMarkPeek` from `./proof-mark-writer` and the `State` and `Info` types from `mdast-util-to-markdown`; its `dispatchMarkHandler`'s doc comment names `./proof-mark-writer` as the module of the `proofMarkHandler` registered beside it, and the handler requires the writer's `state` and `info`, writes an ask through `writeSpanMark`, with a comment naming `./proof-mark-writer.ts`, and takes `spanMarkPeek` as its `peek`.
     The fork's inline renderer (`renderInlineNodes`, `renderInlineNode`) and its import of the fork's `proofMarkHandler` are gone, and `renderDispatchMarkNode` writes only the ask's span with no content, the empty span `writeSpanMark` takes, so every child is written by the assembly's Markdown writer.
     `writeSpanMark` keeps the tags each mark's renderer writes, and writes the mark's children through the writer's own phrasing, so the content under any of Proof's five marks or an ask, its text and each link, code span, emphasis or strong in it, is written as the same content without the span's mark.
@@ -300,7 +310,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `spanMarkPeek` answers a span's first character, `<`, so the writer does not write a nested span again to peek at it.
     `proofMarkHandler` writes an ask inside a Proof mark as the ask's words alone, without its span, as the fork's inline renderer writes it.
 
-81. The selection bar's frame read.
+82. The selection bar's frame read.
     `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
     The read takes the current view and range, skips a hidden or destroyed bar, a touch selection or an invalid range, and reuses no coordinates from earlier frames.
     `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers keep their own reads.
@@ -309,10 +319,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
 
-82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+83. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
 
-83. The writers' text and the marks written as a delimiter run, through legion's own `./inline-attention`.
-    `src/lib-headless.ts` spreads that module's `attentionHandlers` into `serializeProcessor`'s remark-stringify `handlers`, with a comment naming the module, and the live editor writes through that writer (85): its `text` handler, mdast-util-to-markdown's own with the module's additions for the marks beside a text, in place of Milkdown's and of the headless writer's default, the module's `strong` and `emphasis` handlers, written as mdast-util-to-markdown's own are but by a rule that asks the browser's engine, each mark with the marker it holds save where a different run keeps the marks apart (below), in place of Milkdown's, and its `delete` handler, the same handler with `~~`, or with one `~` in that case, in place of remark-gfm's.
+84. The writers' text and the marks written as a delimiter run, through legion's own `./inline-attention`.
+    `src/lib-headless.ts` spreads that module's `attentionHandlers` into `serializeProcessor`'s remark-stringify `handlers`, with a comment naming the module, and the live editor writes through that writer (86): its `text` handler, mdast-util-to-markdown's own with the module's additions for the marks beside a text, in place of Milkdown's and of the headless writer's default, the module's `strong` and `emphasis` handlers, written as mdast-util-to-markdown's own are but by a rule that asks the browser's engine, each mark with the marker it holds save where a different run keeps the marks apart (below), in place of Milkdown's, and its `delete` handler, the same handler with `~~`, or with one `~` in that case, in place of remark-gfm's.
     So the writer writes a character beside a delimiter run that would keep the run from opening or closing as a character reference, which the flanking rules read as punctuation, save one whose reference a reader decodes as U+FFFD, and writes a text's leading or trailing space where a reader trims it as `&#x20;`.
     It writes a backslash right before a character it writes as a reference, which would escape the reference's `&`, as `\\`.
     Through `./address-text`, its text handler leaves `@` unescaped inside a bare `dispatch://` address that the reader keeps whole, so the server's source-character address readers still name the same person.
@@ -323,32 +333,32 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It also writes with `_` a strong or emphasis held with `*` beside a touching mark of the other kind where the reference their joined run of `*` would need beside a one-character word would keep that word's other run from forming beside U+0085.
     Where the closing run of `*` of one strong or emphasis touches the opening run of `*` of the next, it writes each character beyond the joined run that is not punctuation as a reference where the run would not close the one mark and open the other, save beside a character on the other side whose reference the reader decodes as U+FFFD, and writes such a character inside a mark nested at that edge as a reference before that mark judges its runs.
 
-84. A letter outside the Basic Multilingual Plane beside a delimiter run, through legion's own `./whole-character-references`.
-    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkWholeCharacterReferences` right after `remarkWithoutEmptyTexts` (32), with a comment naming the module, and the live editor writes through that writer (85): where a character that kind 83's writers write as a reference is a letter outside the Basic Multilingual Plane, mdast-util-to-markdown writes one half of its surrogate pair as the reference, and never both, since where the character stands alone between two runs the run after it asks for nothing once the run before it asked for the high half; the writer writes the pair, one half as it is beside the other half's reference, as the reference of the whole character, or as the character itself where the readers decode that reference as U+FFFD, as they do a noncharacter's, and leaves both halves written as references, which literal text such as a code span may hold, as they are.
+85. A letter outside the Basic Multilingual Plane beside a delimiter run, through legion's own `./whole-character-references`.
+    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkWholeCharacterReferences` right after `remarkWithoutEmptyTexts` (32), with a comment naming the module, and the live editor writes through that writer (86): where a character that kind 84's writers write as a reference is a letter outside the Basic Multilingual Plane, mdast-util-to-markdown writes one half of its surrogate pair as the reference, and never both, since where the character stands alone between two runs the run after it asks for nothing once the run before it asked for the high half; the writer writes the pair, one half as it is beside the other half's reference, as the reference of the whole character, or as the character itself where the readers decode that reference as U+FFFD, as they do a noncharacter's, and leaves both halves written as references, which literal text such as a code span may hold, as they are.
 
-85. One assembly of the engine, which the live editor reads and writes through.
+86. One assembly of the engine, which the live editor reads and writes through.
     `src/lib-headless.ts`'s `createHeadlessProof` takes `schema`, a schema to read into and write from in place of the one it builds, `typedBlocks: 'live'`, the parse list's `'live'` typed-block step (21), and `blockId: null`, which mints no block id.
     Its `parseMarkdown` takes the soft-break policy `'inline'` too (38), one processor per set of policies (`buildProcessor`, `processorOf`, keyed by `ReadPolicy`) serves it and the new `parseSyntax`, which answers the syntax tree once every remark plugin of the parse has run (`SyntaxTree`, `syntaxOf`), and it hands `hardBreakHandlers` the syntax read of the same processor list without the typed-block step (74), so a strict refusal that decides no paragraph's end cannot stop a write.
     `src/lib.ts` builds one such engine on its own schema (`schemaCtx`) once Milkdown's parser and serializer are ready, with its `blockSchema`, `typedBlocks: 'live'` and `blockId: null`, with a comment saying why; it sets `parserCtx` to its `parseMarkdown` with soft breaks `'inline'`, under the creation gate (27), and `serializerCtx` to its `serializeMarkdown`, and its `setMarkdown` parses through it with soft breaks `'space'`.
-    In their place `src/lib.ts` drops its own reader and writer: the fork's `remarkStringifyOptionsCtx` handlers and `setMarkdown` processor, `milkdownRemarkPlugins`, `withoutEmptyTextsPlugin`, `wholeCharacterReferencesPlugin`, the `remarkStringifyOptionsCtx` handlers and join of kinds 68, 74, 80, 83 and 87, `installSelfHealingParser`, and the imports of each; `PRESET_REMARK_PLUGINS`' comment says that no read or write of the editor passes through the presets' remark plugins.
+    In their place `src/lib.ts` drops its own reader and writer: the fork's `remarkStringifyOptionsCtx` handlers and `setMarkdown` processor, `milkdownRemarkPlugins`, `withoutEmptyTextsPlugin`, `wholeCharacterReferencesPlugin`, the `remarkStringifyOptionsCtx` handlers and join of kinds 68, 74, 81, 84 and 88, `installSelfHealingParser`, and the imports of each; `PRESET_REMARK_PLUGINS`' comment says that no read or write of the editor passes through the presets' remark plugins.
 
-86. The JSON engine host's tracing seams.
+87. The JSON engine host's tracing seams.
     `src/lib-headless.ts` accepts `blockId: null`, which skips `withBlockIds`, so a parsed block keeps only the id its Markdown names.
     It takes `wrapSpec`, composed after `withCountedRunner` on the specs `createProofSchema` builds, and `wrapHandlers`, applied to its Markdown writer's handler map.
     The wrappers of legion's own `src/engine-host.ts` record which mdast node each parsed block came from and where each written block's output stands, without changing the parser, serializer or bytes they write.
 
-87. An autolink's address, through legion's own `./autolink-address`.
-    `src/lib-headless.ts` imports `autolinkHandlers` from `./autolink-address` and spreads what it answers for the engine's own syntax reader in `serializeProcessor`'s remark-stringify `handlers` right after `hardBreakHandlers` (74), as its `link` handler; the live editor writes through that writer (85).
+88. An autolink's address, through legion's own `./autolink-address`.
+    `src/lib-headless.ts` imports `autolinkHandlers` from `./autolink-address` and spreads what it answers for the engine's own syntax reader in `serializeProcessor`'s remark-stringify `handlers` right after `hardBreakHandlers` (74), as its `link` handler; the live editor writes through that writer (86).
     A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since the reader reads none inside `<…>`.
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped; so is one whose angle form CommonMark's autolink grammar rejects, such as an email domain label that opens with `-`.
     Upstream's handler writes every link and decides which are autolinks; the writer's own `text` handler writes the text of every other link.
     Where angle brackets split the surrounding text so that the reader adds another link, the email is written bare only where the same reader keeps exactly its link and the surrounding plain text.
 
-88. The facts of the syntax a parse records, and a parse that mints no id.
+89. The facts of the syntax a parse records, and a parse that mints no id.
     `src/lib-headless.ts` re-exports the types of legion's own `./syntax-facts` (`SyntaxFacts` and the fact of each node), which the parse list registers (59), and `parseSyntax`'s comment names them.
     Its `parseMarkdown` takes `mintIds`, true by default, and skips `withBlockIds` for a parse that passes false, so a reading of a text for display keeps only the ids its Markdown names, as `blockId: null` does for every parse of an engine.
 
-89. The document service's reads through the JSON engine host.
+90. The document service's reads through the JSON engine host.
     `src/lib-headless.ts` takes `serverChecks`, which its strict parse passes to the parse list (`./server-checks`): the document service's refusals, the first in document order, and a typed block whose content breaks its rule kept as written for the service's own check.
     It takes `inlineBound` too, which a parse without `serverChecks` passes to the parse list: the service's inline-nesting cap and bound alone, which the engine host's display reads set.
     Its `parseMarkdown` takes a fifth argument, `EngineReadOptions` from legion's own `./engine-read-options` (`inline`, and `stored` for a stored version's bare typed block openers), applied to the processor it builds, and keys its processors by all of them.
@@ -356,23 +366,23 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its `parseSyntax` takes a fourth argument, `typedBlocks: "none"`, which reads the same assembly's syntax tree through its processor with no typed-block step, as the writer's own probes do: every container directive stays a directive with every attribute its opening line writes.
     It re-exports `DirectiveAttributeFacts` and `DirectiveAttributesFacts` from legion's own `./syntax-facts`, where each attribute of a container directive's `{…}` stands.
 
-90. Which assembly the live editor's parse and write belong to, through legion's own `./assembly-identity`.
+91. Which assembly the live editor's parse and write belong to, through legion's own `./assembly-identity`.
     `src/lib-headless.ts`'s `createHeadlessProof` records the write of each assembly it builds with the options it was built with (`registerAssembly`), with a comment naming the module.
     `src/lib.ts` sets `parserCtx` to that module's `assemblyParse` of its engine with soft breaks `'inline'` in place of its own closure, its `installCreationGate` wraps the parse through the module's `guardedParse`, and its handle's new `markdownAssembly` answers the module's `markdownAssemblyOf` for what `parserCtx` and `serializerCtx` hold: an identity a browser check reads (`packages/dispatch/e2e/one-markdown-engine.e2e.ts`), through which no parse or write is reached.
     It re-exports the module's `MarkdownAssembly`.
 
-91. `src/block-schema.ts`'s `directiveAttrs` refuses a parsed attribute name holding whitespace as a malformed directive, and names every undeclared attribute at once, sorted, rather than the first one in object-key order.
+92. `src/block-schema.ts`'s `directiveAttrs` refuses a parsed attribute name holding whitespace as a malformed directive, and names every undeclared attribute at once, sorted, rather than the first one in object-key order.
 
-92. A record-mark span of a kind the schema carries no mark for reads as raw HTML, through legion's own `./unknown-mark-spans`, whose two steps the parse list (59) runs around the two record-mark readers.
+93. A record-mark span of a kind the schema carries no mark for reads as raw HTML, through legion's own `./unknown-mark-spans`, whose two steps the parse list (59) runs around the two record-mark readers.
     `src/dispatch-marks.ts` exports `parseAttributes`, so that module reads a span's kind with that reader's own attribute parse.
     `src/lib-headless.ts`'s comments on `parseMarkdown` and `parseSyntax` say such a span reads as raw HTML, and that a refusal of the build alone does not reach `parseSyntax`.
 
-93. The stored-text display's block-HTML line-feed trim.
+94. The stored-text display's block-HTML line-feed trim.
     `src/lib-headless.ts` reads `displayHTML` per call from `EngineReadOptions` (`ReadPolicy` and `buildProcessor`) and passes it to the one parse list (59), without adding an assembly.
     The server sets it only for `DisplayLatest` and `DisplayVersion`; `DisplayBody`, non-display `readOnly`/`live` callers and the live editor leave it unset.
     The HTML block drawing of `./html-blocks` leaves terminal `\n` characters out of those atoms without changing the tokenizer or its source positions.
 
-94. The server display's independent top-level-span fallback.
+95. The server display's independent top-level-span fallback.
     `src/lib-headless.ts` forwards the per-call `EngineReadOptions.displayMisplaced` to the parse list and keys its processors and parsers by it, without adding an assembly.
     Only the server's Latest, Version and Body callers enable it. Browser live/read-only imports and `drawnRead` retain their policies.
     Native parsed blocks retain the spans before drawing and reference resolution removes definitions; after a misplaced typed block or refused link definition, the engine host rereads every top-level span through the same assembly with one shared element budget.
@@ -385,10 +395,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its `displayRecovery: false` assembly option leaves that signal to the host, whose existing source tracing and element budget call the same shared policy.
     Calls without `displayMisplaced`, including browser live and read-only imports, keep their raw reading.
 
-95. Plain text holding a web address or an email stays plain, through legion's own `./plain-addresses`.
-    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkWholeCharacterReferences` (84), with a comment naming the module, and the live editor writes through that writer (85).
-    Where a paragraph, heading or table cell holds plain text a GFM literal autolink could read, it reads the whole writing back through the engine's own syntax reader, and writes an empty link (`./empty-links`, which kind 83's mark handlers write too) inside each literal the textblock does not hold as a link, which the document drops.
+96. Plain text holding a web address or an email stays plain, through legion's own `./plain-addresses`.
+    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkWholeCharacterReferences` (85), with a comment naming the module, and the live editor writes through that writer (86).
+    Where a paragraph, heading or table cell holds plain text a GFM literal autolink could read, it reads the whole writing back through the engine's own syntax reader, and writes an empty link (`./empty-links`, which kind 84's mark handlers write too) inside each literal the textblock does not hold as a link, which the document drops.
     `./without-empty-texts` exports `textblocksOf` and `withReplaced` for it.
+
+97. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
 
 ## The two micromark copies
 
