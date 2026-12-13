@@ -124,7 +124,9 @@ func wantScopes() map[string][]scopeCase {
 		"BackwardMove":              one(BackwardMove{Issue: scopeIssue}, issue),
 		"RetryOrEscalate":           one(RetryOrEscalate{Issue: scopeIssue}, issue),
 		"RestartPhase":              one(RestartPhase{Issue: scopeIssue}, issue),
-		"SignOff":                   one(SignOff{Issue: scopeIssue}, issue),
+		// A sign-off that accepts reads the news told in its tree (record.TreeTold), which counts the
+		// credits standing deliveries of other trees' claims carry: its scope takes those trees too.
+		"SignOff": one(SignOff{Issue: scopeIssue}, treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, NewsOfIssues: []string{scopeIssue}}),
 		"GateRegistered":            one(GateRegistered{Issue: scopeIssue}, issue),
 		"PlanGiven":                 one(PlanGiven{Issue: scopeIssue}, issue),
 		"TaskStopped":               one(TaskStopped{Issue: scopeIssue}, issue),
