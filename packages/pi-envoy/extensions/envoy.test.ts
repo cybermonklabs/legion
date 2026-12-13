@@ -17840,6 +17840,9 @@ console.log(JSON.stringify(args));
     const replyStarted = Promise.withResolvers<void>();
     const releaseReply = Promise.withResolvers<void>();
     const inbox = "_INBOX.btw";
+    // Only this delivery's reply subject is read. This file wraps no row in `inRow`
+    // (`../test/listener-stand-in.ts`), so a session another row booted can still publish
+    // on its own relay subject while this row runs.
     const relayReplies = () =>
       natsState.published
         .filter((published) => published.subject === inbox)
@@ -17897,9 +17900,8 @@ console.log(JSON.stringify(args));
     try {
       await settled("the targeted BTW's Dispatch reply request", replyStarted.promise);
       expect(receivedBeforeQuestion).toBe(true);
-      // Receipt precedes the side turn, and completion waits for Dispatch's answer, not only the
-      // start of its request. Only this delivery's reply subject is read: other frames answer on
-      // their own subjects.
+      // Let queued callbacks run while Dispatch's response is held:
+      // starting the reply request is not completion of the delivery.
       await settle();
       expect(relayReplies()).toEqual(["received"]);
     } finally {

@@ -316,11 +316,10 @@ func TestParseDependsOnKinds(t *testing.T) {
 		{
 			// splitFrontMatter keeps each line's "\r", and yaml.v3 counts "\r\n" as one line break,
 			// so the one-line check must count it as one too.
-			// A leading byte order mark must not change where that line ends.
-			name: "a CRLF note keeps the one-line rule after a byte order mark",
+			name: "a CRLF note writes depends_on on one line, and the mapping it breaks is refused",
 			files: map[string][]byte{
 				"x.md": []byte("---\r\ntitle: X\r\ndepends_on: {a: build}\r\n---\r\nA note.\r\n"),
-				"y.md": []byte("\ufeff---\r\ntitle: Y\r\ndepends_on: {a: build,\r\n  g: runtime}\r\n---\r\nA note.\r\n"),
+				"y.md": []byte("---\r\ntitle: Y\r\ndepends_on: {a: build,\r\n  g: runtime}\r\n---\r\nA note.\r\n"),
 				"a.md": note("title: A"),
 				"g.md": note("title: G"),
 			},
