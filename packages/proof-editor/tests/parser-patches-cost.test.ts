@@ -733,3 +733,67 @@ test("micromark: a deep list reuses one continuation attempt across blank lines"
     continuation.tokenize = tokenize;
   }
 });
+
+function expectAllocationList(tree: unknown, items: number): void {
+  expect(tree).toMatchObject({
+    type: "root",
+    children: [
+      {
+        type: "list",
+        ordered: false,
+        children: Array.from({ length: items }, () => ({
+          type: "listItem",
+          children: [{ type: "paragraph", children: [{ type: "text", value: "x" }] }],
+        })),
+      },
+    ],
+  });
+}
+
+test("unist-util-visit-parents: visiting ordinary lists does not name a new function for every node", () => {
+  const processor = unified().use(remarkParse).use(remarkGfm).freeze();
+  const items = 2_048;
+  const define = Object.defineProperty;
+  let names = 0;
+  let tree: unknown;
+  Object.defineProperty = (target, key, descriptor) => {
+    if (typeof target === "function" && key === "name") names++;
+    return define(target, key, descriptor);
+  };
+  try {
+    tree = processor.parse("- x\n".repeat(items));
+  } finally {
+    Object.defineProperty = define;
+  }
+  expectAllocationList(tree, items);
+  expect(names).toBeLessThan(items / 4);
+});
+
+test("mdast-util-find-and-replace: singleton content does not need one sibling-index map per node", () => {
+  const processor = unified().use(remarkParse).use(remarkGfm).freeze();
+  const items = 2_048;
+  const set = Map.prototype.set;
+  const seen = new WeakSet<object>();
+  let maps = 0;
+  let tree: unknown;
+  Map.prototype.set = function (key, value) {
+    if (
+      typeof key === "object" &&
+      key !== null &&
+      typeof key.type === "string" &&
+      typeof value === "number" &&
+      !seen.has(this)
+    ) {
+      seen.add(this);
+      maps++;
+    }
+    return set.call(this, key, value);
+  };
+  try {
+    tree = processor.parse("- x\n".repeat(items));
+  } finally {
+    Map.prototype.set = set;
+  }
+  expectAllocationList(tree, items);
+  expect(maps).toBeLessThan(items / 4);
+});
