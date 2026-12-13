@@ -1,7 +1,12 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { handledAttemptKey, handledAttemptRecord } from "@legion/pi-shared/dispatch-user-turn";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
-import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { pushRow, rowAt } from "./keyed-rows";
 
 /**

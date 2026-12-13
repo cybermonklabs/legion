@@ -1,6 +1,12 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
 import { DELIVERY_LEDGER_TTL_MS } from "@legion/envoy-client/delivery-ledger";
 import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
 import type {
   HistoryFence,
   HostEntry,
@@ -8,7 +14,6 @@ import type {
   SessionReducer,
 } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
-import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { findRow, pushRow, rowAt } from "./keyed-rows";
 import { branchRecordTime, REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
 import { entryTime } from "./session-records";
@@ -362,7 +367,7 @@ export function cardTimes(branch: readonly unknown[], events: readonly string[])
 /** What `cardTimesReducer`'s state holds, of the branch: each event's newest recorded delivery,
  *  including `Delivery.lateOffset`, its first ledger record's time and first card's place in
  *  time, the newest message time, the greatest expiry cutoff applied by `bound`, and the events
- *  whose times a bound dropped (`./dropped-keys`). */
+ *  whose times a bound dropped (`@legion/pi-shared/dropped-keys`). */
 interface CardTimesState {
   deliveries: [event: string, at: number, clockOffset: number | null, lateOffset: boolean][];
   recorded: [event: string, at: number][];

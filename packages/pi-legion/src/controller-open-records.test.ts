@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { userTextMessage } from "@legion/pi-shared/context-request";
+import { HANDOFF_PROMPT, userTextMessage } from "@legion/pi-shared/context-request";
+import { foldReducer } from "@legion/pi-shared/session-reducers";
 import {
   FIRST_READ_LOOKBACK_MS,
   REQUEST_LABEL,
@@ -8,6 +9,7 @@ import {
   type RecordsClient,
   type RecordsRead,
   type RereadMemory,
+  controllerRecordsReducer,
   readOpenRecords,
   rereadRecords,
   rereadText,
@@ -151,13 +153,14 @@ function session(
   clock: { now: number },
   branch: unknown[] = []
 ) {
+  const reducer = controllerRecordsReducer((operation) => new Error(operation));
   const memory: RereadMemory = { text: undefined, due: true, readAt: undefined };
   const since: string[] = [];
   const reread = (sent: readonly unknown[], options: { readonly compacting?: boolean } = {}) =>
     rereadRecords(
       {
         messages: sent,
-        branch,
+        history: () => reducer.read(foldReducer(reducer, [], branch), clock.now, sent),
         compacting: options.compacting ?? false,
         read: (from) => {
           since.push(from);
@@ -499,4 +502,85 @@ describe("the re-read in a model request", () => {
       assistant(2),
     ]);
   });
+
+  test("the handoff prompt and an existing re-read do not consult history", async () => {
+    const history = () => {
+      throw new Error("this conversion consulted controller history");
+    };
+    for (const messages of [
+      [{ ...user(1), attribution: "agent", content: [{ type: "text", text: HANDOFF_PROMPT }] }],
+      [userTextMessage(`${REREAD_MARKER}: already placed`)],
+    ]) {
+      expect(
+        await rereadRecords(
+          {
+            messages,
+            history,
+            compacting: false,
+            read: async () => {
+              throw new Error("this conversion read Dispatch");
+            },
+            record: () => {
+              throw new Error("this conversion wrote a record");
+            },
+            project: PROJECT,
+            now: () => START,
+          },
+          { text: undefined, due: true, readAt: undefined }
+        )
+      ).toBeUndefined();
+    }
+  });
+
+  for (const restart of [false, true]) {
+    test(`the first compacted request ${restart ? "after restart" : "in the same process"} uses the recorded cursor and rebuilds its new anchor`, async () => {
+      const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+      const clock = { now: START };
+      const previous = session(dispatch, clock, [messageEntry(user(1))]);
+      await previous.reread([user(1)]);
+      const reducer = controllerRecordsReducer((operation) => new Error(operation));
+      const bounded = reducer.bound?.(foldReducer(reducer, [], previous.branch), START);
+      const state: unknown = JSON.parse(JSON.stringify(bounded));
+      if (!reducer.validate(state)) throw new Error("invalid persisted controller state");
+      const kept = assistant(6);
+      reducer.step(state, messageEntry(kept), { onPath: true });
+      const summary = { role: "compactionSummary", timestamp: 5, summary: "earlier work" };
+      const compacted = [summary, kept];
+      clock.now += HOUR;
+      const memory: RereadMemory = restart
+        ? { text: undefined, due: true, readAt: undefined }
+        : previous.memory;
+      const since: string[] = [];
+      const request = (messages: readonly unknown[]) =>
+        rereadRecords(
+          {
+            messages,
+            history: () => reducer.read(state, clock.now, messages),
+            compacting: false,
+            read: (from) => {
+              since.push(from);
+              return readOpenRecords(dispatch.client, PROJECT, from, { now: () => clock.now });
+            },
+            record: (customType, data) =>
+              reducer.step(state, custom(customType, data), { onPath: true }),
+            project: PROJECT,
+            now: () => clock.now,
+          },
+          memory
+        );
+      const sent = await request(compacted);
+      const text = lastReread(sent);
+      expect(since).toEqual([iso(START)]);
+      expect(sent).toEqual([...compacted, userTextMessage(text)]);
+      expect(text).toContain("- dispatch://ACME-1 · todo · Raise ACME-7 to P1");
+      const next = user(7);
+      reducer.step(state, messageEntry(next), { onPath: true });
+      expect(await request([...compacted, next])).toEqual([
+        ...compacted,
+        userTextMessage(text),
+        next,
+      ]);
+      expect(since).toEqual([iso(START)]);
+    });
+  }
 });

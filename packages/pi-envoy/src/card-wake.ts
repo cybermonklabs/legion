@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
@@ -13,7 +19,6 @@ import type {
 import type { HistoryManager } from "@legion/pi-shared/session-history";
 import type { ReducerManager } from "@legion/pi-shared/session-reducers";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
-import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { findRow, pushRow, rowAt } from "./keyed-rows";
 
 /**

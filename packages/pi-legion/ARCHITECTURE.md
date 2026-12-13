@@ -10,6 +10,9 @@ outside a Legion pane or the operator's controller its entry gives the session o
 
 - `src/`: the entry's lifecycle modules, among them the claim (`claim-session.ts`), the controller's claim (`controller-session.ts`) and the turn outcomes it reports to the daemon (`turn-outcome.ts`).
 
+- `src/session-reducers.ts` declares the phase-stall, workspace-notice and controller-record readers to the host.
+  The controller's reducer in `src/controller-open-records.ts` keeps bounded message identities, anchored re-read text and the closed-record cursor; the context hook reads it on its own session manager without walking the raw branch.
+
 - `agents/`: the canonical task agents Legion's prompts dispatch, shared by ordinary installs and daemon launches.
 
 ## Dependencies

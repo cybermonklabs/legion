@@ -5,9 +5,14 @@ import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
 import { z } from "zod";
-import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { entryTime } from "./session-records";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";

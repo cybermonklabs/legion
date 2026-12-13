@@ -4,7 +4,8 @@ import {
   type PhaseStallEntry,
   phaseStallEntryFrom,
 } from "@legion/pi-shared/phase-stall";
-import type { SessionReducer } from "@legion/pi-shared/pi-types";
+import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
+import { controllerRecordsReducer, REREAD_ENTRY } from "./controller-open-records";
 import { STALL_RESTART_MESSAGE } from "./stall-abort";
 import { STALL_WATCH_ENTRY } from "./stall-evidence";
 import {
@@ -21,6 +22,7 @@ export const LEGION_UNCARRIED = [
   // Older controllers wrote these notices; no subscription runtime or reader remains.
   "legion-watched-workflows",
   WORKSPACE_RECREATED_MESSAGE,
+  REREAD_ENTRY,
 ] as const;
 
 /** The branch's newest readable stall record, normalized by the existing cross-host parser. */
@@ -87,4 +89,10 @@ export const WORKSPACE_NOTICES: SessionReducer<{ ids: string[] }, boolean, strin
     state.ids.every((id: unknown) => typeof id === "string"),
 };
 
-export const LEGION_SESSION_REDUCERS = [PHASE_STALL, WORKSPACE_NOTICES];
+export function legionSessionReducers(fence: HistoryFence) {
+  return {
+    stall: PHASE_STALL,
+    notices: WORKSPACE_NOTICES,
+    controllerRecords: controllerRecordsReducer(fence),
+  };
+}

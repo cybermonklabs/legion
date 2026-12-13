@@ -33,6 +33,10 @@
       "types": "./src/session-reducers.ts",
       "bun": "./src/session-reducers.ts"
     },
+    "./dropped-keys": {
+      "types": "./src/dropped-keys.ts",
+      "bun": "./src/dropped-keys.ts"
+    },
     "./session-history": {
       "types": "./src/session-history.ts",
       "bun": "./src/session-history.ts"

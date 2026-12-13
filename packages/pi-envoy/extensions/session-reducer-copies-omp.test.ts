@@ -51,6 +51,7 @@ const reducerIds = [
   "pi-envoy.live-context",
   "pi-envoy.replay-ledger",
   "pi-envoy.role-record",
+  "pi-legion.controller-records",
   "pi-legion.phase-stall",
   "pi-legion.workspace-notices",
 ];

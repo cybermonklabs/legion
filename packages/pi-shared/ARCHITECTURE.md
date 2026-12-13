@@ -8,6 +8,9 @@ claude-envoy's bundles inline it too.
 
 - `src/interface.ts`: the in-process interface between the two plugins.
 
+- `src/dropped-keys.ts`: the fixed-size omitted-key filter used by both plugins' session reducers.
+  A possible omitted key invokes the host's history fence instead of returning a shorter history's answer.
+
 - The Legion modules that pi-legion and claude-envoy's MCP server both run:
   the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
 

@@ -32,8 +32,13 @@ import {
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
 import type { HistoryFence, HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
-import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { pushRow, rowAt } from "./keyed-rows";
 import { withdrawalChange, withdrawnMessages } from "./stop-withdrawn";
 import {

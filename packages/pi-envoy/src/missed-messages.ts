@@ -12,9 +12,14 @@ import {
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
+import {
+  DROPPED_KEYS_FORMAT,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
-import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
 import { entryTime } from "./session-records";
 
 /**
@@ -289,7 +294,7 @@ function identityKeys(identity: LedgerIdentity): string[] {
  * read (`DELIVERY_LEDGER_TTL_MS`), all the ledger keeps of them (`DeliveryLedger.restore`). A
  * record's state keeps the records and cards of the 72 hours before its build, the cards among
  * them only where no record or earlier card names their frame, and the identities of what it drops
- * (`./dropped-keys`): a card the read would add, whose frame a dropped record or card may have
+ * (`@legion/pi-shared/dropped-keys`): a card the read would add, whose frame a dropped record or card may have
  * named, throws the fence rather than be added on a shorter history.
  */
 export function replayLedgerReducer(

@@ -58,7 +58,7 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
-import { readHistory } from "@legion/pi-shared/session-history";
+import { historyFence, readHistory } from "@legion/pi-shared/session-history";
 import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -97,8 +97,8 @@ import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import {
-  LEGION_SESSION_REDUCERS,
   LEGION_UNCARRIED,
+  legionSessionReducers,
   PHASE_STALL,
   WORKSPACE_NOTICES,
 } from "../src/session-reducers";
@@ -229,7 +229,8 @@ function envoyPluginRefusal(): string | undefined {
 }
 
 export default function legionExtension(pi: PiApi): void {
-  declareSessionReducers(pi, LEGION_UNCARRIED, LEGION_SESSION_REDUCERS);
+  const reducers = legionSessionReducers(historyFence);
+  declareSessionReducers(pi, LEGION_UNCARRIED, Object.values(reducers));
   // One instance per session (a `task` subagent gets its own); the id tells them apart in the log.
   const instance = randomUUID().slice(0, 8);
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });
@@ -617,14 +618,20 @@ export default function legionExtension(pi: PiApi): void {
 
   /** What the controller's re-read keeps of each session between its requests
    *  (`rereadRecords`): due to be read again at the session's first request in this process. */
-  const rereads = new Map<string, RereadMemory>();
-  const rereadMemory = (sessionID: string): RereadMemory => {
-    let memory = rereads.get(sessionID);
-    if (memory === undefined) {
-      memory = { text: undefined, due: true, readAt: undefined };
-      rereads.set(sessionID, memory);
+  const rereads = new WeakMap<
+    SessionContext["sessionManager"],
+    { readonly sessionID: string; readonly memory: RereadMemory }
+  >();
+  const rereadMemory = (
+    manager: SessionContext["sessionManager"],
+    sessionID: string
+  ): RereadMemory => {
+    let current = rereads.get(manager);
+    if (current?.sessionID !== sessionID) {
+      current = { sessionID, memory: { text: undefined, due: true, readAt: undefined } };
+      rereads.set(manager, current);
     }
-    return memory;
+    return current.memory;
   };
 
   /**
@@ -1099,7 +1106,15 @@ export default function legionExtension(pi: PiApi): void {
     return await rereadRecords(
       {
         messages,
-        branch: context.sessionManager.getBranch?.() ?? [],
+        history: () =>
+          readHistory(
+            context.sessionManager,
+            () =>
+              context.sessionManager.getSessionId() === sessionID
+                ? readReducer(context.sessionManager, reducers.controllerRecords, messages)
+                : undefined,
+            "pi-legion controller records"
+          ),
         compacting: await hostCompacting(sessionID),
         read: async (since) => {
           try {
@@ -1123,7 +1138,7 @@ export default function legionExtension(pi: PiApi): void {
         project,
         now: Date.now,
       },
-      rereadMemory(sessionID)
+      rereadMemory(context.sessionManager, sessionID)
     );
   };
 
