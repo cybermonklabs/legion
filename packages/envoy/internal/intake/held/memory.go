@@ -16,8 +16,8 @@ import (
 )
 
 // MemoryTerm is an allocation term including allocator rounding, not an
-// allocator measurement. Calibration compares the SUM with total HeapAlloc
-// less the identical-population, warmed, no-held baseline.
+// allocator measurement. Calibration compares the sum of a layout's Terms with
+// total HeapAlloc less the identical-population, warmed, no-held baseline.
 type MemoryTerm struct {
 	Name  string
 	Bytes uint64
@@ -28,15 +28,29 @@ type MemoryTerm struct {
 // contain handles only. Claims/epochs/directories live inside Store. Growth
 // covers old storage while one shard or heap of each route grows. There are no
 // count-scaled dead lists, journals, record caches or scheduling snapshots.
+// Terms charge the index and, with the timer, what a running timer with no
+// admission function and no due record holds: the configuration calibration
+// measures, including the runtime caches and client map it can fill after the
+// baseline. Reserves charge fixed timer allocations that only an attempt or an
+// admission function makes. Calibration compares Retained; every one-sided
+// bound uses UpperBound.
 type IndexMemoryLayout struct {
-	Terms        []MemoryTerm
-	Growth       uint64
-	RunningFixed uint64
+	Terms    []MemoryTerm
+	Reserves []MemoryTerm
+	Growth   uint64
 }
 
-func (l IndexMemoryLayout) Retained() uint64 {
+// Retained is the calibrated sum of Terms.
+func (l IndexMemoryLayout) Retained() uint64 { return memoryTermBytes(l.Terms) }
+
+// UpperBound is Retained plus every reserve.
+func (l IndexMemoryLayout) UpperBound() uint64 {
+	return l.Retained() + memoryTermBytes(l.Reserves)
+}
+
+func memoryTermBytes(terms []MemoryTerm) uint64 {
 	var n uint64
-	for _, term := range l.Terms {
+	for _, term := range terms {
 		n += term.Bytes
 	}
 	return n
@@ -189,6 +203,15 @@ type swissMapHeaderLayout struct {
 	tomb     bool
 	clearSeq uint64
 }
+type swissTableLayout struct {
+	used, capacity, growthLeft uint16
+	localDepth                 uint8
+	index                      int
+	groups                     struct {
+		data       unsafe.Pointer
+		lengthMask uint64
+	}
+}
 type childMapGroupLayout struct {
 	controls uint64
 	keys     [8]any
@@ -216,10 +239,13 @@ const refreshWorkerStackBytes uint64 = 16 << 10
 
 // DeriveIndexMemory uses ACTUAL capacities, not an assumed corpus/population.
 // slots describes the fixed 512 shards; nil describes an empty index.
-// includeTimer includes its registrations in an initially empty registry and
-// the configured fixed pools' heap upper bound. Unit calibration starts those
-// real pools. Runtime select waiters/caches are fixed terms below. Stacks, GC,
-// other client caches and non-heap remain separate resident-proof terms.
+// includeTimer adds the timer, its registrations in an initially empty
+// registry, its configured fixed pools' heap upper bound, live select waiters,
+// runtime sudog caches and the client response map as Terms. It adds as
+// Reserves the allocations the pools make only while a worker tries a record
+// or with an admission function. Unit calibration starts the real pools with
+// neither. Stacks, GC, other client caches and non-heap remain separate
+// resident-proof terms.
 func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemoryLayout {
 	l := IndexMemoryLayout{Terms: []MemoryTerm{
 		{Name: "Store: index directory, epochs, write locks, fixed claims and slice headers", Bytes: allocationRound(uint64(unsafe.Sizeof(Store{})), true)},
@@ -246,50 +272,58 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 			MemoryTerm{Name: "two metric gauge registrations, method values and registry backing array", Bytes: 2*allocationRound(uint64(unsafe.Sizeof(gaugeLayout{})), true) +
 				2*allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true) +
 				allocationRound(2*uint64(unsafe.Sizeof(uintptr(0))), true)})
-	}
-	header := allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true)
-	// Pointerful channel buffers are separate allocations from hchan.
-	l.RunningFixed = 2*(3*header+
-		allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(attemptJob{})), true)+
-		allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(tryResult{})), true)+
-		allocationRound(uint64(unsafe.Sizeof(error(nil))), true)) +
-		header + allocationRound(2*uint64(unsafe.Sizeof(error(nil))), true)
-	// Count configured workers/dispatchers/refreshers plus lease/root state,
-	// independently of N. Charge the fixed context population a full small
-	// child map/group, done channel, timer and cancellation closure even when
-	// lazy/shared; no sampled context bytes/record are used.
-	fixedContexts := uint64(2*(ConcurrentTriesPerRoute+2) + 4)
-	childGroup := uint64(unsafe.Sizeof(childMapGroupLayout{}))
-	contextBytes := allocationRound(uint64(unsafe.Sizeof(deadlineContextLayout{})), true) +
-		allocationRound(uint64(unsafe.Sizeof(timeTimerLayout{})), true) + header +
-		allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true) +
-		allocationRound(6*uint64(unsafe.Sizeof(uintptr(0))), true) + allocationRound(childGroup, true)
-	closureBytes := allocationRound(uint64(unsafe.Sizeof(workerClosureLayout{})), true) +
-		allocationRound(uint64(unsafe.Sizeof(waitGroupGoClosureLayout{})), true)
-	l.RunningFixed += fixedContexts*(contextBytes+closureBytes) + 3*allocationRound(uint64(unsafe.Sizeof(sync.WaitGroup{})), true)
-	// At most eight registered admissions per route: pending metadata, one
-	// Ticket/ready channel/release method per claim, and each held gate's
-	// bounded waiter heap. Incoming gates remain a processor-stage term.
-	admissionBytes := 2 * (allocationRound(uint64(unsafe.Sizeof([ConcurrentTriesPerRoute]pendingAttempt{})), true) +
-		ConcurrentTriesPerRoute*(allocationRound(uint64(unsafe.Sizeof(admission.Ticket{})), true)+header+
-			allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true)) +
-		allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(uintptr(0))), true) +
-		allocationRound(uint64(unsafe.Sizeof(admission.Gate{})), true))
-	l.RunningFixed += admissionBytes
-	if includeTimer {
-		l.Terms = append(l.Terms, MemoryTerm{Name: "configured route pools, channel buffers, closures, contexts and timers (fixed upper bound)", Bytes: l.RunningFixed})
-		// Idle workers select on two channels; dispatchers on at most six
-		// (including admission readiness); refreshers and the lease renewal
+		header := allocationRound(uint64(unsafe.Sizeof(channelLayout{})), true)
+		method := allocationRound(uint64(unsafe.Sizeof(methodLayout{})), true)
+		// Pointerful channel buffers are separate allocations from hchan.
+		pools := 2*(3*header+
+			allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(attemptJob{})), true)+
+			allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(tryResult{})), true)+
+			allocationRound(uint64(unsafe.Sizeof(error(nil))), true)) +
+			header + allocationRound(2*uint64(unsafe.Sizeof(error(nil))), true)
+		// Count configured workers/dispatchers/refreshers plus lease/root state,
+		// independently of N. Charge each context a full small child map/group,
+		// done channel, timer and cancellation closure even when lazy/shared; no
+		// sampled context bytes/record are used. Dispatchers, refreshers, lease
+		// and root build theirs while running. A worker builds its attempt
+		// context only inside try, after its dispatcher claims a due record, so
+		// the workers' contexts are reserves.
+		goroutines := uint64(2*(ConcurrentTriesPerRoute+2) + 4)
+		attempts := uint64(2 * ConcurrentTriesPerRoute)
+		childGroup := uint64(unsafe.Sizeof(childMapGroupLayout{}))
+		contextBytes := allocationRound(uint64(unsafe.Sizeof(deadlineContextLayout{})), true) +
+			allocationRound(uint64(unsafe.Sizeof(timeTimerLayout{})), true) + header + method +
+			allocationRound(6*uint64(unsafe.Sizeof(uintptr(0))), true) + allocationRound(childGroup, true)
+		closureBytes := allocationRound(uint64(unsafe.Sizeof(workerClosureLayout{})), true) +
+			allocationRound(uint64(unsafe.Sizeof(waitGroupGoClosureLayout{})), true)
+		pools += goroutines*closureBytes + (goroutines-attempts)*contextBytes +
+			3*allocationRound(uint64(unsafe.Sizeof(sync.WaitGroup{})), true) +
+			2*allocationRound(uint64(unsafe.Sizeof([ConcurrentTriesPerRoute]pendingAttempt{})), true)
+		// Idle workers select on two channels and dispatchers on five. A
+		// dispatcher's sixth case, admission readiness, stays a nil channel
+		// without an admission function, and selectgo takes no waiter for a
+		// nil channel (runtime/select.go). Refreshers and the lease renewal
 		// sleep on two. The root waits on one route result. These live
 		// waiters are distinct from runtime P.sudogbuf's 128 cached objects
 		// per actual GOMAXPROCS. GC clears only the CENTRAL cache
 		// (runtime/mgc.go:clearpools); the per-P caches survive it.
 		waiter := allocationRound(uint64(unsafe.Sizeof(sudogLayout{})), true)
-		live := uint64(2*(2*ConcurrentTriesPerRoute+6+2) + 3)
+		live := uint64(2*(2*ConcurrentTriesPerRoute+5+2) + 3)
 		l.Terms = append(l.Terms,
+			MemoryTerm{Name: "configured route pools, channel buffers, closures, contexts and timers (fixed upper bound)", Bytes: pools},
 			MemoryTerm{Name: "live configured pool/root/lease select waiters", Bytes: live * waiter},
 			MemoryTerm{Name: "runtime per-P sudog caches (128 entries per actual P)", Bytes: uint64(runtime.GOMAXPROCS(0)) * 128 * waiter},
 			MemoryTerm{Name: "client response map retained at bounded refresh/page/control concurrency", Bytes: responseMapBytes(2*RefreshReadsPerRoute + 4)})
+		// With an admission function, each route registers at most eight
+		// claims, each with a Ticket, ready channel and release method; each
+		// held gate keeps a bounded waiter heap, and the dispatcher also waits
+		// on readiness. Incoming gates remain a processor-stage term.
+		l.Reserves = []MemoryTerm{
+			{Name: "worker attempt contexts and timers", Bytes: attempts * contextBytes},
+			{Name: "registered admission tickets, ready channels, release methods, waiter heaps and held gates", Bytes: 2 * (ConcurrentTriesPerRoute*(allocationRound(uint64(unsafe.Sizeof(admission.Ticket{})), true)+header+method) +
+				allocationRound(ConcurrentTriesPerRoute*uint64(unsafe.Sizeof(uintptr(0))), true) +
+				allocationRound(uint64(unsafe.Sizeof(admission.Gate{})), true))},
+			{Name: "dispatcher admission-readiness select waiters", Bytes: 2 * waiter},
+		}
 	}
 	return l
 }
@@ -301,9 +335,10 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 // array fits capacity times its rounded element size. This covers small
 // size classes and large arrays' 8-KiB page rounding, including 512-slot
 // arrays at the strict shrink threshold. Never use lifetime writes or a
-// past maximum for the live count.
+// past maximum for the live count. The fixed part is the empty timer layout's
+// UpperBound, so every reserve is charged.
 func IndexMemoryUpperBound(records int) uint64 {
-	fixed := DeriveIndexMemory(nil, [2]int{}, true).Retained()
+	fixed := DeriveIndexMemory(nil, [2]int{}, true).UpperBound()
 	return fixed + uint64(records)*(8*allocationRound(uint64(unsafe.Sizeof(indexEntry{})), false)+4*allocationRound(uint64(unsafe.Sizeof(handle(0))), false))
 }
 
@@ -368,18 +403,15 @@ func IndexResizeTransientUpperBound(records int) uint64 {
 // RefreshBound covers two concurrent bounded page walks, the per-route refresh
 // worker pools (on both direct Store.refreshRoute and Timer paths), up to
 // RefreshReadsPerRoute concurrent leader reads and failed-scan late replies per
-// route, plus old shard/heap storage during growth. Encoded is the actual
-// complete gob length; materialized includes rounded strings/body.
+// route, plus old shard/heap storage during growth, above the layout's
+// UpperBound. Encoded is the actual complete gob length; materialized includes
+// rounded strings/body.
 func (l IndexMemoryLayout) RefreshBound(listed int, encoded, materialized uint64) uint64 {
-	return l.Retained() + l.Growth + 2*refreshRouteBytesAt(RefreshReadsPerRoute, listed, encoded, materialized)
+	return l.UpperBound() + l.Growth + 2*refreshRouteBytesAt(RefreshReadsPerRoute, listed, encoded, materialized)
 }
 
 func refreshRouteBytesAt(reads uint64, listed int, encoded, materialized uint64) uint64 {
-	var total uint64
-	for _, term := range refreshRouteTermsAt(reads, listed, encoded, materialized) {
-		total += term.Bytes
-	}
-	return total
+	return memoryTermBytes(refreshRouteTermsAt(reads, listed, encoded, materialized))
 }
 
 // refreshRouteTermsAt accounts for every allocation held by one route's bounded
@@ -458,13 +490,30 @@ func refreshRouteTermsAt(reads uint64, listed int, encoded, materialized uint64)
 	}
 }
 
+// responseMapBytes charges nats.Conn's respMap (map[string]chan *nats.Msg,
+// nats.go@v1.55.0 initNewResp), which lives as long as the connection. Each
+// request adds one entry; its reply, timeout or cancellation deletes it
+// (respHandler, newRequest, requestWithContext), but a request whose publish
+// fails keeps its entry until the connection closes or is forced to reconnect
+// (createNewRequestAndSend). On Go 1.27 (internal/runtime/maps), a map that
+// has held nine entries and has at most 1024 slots is its header, one table, a
+// one-entry directory and one group array that newGroups allocates whole, each
+// rounded as its own allocation. Growth replaces the table and its array, and
+// nothing shrinks them. groups holds reads entries at the 7/8 load; twice that
+// is charged because deletes from full groups leave tombstones. A table
+// doubles once its growthLeft is spent and pruneTombstones cannot clear a
+// tenth of its slots, which depends on the tombstones that live keys' probe
+// paths cross. So twice is an allowance, not a ceiling the runtime source
+// proves over a long insert/delete history.
 func responseMapBytes(reads uint64) uint64 {
 	groups := uint64(1)
 	for groups*7 < reads {
 		groups *= 2
 	}
 	return allocationRound(uint64(unsafe.Sizeof(swissMapHeaderLayout{})), true) +
-		2*groups*allocationRound(uint64(unsafe.Sizeof(respMapGroupLayout{})), true)
+		allocationRound(uint64(unsafe.Sizeof(swissTableLayout{})), true) +
+		allocationRound(uint64(unsafe.Sizeof(uintptr(0))), true) +
+		allocationRound(2*groups*uint64(unsafe.Sizeof(respMapGroupLayout{})), true)
 }
 
 // This page bound is for valid held-key subjects, not arbitrary legacy keys.

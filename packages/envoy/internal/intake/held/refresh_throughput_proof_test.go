@@ -144,7 +144,7 @@ func TestHeldRefreshThroughputAtCandidateLimits(t *testing.T) {
 	encoded512K := uint64(len(encoded512KBytes))
 	materialized512K := materializedBytes(inlineRec)
 	emptyLayout := DeriveIndexMemory(nil, [2]int{}, true)
-	defaultRefreshTransient := emptyLayout.RefreshBound(pageWalkSubjectCap, encoded512K, materialized512K) - emptyLayout.Retained()
+	defaultRefreshTransient := emptyLayout.RefreshBound(pageWalkSubjectCap, encoded512K, materialized512K) - emptyLayout.UpperBound()
 	if got := 2 * refreshRouteBytesAt(uint64(RefreshReadsPerRoute), pageWalkSubjectCap, encoded512K, materialized512K); got != defaultRefreshTransient {
 		t.Fatalf("refreshRouteBytesAt(%d) = %d, want RefreshBound transient %d", RefreshReadsPerRoute, got, defaultRefreshTransient)
 	}

@@ -2926,7 +2926,7 @@ func memoryProofAllDue(t *testing.T, rig *proctest.Rig, child *memoryProofChild)
 	require.Zero(t, read.Count, "complete all-records-due-together drain; %s", diagnosis)
 	require.EqualValues(t, count, read.Processed["github"]+read.Processed["slack"], "%s", diagnosis)
 	require.Empty(t, read.OrderErrors, "all-due scheduling must preserve oldest-due order without a full due window")
-	require.LessOrEqual(t, read.Layout.Retained(), held.IndexMemoryUpperBound(count))
+	require.LessOrEqual(t, read.Layout.UpperBound(), held.IndexMemoryUpperBound(count))
 	require.Zero(t, memoryProofStoredCount(t, rig), "every due record must make durable progress; %s", diagnosis)
 	t.Logf("all due together: initial=%d final=%s", count, memoryProofJSON(read))
 }
@@ -3144,7 +3144,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	// transient bound derives its capacity ceiling from the same live count.
 	resize := held.IndexResizeTransientUpperBound(indexRecords)
 	empty := held.DeriveIndexMemory(nil, [2]int{}, true)
-	refresh := empty.RefreshBound(100000, encoded, materialized) - empty.Retained()
+	refresh := empty.RefreshBound(100000, encoded, materialized) - empty.UpperBound()
 	decodeTotal := uint64(0)
 	for _, point := range []string{"github/incoming", "github/held", "slack/incoming", "slack/held", "github/pending-ci"} {
 		bytes, ok := decode[point]

@@ -24,8 +24,31 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 	t.Run("running pools are not charged twice during refresh", func(t *testing.T) {
 		without := DeriveIndexMemory(nil, [2]int{}, false)
 		with := DeriveIndexMemory(nil, [2]int{}, true)
-		if got, want := with.RefreshBound(0, 0, 0)-without.RefreshBound(0, 0, 0), with.Retained()-without.Retained(); got != want {
-			t.Fatalf("refresh adds %d bytes for the timer and pools, want their single retained term of %d", got, want)
+		if got, want := with.RefreshBound(0, 0, 0)-without.RefreshBound(0, 0, 0), with.UpperBound()-without.UpperBound(); got != want {
+			t.Fatalf("refresh adds %d bytes for the timer and pools, want their single upper-bound charge of %d", got, want)
+		}
+	})
+	t.Run("reserves are fixed, charged only with the timer and inside the at-rest bound", func(t *testing.T) {
+		if without := DeriveIndexMemory(nil, [2]int{}, false); len(without.Reserves) != 0 {
+			t.Fatalf("layout without the timer has reserves %+v", without.Reserves)
+		}
+		empty := DeriveIndexMemory(nil, [2]int{}, true)
+		for _, term := range empty.Reserves {
+			if term.Bytes == 0 {
+				t.Errorf("reserve %q charged zero bytes", term.Name)
+			}
+		}
+		reserves := empty.UpperBound() - empty.Retained()
+		slots := make([]int, indexShards)
+		for shard := range slots {
+			slots[shard] = 64
+		}
+		populated := DeriveIndexMemory(slots, [2]int{8192, 8192}, true)
+		if got := populated.UpperBound() - populated.Retained(); got != reserves || reserves == 0 {
+			t.Errorf("reserves at a populated index = %d B, want the empty timer layout's nonzero %d B", got, reserves)
+		}
+		if got, want := IndexMemoryUpperBound(0), empty.UpperBound(); got != want {
+			t.Errorf("IndexMemoryUpperBound(0) = %d, want the empty timer layout's upper bound %d", got, want)
 		}
 	})
 	t.Run("pinned runtime select waiters and actual processor cache bound", func(t *testing.T) {
@@ -37,15 +60,24 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 				t.Fatalf("rounded sudog allocation=%d, want 112 bytes", got)
 			}
 		}
-		byName := map[string]uint64{}
-		for _, term := range DeriveIndexMemory(nil, [2]int{}, true).Terms {
-			byName[term.Name] = term.Bytes
+		layout := DeriveIndexMemory(nil, [2]int{}, true)
+		terms, reserves := map[string]uint64{}, map[string]uint64{}
+		for _, term := range layout.Terms {
+			terms[term.Name] = term.Bytes
+		}
+		for _, term := range layout.Reserves {
+			reserves[term.Name] = term.Bytes
 		}
 		waiter := allocationRound(uint64(unsafe.Sizeof(sudogLayout{})), true)
-		if got, want := byName["live configured pool/root/lease select waiters"], uint64(2*(2*ConcurrentTriesPerRoute+6+2)+3)*waiter; got != want {
+		// Without an admission function a dispatcher waits on five channels;
+		// its admission-readiness waiter is a reserve.
+		if got, want := terms["live configured pool/root/lease select waiters"], uint64(2*(2*ConcurrentTriesPerRoute+5+2)+3)*waiter; got != want {
 			t.Errorf("live select waiters=%d, want %d", got, want)
 		}
-		if got, want := byName["runtime per-P sudog caches (128 entries per actual P)"], uint64(runtime.GOMAXPROCS(0))*128*waiter; got != want {
+		if got, want := reserves["dispatcher admission-readiness select waiters"], 2*waiter; got != want {
+			t.Errorf("admission-readiness select waiter reserve=%d, want %d", got, want)
+		}
+		if got, want := terms["runtime per-P sudog caches (128 entries per actual P)"], uint64(runtime.GOMAXPROCS(0))*128*waiter; got != want {
 			t.Errorf("per-P select caches=%d, want %d at actual GOMAXPROCS=%d", got, want, runtime.GOMAXPROCS(0))
 		}
 	})
@@ -124,7 +156,7 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 		// Direct Store.refreshRoute path (includeTimer=false) must charge both
 		// routes' fixed pool state and concurrent-read terms.
 		without := DeriveIndexMemory(nil, [2]int{}, false)
-		if got, want := without.RefreshBound(listed, encoded, materialized)-without.Retained(), 2*sum; got != want {
+		if got, want := without.RefreshBound(listed, encoded, materialized)-without.UpperBound(), 2*sum; got != want {
 			t.Fatalf("direct refresh bound delta = %d, want 2 * route terms (%d)", got, want)
 		}
 		// Scaling check: +delta materialized per read adds 2*RefreshReadsPerRoute*delta.
@@ -168,7 +200,7 @@ func TestIndexMemoryUpperBoundCoversRoundedHysteresisAllocations(t *testing.T) {
 		t.Fatalf("hysteresis history: live=%d slots=%d heap=%d", index.live, len(index.shards[0].slots), cap(index.heaps[0]))
 	}
 	layout := DeriveIndexMemory([]int{len(index.shards[0].slots)}, [2]int{cap(index.heaps[0]), 0}, true)
-	if got, bound := layout.Retained(), IndexMemoryUpperBound(index.live); got > bound {
+	if got, bound := layout.UpperBound(), IndexMemoryUpperBound(index.live); got > bound {
 		t.Fatalf("rounded at-rest allocations=%d exceed bound=%d", got, bound)
 	}
 }
@@ -286,7 +318,7 @@ func TestIndexResizeTransientUpperBoundCoversSkewedShrinkHistory(t *testing.T) {
 	}
 	// One erase allocates a smaller hot-shard array while both old heaps
 	// remain live. Read the replacement capacity from the actual mutation.
-	before := DeriveIndexMemory(slots[:], heaps, true).Retained()
+	before := DeriveIndexMemory(slots[:], heaps, true).UpperBound()
 	if !index.erase(memoryIndexIdentity(0, hot)) {
 		t.Fatal("hot entry was not present")
 	}

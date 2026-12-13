@@ -58,11 +58,11 @@ type churnRead struct {
 type calibrationRead struct {
 	Shape                                                              string
 	Count, PID, ServerPID, Decodes, Processors                         int
-	Baseline, Retained, Derived, Peak, RefreshBound                    int64
+	Baseline, Retained, Derived, UpperBound, Peak, RefreshBound        int64
 	TransientBaseline, TransientBound, IndexPeak, IndexPeakBound       int64
 	RefreshExcess, TransientExcess, IndexExcess                        int64
 	MinimumInline, MinimumObject, MaximumPopulation, MaximumIndexBound uint64
-	Terms                                                              []held.MemoryTerm
+	Terms, Reserves                                                    []held.MemoryTerm
 	Rounds                                                             []churnRead
 	Stages                                                             []refreshStageRead
 }
@@ -471,15 +471,15 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 			// Compare like-for-like: two retained pages and 32 simultaneously
 			// materialized replies, measured independently without any index.
 			indexLive := live - read.TransientBaseline
-			indexBound := int64(layout.Retained() + layout.Growth)
+			indexBound := int64(layout.UpperBound() + layout.Growth)
 			read.IndexPeak, read.IndexPeakBound = indexLive, indexBound
 			read.IndexExcess = max(int64(0), indexLive-indexBound)
 		}
 	}
 	held.ProofAfterDecode(store, nil)
 	layout := held.ProofLayout(store, timer)
-	read.Terms = layout.Terms
-	read.Derived = int64(layout.Retained())
+	read.Terms, read.Reserves = layout.Terms, layout.Reserves
+	read.Derived, read.UpperBound = int64(layout.Retained()), int64(layout.UpperBound())
 	if err := client.Connection().Flush(); err != nil {
 		return read, err
 	}
@@ -545,7 +545,7 @@ func measureNoHeldTransient(ctx context.Context, kv bus.KeyValue, read *calibrat
 	}
 	empty := held.DeriveIndexMemory(nil, [2]int{}, false)
 	read.TransientBaseline = postGCHeap() - read.Baseline
-	read.TransientBound = int64(empty.RefreshBound(read.Count, encoded, materialized) - empty.Retained())
+	read.TransientBound = int64(empty.RefreshBound(read.Count, encoded, materialized) - empty.UpperBound())
 	read.TransientExcess = max(int64(0), read.TransientBaseline-read.TransientBound)
 	close(release)
 	return errors.Join(err, <-done, <-done)
