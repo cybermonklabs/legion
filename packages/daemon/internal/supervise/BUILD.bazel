@@ -240,6 +240,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
@@ -273,6 +274,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored(TABLE_PINS),
+    ],
+    # Its own tags, not supervise_test's: the arm64 text-checks job runs it, so no x86_64.
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
