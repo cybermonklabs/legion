@@ -3582,7 +3582,7 @@ An index of that name on another table, valid or INVALID, is refused with a sche
 A relation of that name that is no index at all is refused by name, with its relkind, to be renamed or removed: `DROP INDEX` on a table fails, so the runner does not offer it.
 An index of another name, INVALID or not, is neither dropped nor refused.
 A marked drop needs no such step: its `IF EXISTS` makes a repeat drop nothing, and a drop that failed part-way, after Postgres had marked the index INVALID, is finished by the next attempt's drop of the same index.
-The broker's all-in-one-transaction runner refuses a marked file before applying any migration.
+The broker applies marked statements outside a transaction too; it commits each preceding transactional batch before the concurrent statement and holds a separate session key across the mixed run.
 
 Every transactional migration's lock waits are bounded by the [default migration lock timeout](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) (`pgmigrate.LockTimeout`), set transaction-local in `pgmigrate.Exec` after the runner's advisory lock.
 A non-transactional migration's concurrent build or drop, and the drop of a build's leftover (below), wait up to five minutes for each lock (`pgmigrate.IndexBuildLockTimeout`), set session-local in `pgmigrate.ExecNonTransactional` after the runner's advisory lock and restored on return.
@@ -3611,7 +3611,7 @@ The Deployment's 600 s progress deadline reports a failed roll but does not itse
 The migration runner determines the bounds under which the build or drop runs (see the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
 The app container's startup probe can end the container after 30 minutes (`infra/gcp/dispatch_kube.go`).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
-The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
+Dispatch's runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
 The pause doubles from two seconds up to ten (`pgmigrate.LockTimeoutRetryPause`, `pgmigrate.LockTimeoutRetryPauseMax`): 2 s after the first attempt, 4 s after the second, 8 s after the third and 10 s after each one after it.
 One migration run shares one three-minute retry budget across all its steps (`pgmigrate.Locking.ForRun`, `pgmigrate.LockTimeoutRetryBudget`), and only its attempts that end in a lock timeout, and the pauses between attempts, spend it: each such attempt spends the time it took, its statements and the diagnosis of its holders included, and each pause spends its own.
 An attempt that succeeds spends none of the budget, however long it runs, a concurrent index build's whole run included, so a migration's own run time spends none of it unless its attempt times out.
@@ -3624,7 +3624,7 @@ holders that follow one another back to back fail no request, and the first lull
 Each attempt has a cut `D`: the moment it began plus what was left of the run's budget then (`pgmigrate.Locking.ForRun`, `budgetCut` in `internal/pgmigrate/lock.go`), so from `D` on the attempt would take the run past its budget.
 The watch measures the attempt as a whole, its statements' own run time included, against what was left.
 An attempt that runs past `D` and then succeeds spends nothing, as any successful attempt; one that `D` cuts, or that times out past `D`, spends its whole time, so it is the start's last.
-The broker's migration transaction, which no retry begins, gets its `D` the same way, from the moment it begins (`pgmigrate.Locking.BeforeStep` sets that cut).
+Each broker migration batch that no retry begins gets its `D` the same way, from the moment it begins (`pgmigrate.Locking.BeforeStep` sets that cut).
 `D` exists for the reads that queue behind the migration's lock, and so that the start ends.
 So from `D` on the lock watch cancels only a wait that holds readers.
 From `D` on, the lock watch reads on its own short interval, `min(watchInterval, deadlineInterval)` (`deadlineInterval` is 100 ms in `internal/pgmigrate/lock.go`), and cancels the runner's own backend (`pg_cancel_backend`) in the same query (`cancelWaitQuery`) in two cases, as `pg_locks` shows them at that read, whether the wait was already running at `D` or started after `D`:
@@ -3672,7 +3672,7 @@ For `20261125163550_asks_node`, three lock waits can hold a read of `asks`:
 
 That is 3 × 500 ms (1.5 s), and its catalog-only statements and the rollback add milliseconds.
 Each wait is bounded, not the attempt: a read of `asks` waits through the later waits too.
-The holders' diagnosis (`pgmigrate.DiagnoseLockTimeout`) runs after the rollback and the advisory key's release (after `pgx.BeginFunc` and `inMigrationLockTx` return): Postgres's abort already releases a failed top-level transaction's relation locks before `ROLLBACK`, and deferring the diagnosis ensures its dial and reads also hold neither the aborted transaction, the attempt's pooled connection, nor Dispatch's session-level migration advisory lock (or an outer transaction's locks if `Exec` ever ran inside a savepoint).
+In Dispatch, the holders' diagnosis (`pgmigrate.DiagnoseLockTimeout`) runs after the rollback and the advisory key's release (after `pgx.BeginFunc` and `inMigrationLockTx` return): Postgres's abort already releases a failed top-level transaction's relation locks before `ROLLBACK`, and deferring the diagnosis ensures its dial and reads also hold neither the aborted transaction, the attempt's pooled connection, nor Dispatch's session-level migration advisory lock (or an outer transaction's locks if `Exec` ever ran inside a savepoint).
 
 A build that failed, or one still running, may leave an INVALID index of the migration's own name, which the next attempt or next start drops and builds again; each of the drop's lock waits is bounded at the build's five minutes and watched the same way, so a drop queued behind a lock is a timed-out attempt like any other.
 Each timed-out attempt is logged at WARN with its number, what the run's timed-out attempts and pauses have spent of the budget with it (`spent`), and the budget.
@@ -3685,12 +3685,14 @@ A migration that needs another bound sets its own `SET LOCAL lock_timeout`, whic
 On a holder Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another session's DDL or index build, an anti-wraparound autovacuum) of a table the runner first-locks, each attempt waits two seconds on the first lock rather than the [default migration lock timeout](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) (or the migration's own bound).
 Within the three-minute retry budget, counted from a step's first attempt with none of the budget spent before it, the first lock waits two seconds an attempt in 17 windows: 0-2, 4-6, 10-12, 20-22, 32-34 s and so on, every 12 s through 176-178 s, so a holder that ends inside those three minutes is waited out.
 A migration's own `SET LOCAL lock_timeout` does not lengthen its wait on these holders, because it bounds the statements after the first lock and not the first lock.
-The secrets broker's runner applies every migration in one transaction, so it does not try again:
-rolling one attempt back would roll back the migrations before it too; it runs `pgmigrate.DiagnoseLockTimeout` once that transaction's `BeginFunc` has rolled back.
-On a holder Postgres does not cancel (above), its one attempt waits two seconds, the first lock's, where it waited for the [runner's default lock timeout](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
-Where a pause of its step on `broker_schema_migrations` wakes past the end of the run's budget, that step returns its last lock timeout and makes no further attempt, so the start fails before the transaction begins, and the next start applies the migrations.
+The secrets broker applies each contiguous transactional batch once: retrying a batch would roll back its earlier migrations too.
+It diagnoses a batch's lock timeout after `BeginFunc` rolls the batch back.
+It retries a marked concurrent build or drop when `pgmigrate` reports a lock timeout; a failed separate version record leaves the build to be retried at the next start.
+During a retry's diagnosis and pause, the broker keeps its acquired connection and mixed-run session key.
+On a holder Postgres does not cancel (above), a transactional batch's one attempt waits two seconds, the first lock's, rather than the [runner's default lock timeout](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
+Where a pause of its step on `broker_schema_migrations` wakes past the end of the run's budget, that step returns its last lock timeout and makes no further attempt, so the start fails before the next batch begins.
 A step whose one attempt succeeds spends none of the budget, however long it waited.
-`pgmigrate.Locking.BeforeStep` gives the transaction its own cut as it begins; without it the transaction would run under the cut of the step's last attempt, which an attempt that succeeds after a long wait for the broker's migration lock leaves minutes behind.
+`pgmigrate.Locking.BeforeStep` gives each transactional batch its own cut as it begins.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
 So Postgres reads a migration's text as the runner's own parser reads it, whatever a session setting, a connection option or a database default says.
@@ -3726,7 +3728,7 @@ It then runs pgx's `DeallocateAll`, because the pool runs in cache-statement mod
 The reset runs after the unlock, because `discard all` also releases the session's advisory locks.
 A connection whose reset fails is closed, not given back.
 The non-transactional path closes its connection, so it needs no reset.
-The secrets broker's runner resets its connection the same way, after the one transaction in which it applies its whole set.
+The secrets broker resets its connection the same way after the migration run, including any concurrent statements and transactional batches.
 Without the reset, a migration's `set statement_timeout = 0` without `local` stayed on the pooled connection for the service's next queries.
 
 The notes below describe some of the migrations, numbered and timestamped alike; not every migration has one.
