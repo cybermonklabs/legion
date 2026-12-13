@@ -251,7 +251,7 @@ def fixture(root, mode):
                     **{'if':"needs.changes.outputs.slow == 'true' && github.event_name != 'pull_request'",'with':{'ci-ok-changes':'${{ toJSON(needs.changes) }}'}})})
     configs = []
     for caller, prefix in ((('lint','checks'),) if mode=='push' else (('lint','checks'),('text-checks','later'),('slow','slow'))):
-        setup = dict(uses='./.github/actions/setup-bazel',**{'with':{'job':caller}})
+        setup = dict(uses='./.github/actions/setup-bazel',**{'with':{}})
         if mode == 'no-host-go' and caller == 'text-checks':
             setup['with']['export-go-env'] = 'true'
         step = dict(uses='./.github/actions/bazel-test',**{'with':{'job':caller,'unit':caller,'workflow':'${{ job.workflow_file_path }}','changes':'${{ inputs.ci-ok-changes }}'}})
@@ -378,6 +378,11 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertEqual(list(caller_temp.iterdir()),[caller_temp/'sentinel'])
         self.assertFalse(caller_output.exists())
         self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality'],['//later:quality']])
+        builds=[row['argv'] for row in self.rows if row['command']=='build']
+        self.assertTrue(any('//tools/bazelci/cmd/bazel-cache' in args for args in builds))
+        self.assertFalse(any('//tools/bazelci/cmd/runtime-inputs' in args for args in builds))
+        self.assertTrue(all(row['env'][name] is None for row in self.tests for name in
+                            ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS')))
         self.assertTrue(all(row['head']==self.head and row['source']=='committed-head' and row['cwd']!=str(root)
                             for row in self.rows if row['command']!='clean'))
         self.assertTrue(all(row['head']==self.base for row in self.rows if row['command']=='clean'))
@@ -595,12 +600,12 @@ class ConsumerBoundary(unittest.TestCase):
         go.write_text('#!/bin/sh\n[ "$*" = "env -json GOCACHE GOMODCACHE GOROOT" ] && [ "$GO_HINT" = setup-value ] || exit 2\nprintf \'{"GOCACHE":"/export/cache","GOMODCACHE":"/export/mod","GOROOT":"/export/root"}\\n\'\n')
         go.chmod(0o755)
         runtime=root/'runtime-inputs'
-        runtime.write_text('#!/bin/sh\n[ "$*" = runner ] || exit 2\necho LEGION_RUNNER_TOOLS=known-runner\necho LEGION_SERVICE_IMAGES=known-images\necho LEGION_SERVICE_SETTINGS=known-settings\n')
+        runtime.write_text('#!/bin/sh\n[ "$*" = runner ] || exit 2\nprintf "%s\\n" runner >> "$RUNTIME_CALLS"\necho LEGION_RUNNER_TOOLS=known-runner\necho LEGION_SERVICE_IMAGES=known-images\necho LEGION_SERVICE_SETTINGS=known-settings\n')
         runtime.chmod(0o755)
         entry=dict(entry='lint-1',caller='lint',unit='lint',leg=1,workflow=workflow,job='lint',matrix={})
         plan=dict(head=self.head,ci_base_sha=self.base,registry_mode='head',entries=[entry],
             outputs=dict(text_checks='false',slow='false',bazel_units='{"lint":{"lint":[1]}}',planner_failed='false'))
-        env=dict(self.env,PATH=str(bin)+os.pathsep+self.env['PATH'],BAZEL=str(root/'bounded/bazel'))
+        env=dict(self.env,PATH=str(bin)+os.pathsep+self.env['PATH'],BAZEL=str(root/'bounded/bazel'),RUNTIME_CALLS=str(root/'runtime-calls'))
         calls=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
         self.assertEqual(len(calls),1,calls); self.assertNotIn('error',calls[0])
         started=calls[0]['env']
@@ -609,12 +614,55 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertEqual((started['PRECEDENCE'],started['FORWARDED']),('step','step-value'))
         self.assertEqual((started['JOB'],started['UNIT'],started['LEG'],started['LIST_ONLY']),('lint','lint','1','false'))
         self.assertEqual(started['CI_BASE_SHA'],self.base)
-        self.assertEqual(started['LEGION_RUNNER_TOOLS'],'known-runner')
+        for name in ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS'):
+            self.assertNotIn(name,started)
+        self.assertFalse((root/'runtime-calls').exists())
         native_hash=subprocess.check_output(['bash','-c','sha256sum -- "$1" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum','_',workflow],cwd=root,text=True).split()[0]
         self.assertEqual(started['LEGION_TEST_RUNTIME_ID'],native_hash)
+        for values in ({'cache-bucket':'fixture-bucket','cache-region':'fixture-region','cache-role':'fixture-role'},
+                       {'cache-bucket':'fixture-bucket','cache-region':'fixture-region','cache-role':'fixture-role','restore-cache':'false'},
+                       {'cache-bucket':'${{ inputs.unresolved_cache }}','cache-region':'fixture-region','cache-role':'fixture-role'},
+                       {'cache-bucket':'${{ inputs.unresolved_cache }}','cache-region':'','cache-role':'fixture-role'}):
+            with self.subTest(cache_inputs=values):
+                setup['with']={'export-go-env':'true',**values}
+                (root/workflow).write_text(yaml.safe_dump(document,sort_keys=False))
+                projected=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
+                self.assertEqual(len(projected),1,projected)
+                self.assertNotIn('error',projected[0],projected)
+                self.assertFalse((root/'runtime-calls').exists())
+                self.assertEqual(projected[0]['env']['GOCACHE'],'/export/cache')
+                self.assertTrue(all(name not in projected[0]['env'] for name in
+                                    ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS')))
+        setup['with']={'export-go-env':'true'}
+        setup['id']='bazel-setup'
+        check=document['jobs']['lint']['steps'][-1]
+        check['env']['NEEDED_CACHE']='${{ steps.bazel-setup.outputs.remote-cache }}'
+        (root/workflow).write_text(yaml.safe_dump(document,sort_keys=False))
+        required=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
+        self.assertEqual(len(required),1,required)
+        self.assertIn('error',required[0],required)
+        self.assertFalse((root/'runtime-calls').exists())
+        del check['env']['NEEDED_CACHE']
+        (root/workflow).write_text(yaml.safe_dump(document,sort_keys=False))
+        observed=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime))
+        evaluator=observed.evaluator({})
+        observed_step={**setup,'with':{**setup['with'],'cache-bucket':'fixture-bucket','cache-region':'fixture-region','cache-role':'fixture-role'}}
+        for cache_step in (observed.expressions.Skipped(),{'outcome':'success','outputs':{'use':'false'}}):
+            exported=observed.setup_bazel(observed_step,evaluator,env,cache_step=cache_step)
+            self.assertEqual(exported['GOCACHE'],'/export/cache')
+            self.assertTrue(all(name not in exported for name in
+                                ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS')))
+        with self.assertRaises(observed.expressions.Refused):
+            observed.setup_bazel(observed_step,evaluator,env,cache_step=observed.expressions.Unknown('cache startup was not observed'))
+        self.assertFalse((root/'runtime-calls').exists())
+        exported=observed.setup_bazel(observed_step,evaluator,env,cache_step={'outcome':'success','outputs':{'use':'true'}})
+        self.assertEqual(exported['GOCACHE'],'/export/cache')
+        self.assertEqual(exported['LEGION_RUNNER_TOOLS'],'known-runner')
+        self.assertEqual((root/'runtime-calls').read_text().splitlines(),['runner'])
         go.write_text('#!/bin/sh\nexit 1\n')
         calls=InvocationProjection(root,plan,env,str(root/'runner-temp'),str(runtime)).invocations(entry)
         self.assertIn('no host go answers here',calls[0]['error'])
+        self.assertEqual((root/'runtime-calls').read_text().splitlines(),['runner'])
 
     def actual_action(self, mode):
         root=self.repo(mode)

@@ -4,7 +4,7 @@
 # evaluated directly through workflow_expressions.py over actual .github/workflows/ci.yaml.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$@" <<'PY'
 import copy
 import hashlib
 import json
@@ -837,7 +837,9 @@ printf '%s\\n' LEGION_RUNNER_TOOLS=fixture-runner LEGION_SERVICE_IMAGES=fixture-
                     self.assertNotIn("error", call, call)
                     self.assertTrue(call["env"])
                     self.assertFalse(call["cache_restore_paths"])
-                self.assertEqual(set((root / "runtime.calls").read_text().splitlines()), {"runner"})
+                    self.assertTrue(all(name not in call["env"] for name in
+                                        ("LEGION_RUNNER_TOOLS", "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS")))
+                self.assertFalse((root / "runtime.calls").exists())
                 broken = copy.deepcopy(document)
                 units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
                 broken["jobs"][job]["if"] = f"inputs.ci-ok-changes == '' || {units}['embedder'] != null"
@@ -1080,5 +1082,5 @@ class ConfiguredPrerequisiteContracts(unittest.TestCase):
                     read_configured_plan(path, NEW_SHA, "42", "2")
 
 
-unittest.main(argv=[sys.argv[0]], verbosity=2)
+unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=2)
 PY

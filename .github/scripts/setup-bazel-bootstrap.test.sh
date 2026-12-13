@@ -193,12 +193,12 @@ setup_bazel_install_diff "$3" false || exit 1
             self.assertEqual(observed['visible'],'previous digest' if refuse=='true' else self.digests['bazel'])
             self.assertFalse(Path(observed['stage']).exists()); self.assertEqual(unrelated.read_text(),'unrelated')
 
-    def action(self,diff='true',go='true',job='fixture-job',restore='true',disk='true'):
+    def action(self,diff='true',go='true'):
         runner=self.dest/'runner'; runner.mkdir(exist_ok=True)
         self.result=subprocess.run(['bash','-c',ACTION],cwd=self.checkout,env={**self.env,
             'GITHUB_ACTION_PATH':str(REPO/'.github/actions/setup-bazel'),'GITHUB_WORKSPACE':str(self.checkout),
             'RUNNER_TEMP':str(runner),'GITHUB_ENV':str(self.dest/'github-env'),'GITHUB_PATH':str(self.dest/'github-path'),
-            'WITH_BAZEL_DIFF':diff,'EXPORT_GO_ENV':go,'JOB':job,'RESTORE_CACHE':restore,'RESTORE_DISK_CACHE':disk},capture_output=True,text=True,timeout=20)
+            'WITH_BAZEL_DIFF':diff,'EXPORT_GO_ENV':go},capture_output=True,text=True,timeout=20)
         return self.result.returncode
 
     def test_actual_action_exports_and_second_call_refetches(self):
@@ -206,7 +206,7 @@ setup_bazel_install_diff "$3" false || exit 1
         expected=f'BAZELISK_HOME={self.dest}/runner/bazelisk\nBAZELISK_VERIFY_SHA256={self.digests["bazel"]}\nGOCACHE=/fixture/go-build\nGOMODCACHE=/fixture/go-mod\nGOROOT=/fixture/go-root\n'
         self.assertEqual((self.dest/'github-env').read_text(),expected)
         self.assertEqual((self.dest/'github-path').read_text(),str(self.dest/'runner/bazel-bin')+'\n')
-        self.assertEqual((self.home/'.bazelrc').read_text(),'common --repository_cache=/tmp/legion-bazel/repository-cache\ncommon --disk_cache=/tmp/legion-bazel/disk-cache\n')
+        self.assertEqual((self.home/'.bazelrc').read_text(),'common --repository_cache=/tmp/legion-bazel/repository-cache\n')
         self.requests.clear(); type(self).mode='primary-fail'; type(self).row='bazel'
         self.assertEqual(self.action(),0,self.result.stderr)
         self.assertEqual({path.rsplit('/',1)[-1] for path in self.requests if path.startswith('/github/')},
@@ -227,9 +227,7 @@ setup_bazel_install_diff "$3" false || exit 1
         self.assertEqual(metadata.read_text(),self.digests['bazel'])
         self.assertFalse((self.dest/'executed').exists())
 
-    def test_actual_action_missing_job_and_failed_optional_fetch(self):
-        self.assertEqual(self.action(job=''),1); self.assertFalse(self.requests)
-        self.assertFalse((self.dest/'github-env').exists())
+    def test_actual_action_failed_optional_fetch_preserves_exports(self):
         type(self).mode='both-fail'; type(self).row='bazel-diff'
         self.assertEqual(self.action(),1)
         self.assertIn('GOROOT=/fixture/go-root',(self.dest/'github-env').read_text())
@@ -237,9 +235,9 @@ setup_bazel_install_diff "$3" false || exit 1
         self.assertEqual((self.home/'.bazelrc').read_text(),'caller rc\n')
 
     def test_actual_action_omitted_options_and_repository_cache_only(self):
-        self.assertEqual(self.action(diff='false',go='false',job='',restore='false'),0,self.result.stderr)
+        self.assertEqual(self.action(diff='false',go='false'),0,self.result.stderr)
         self.assertFalse((self.dest/'go-reads').exists()); self.assertFalse((self.dest/'runner/bazel-bin/bazel-diff').exists())
-        self.assertEqual(self.action(diff='false',go='false',job='',disk='false'),0,self.result.stderr)
+        self.assertEqual((self.home/'.bazelrc').read_text(),'common --repository_cache=/tmp/legion-bazel/repository-cache\n')
 
 
 unittest.main(argv=[sys.argv[0],*sys.argv[2:]],verbosity=2)

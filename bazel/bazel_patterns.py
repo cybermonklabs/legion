@@ -78,7 +78,7 @@ def configured_units(root):
     import yaml
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".github", "scripts"))
-    from workflow_expressions import Evaluator, Refused, input_enabled, interpolate, text_of, workflow_inputs
+    from workflow_expressions import Evaluator, Refused, input_enabled, interpolate, workflow_inputs
 
     try:
         with open(os.path.join(root, ".github/workflows/ci.yaml"), encoding="utf-8") as handle:
@@ -109,9 +109,7 @@ def configured_units(root):
                 for step in setup:
                     supplied = step.get("with") or {}
                     calls.append({
-                        "job": text_of(interpolate(supplied.get("job", caller), evaluator)),
                         "restore_cache": input_enabled(interpolate(supplied.get("restore-cache", "true"), evaluator)),
-                        "restore_disk_cache": input_enabled(interpolate(supplied.get("restore-disk-cache", "true"), evaluator)),
                     })
                 entry["runs"].append({
                     "workflow": path, "job": executor["job"], "matrix": matrix,
@@ -261,9 +259,10 @@ class InvocationProjection:
             self.runtime[key] = values
         return self.runtime[key]
 
-    def setup_bazel(self, step, evaluator, environment):
-        """What an admitted setup-bazel step exports to the job's later steps."""
-        declared = self.document(".github/actions/setup-bazel/action.yml")["inputs"]
+    def setup_bazel(self, step, evaluator, environment, *, cache_step):
+        """Exports of an admitted setup-bazel step with its observed cache-step state."""
+        definition = self.document(".github/actions/setup-bazel/action.yml")
+        declared = definition["inputs"]
         given = step.get("with") or {}
 
         def enabled(name):
@@ -273,7 +272,8 @@ class InvocationProjection:
         exported = {}
         if enabled("export-go-env"):
             exported.update(self.go_environment(started))
-        if enabled("restore-cache") and enabled("restore-disk-cache"):
+        runtime = next(part for part in definition["runs"]["steps"] if part.get("id") == "runtime-inputs")
+        if self.expressions.runs(runtime, self.evaluator({"steps": {"cache": cache_step}}), "setup-bazel runtime input identities"):
             exported.update(self.runner_identities({**started, **exported}))
         return exported
 
@@ -313,7 +313,8 @@ class InvocationProjection:
                     calls.append({"env": self.invocation(entry, step, evaluator, environment),
                                   "cache_restore_paths": list(restores)})
                 elif action == self.SETUP_BAZEL:
-                    environment.update(self.setup_bazel(step, evaluator, environment))
+                    # Local execution has no authenticated Actions cache client.
+                    environment.update(self.setup_bazel(step, evaluator, environment, cache_step=expressions.Skipped()))
                 elif action in self.RESTORES:
                     paths = expressions.interpolate((step.get("with") or {}).get("path", ""), evaluator)
                     restores.extend(line.strip() for line in expressions.text_of(paths).splitlines() if line.strip())

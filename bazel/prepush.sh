@@ -451,7 +451,7 @@ def main():
         needs_native = any(group["execution"] == "bazel" and group["count"] > len(group.get("docker", []))
                            for group in entry["groups"])
         if needs_native and not native_helpers_staged:
-            stage_helpers(("bazel-cache", "runtime-inputs"))
+            stage_helpers(("bazel-cache",))
             native_helpers_staged = True
         number += 1
         directory = scratch / "groups" / str(number)
@@ -460,7 +460,7 @@ def main():
         process = start([helpers / "bazel-shards", "run", "--local", "--follow", "--plan", plan_path,
                          "--entry", entry["entry"], "--root", workspace, "--selection", selection["selection"],
                          "--keep", directory, "--bazel", env["BAZEL"], "--verdict-reader", helpers / "bazel-cache",
-                         "--runner-temp", runner_temp, "--runtime-inputs", helpers / "runtime-inputs"], runner=True)
+                         "--runner-temp", runner_temp], runner=True)
         status = finish(process)
         aggregate()
         for verdict in directory.rglob("verdict.json"):

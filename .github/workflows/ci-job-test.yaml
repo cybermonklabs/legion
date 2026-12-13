@@ -250,6 +250,9 @@ jobs:
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the load cell's GitHub mix counter
+        run: python3 -m unittest -v test_github_mix
+        working-directory: scripts/e2e
 
       # Native fixture builds use this Go toolchain.
       - id: setup-go
@@ -287,7 +290,6 @@ jobs:
       - name: Set up Bazel for the configured checks and harnesses
         uses: ./.github/actions/setup-bazel
         with:
-          restore-disk-cache: 'false'
           export-go-env: 'true'
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         uses: ./.github/actions/bazel-test
@@ -363,7 +365,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: tooling-checks
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
