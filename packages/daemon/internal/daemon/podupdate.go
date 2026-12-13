@@ -2421,7 +2421,7 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 		s.log.Info("supervise: no claim of this update round records a process in its pod, and a project's pause holds the pod; the round waits for the hold to end",
 			"issue", issue, "round", round, "pod", pod)
 	default:
-		if replace := s.replacementByIssue(issue, live, round, pod, reasons, clock); replace != nil {
+		if replace := s.replacementByIssue(ctx, issue, live, round, pod, reasons, clock); replace != nil {
 			return replace, true
 		}
 		s.log.Info("supervise: no claim of this update round records a process in its pod now; the pod is there, and the round waits for a claim to record it again",
@@ -2677,11 +2677,19 @@ func (s *supervision) clockWithHoldsNow(ctx context.Context, issue string, group
 // (runtime.IssuePodReplacer) and nothing holds the pod (roundPodEnds), and nil otherwise. live is
 // the group as its claims' machines hold it now, and pod is the round's own pod, which the runtime
 // has just answered is there.
-func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, round, pod, reasons string, clock roundClock) *podReplacement {
+func (s *supervision) replacementByIssue(ctx context.Context, issue string, live []supervise.Claim, round, pod, reasons string, clock roundClock) *podReplacement {
 	if _, ok := s.runtime.(runtime.IssuePodReplacer); !ok {
 		return nil
 	}
-	if ends, _ := roundPodEnds(live, round, clock); !ends {
+	viewed, err := s.relaunchViewed(ctx, live)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read the relaunch attempts of this update round's claims; the round keeps its pod",
+				"issue", issue, "round", round, "pod", pod, "error", err)
+		}
+		return nil
+	}
+	if ends, _ := roundPodEnds(viewed, round, clock); !ends {
 		return nil
 	}
 	return &podReplacement{issue: issue, round: round, pod: pod, reasons: reasons, by: viaIssue}
@@ -2753,6 +2761,15 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 		return false, "a project's pause owes the " + strings.Join(namesOf(owed), ", ") +
 			" a launch, and it keeps the pod for their work until each runs again"
 	}
+	var relaunching []supervise.Claim
+	for _, c := range group {
+		if relaunchesInPlace(c, round) && !clock.passesOver(c, round) {
+			relaunching = append(relaunching, c)
+		}
+	}
+	if len(relaunching) > 0 {
+		return false, strings.Join(namesOf(relaunching), ", ") + " is relaunching on its same session, and that relaunch still owns its original stop or continuation"
+	}
 	var asked []supervise.Claim
 	for _, c := range waitingClaims(group, round, clock) {
 		if holdsUnansweredAsk(c, round) {
@@ -2777,7 +2794,7 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 // records a process in the round's pod, or whose launch waits on that pod (podProcess), keeps it
 // too: the round is then an ordinary round, replaced through that claim once it is over. Last
 // comes what holds the pod of a round with no process in it (roundPodEnds).
-func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
+func (s *supervision) issuePodKept(ctx context.Context, group []supervise.Claim, round string, clock roundClock) error {
 	for _, c := range group {
 		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
 			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, c.Role)
@@ -2786,7 +2803,11 @@ func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock 
 	if through, reached := podProcess(group, round); reached {
 		return fmt.Errorf("%w: the claim %s records a process in the pod or its launch waits on it", errReplacementNotDue, through.Token)
 	}
-	if ends, held := roundPodEnds(group, round, clock); !ends {
+	viewed, err := s.relaunchViewed(ctx, group)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errReplacementNotDue, err)
+	}
+	if ends, held := roundPodEnds(viewed, round, clock); !ends {
 		return fmt.Errorf("%w: %s", errReplacementNotDue, held)
 	}
 	return nil
@@ -2865,7 +2886,7 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		}
 		return
 	}
-	if err := s.issuePodKept(live, round, clock); err != nil {
+	if err := s.issuePodKept(ctx, live, round, clock); err != nil {
 		s.log.Info("supervise: the pod of this update round is kept now the sweep has reached its replacement by issue; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "reason", err)
 		return
@@ -2912,7 +2933,7 @@ func (s *supervision) issueReplacementDue(issue, round string, read workspaceRea
 		if err := unusedDiskRefusal(issue, clock, read); err != nil {
 			return err
 		}
-		if err := s.issuePodKept(live, round, clock); err != nil {
+		if err := s.issuePodKept(ctx, live, round, clock); err != nil {
 			return err
 		}
 		if turned := turnsSince(live, read.at); len(turned) > 0 {
@@ -3073,7 +3094,18 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 			"issue", issue, "round", round, "claim", token, "error", err)
 		return s.keepAtLaunch(issue, round, token, "the holds of a project's pause cannot be read")
 	}
-	if ends, held := launchRoundPodEnds(group, launching, round, clock); !ends {
+	viewed, err := s.relaunchViewed(ctx, group)
+	if err != nil {
+		s.log.Error("supervise: read the relaunch attempts of the update round's claims; the launch keeps the pod of the round",
+			"issue", issue, "round", round, "claim", token, "error", err)
+		return s.keepAtLaunch(issue, round, token, "the relaunch attempts of the round's claims cannot be read")
+	}
+	for _, c := range viewed {
+		if c.Token == token {
+			launching = c
+		}
+	}
+	if ends, held := launchRoundPodEnds(viewed, launching, round, clock); !ends {
 		return s.keepAtLaunch(issue, round, token, held)
 	}
 	reasons := s.roundTerms(group, round)
@@ -3117,6 +3149,35 @@ func launchRoundPodEnds(group []supervise.Claim, launching supervise.Claim, roun
 		return false, "the launching claim holds the ask of the round and has not answered it"
 	}
 	return true, ""
+}
+
+// The relaunch's stop can remove the only process in the pod before the claim answers the round;
+// its durable attempt, read from the store (relaunchViewed), not the old LastRelaunch timestamp
+// or a machine's view, is what still owns the disk's work. A confirmed refusal or canceled
+// continuation releases the pod at once.
+func relaunchesInPlace(c supervise.Claim, round string) bool {
+	return c.RelaunchAttempt != nil && c.RelaunchAttempt.OwnsClaim() && c.UpdateRound == round && !answered(c, round) && !c.LeftPodRound(round)
+}
+
+// relaunchViewed is group with each supervised claim's relaunch attempt as its machine's coherent
+// store read answers it (supervise.Machine.RelaunchView), so neither a sweep's snapshot nor a view
+// a refusal rebuilt can drop a pending stop's hold on the pod. A claim no machine supervises keeps
+// the attempt its own store read carried.
+func (s *supervision) relaunchViewed(ctx context.Context, group []supervise.Claim) ([]supervise.Claim, error) {
+	viewed := make([]supervise.Claim, len(group))
+	for i, c := range group {
+		viewed[i] = c
+		m, ok := s.supervisor.Machine(c.Token)
+		if !ok {
+			continue
+		}
+		view, err := m.RelaunchView(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read the relaunch attempt of %s: %w", c.Token, err)
+		}
+		viewed[i].RelaunchAttempt = view.Attempt
+	}
+	return viewed, nil
 }
 
 // keepAtLaunch is the answer of roundPodEndsAtLaunch that keeps round's pod for token's launch, for
@@ -3663,7 +3724,7 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 				return nil
 			}
 			_, live := s.liveGroup(group)
-			if replace := s.replacementByIssue(issue, live, round, sandboxPod, cmp.Or(terms, s.roundTerms(group, round)), clock); replace != nil {
+			if replace := s.replacementByIssue(ctx, issue, live, round, sandboxPod, cmp.Or(terms, s.roundTerms(group, round)), clock); replace != nil {
 				return replace
 			}
 		}

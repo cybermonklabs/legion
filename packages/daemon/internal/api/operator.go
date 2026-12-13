@@ -750,10 +750,11 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(claims, func(i, j int) bool { return claims[i].Token < claims[j].Token })
 	views := make([]OperatorClaim, len(claims))
 	for i, c := range claims {
-		step := c.Step
+		step, reach := c.Step, c.Reach
 		if m, ok := s.supervisor.Machine(c.Token); ok {
 			c = m.View().Claim
 		}
+		c.Reach = reach
 		views[i] = operatorView(c, step)
 	}
 	rounds := PodUpdateRounds{}

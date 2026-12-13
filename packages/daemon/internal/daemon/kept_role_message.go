@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -44,6 +46,8 @@ type keptRoleMessage struct {
 	// next holder.
 	kept   string
 	fields []any
+	sessionHold bool
+	origin phase.Phase
 }
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
@@ -115,113 +119,169 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 	return nil, nil
 }
 
-// publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
-// reads the role's claim once (claimWakeOf), then:
-//
-//   - The row's end, read before anything wakes or publishes (keptRoleMessageEnded): a role whose
-//     claim failed or was retired, or an hour that passed with no wake coming. It is answered as
-//     the *keptRoleMessageUndelivered, with no error, and the executor words the end.
-//   - A role whose pod was released is not "no live session holds the role": its session is intact
-//     and its pod is one wake away, so the row wakes it and waits on its backoff, and the row's
-//     first attempt after that resume has launched publishes (deliveryWake). A launch the wake
-//     pacing holds is waited for until it runs, the claim read again at its turn or
-//     parkedWakeBound on, whichever comes first (parkedWait). The daemon's own wake brings the pod
-//     back whatever the listener does with the publish; the listener's own report of a publish to
-//     a role with no live holder meets the role's open resume, and the pod starts once.
-//   - The publish, with keep, to the Envoy topic of the role's claim (notify.RoleTopicPrefix and
-//     the claim's token), under the row's own key, through the gate every publish of the outbox
-//     goes through (publishKept). A retry of the row while its copy is still on the role's kept
-//     lane stores nothing new; notify.HTTPPublisher.PublishKept gives the listener's answers and
-//     what a repeat after the copy's hand-over does.
-//
-// What each answer of the publish does to the row:
-//
-//   - a live holder took the message: the row ends, with nothing logged;
-//   - the listener kept the message on the role's kept lane for one hour: the row ends with kept
-//     logged at Info with fields, the listener being the message's keeper from there; a listener
-//     that refuses to keep a publish naming no source session, as none of these messages names
-//     one, never answers so;
-//   - no live session holds the role and the listener kept nothing (notify.ErrNoHolder), the
-//     role's claim records a session it does not hold and nothing was published (the gate's
-//     notify.ErrNoHolder), or a holder the listener calls unresponsive
-//     (notify.ErrHolderUnresponsive): the row is the message's keeper, so it waits
-//     (wait.ErrWaiting), tried again on its backoff, until a session of the role holds it or an
-//     attempt's keptRoleMessageEnded ends the row. A released role's woken session claims the role
-//     a few attempts after the resume launched it, and a role with no claim yet may be started
-//     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
-//     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
-//     row's own key (record.OutboxKey), which every attempt sends;
-//   - the listener refused the message itself (notify.ErrMessageRefused): the error is returned,
-//     and the row ends at that run with one ERROR line and no follow-up of the kind
-//     (messageRefused, permanentRefusal, finishRefused);
-//   - every other failure: the error is returned, wrapped with the message's subject, and the row
-//     keeps its retry.
-//
-// The row is not held for a holder as an architect's notice is held, and it can reach a later
-// session than the one it was written for: for a role nobody claims, the listener hands a kept
-// copy to the first session that claims the role inside the hour, and a waiting row reaches the
-// first session that holds the role inside the hour after the later of the row's making and the
-// role's last ready (keptRoleMessageHoldBound, keptRoleMessageEnded), which can be a later round's.
-// That is intended — the role's topic names the issue's role, not one session of it — and the hour
-// bounds it: the listener drops a copy no live holder took inside its hour (roleKeepWindow,
-// packages/envoy/cmd/listener/role_keep.go), and a row ends at its own, so no session is handed a
-// message past its hour, and each message names its move back or its phases, so its reader judges
-// which round it was for.
-//
-// All nine executors that publish to a role's topic, these three among them, end a row whose
-// message the listener refuses for itself (notify.ErrMessageRefused) at that run, with one ERROR
-// line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
-// no message on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
-// no path can read writes only how it ended on the store's record of that read
-// (refusedNoReaderEnd). The listener refuses the same message the same way however often it is
-// sent, so a retry would never end.
-//
-// The six other executors each have their own rules for the publisher's other answers:
-// updateAsk, through publishToRole, ends the row for a topic with no holder and retries every
-// other failure; deliverNotice, an architect's notice, holds the row for a topic with no holder
-// while the owning architect can hold its role again (noticeAnswered); roleMessage ends the row
-// for a topic with no holder, waits for a holder the listener calls unresponsive
-// (notify.ErrHolderUnresponsive), and ends the row for a holder that refuses the delivery mode
-// (notify.ErrRefusedByHolder) or a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied); mergeQueueRemoval, the merger's message of a removal from the merge
-// queue, holds the row for a topic with no holder and for an unresponsive holder while the
-// merger's claim has neither failed nor retired, and retries every other failure
-// (merge_queue_removal.go); mergeForwardMessage, a message of a merge forward, holds its row the
-// same way while the role's claim has neither failed nor retired and the merge forward still
-// stands at the row's head (merge_forward.go), those two publishing through the deliverHeld they
-// share; and controllerNotice, every notice told to the project's controller, publishes only once
-// the registered controller session holds the controller's role live, and holds its row for a
-// topic with no live holder, however long that lasts. Each of those six publishes with keep:
-// false: deliverNotice, the two through deliverHeld and controllerNotice hold their own row, and a
-// kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
-// the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
-// the role answers. So whoever changes the rule for a topic with no holder must read all nine
-// executors, the three of this flow among them, not this function alone.
+// Session-bound hooks have one keeper, the row, rather than a second copy whose listener hour
+// could expire while the same session is being recovered. Phase-ended and cap prompts stay bounded.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	wake, err := r.claimWakeOf(ctx, token)
-	if err != nil {
-		return nil, err
+	if err != nil { return nil, err }
+	var owed int64
+	if m.sessionHold {
+		if owed, err = r.heldMessageOwed(ctx, row, wake.view); err != nil { return nil, err }
 	}
-	if ended, err := r.keptRoleMessageEnded(ctx, row, wake, m); err != nil || ended != nil {
-		return ended, err
+	sessionBound := m.sessionHold && keepsItsSession(wake.view)
+	if sessionBound && row.HeldSession == "" && owed == 0 {
+		_, sessionBound, err = r.heldStepOf(ctx, row, token, wake.view, m.origin)
+		if err != nil { return nil, err }
 	}
-	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
-		return nil, err
-	} else if !turn.IsZero() {
-		return nil, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.subject, m.role, turn.UTC().Format(time.RFC3339)))
-	} else if waits {
-		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
-	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
-	switch {
-	case err == nil:
-		if keeps {
-			r.log.Info(m.kept, m.fields...)
+	publish := func() error {
+		if !sessionBound && owed == 0 {
+			if ended, err := r.keptRoleMessageEnded(ctx, row, wake, m); err != nil { return err } else if ended != nil { return ended }
 		}
-		return nil, nil
-	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
+		if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
+			return err
+		} else if !turn.IsZero() {
+			return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s", m.subject, m.role, turn.UTC().Format(time.RFC3339)))
+		} else if waits {
+			return wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
+		}
+		if sessionBound || owed != 0 {
+			return r.publish(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+		}
+		keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+		if err == nil && keeps { r.log.Info(m.kept, m.fields...) }
+		if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrHolderUnresponsive) {
+			return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
+		}
+		return err
 	}
-	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
+	if m.sessionHold {
+		err = r.heldDelivery(ctx, row, token, "hook prompt", owed != 0, m.origin, publish, func(err error) {
+			r.log.Info("outbox hook prompt finished undelivered: its session hold ended or no eligible session keeps the role", append(m.fields, "error", err)...)
+		})
+	} else {
+		err = publish()
+	}
+	var ended *keptRoleMessageUndelivered
+	if errors.As(err, &ended) { return ended, nil }
+	if err != nil { return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err) }
+	return nil, nil
 }
+
+type heldBinding struct {
+	session string
+	step json.RawMessage
+}
+func (h heldBinding) Error() string { return "the row waits for its claim's session " + h.session }
+
+type heldStep struct {
+	Generation uint64 `json:"generation"`
+	Task string `json:"task"`
+	Kind string `json:"kind"`
+	Position int `json:"position"`
+	Phase phase.Phase `json:"phase"`
+	Entry int64 `json:"entry"`
+}
+
+func (r *outbox) heldStepOf(ctx context.Context, row record.OutboxRow, token claim.Token, held supervise.ClaimView, origin phase.Phase) (heldStep, bool, error) {
+	if held.Role == claim.RoleArchitect { return heldStep{}, true, nil }
+	issue, err := r.issue(ctx, row.Issue)
+	if err != nil { return heldStep{}, false, err }
+	slot, ok := token.Slot()
+	if !ok { return heldStep{}, false, nil }
+	step, ok := issue.StepOfClaimAgent(slot)
+	if !ok || step.Role != held.Role { return heldStep{}, false, nil }
+	if origin != "" && step.Phase != origin && !(held.Role == claim.RoleImplementer && origin == phase.Implementing && step.Phase == phase.Retro) { return heldStep{}, false, nil }
+	entry, err := r.phaseRow(ctx, row.Issue, step.Role)
+	if err != nil { return heldStep{}, false, err }
+	if entry.Claim != "" && entry.Claim != token || entry.StepTask != "" && entry.StepTask != step.Task { return heldStep{}, false, nil }
+	// Before its first hold, an older row must not acquire a later task just because that task
+	// reuses the same slot and role.
+	if row.HeldSession == "" && !row.CreatedAt.IsZero() && entry.EntryRaisedAt.After(row.CreatedAt) { return heldStep{}, false, nil }
+	return heldStep{Generation:issue.Generation, Task:step.Task, Kind:step.Place.Kind, Position:step.Place.Position, Phase:step.Phase, Entry:entry.Entry}, true, nil
+}
+
+func sameHeldStep(before, after heldStep, role claim.Role) bool {
+	if before.Generation != after.Generation || before.Task != after.Task { return false }
+	if role == claim.RoleImplementer && (before.Phase == phase.Implementing || before.Phase == phase.Retro) && (after.Phase == phase.Implementing || after.Phase == phase.Retro) && before.Phase != after.Phase { return true }
+	return before.Kind == after.Kind && before.Position == after.Position && before.Phase == after.Phase && before.Entry == after.Entry
+}
+
+func (r *outbox) holdEnded(ctx context.Context, row record.OutboxRow, token claim.Token, what string, origin phase.Phase) (bool, error) {
+	if row.HeldSession == "" { return false, nil }
+	var held supervise.ClaimView
+	if r.supervisor != nil { held = r.supervisedClaim(token) }
+	if !keepsItsSession(held) || held.Session != row.HeldSession {
+		r.log.Info("outbox "+what+" finished undelivered: its held session ended", "row", row.ID, "claim", token, "session", row.HeldSession)
+		return true, nil
+	}
+	step, eligible, err := r.heldStepOf(ctx, row, token, held, origin)
+	if err != nil { return false, err }
+	if eligible && held.Role != claim.RoleArchitect {
+		var original heldStep
+		if err := json.Unmarshal(row.HeldStep, &original); err != nil { return false, fmt.Errorf("read row %d's held step: %w", row.ID, err) }
+		eligible = sameHeldStep(original, step, held.Role)
+	}
+	if !eligible { r.log.Info("outbox "+what+" finished undelivered: its original step ended", "row", row.ID, "claim", token) }
+	return !eligible, nil
+}
+
+func (r *outbox) heldForItsSession(ctx context.Context, row record.OutboxRow, token claim.Token, what string, origin phase.Phase) error {
+	if r.supervisor == nil { return nil }
+	held := r.supervisedClaim(token)
+	if !keepsItsSession(held) { return nil }
+	step, eligible, err := r.heldStepOf(ctx, row, token, held, origin)
+	if err != nil || !eligible { return err }
+	var raw json.RawMessage
+	if held.Role != claim.RoleArchitect {
+		raw, err = json.Marshal(step)
+		if err != nil { return err }
+	}
+	return wait.Errorf("%s's %s for %s waits for its recorded session: %w", row.Issue, what, token, heldBinding{session:held.Session, step:raw})
+}
+
+func (r *outbox) heldDelivery(ctx context.Context, row record.OutboxRow, token claim.Token, what string, owed bool, origin phase.Phase, publish func() error, undelivered func(error)) error {
+	if !owed {
+		if ended, err := r.holdEnded(ctx, row, token, what, origin); err != nil || ended { return err }
+	}
+	if r.storedForItsSession(row, token, what) { return nil }
+	generation := r.readyGeneration(token)
+	err := publish()
+	var routine routineWaiting
+	if errors.Is(err, wait.ErrWaiting) { return err }
+	if errors.As(err, &routine) { return err }
+	var refusal claim.Refusal
+	if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrHolderUnresponsive) {
+		if !errors.As(err, &refusal) {
+			if owed { return routineWaiting{err:wait.Errorf("%s's %s is still owed by its project's pause: %w", row.Issue, what, err)} }
+			if held := r.heldForItsSession(ctx, row, token, what, origin); held != nil { return held }
+			if errors.Is(err, notify.ErrHolderUnresponsive) { return wait.Errorf("%s's %s waits for its unresponsive holder: %w", row.Issue, what, err) }
+		}
+		undelivered(err)
+		return nil
+	}
+	if err != nil { return storedAnswer(generation, err) }
+	return nil
+}
+
+type storedCopy struct { holder string; generation uint64; err error }
+func (e storedCopy) Error() string { return e.err.Error() }
+func (e storedCopy) Unwrap() error { return e.err }
+func storedAnswer(generation uint64, err error) error {
+	var notDelivered notify.ErrNotDelivered
+	if errors.As(err, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout && notDelivered.Holder != "" { return storedCopy{holder:notDelivered.Holder, generation:generation, err:err} }
+	return err
+}
+func (r *outbox) readyGeneration(token claim.Token) uint64 {
+	if r.supervisor == nil { return 0 }
+	held := r.supervisedClaim(token)
+	if supervise.SaidReady(held.State) || held.Generation == 0 { return held.Generation }
+	return held.Generation - 1
+}
+func (r *outbox) storedForItsSession(row record.OutboxRow, token claim.Token, what string) bool {
+	if row.StoredFor == "" || r.supervisor == nil { return false }
+	held := r.supervisedClaim(token)
+	if held.Session != row.StoredFor || held.Generation <= row.StoredGeneration || !supervise.SaidReady(held.State) || !holdsRole(held) { return false }
+	r.log.Info("outbox "+what+" finished: the listener stored it for the session that holds its role again", "row", row.ID, "claim", token, "session", held.Session, "storedUnder", row.StoredGeneration, "generation", held.Generation)
+	return true
+}
+func keepsItsSession(held supervise.ClaimView) bool { return held.Session != "" && holdsEpisode(held.State) && holdsRole(held) }

@@ -220,6 +220,14 @@ type Claim struct {
 	// Session and SessionFile are the agent's reported session id and absolute transcript path.
 	Session     string
 	SessionFile string
+	// Reach is a read-only snapshot; only the store's narrow reach write changes it.
+	Reach Reach
+	// The committed reach-relaunch allowance survives stale machine writes and restarts.
+	LastRelaunch           time.Time
+	LastRelaunchGeneration uint64
+	ProcessBackend ProcessBackend
+	RelaunchAttempt *RelaunchAttempt
+	ContinuedFence *ContinuedFence
 	// CompletedPhase records a phase assignment that this registered session completed.
 	CompletedPhase PhaseCompletion
 	// WorkRevision orders completion against work invalidated after it. Zero means unknown.
@@ -1383,6 +1391,12 @@ type Store interface {
 	// machine builds itself again over what it answers, as a daemon start builds a machine over the
 	// claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
+	ReadRelaunchAttempt(ctx context.Context, token claim.Token) (RelaunchAttempt, bool, error)
+	BeginRelaunchAttempt(ctx context.Context, expected Claim, a RelaunchAttempt) (AttemptWrite, error)
+	DispatchRelaunchAttempt(ctx context.Context, token claim.Token, id, dispatchID string, plan runtime.RelaunchStopPlan) (AttemptWrite, error)
+	RecordRelaunchEvidence(ctx context.Context, token claim.Token, id string, evidence runtime.Observation) (AttemptWrite, error)
+	HoldRelaunchEnding(ctx context.Context, token claim.Token, id string, ending HeldEnding) (AttemptWrite, error)
+	SettleRelaunchAttempt(ctx context.Context, token claim.Token, id string, settlement RelaunchSettlement) (AttemptWrite, error)
 }
 
 // Specs builds the part of a launch the claim does not carry — the pane's environment, its
@@ -1458,6 +1472,7 @@ type Timeouts struct {
 
 // Deps is what a machine is built from.
 type Deps struct {
+	TurnActivityHeartbeatContract int
 	Runtime  runtime.Runtime
 	Conns    runtime.Conns
 	Store    Store
@@ -1920,6 +1935,7 @@ func (d Deps) check() error {
 		{"Limits.PromptRetires", d.Limits.PromptRetires},
 		{"Timeouts.RegistrationIntervals", d.Timeouts.RegistrationIntervals},
 		{"PluginContract", d.PluginContract},
+		{"TurnActivityHeartbeatContract", d.TurnActivityHeartbeatContract},
 	} {
 		if bound.value < 1 {
 			return fmt.Errorf("supervise: %s must be at least 1, got %d", bound.name, bound.value)
@@ -2097,6 +2113,12 @@ type Machine struct {
 	deps           Deps
 	log            *slog.Logger
 	claim          Claim
+	// reachEnding and reachReservation are the durable relaunch settlement the decision's next
+	// claim write commits in its place (attemptMachineStore); launchedProcessBackend is the
+	// backend of the launch call that last started a process.
+	reachEnding            *reachEndCommit
+	reachReservation       *RelaunchStanding
+	launchedProcessBackend runtime.Backend
 	onDurableState func(Claim, ClaimState)
 
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
@@ -2849,6 +2871,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 		deps.Log = slog.Default()
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
+	m.deps.Store = attemptMachineStore{Store: deps.Store, machine: m}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
 	return m, nil
@@ -2937,6 +2960,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.askFirst = true
 	}
+	m.restoreReachHold()
 	m.publish()
 }
 
@@ -3146,7 +3170,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	// A project pause's hold whose pause has ended goes before anything of the decision reads the
 	// hold, so the fence, the row, the send and every place a hold fires read only one that stands.
-	m.dropEndedPauseHold()
+	if err := m.dropEndedPauseHold(ctx); err != nil {
+		return err
+	}
 	// Settle first, so the fence judges the task the row will find: a settle after the fence could
 	// retire the very task it let the event through for.
 	if err := m.settle(ctx); err != nil {
@@ -3261,6 +3287,9 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 	m.section = "ReleaseUncertainLaunch"
 	if err := m.rereadWait(); err != nil {
 		return false, err
+	}
+	if m.dispatchingReach() {
+		return false, nil
 	}
 	if m.claim.State != StateLaunchUncertain || m.claim.Locator != nil {
 		return false, nil
@@ -3551,7 +3580,9 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	m.dropEndedPauseHold()
+	if err := m.dropEndedPauseHold(ctx); err != nil {
+		return err
+	}
 	if m.current().RuleHolds() {
 		return fmt.Errorf("start row %d of %s: %w", row, m.claim.Token, m.current().RuleHoldError())
 	}
@@ -3565,6 +3596,7 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 		m.log.Info("supervise: a start keeps the held suspension of the open pause", "row", row,
 			"pause", m.held.Pause, "reason", m.held.Reason)
 	default:
+		if err := m.saveReachHold(ctx, HeldEnding{}); err != nil { return err }
 		m.log.Info("supervise: a start drops the held suspension", "row", row, "reason", m.held.Reason)
 		m.dropHeld()
 	}
@@ -4650,6 +4682,9 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
+		if m.pendingReach() && m.reachEnding == nil {
+			return ErrRelaunchPending
+		}
 		return m.launchNow(ctx, charged, exempt, requested, cause)
 	}, again)
 }
@@ -4925,6 +4960,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// this one write with the process they name, so a claim that records that process always
 			// records them with it. The start's work is done with once its process runs: no later
 			// launch of the claim is that start's (Claim.Start).
+			if err := m.acceptReachSuccess(starting, loc); err != nil {
+				return err
+			}
+			m.claim.ProcessBackend = launchedBackend(m.launchedProcessBackend, m.claim.Generation, loc)
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			// The profile this try was built on is the claim's from here, the profile of its last
@@ -5063,6 +5102,13 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 // write the store took is the moment a HandleStart caller answers at, so it tells that caller,
 // once (launchWritten).
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
+	var standing *RelaunchStanding
+	if m.continuingReach() {
+		expected := RelaunchStandingOf(m.claim)
+		standing = &expected
+	}
+	m.reachReservation = standing
+	defer func() { m.reachReservation = nil }()
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
@@ -5563,11 +5609,14 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resumeProcess(ctx, m.previous, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		if m.continuingReach() {
+			return loc, wayFile, spec.Repository, err
+		}
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
 	return loc, wayFile, spec.Repository, err
@@ -5607,11 +5656,14 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 		return runtime.Locator{}, wayID, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession = m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resumeProcess(ctx, m.previous, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		if m.continuingReach() {
+			return loc, wayID, spec.Repository, err
+		}
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
@@ -5623,8 +5675,11 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 		return runtime.Locator{}, wayAgentLookup, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
-	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err = m.resumeProcess(ctx, m.previous, spec)
 	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
+		if m.continuingReach() {
+			return loc, wayAgentLookup, spec.Repository, err
+		}
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
 	if err != nil {
@@ -5881,6 +5936,7 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 // an earlier launch answered a session the claim no longer has (sessionFrom), where a resume keeps
 // the session, and the answers of its earlier launches with it.
 func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	m.launchedProcessBackend = runtime.Of(spec.Backend)
 	m.sessionFrom = m.claim.Generation
 	return m.deps.Runtime.Spawn(ctx, spec)
 }
@@ -5998,6 +6054,9 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // stopSent), so the one death is one stop. The other places a stop is sent are listed on
 // sessionGone.
 func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
+	if m.pendingReach() && m.reachEnding == nil {
+		return m.recordReachEnd(ctx, observation)
+	}
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(observation), m.deps.Clock.Now()
@@ -6022,7 +6081,9 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		m.carried.ended = false
 	}
 	m.sessionGone(ctx)
-	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
+	if m.reachEnding != nil {
+		m.takeBackReach(observation.OutOfMemory)
+	} else if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
 		return err
 	}
 	if m.held != nil {
@@ -6150,6 +6211,9 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.log.Warn("supervise: relaunching a process the previous daemon found dead; its relaunch did not survive the restart",
 			append(attrs, "endedFromOutside", outside)...)
+	}
+	if m.pendingReach() {
+		return m.reconcileRelaunch(ctx)
 	}
 	switch {
 	case m.claim.Generation != recorded.Generation || !m.claim.DeathCharged || m.claim.Locator == nil:
@@ -6797,6 +6861,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.previous, m.claim.Locator = m.claim.Locator, nil
 	}
 	m.claim.WorkingRepository = nil
+	m.claim.ProcessBackend = ProcessBackend{}
 	return after
 }
 
@@ -6891,6 +6956,12 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 // A row the store refuses still ends by rebuilding from its row: no later write of that decision
 // can make a current durable snapshot (claimWriteFailed, settleRefusal).
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
+	if m.pendingReach() && m.reachEnding == nil {
+		if endedObservation(observation) {
+			return m.recordReachEnd(ctx, observation)
+		}
+		return nil
+	}
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
 	cleared, delivery, outlived := m.recordProcessVerdict(observation)
 	marked := processReadOf(observation.Kind) == ProcessGone && m.markProcessEnded()
@@ -7836,6 +7907,9 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 // start (Claim.StartOwedSince): what stopped it ended whatever launch it was owed, and a start
 // that brings it back is raised afresh.
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
+	if c.ProcessBackend != (ProcessBackend{}) && !c.ProcessBackend.Matches(*c) {
+		c.ProcessBackend, changed = ProcessBackend{}, true
+	}
 	if !HoldsCapability(c.State) {
 		if len(c.CapabilityHash) != 0 {
 			changed = true
@@ -7983,6 +8057,8 @@ func SaidReady(state ClaimState) bool {
 
 func claimOf(ev Event) claim.Token {
 	switch ev := ev.(type) {
+	case RequestRelaunch:
+		return ev.Claim
 	case RuntimeObservation:
 		return ev.Observation.Locator.Claim
 	case StreamHello:
@@ -8077,6 +8153,14 @@ func claimOf(ev Event) claim.Token {
 
 func copyClaim(c Claim) Claim {
 	c.WorkAdvance.IDs = slices.Clone(c.WorkAdvance.IDs)
+	if c.RelaunchAttempt != nil {
+		a := c.RelaunchAttempt.Clone()
+		c.RelaunchAttempt = &a
+	}
+	if c.ContinuedFence != nil {
+		f := *c.ContinuedFence
+		c.ContinuedFence = &f
+	}
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()

@@ -2253,6 +2253,15 @@ func loggedSandboxMachine(
 ) (*supervise.Machine, *supervisedSandboxStore, *sandboxMachineSpecs) {
 	t.Helper()
 	store := &supervisedSandboxStore{claim: c}
+	store.Attempts = &supervisetest.Attempts{
+		Claim: func(token claim.Token) (supervise.Claim, bool) {
+			return store.claim, store.claim.Token == token
+		},
+		Put: func(c supervise.Claim) error {
+			store.claim = c
+			return nil
+		},
+	}
 	specs := &sandboxMachineSpecs{spec: spec}
 	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
 		Runtime: g.r, Conns: g.conns, Store: store, Specs: specs, Clock: sandboxMachineClock{},
@@ -2261,8 +2270,9 @@ func loggedSandboxMachine(
 		Timeouts: supervise.Timeouts{
 			Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour, Probe: time.Hour, Stop: time.Hour, LaunchBackoff: time.Millisecond,
 		},
-		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
+		PluginContract:                24,
+		TurnActivityHeartbeatContract: 24,
+		RefreshGate:                   supervise.NewRefreshGate(0),
 	}, c)
 	if err != nil {
 		t.Fatalf("new Machine: %v", err)
@@ -2306,20 +2316,27 @@ func (sandboxMachineCancel) Stop() bool { return true }
 
 type supervisedSandboxStore struct {
 	claim supervise.Claim
+	*supervisetest.Attempts
 	// Holds holds each session name for the first claim that records it, as the store's
 	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
 }
 
-func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
-	s.claim = c
-	return c, nil
+func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	return s.claim, nil
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
 func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
-	s.claim = c
+	stored, err := s.Attempts.Written(c)
+	if err != nil {
+		return err
+	}
+	s.claim = stored
 	return nil
 }
 
@@ -2331,14 +2348,12 @@ func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervi
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) error {
-	s.claim = c
-	return nil
+func (s *supervisedSandboxStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) error {
+	return s.PutClaim(ctx, c)
 }
 
-func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) error {
-	s.claim = c
-	return nil
+func (s *supervisedSandboxStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) error {
+	return s.PutClaim(ctx, c)
 }
 
 // MarkDeliveryRan marks nothing: this store keeps no delivery.

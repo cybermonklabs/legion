@@ -31,6 +31,7 @@ var (
 	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)
 	_ runtime.IssueVolumeReader   = (*Runtime)(nil)
 	_ runtime.ActReader           = (*Runtime)(nil)
+	_ runtime.InPlaceRelauncher   = (*Runtime)(nil)
 )
 
 // Call is one method the caller called, with the arguments it called it with. A method that does
@@ -68,6 +69,18 @@ type Call struct {
 	MergedHeads []string
 	// StartAt is StartAtBranch's bookmark, base, and merged head.
 	StartAt runtime.StartAt
+	// Role, Generation, Backend, MayReplacePod and AttemptID are PrepareRelaunchStop's arguments.
+	Role          claim.Role
+	Generation    uint64
+	Backend       runtime.Backend
+	MayReplacePod bool
+	AttemptID     string
+	// Plan is the JSON of the plan PrepareRelaunchStop answered or ContinueRelaunchStop was
+	// handed, whose DispatchID and DispatchSequence are copied beside it with MaySend.
+	Plan             []byte
+	MaySend          bool
+	DispatchID       string
+	DispatchSequence uint64
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -84,6 +97,7 @@ type ProbeResult struct {
 	Kind        runtime.ObservationKind
 	Detail      string
 	OutOfMemory bool
+	EndSource   runtime.ProcessEndSource
 	Err         error
 }
 
@@ -125,6 +139,13 @@ type Runtime struct {
 	// (launchInto). An error is the launch's. A test binds it to the daemon's own reading, as the
 	// daemon binds the Sandbox runtime's. nil keeps every pod.
 	RoundPodEnds runtime.RoundPodEnds
+	// OnContinueRelaunchStop, when set, runs at the start of every ContinueRelaunchStop, after
+	// the call is recorded, with that call's own context: a test holds a stop there to cut the
+	// daemon before its answer. A non-nil answer is the call's error, with an unresolved finding.
+	OnContinueRelaunchStop func(ctx context.Context, plan runtime.RelaunchStopPlan, maySend bool) error
+	// RelaunchStopGrace is the grace a plan PrepareRelaunchStop makes freezes; ten seconds, the
+	// tmux default, when zero.
+	RelaunchStopGrace time.Duration
 
 	mu           sync.Mutex
 	pending      *sync.Cond
@@ -186,7 +207,8 @@ type Runtime struct {
 	queue      []runtime.Observation
 	minted     int
 	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
-	probesOf map[claim.Token][]ProbeResult
+	probesOf  map[claim.Token][]ProbeResult
+	continues []ContinueResult
 }
 
 // NewRuntime is a fake ready to record: no script, controller launched by the daemon, real time.
@@ -740,7 +762,7 @@ func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observa
 	if next.Err != nil {
 		return runtime.Observation{}, next.Err
 	}
-	return runtime.Observation{Locator: loc, Kind: next.Kind, At: r.Now(), Detail: next.Detail, OutOfMemory: next.OutOfMemory}, nil
+	return runtime.Observation{Locator: loc, Kind: next.Kind, At: r.Now(), Detail: next.Detail, OutOfMemory: next.OutOfMemory, EndSource: next.EndSource}, nil
 }
 
 // Observe is the sweep. Every observation emitted, before or after this call, reaches the

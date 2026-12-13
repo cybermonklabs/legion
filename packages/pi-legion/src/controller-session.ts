@@ -59,6 +59,12 @@ interface ClaimProgress {
  * (`daemon`), or a command a person typed (`typed`). It decides how long a `503` is waited out. */
 type ClaimStarter = "daemon" | "typed";
 
+export interface ControllerActivityClaim {
+  readonly claimToken: string;
+  readonly sessionID: string;
+  readonly secret: string;
+}
+
 export interface ControllerSession {
   readonly claim: (context: CommandContext | SessionContext) => Promise<void>;
   readonly handleSessionStart: (context: SessionContext) => Promise<void>;
@@ -67,6 +73,7 @@ export interface ControllerSession {
   readonly startCommand: (context: CommandContext) => Promise<void>;
   readonly isClaimedSession: (sessionID: string) => boolean;
   readonly mintGrant: (sessionID: string) => Promise<LegionGrant>;
+  readonly activityClaim: (sessionID: string) => ControllerActivityClaim | undefined;
   /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`), R24 of
    * dispatch://INFRA-3589: the claim's signal aborts, so a role claim the listener answered 503
    * is not made again, and a claim that fails from then on says nothing: the daemon-launched
@@ -96,9 +103,9 @@ function operatorLaunchedController(env: NodeJS.ProcessEnv): boolean {
 }
 
 /**
- * Owns the controller session's identity, transcript, role claim, and grant path. This is
- * deliberately separate from the claim session (`claim-session.ts`) and the extension's
- * tool-routing policy: a controller holds no claim, and its session can change in place.
+ * Owns the controller session's identity, transcript, role claim, and grant path, separately from
+ * an issue's claim session (`claim-session.ts`): the controller has no issue, and its session can
+ * change in place.
  */
 export function createControllerSession(
   deps: HostStopExit & {
@@ -119,6 +126,7 @@ export function createControllerSession(
   let controllerSessionID: string | undefined;
   let controllerCapability: string | undefined;
   let mintControllerGrant: (() => Promise<LegionGrant>) | undefined;
+  let supervisedClaim: ControllerActivityClaim | undefined;
   // Whether this process has ever sent LEGION_CONTROLLER_START_MESSAGE.
   let startMessageSent = false;
   // Whether the claim that made the last registration went on to hold the role and its topics: a
@@ -415,6 +423,9 @@ export function createControllerSession(
       pluginContract: PLUGIN_CONTRACT,
     });
     controllerSessionID = sessionID;
+    supervisedClaim = supervised
+      ? { claimToken: registration.claimToken, sessionID, secret: registration.secret }
+      : undefined;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
     if (supervised) deps.repositorySkills?.(registration);
@@ -849,6 +860,9 @@ export function createControllerSession(
   const isClaimedSession = (sessionID: string): boolean =>
     controllerSessionID === sessionID && mintControllerGrant !== undefined;
 
+  const activityClaim = (sessionID: string): ControllerActivityClaim | undefined =>
+    supervisedClaim?.sessionID === sessionID ? supervisedClaim : undefined;
+
   const mintGrant = async (sessionID: string): Promise<LegionGrant> => {
     if (controllerSessionID !== sessionID || mintControllerGrant === undefined) {
       throw new Error("Controller session is not registered; cannot mint its grant");
@@ -864,6 +878,7 @@ export function createControllerSession(
     startCommand,
     isClaimedSession,
     mintGrant,
+    activityClaim,
     stop: () => stopped.abort(),
   };
 }

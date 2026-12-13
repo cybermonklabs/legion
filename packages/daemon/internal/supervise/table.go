@@ -1161,6 +1161,7 @@ const (
 	onAskedRetry    eventKind = "request_asked_retry"
 	onForgetSession eventKind = "request_forget_session"
 	onDeliver       eventKind = "request_deliver"
+	onRelaunch      eventKind = "request_relaunch"
 	onExit          eventKind = "request_exit"
 	onTurnOutcome   eventKind = "request_turn_outcome"
 	onCompact       eventKind = "request_compact"
@@ -1187,6 +1188,9 @@ const (
 )
 
 func kindOf(ev Event) eventKind {
+	if _, relaunch := ev.(RequestRelaunch); relaunch {
+		return onRelaunch
+	}
 	switch ev := ev.(type) {
 	case RuntimeObservation:
 		return onObservation
@@ -1282,6 +1286,9 @@ func kindOf(ev Event) eventKind {
 
 // requestName is a request's name as a refusal says it; the other events are not requests.
 func requestName(ev Event) (string, bool) {
+	if _, relaunch := ev.(RequestRelaunch); relaunch {
+		return "relaunch", true
+	}
 	switch ev.(type) {
 	case RequestSpawn:
 		return "spawn", true
@@ -1429,6 +1436,7 @@ var table map[key]rule
 func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
+	t.row(onRelaunch, "reconcile the durable same-session relaunch, or prepare its original-target stop", relaunchClaim, allStates, allStates...)
 	// What the runtime says about the process. A verdict that finds running a process a gone
 	// verdict took for dead during a compaction gives the claim back as that compaction's end does
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
@@ -4213,6 +4221,18 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 // were, across a restart too, and the stop or the close can be asked again. What the retirement
 // ends outside the machine follows its record (retire, releaseMade).
 func (m *Machine) end(ctx context.Context, cause string) error {
+	if m.dispatchingReach() {
+		if err := m.saveReachHold(ctx, RetiringRelaunch(cmp.Or(cause, "the claim was closed"))); err != nil {
+			return err
+		}
+		if err := m.reconcileRelaunch(ctx); err != nil {
+			return err
+		}
+		if m.claim.State != StateRetired {
+			return ErrRelaunchPending
+		}
+		return nil
+	}
 	if err := m.release(ctx); err != nil {
 		return err
 	}

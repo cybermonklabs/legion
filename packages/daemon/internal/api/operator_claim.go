@@ -134,7 +134,8 @@ type OperatorClaim struct {
 	// (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where the claim_launches
 	// row of that launch names none or the claim has none. The controller's claim is on no claim
 	// view of the state, so these routes are where its launch's profile is read.
-	LaunchProfile string `json:"launchProfile,omitempty"`
+	LaunchProfile    string           `json:"launchProfile,omitempty"`
+	EnvoyUnreachable *UnreachableView `json:"envoyUnreachable,omitempty"`
 }
 
 // BudgetsView is the claim's retry counters (`supervise.Budgets`).
@@ -310,6 +311,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
 		LaunchProfile:      c.LaunchProfile,
+		EnvoyUnreachable:   UnreachableViewOf(c.Reach),
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{
@@ -397,6 +399,12 @@ func (s *server) operatorAnswer(ctx context.Context, c supervise.Claim) Operator
 		s.log.Warn("api: read the step record of an operator's claim; answering with no record",
 			"claim", c.Token, "error", err)
 		step = supervise.StepRecord{}
+	}
+	c.Reach, err = s.supervisor.ClaimReach(ctx, c.Token)
+	if err != nil {
+		s.log.Warn("api: read the reach record of an operator's claim; answering with no mark",
+			"claim", c.Token, "error", err)
+		c.Reach = supervise.Reach{}
 	}
 	return operatorView(c, step)
 }

@@ -930,6 +930,7 @@ type manager struct {
 	log        *roleLog
 	writer     *shimwire.Writer
 	mu         sync.Mutex
+	stopMu     sync.Mutex
 	child      *child
 	lastExit   *shimwire.LauncherExit
 	requests   map[string]request
@@ -950,6 +951,9 @@ type manager struct {
 	// stopAsked, where a test sets it, is called in credentialEnded once it found no stop and
 	// before it asks the connection's end: a case closes a stop there. Nil outside tests.
 	stopAsked func()
+	// signalFault, where a test sets it, answers a launcher-side signal failure before the signal
+	// is sent. Nil outside tests.
+	signalFault func(sig syscall.Signal) error
 	// gitLocks is the pod's one sweep of the clone's stale git locks, which every role manager
 	// of the container shares: the first role start that carries a workspace tells it which
 	// clone to sweep, when the container's working directory did not (gitLockSweep.learn). It is
@@ -1588,6 +1592,8 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 }
 
 func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResult {
+	m.stopMu.Lock()
+	defer m.stopMu.Unlock()
 	if err := command.Validate(); err != nil {
 		return shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
 	}
@@ -1595,11 +1601,14 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	m.mu.Lock()
 	if prior, ok := m.requests[command.ID]; ok {
 		result, matches := prior.result.(shimwire.LauncherStopResult)
-		m.mu.Unlock()
 		if !matches || string(prior.body) != string(body) {
+			m.mu.Unlock()
 			return shimwire.LauncherStopResult{ID: command.ID, Error: "launcher_stop reused an id with a different payload"}
 		}
-		return result
+		if result.OK {
+			m.mu.Unlock()
+			return result
+		}
 	}
 	active := m.child
 	m.mu.Unlock()

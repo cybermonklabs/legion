@@ -631,6 +631,19 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	} {
 		s.claimAt(stopped[c.Token], c)
 	}
+	for _, mark := range []struct {
+		token claim.Token
+		reach supervise.Reach
+	}{
+		{architect208, supervise.Reach{Session: "ses_architect_208", FirstReady: at(22, 8, 15, 0), Since: at(22, 8, 45, 0), LastSeen: at(22, 8, 44, 0)}},
+		{implementer208, supervise.Reach{Session: "ses_implementer_208", FirstReady: at(22, 8, 10, 0), Since: at(22, 8, 46, 0)}},
+	} {
+		known, err := s.st.PutClaimReach(s.ctx, mark.token, mark.reach)
+		s.must("the reach record of "+string(mark.token), err)
+		if !known {
+			s.t.Fatalf("no claim for reach record %s", mark.token)
+		}
+	}
 	// The release of LEGION-211's pod in LEGION-200's tree (store.Store.RecordPodRelease), which
 	// suspended its implementer as `released`. A release takes only a pod whose workspace held
 	// nothing unpushed and saves no bundle, so it records no bundle bytes (store.PodRelease).

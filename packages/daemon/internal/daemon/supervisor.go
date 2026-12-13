@@ -329,6 +329,11 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 	return s.store.ClaimStep(ctx, token)
 }
 
+// ClaimReach bypasses the machine's boot snapshot because reach observations have their own writer.
+func (s *supervisor) ClaimReach(ctx context.Context, token claim.Token) (supervise.Reach, error) {
+	return s.store.ClaimReach(ctx, token)
+}
+
 // restore builds the machine of every claim the store held at boot, and reports the claims whose
 // launch the last daemon began and never finished: live with no locator — launching, its process,
 // if one opened at all, never recorded, or in any later live state a daemon wrote with no process

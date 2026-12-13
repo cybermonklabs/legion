@@ -57,6 +57,7 @@ import {
   sameSessionActivity,
   sessionActivity,
   sessionActivityRequest,
+  turnActivityHeartbeatMs,
 } from "@legion/pi-shared/session-activity";
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -408,7 +409,8 @@ export default function legionExtension(pi: PiApi): void {
    * INFRA-945: what this pane is doing, which the daemon reads to decide whether its issue pod
    * may be released. A report is sent at every settle, change or no change — the daemon releases
    * no claim whose last report predates its last turn, so a quiet turn that sent nothing would
-   * hold the pod for ever — and between turns only when the report's content changes.
+   * hold the pod for ever. Between turns only a content change sends; an open turn also sends
+   * every five minutes even when nothing changed, so a live wait cannot look frozen.
    *
    * Oh My Pi fires no event for background work, so what it is running is read rather than
    * waited for: `activityPeriodMs` apart, the host's own managed interval reads
@@ -460,10 +462,12 @@ export default function legionExtension(pi: PiApi): void {
   let betweenTurnsOpen = false;
   const reportActivity = async (
     context: SessionContext,
-    options: { readonly turnEnd: boolean }
+    options: { readonly turnEnd: boolean; readonly force?: boolean }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
-    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    const sessionID = context.sessionManager.getSessionId();
+    const claim =
+      claimSession.capability(sessionID) ?? controllerSession.activityClaim(sessionID);
     if (claim === undefined) return;
     // An architect arms no phase reminder but at its own acceptance (`ownerAccepting`), so
     // elsewhere it waits on no reminder of its own; what it reports is its background work.
@@ -473,6 +477,7 @@ export default function legionExtension(pi: PiApi): void {
     );
     if (
       !options.turnEnd &&
+      !options.force &&
       lastActivity !== undefined &&
       sameSessionActivity(lastActivity, report)
     ) {
@@ -493,13 +498,32 @@ export default function legionExtension(pi: PiApi): void {
       if (lastActivity === report) lastActivity = undefined;
       if (mayLogActivityFailure(claim.claimToken)) {
         logger.warn("legion: this session's activity report did not reach the daemon", {
-          issue: claim.issue,
+          claim: request.claimToken,
           error: messageFor(error),
         });
       }
     } finally {
       if (!options.turnEnd) betweenTurnsOpen = false;
     }
+  };
+
+  const turnHeartbeatMs = turnActivityHeartbeatMs(process.env, logger);
+  let turnHeartbeat: Timer | undefined;
+  const stopTurnHeartbeat = (): void => {
+    if (turnHeartbeat === undefined) return;
+    clearInterval(turnHeartbeat);
+    turnHeartbeat = undefined;
+  };
+  const startTurnHeartbeat = (sessionID: string): void => {
+    stopTurnHeartbeat();
+    // A host-managed interval can stop independently of this event loop. Only a native timer
+    // establishes that the process still runs; unref keeps it from delaying process exit.
+    turnHeartbeat = setInterval(() => {
+      if (paneContext?.sessionManager.getSessionId() === sessionID) {
+        void reportActivity(paneContext, { turnEnd: false, force: true });
+      }
+    }, turnHeartbeatMs);
+    turnHeartbeat.unref();
   };
 
   // What ends a claimed session's turn for the daemon, once a turn (`reportingStopPasses`, below,
@@ -833,6 +857,7 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("agent_end", async (_event, context) => {
     if (subagentEvent(context)) return;
     stallWatch?.turnEnded();
+    stopTurnHeartbeat();
   });
 
   /**
@@ -888,8 +913,7 @@ export default function legionExtension(pi: PiApi): void {
     // Every Legion session watches its own tool calls; a subagent's instance returned above. The
     // sweep has a managed interval of its own, a quarter of the ladder's step gap and never more
     // than 5 s apart, which bounds how late a stuck call or a due step is found against a gap
-    // that is minutes long in production: the controller reports no activity, and a worker's
-    // activity period below is not the ladder's to set.
+    // that is minutes long in production. Activity readings have a separate period below.
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
     // The controller registers through the controller session and gets the `legion` tool's
@@ -897,8 +921,13 @@ export default function legionExtension(pi: PiApi): void {
     // mints its own controller grant.
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
-      // The controller reports no activity — the daemon releases no pod of its — so it has no
-      // managed interval of its own beside the stall watch's sweep above.
+      if (controllerSession.activityClaim(context.sessionManager.getSessionId()) !== undefined) {
+        context.setInterval(() => {
+          if (paneContext !== undefined) {
+            void reportActivity(paneContext, { turnEnd: false });
+          }
+        }, activityPeriodMs);
+      }
     } else {
       // A resume whose role launcher found the workspace recreated since the session was last
       // written (src/workspace-recreated.ts) is told so in a message saved to the session ahead of
@@ -1028,6 +1057,14 @@ export default function legionExtension(pi: PiApi): void {
       // after it is that run's, and reports nothing of this one (`reportingStopPasses`, below,
       // says when the host publishes no such end).
       sessionRuns.set(context.sessionManager.getSessionId(), {});
+      const sessionID = context.sessionManager.getSessionId();
+      if (
+        paneContext !== undefined &&
+        (claimSession.capability(sessionID) !== undefined ||
+          controllerSession.activityClaim(sessionID) !== undefined)
+      ) {
+        startTurnHeartbeat(sessionID);
+      }
     }
     // A run of a session whose ends the model fallback reads: no end after this start is the
     // host's republish of an end before it (`src/turn-end.ts`).
@@ -1040,6 +1077,7 @@ export default function legionExtension(pi: PiApi): void {
     claimSession.stop();
     controllerSession.stop();
     clearStartupTurn(context.sessionManager.getSessionId());
+    if (!subagentEvent(context)) stopTurnHeartbeat();
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
   });
@@ -1126,6 +1164,8 @@ export default function legionExtension(pi: PiApi): void {
   // instance does neither, and the subagent check is asked once for both.
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
     if (await checkSubagentSession(context)) return;
+    stopTurnHeartbeat();
+    lastActivity = undefined;
     // Whatever session the pane is left on, every reminder timer armed on the old one is stale,
     // and the new one is where the next is armed; the calls the old session had open are closed
     // with it, so a later stuck call starts the ladder again at its first step.

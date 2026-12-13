@@ -61,6 +61,8 @@ type Supervisor interface {
 	// operator answer about one claim reads it here (operatorAnswer), as the listing of them all
 	// reads it with the claims. A claim the store no longer holds has the zero record.
 	Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error)
+	// ClaimReach reads independently written observations rather than the machine's boot copy.
+	ClaimReach(ctx context.Context, token claim.Token) (supervise.Reach, error)
 }
 
 // register is the agent's first call: its pane's boot token, and the session it became. The token
@@ -530,7 +532,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return
 	}
-	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
+	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity, s.now())
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
 			"session", req.SessionID)

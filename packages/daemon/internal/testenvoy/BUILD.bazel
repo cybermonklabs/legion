@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "listener_test.go",
         "pinned_test.go",
+        "probe_shape_test.go",
     ],
     data = [
         "//packages/envoy:fixturebuckets_go_srcs",  # keep
@@ -30,6 +31,8 @@ go_test(
         ":testenvoy",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/testexec",
     ],
 )

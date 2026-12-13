@@ -62,6 +62,9 @@ type declarationSite struct{ file, name string }
 // both as fixAttemptsContract and as a row of the stand-in table, so each row holds before the
 // registry and after it.
 var contractComparisonRows = []contractComparisonRow{
+	{row: "Reach recovery requires an open-turn activity heartbeat", compares: []comparisonSite{
+		comparedIn("internal/supervise/reach.go", "openTurnGuardRefusal", "c.PluginContract < heartbeatContract"),
+	}},
 	{row: "The pod update op", declares: []declarationSite{
 		{"internal/supervise/plugin.go", "PodUpdateContract"},
 		{"internal/api/shaping.go", "stateNarrowings"},

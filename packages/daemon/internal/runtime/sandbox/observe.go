@@ -243,6 +243,7 @@ func endedPod(s *sandbox, loc runtime.Locator) string {
 func withEndedPod(obs observation, s *sandbox, loc runtime.Locator) observation {
 	if end := endedPod(s, loc); end != "" {
 		obs.PodEnd = end
+		obs.EndSource = runtime.ProcessEndTerminalPod
 		obs.Detail += fmt.Sprintf("; pod %s had ended before a launch replaced it: %s", loc.Sandbox.PodUID, end)
 	}
 	return obs
@@ -317,6 +318,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		detail, ranOutOfMemory := r.ended(ctx, v, container, role, initName, initExit)
 		ended := observe(runtime.Gone, "%s", detail)
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
+		if terminal(pod) {
+			ended.EndSource = runtime.ProcessEndTerminalPod
+		}
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		// The pod's own reason for the end, apart from the detail, which ends with a tail of the
 		// role's log: this is what the claim keeps and what the worker-died notice names
@@ -378,6 +382,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if ended := status.State.Terminated; ended != nil {
 		gone := observe(runtime.Gone, "pod %s (uid %s) container %s terminated (%s, exit code %d); last lines of %s:\n%s",
 			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
+		gone.EndSource = runtime.ProcessEndTerminatedContainer
 		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
@@ -409,6 +414,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		// state for each connection (accept) — so the container did not end under it, and the
 		// role's process ended on its own.
 		gone := observe(runtime.Gone, "pod %s (uid %s) role %s's launcher reports no child%s", name, pod.UID, role, containerRestarts(status))
+		if status.LastTerminationState.Terminated != nil {
+			gone.EndSource = runtime.ProcessEndTerminatedContainer
+		}
 		gone.markOutOfMemory(pod, outOfMemory(container, status.LastTerminationState.Terminated))
 		return gone
 	}

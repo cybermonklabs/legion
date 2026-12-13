@@ -306,6 +306,10 @@ func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
 // Sequence is the order the listener registered this connection in (Listener.register).
 func (c *Conn) Sequence() uint64 { return c.seq }
 
+// Generation is the launch this connection's hello was registered for, so a stop meant for one
+// process is never written to the connection of the process that replaced it.
+func (c *Conn) Generation() uint64 { return c.generation }
+
 // promptIDSeparator ends the delivery id a prompt's request id begins with. OMP's answer carries
 // only the request id, and a refusal it gave while no daemon was connected reaches a later
 // connection, which never sent that request; the id is how that refusal still names its delivery.

@@ -74,6 +74,23 @@ func (s pruningStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds
 	return freed, nil
 }
 
+// SettleRelaunchAttempt prunes by the claim the settlement stores: an ended relaunch's claim has
+// no process, and its reservation writes the next generation before that launch writes its files.
+// A failed answer may still have committed, so the claim the store holds after it is read back.
+func (s pruningStore) SettleRelaunchAttempt(ctx context.Context, token claim.Token, id string, settlement supervise.RelaunchSettlement) (supervise.AttemptWrite, error) {
+	w, err := s.Store.SettleRelaunchAttempt(ctx, token, id, settlement)
+	if err != nil {
+		if stored, found, readErr := s.Store.ReadClaim(ctx, token); readErr == nil && found {
+			s.written(stored)
+		}
+		return w, err
+	}
+	if w.Confirmed() && w.Claim != nil {
+		s.written(*w.Claim)
+	}
+	return w, nil
+}
+
 func (s pruningStore) written(c supervise.Claim) {
 	if c.Locator == nil {
 		removeSecretFiles(s.dir, s.log, func(name string, dir bool) bool { return runtime.ClaimOwns(c.Token, name, dir) })

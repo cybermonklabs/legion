@@ -1234,6 +1234,9 @@ func (c Claim) openRoundHoldsTask() bool {
 // controller (pauseHolds). The task stays pending, decided nothing about and dropped for nothing,
 // and the resume's event sends it once the pause is over (ResumePause).
 func (m *Machine) sendPending(ctx context.Context) error {
+	if m.pendingReach() {
+		return nil
+	}
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -3001,6 +3004,9 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // to the fence, so the decisions of a working, idle or ready claim read nothing more. A read that
 // fails retires nothing and fails the decision, and the next decision reads the fence again.
 func (m *Machine) settle(ctx context.Context) error {
+	if m.pendingReach() && m.reachEnding == nil {
+		return nil
+	}
 	p := m.claim.Pending
 	if p == nil {
 		return nil

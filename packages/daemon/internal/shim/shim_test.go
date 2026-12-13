@@ -1524,11 +1524,13 @@ func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) 
 // through the grace, so whatever OMP says on its way out still reaches the daemon.
 func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		trigger func(*testing.T, *running, *peer)
+		name       string
+		trigger    func(*testing.T, *running, *peer)
+		disconnect bool
 	}{
-		{"the daemon's shutdown frame", func(t *testing.T, _ *running, p *peer) { p.send(t, shimwire.Shutdown{}) }},
-		{"the shim's own SIGTERM", func(_ *testing.T, sh *running, _ *peer) { sh.cancel() }},
+		{"the daemon's shutdown frame", func(t *testing.T, _ *running, p *peer) { p.send(t, shimwire.Shutdown{}) }, false},
+		{"the shim's own SIGTERM", func(_ *testing.T, sh *running, _ *peer) { sh.cancel() }, false},
+		{"shutdown survives daemon disconnect", func(t *testing.T, _ *running, p *peer) { p.send(t, shimwire.Shutdown{}) }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := socketPath(t)
@@ -1542,6 +1544,19 @@ func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 			tc.trigger(t, sh, p)
 			p.expectRaw(t, "fake_sigterm")
 			expired := clock.next(t, grace)
+			if tc.disconnect {
+				_ = p.conn.Close()
+				sh.log.await(t, "reconnecting", 1)
+				p = daemon.accept(t)
+				p.expectHello(t)
+				p.send(t, shimwire.HelloAck{})
+			}
+			p.send(t, shimwire.Shutdown{})
+			p.send(t, shimwire.GetState{ID: "after-repeat"})
+			if got := p.next(t).(shimwire.Response); got.ID != "after-repeat" {
+				t.Fatalf("the bridge answered %#v after a repeated shutdown", got)
+			}
+			clock.idle(t)
 			p.send(t, shimwire.GetState{ID: "during-grace"})
 			if got := p.next(t).(shimwire.Response); got.ID != "during-grace" {
 				t.Fatalf("the bridge answered %#v during the grace", got)
@@ -1554,7 +1569,7 @@ func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 			if code := sh.wait(t); code != 128+int(syscall.SIGKILL) {
 				t.Fatalf("the shim exited %d, want %d (the child killed)", code, 128+int(syscall.SIGKILL))
 			}
-			if got := frameTypes(child.received(t)); !reflect.DeepEqual(got, []string{shimwire.TypeGetState}) {
+			if got := frameTypes(child.received(t)); !reflect.DeepEqual(got, []string{shimwire.TypeGetState, shimwire.TypeGetState}) {
 				t.Fatalf("OMP read %v; shutdown must never be forwarded", got)
 			}
 		})

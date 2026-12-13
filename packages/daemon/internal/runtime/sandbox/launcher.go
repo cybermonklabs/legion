@@ -41,8 +41,9 @@ type LeakCheckReader interface {
 }
 
 type launchers struct {
-	mu       sync.Mutex
-	sessions map[claim.Token]*launcherSession
+	mu        sync.Mutex
+	sessions  map[claim.Token]*launcherSession
+	stopTurns map[string]chan struct{}
 
 	// leakCheckSetting is the deployment's shared public leak check (Options.LeakCheckSetting);
 	// the zero Setting is a deployment that runs none, whose launchers are pushed nothing.
@@ -460,6 +461,13 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 // session receives is a refusal rather than a send to its successor: the successor may hold a
 // different install, so it must make the decision and receive the push from the beginning.
 func (d *launchers) requestSession(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
+	return d.requestSessionWrite(ctx, session, frame, id, nil)
+}
+
+func (d *launchers) requestSessionWrite(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string, began *bool) (shimwire.Frame, *launcherSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	waiter := make(chan shimwire.Frame, 1)
 	session.mu.Lock()
 	if session.closed || session.write == nil {
@@ -475,6 +483,9 @@ func (d *launchers) requestSession(ctx context.Context, session *launcherSession
 	}
 	err := session.conn.SetWriteDeadline(deadline)
 	if err == nil {
+		if began != nil {
+			*began = true
+		}
 		err = d.writeFrame(ctx, session, frame)
 		_ = session.conn.SetWriteDeadline(time.Time{})
 	}
@@ -868,6 +879,11 @@ func (d *launchers) volumeReported(s *launcherSession, report shimwire.LauncherV
 func sliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
 func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
+	release, err := d.stopTurn(ctx, token, podUID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	answer, session, err := d.request(ctx, token, podUID, command, command.ID)
 	if err != nil {
 		return err
@@ -890,6 +906,26 @@ func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, 
 		session.mu.Unlock()
 	}
 	return nil
+}
+
+func (d *launchers) stopTurn(ctx context.Context, token claim.Token, podUID string) (func(), error) {
+	key := string(token) + "/" + podUID
+	d.mu.Lock()
+	if d.stopTurns == nil {
+		d.stopTurns = map[string]chan struct{}{}
+	}
+	turn := d.stopTurns[key]
+	if turn == nil {
+		turn = make(chan struct{}, 1)
+		d.stopTurns[key] = turn
+	}
+	d.mu.Unlock()
+	select {
+	case turn <- struct{}{}:
+		return func() { <-turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // bindLauncherSecrets binds the Secret of each of roles, launcher roles of s's pod, to that pod's

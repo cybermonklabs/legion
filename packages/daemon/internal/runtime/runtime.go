@@ -1571,6 +1571,14 @@ type DeathCause struct {
 	TestDatabaseCounted bool
 }
 
+type ProcessEndSource string
+
+const (
+	ProcessEndUnknown             ProcessEndSource = ""
+	ProcessEndTerminalPod         ProcessEndSource = "terminal-pod"
+	ProcessEndTerminatedContainer ProcessEndSource = "terminated-container"
+)
+
 // Observation is one runtime fact about one process, with the moment it was observed and, for a
 // verdict that needs one, the detail an operator reads.
 type Observation struct {
@@ -1578,6 +1586,8 @@ type Observation struct {
 	Kind    ObservationKind
 	At      time.Time
 	Detail  string
+	// EndSource is provenance, not causation: the daemon's own pod action may produce it.
+	EndSource ProcessEndSource
 	// Displaced is a Gone or NotRecordedProcess of a process that ended through no fault of its
 	// own. The Sandbox runtime reports it when the daemon itself replaced the process's pod while
 	// the process ran, to launch another role there — a replacement of a live issue or controller

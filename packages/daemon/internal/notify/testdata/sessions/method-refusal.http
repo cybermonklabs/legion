@@ -1,0 +1,6 @@
+HTTP/1.1 405 Method Not Allowed
+Content-Type: application/json
+Date: Sun, 13 Dec 2026 22:11:45 GMT
+Content-Length: 31
+
+{"error":"method not allowed"}

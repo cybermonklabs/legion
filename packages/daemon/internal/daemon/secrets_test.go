@@ -134,6 +134,70 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	}
 }
 
+// settleStore is a store whose one claim write is a relaunch settlement, which answers write and
+// err, and whose claim read answers stored.
+type settleStore struct {
+	supervise.Store
+	write  supervise.AttemptWrite
+	err    error
+	stored supervise.Claim
+}
+
+func (s settleStore) SettleRelaunchAttempt(context.Context, claim.Token, string, supervise.RelaunchSettlement) (supervise.AttemptWrite, error) {
+	return s.write, s.err
+}
+
+func (s settleStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return s.stored, true, nil
+}
+
+// A reach relaunch's settlement writes the claim through the attempt's own transaction, not
+// PutClaim, so the prune follows it too: the ended process's files go once the store holds the
+// claim with no process, a reply lost after the commit included (read back), and nothing goes
+// while the store still holds the original process.
+//
+// The control: pruningStore without its SettleRelaunchAttempt, so the embedded store's is
+// promoted and the ended process's files stay after a settlement the store took.
+func TestReachSettlementWritesPruneTheOldProcessFiles(t *testing.T) {
+	t.Parallel()
+	project, _ := claim.ProjectToken("omp")
+	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
+	running := supervise.Claim{Token: token, Generation: 3, Locator: &runtime.Locator{
+		Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
+	}}
+	ended := supervise.Claim{Token: token, Generation: 3}
+	lost := errors.New("the commit's reply was lost")
+	for _, row := range []struct {
+		name  string
+		store settleStore
+		prune bool
+	}{
+		{"applied", settleStore{write: supervise.AttemptWrite{Disposition: supervise.AttemptApplied, Claim: &ended}}, true},
+		{"repeated", settleStore{write: supervise.AttemptWrite{Disposition: supervise.AttemptAlreadyApplied, Claim: &ended}}, true},
+		{"lost reply after the commit", settleStore{err: lost, stored: ended}, true},
+		{"refused", settleStore{err: lost, stored: running}, false},
+		{"superseded", settleStore{write: supervise.AttemptWrite{Disposition: supervise.AttemptSuperseded, Claim: &running}}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := t.TempDir()
+			launchFiles(t, stateDir, token)
+			held := secretEntries(t, stateDir)
+			store := pruningStore{Store: row.store, dir: runtime.SecretsDir(stateDir), log: quietLogger()}
+			if _, err := store.SettleRelaunchAttempt(context.Background(), token, "attempt", supervise.CanceledRelaunch{}); !errors.Is(err, row.store.err) {
+				t.Fatalf("settle = %v, want %v", err, row.store.err)
+			}
+			got := secretEntries(t, stateDir)
+			if row.prune && len(got) != 0 {
+				t.Fatalf("the secrets directory holds %v after a settlement that stored the claim with no process", got)
+			}
+			if !row.prune && !slices.Equal(got, held) {
+				t.Fatalf("the secrets directory holds %v, want %v: the store still holds the original process", got, held)
+			}
+		})
+	}
+}
+
 // Boot's prune takes every file and gh directory that no claim with a process owns — what a daemon
 // killed between clearing a locator and removing its files left — and keeps a live claim's, the
 // Dispatch token file, and the provider-env directory.

@@ -3586,6 +3586,11 @@ type OutboxRow struct {
 	// a row that runs after the resume carries it, so the wake the row takes of a released role
 	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
 	HeldByPause int64
+	HeldAt time.Time
+	HeldSession string
+	HeldStep json.RawMessage
+	StoredFor string
+	StoredGeneration uint64
 	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
 	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
 	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
@@ -5138,6 +5143,8 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
+	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken, session string, step json.RawMessage) error
+	StoreOutboxCopy(ctx context.Context, tx pgx.Tx, id int64, leaseToken, holder string, generation uint64) error
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest

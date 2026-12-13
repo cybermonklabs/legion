@@ -26,7 +26,7 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 		h := newBareHarness(t)
 		return h.deps
 	}
-	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract"} {
+	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract", "TurnActivityHeartbeatContract"} {
 		t.Run(field, func(t *testing.T) {
 			deps := base()
 			switch field {
@@ -40,6 +40,8 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 				deps.Timeouts.RegistrationIntervals = 0
 			case "PluginContract":
 				deps.PluginContract = 0
+			case "TurnActivityHeartbeatContract":
+				deps.TurnActivityHeartbeatContract = 0
 			}
 			if _, err := NewMachine(context.Background(), deps, fixture(StateQueued)); err == nil || !strings.Contains(err.Error(), field) {
 				t.Fatalf("new machine over a zero %s = %v, want a refusal naming it", field, err)

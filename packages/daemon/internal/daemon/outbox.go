@@ -1095,6 +1095,14 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		awaitsPodAt = &now
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var held heldBinding
+		if errors.As(cause, &held) {
+			if err := r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, held.session, held.step); err != nil { return err }
+		}
+		var stored storedCopy
+		if errors.As(cause, &stored) {
+			if err := r.records.StoreOutboxCopy(ctx, tx, row.ID, row.LeaseToken, stored.holder, stored.generation); err != nil { return err }
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
@@ -2936,117 +2944,43 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
 }
 
-// roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one
-// delivery (record.RoleMessage). A role with no live holder is told nothing and the row is done:
-// the message reports a moment - a head's checks as they settled - that has passed by the time
-// anyone claims the role, and every recipient reads the pull request on GitHub for itself, so
-// waiting would retry forever for a message that is stale when it lands. A holder that refuses
-// the message's delivery mode (notify.ErrRefusedByHolder), and the listener's own NATS grant
-// denying the forward (notify.ErrPublishDenied), end the row the same way, since both refuse
-// every attempt until a session or an operator changes them. A message the listener refuses for
-// itself (notify.ErrMessageRefused) ends the row at that run with one ERROR line and no follow-up
-// (messageRefused, permanentRefusal, finishRefused). A holder that did not confirm in time
-// (notify.ErrNotDelivered) is retried on the row's backoff. So is a holder the listener calls only
-// unresponsive (notify.ErrHolderUnresponsive): its session is past the listener's live window but
-// still holds the role, so the message is kept for it rather than dropped as a message to a role
-// nobody holds.
-//
-// A role whose claim is released ends the row before the publish, with no wake (record.RoleMessage
-// says why). The claim is read from its machine's View, as wakeForDelivery reads it. One window is
-// left: a release between this read and the publish, which the listener refuses (holder_lapsed)
-// and wakes the role on. An outbox with no supervisor (a test's), or a role no machine of this
-// daemon holds, publishes as before.
-//
-// A row a project's pause held (record.OutboxRow.HeldByPause) is ended neither for its released
-// claim nor for its role having no live holder while it is owed to its role (R4 of
-// dispatch://INFRA-3759): a pause, not a release, took the session the message was for
-// (store.StoppedByAPause), and without the pause the role would have had it. The row waits for the
-// role to come back, and is published to the role's session once it is back. Its publish is what
-// brings the role back: the listener answers that the role has no live holder
-// (notify.ErrNoHolder), which for this row is a routine wait (routineWaiting), and reports the
-// role's wake beside that answer, and the workflow's wake of a role the pause stopped is that
-// pause's held wake, whose task says the pause stopped the session (workflow.WakeTask). The row
-// takes no wake of its own, since a delivery wake resumes the role with no task. While the wake
-// pacing holds the role's launch over no process, the row waits for that launch's turn
-// (parkedLaunch, parkedWait), as a hook prompt does.
-//
-// The debt reads no ready: the woken agent says it is ready (supervise.SaidReady) before its
-// plugin claims the role's topic, and the listener answers a publish in that gap as it answers the
-// stopped session, so a live role is owed the row too. Nor does it ask which pause held the row: a
-// second pause that begins before the role is back stops nothing of the released role but holds
-// the row again, and its resume marks the row with that second pause. The row ends as any row once
-// its publish reaches a holder. Which rows are owed, and the events alone that end the debt
-// undelivered, are heldMessageOwed's, the one statement of the rule: the role is owed the row
-// while its claim is not gone (supervise.Claim.Gone) or is released with an issue that can be
-// woken. A row whose debt has ended takes the path above unchanged.
-//
-// A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld).
+// A session-bound message must not leak into a later task on the same role. Pause debt has
+// precedence: its own ending events, not phase movement during the pause, decide what is owed.
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
-	if r.notices == nil {
-		return errors.New("role message executor has no Envoy publisher")
-	}
-	if payload.Conflict != nil {
-		return r.conflictRoleMessage(ctx, row, payload)
-	}
-	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
-	// not owed.
+	if r.notices == nil { return errors.New("role message executor has no Envoy publisher") }
+	if payload.Conflict != nil { return r.conflictRoleMessage(ctx, row, payload) }
+	token := claim.Token(payload.Role)
 	var stopped int64
 	if r.supervisor != nil {
-		held := r.supervisedClaim(claim.Token(payload.Role))
+		held := r.supervisedClaim(token)
 		var err error
-		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
-			return err
-		}
+		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil { return err }
 		if stopped != 0 {
 			if turn, parked := parkedLaunch(held); parked {
-				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role since pause %d stopped it, waits for the role's launch, which the wake pacing holds until %s",
-					row.Issue, payload.Role, stopped, turn.UTC().Format(time.RFC3339)))
+				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed since pause %d stopped it, waits for the role's launch until %s", row.Issue, payload.Role, stopped, turn.UTC().Format(time.RFC3339)))
 			}
 		} else if held.Released() {
-			r.log.Info("outbox role message finished undelivered: its role's pod is released, and the message is not worth a wake",
-				"row", row.ID, "issue", row.Issue, "role", payload.Role)
+			r.log.Info("outbox role message finished undelivered: its role's pod is released, and the message is not worth a wake", "row", row.ID, "issue", row.Issue, "role", payload.Role)
 			return nil
 		}
 	}
-	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
-	if errors.Is(err, notify.ErrHolderUnresponsive) {
-		// A wait, not a failure: settle logs a wait.ErrWaiting at INFO, then DEBUG, and at WARN
-		// from attempt waitWarnAttempts on, rather than ERROR on every attempt, as the notice
-		// executor's own unresponsive branch does (notice_exceptions.go).
-		return wait.Errorf("%s's role message for %s waits for its holder, whose session the listener reports %s: %w",
-			row.Issue, payload.Role, notify.StateUnresponsive, err)
-	}
-	if stopped != 0 && errors.Is(err, notify.ErrNoHolder) {
-		// A wait as well: the role is coming back for the row, the listener reporting its wake
-		// beside this answer, or its session is up and has not claimed the role's topic yet. It is
-		// routine (routineWaiting): the role's return ends it, or one of the debt's end events
-		// (heldMessageOwed) does, so nobody has to act on it, and a return that outlasts the
-		// backoff's climb to its cap, about two minutes, would otherwise be logged as a warning at
-		// every attempt from the seventh (waitWarnAttempts).
-		return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: pause %d stopped the role, which is coming back or has not claimed its topic yet: %w",
-			row.Issue, payload.Role, stopped, err)}
-	}
-	var refused notify.ErrRefusedByHolder
-	var denied notify.ErrPublishDenied
-	switch {
-	case errors.Is(err, notify.ErrNoHolder):
-		r.log.Info("outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "error", err)
+	return r.heldDelivery(ctx, row, token, "role message", stopped != 0, "", func() error {
+		err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
+		var refused notify.ErrRefusedByHolder
+		var denied notify.ErrPublishDenied
+		switch {
+		case errors.As(err, &refused):
+			r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode", "row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder)
+			return nil
+		case errors.As(err, &denied):
+			r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward", "row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message)
+			return nil
+		}
+		if err != nil { return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err) }
 		return nil
-	case errors.As(err, &refused):
-		r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder)
-		return nil
-	case errors.As(err, &denied):
-		r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
-	}
-	return nil
+	}, func(err error) {
+		r.log.Info("outbox role message finished undelivered: its role has no eligible session holder", "row", row.ID, "issue", row.Issue, "role", payload.Role, "error", err)
+	})
 }
 
 // heldMessageOwed is the held role message's debt, and the one statement of it (R4 of
@@ -3264,6 +3198,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: the listener keeps it for the role's next holder",
 		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
+		sessionHold: true, origin: payload.To,
 	})
 	if ended != nil {
 		return ended

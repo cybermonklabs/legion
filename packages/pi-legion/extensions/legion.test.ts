@@ -259,6 +259,7 @@ const environmentKeys = [
   "LEGION_STALL_CALL_BOUND_MS",
   "LEGION_STALL_STEP_MS",
   "LEGION_SESSION_ACTIVITY_PERIOD_MS",
+  "LEGION_TURN_ACTIVITY_HEARTBEAT_MS",
   "HOME",
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   "DISPATCH_URL",
@@ -1145,6 +1146,7 @@ async function claimPane(options: {
     fixture.title.source = options.title.source;
   }
   legionExtension(fixture.pi);
+  const stopLegion = fixture.handlersFor("session_shutdown").at(-1);
   if (options.order === "legion.ts" && options.bindEnvoy !== false)
     await (options.envoyEntry ?? envoyExtension)(fixture.pi as never);
   const sessionStart = fixture.handlers.get("session_start");
@@ -1177,6 +1179,10 @@ async function claimPane(options: {
       timers.push({ callback, delayMs });
     },
   };
+  // Unlike managed fixture callbacks, a native heartbeat outlives an abandoned turn.
+  onTestFinished(async () => {
+    await stopLegion?.({}, context);
+  });
   const errors: string[] = [];
   return {
     claimToken,
@@ -1733,6 +1739,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       await pane.start();
+      jest.useFakeTimers();
+      try {
+        const armed = jest.getTimerCount();
+        await hook(pane.handlers, "agent_start")({}, pane.context);
+        expect(jest.getTimerCount()).toBe(armed);
+      } finally {
+        jest.useRealTimers();
+      }
 
       expect(daemonRequests(pane.requests)).toEqual([]);
       expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
@@ -2338,6 +2352,115 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(wake.activity.phase.nextReminderAt).toBe(
         new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString()
       );
+    });
+
+    test("while a turn is open the report goes every 5 minutes, changed or not, and stops at the turn's end, session change and shutdown", async () => {
+      const worker = await bootStalling({});
+      const subagent: SessionContext = { ...worker.context, agent: { kind: "sub" } };
+      jest.useFakeTimers();
+      try {
+        await worker.starts();
+        jest.advanceTimersByTime(299_999);
+        await turn();
+        expect(activityReports(worker)).toEqual([]);
+
+        jest.advanceTimersByTime(1);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(1);
+        jest.advanceTimersByTime(300_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(2);
+
+        await hook(worker.handlers, "agent_end")({ messages: [] }, subagent);
+        jest.advanceTimersByTime(300_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(3);
+        for (const report of activityReports(worker)) {
+          expect(report).toMatchObject({
+            claimToken: worker.claimToken,
+            sessionId: "ses_stall",
+            secret: worker.registration.secret,
+            activity: { backgroundWork: { running: false, kinds: [] } },
+          });
+        }
+
+        await worker.ends({ messages: [] });
+        const atEnd = activityReports(worker).length;
+        jest.advanceTimersByTime(16 * 60_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(atEnd);
+
+        // A subagent's event on the main instance must not start the parent's heartbeat either.
+        await hook(worker.handlers, "agent_start")({}, subagent);
+        jest.advanceTimersByTime(300_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(atEnd);
+
+        await worker.starts();
+        jest.advanceTimersByTime(300_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(atEnd + 1);
+        const switched = worker.handlersFor("session_switch").at(-1);
+        if (switched === undefined) throw new Error("the entry registered no session_switch");
+        await switched({}, worker.context);
+        jest.advanceTimersByTime(16 * 60_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(atEnd + 1);
+
+        await worker.starts();
+        jest.advanceTimersByTime(300_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(atEnd + 2);
+        await hook(worker.handlers, "session_shutdown")({}, worker.context);
+        jest.advanceTimersByTime(16 * 60_000);
+        await turn();
+        expect(activityReports(worker)).toHaveLength(atEnd + 2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    test("a forced turn heartbeat keeps the between-turn in-flight gate and sixty-second bound", async () => {
+      const activity = answersNever();
+      process.env.LEGION_TURN_ACTIVITY_HEARTBEAT_MS = "1000";
+      const worker = await bootStalling({ activity: activity.route });
+      jest.useFakeTimers();
+      try {
+        await worker.starts();
+        jest.advanceTimersByTime(1_000);
+        await turn();
+        expect(activity.signals).toHaveLength(1);
+        expect(activity.signals[0]?.aborted).toBe(false);
+
+        jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS);
+        await ticks(worker);
+        await turn();
+        expect(activity.signals).toHaveLength(1);
+        expect(activity.signals[0]?.aborted).toBe(false);
+
+        jest.advanceTimersByTime(60_000 - ACTIVITY_REPORT_BOUND_MS - 1);
+        await turn();
+        expect(activity.signals[0]?.aborted).toBe(false);
+        const { warnings } = await loggedWarnings(async () => {
+          jest.advanceTimersByTime(1);
+          await turn();
+        });
+        expect(activity.signals[0]?.aborted).toBe(true);
+        expect(
+          warnings
+            .filter((warning) => warning.message.includes("activity report"))
+            .map((warning) => warning.context?.error)
+        ).toEqual(["no answer within 60000ms"]);
+
+        await ticks(worker);
+        await turn();
+        expect(activity.signals).toHaveLength(2);
+        jest.advanceTimersByTime(60_000);
+        await turn();
+        await hook(worker.handlers, "session_shutdown")({}, worker.context);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to
@@ -5575,6 +5698,10 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     sendUserMessage: options.sendUserMessage,
   });
   legionExtension(fixture.pi);
+  const stopLegion = fixture.handlersFor("session_shutdown").at(-1);
+  onTestFinished(async () => {
+    await stopLegion?.({}, sessionContext(options.sessionId));
+  });
   if (options.order === "legion.ts") await envoyExtension(fixture.pi as never);
   return {
     token,
@@ -5850,6 +5977,150 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
   afterEach(() => {
     retryDraw?.mockRestore();
+  });
+
+  const controllerSettle = (sessionId: string) => ({
+    messages: [],
+    turn_id: 0,
+    last_assistant_message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Read the state; nothing to do." }],
+      stopReason: "stop",
+    },
+    session_id: sessionId,
+    stop_hook_active: false,
+    signal: new AbortController().signal,
+  });
+  const controllerActivity = (controller: LaunchedController) =>
+    controller.requests
+      .filter((request) => request.path === "/legion/v1/claims/activity")
+      .map((request) => request.body);
+
+  test("a controller the daemon launched reports its activity under its registration, at every settle and on a change between turns", async () => {
+    let jobs: AsyncJobSnapshot = {
+      running: [{ id: "t_1", type: "task", status: "running", label: "explore", startTime: 1 }],
+      recent: [],
+      delivery: { queued: 0, delivering: false, pendingJobIds: [] },
+    };
+    const controller = await daemonController("ses_controller_activity", "", {
+      answer: (route) =>
+        route === "/legion/v1/claims/activity" ? new Response(null, { status: 204 }) : undefined,
+    });
+    const intervals: (() => void)[] = [];
+    const context: SessionContext = {
+      ...controller.context("ses_controller_activity"),
+      setInterval: (callback) => intervals.push(callback),
+      getAsyncJobSnapshot: () => jobs,
+    };
+    await hook(controller.handlers, "session_start")({}, context);
+    expect(controllerActivity(controller)).toEqual([]);
+
+    await hook(controller.handlers, "session_stop")(
+      controllerSettle("ses_controller_activity"),
+      context
+    );
+    expect(controllerActivity(controller)).toEqual([
+      {
+        claimToken: controller.token,
+        sessionId: "ses_controller_activity",
+        secret: controller.registration.secret,
+        activity: {
+          at: expect.any(String),
+          backgroundWork: { running: true, kinds: ["subagent"] },
+          phase: { nextReminderAt: null },
+        },
+      },
+    ]);
+    for (const tick of intervals) await tick();
+    await turn();
+    expect(controllerActivity(controller)).toHaveLength(1);
+
+    jobs = {
+      running: [],
+      recent: [],
+      delivery: { queued: 0, delivering: false, pendingJobIds: [] },
+    };
+    for (const tick of intervals) await tick();
+    await turn();
+    for (const tick of intervals) await tick();
+    expect(controllerActivity(controller)).toHaveLength(2);
+    expect(controllerActivity(controller).at(-1)).toMatchObject({
+      claimToken: controller.token,
+      activity: { backgroundWork: { running: false, kinds: [] } },
+    });
+    await hook(controller.handlers, "session_stop")(
+      controllerSettle("ses_controller_activity"),
+      context
+    );
+    expect(controllerActivity(controller)).toHaveLength(3);
+    expect(controller.exits).toEqual([]);
+  });
+
+  test("a controller the daemon launched sends its report every 5 minutes while a turn is open", async () => {
+    const controller = await daemonController("ses_controller_beat", "", {
+      answer: (route) =>
+        route === "/legion/v1/claims/activity" ? new Response(null, { status: 204 }) : undefined,
+    });
+    const context = controller.context("ses_controller_beat");
+    await hook(controller.handlers, "session_start")({}, context);
+    jest.useFakeTimers();
+    try {
+      await hook(controller.handlers, "agent_start")({}, context);
+      for (let beat = 1; beat <= 3; beat += 1) {
+        jest.advanceTimersByTime(300_000);
+        await turn();
+        expect(controllerActivity(controller)).toHaveLength(beat);
+      }
+      for (const report of controllerActivity(controller)) {
+        expect(report).toMatchObject({
+          claimToken: controller.token,
+          sessionId: "ses_controller_beat",
+          secret: controller.registration.secret,
+          activity: { backgroundWork: { running: false, kinds: [] } },
+        });
+      }
+      await hook(controller.handlers, "agent_end")({ messages: [] }, context);
+      const atEnd = controllerActivity(controller).length;
+      jest.advanceTimersByTime(16 * 60_000);
+      await turn();
+      expect(controllerActivity(controller)).toHaveLength(atEnd);
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(controller.exits).toEqual([]);
+  });
+
+  test("the operator's controller reports no activity", async () => {
+    const controller = await launchedController({ sessionId: "ses_controller_manual_activity" });
+    const intervals: (() => void)[] = [];
+    const context: SessionContext = {
+      ...controller.context("ses_controller_manual_activity"),
+      setInterval: (callback) => intervals.push(callback),
+      getAsyncJobSnapshot: () => ({
+        running: [{ id: "t_1", type: "task", status: "running", label: "explore", startTime: 1 }],
+        recent: [],
+        delivery: { queued: 0, delivering: false, pendingJobIds: [] },
+      }),
+    };
+    await startOperatorController(controller, context);
+    expect(controller.requests.some((request) => request.path.endsWith("/claims/register"))).toBe(
+      true
+    );
+    await hook(controller.handlers, "session_stop")(
+      controllerSettle("ses_controller_manual_activity"),
+      context
+    );
+    for (const tick of intervals) await tick();
+    jest.useFakeTimers();
+    try {
+      await hook(controller.handlers, "agent_start")({}, context);
+      jest.advanceTimersByTime(16 * 60_000);
+      await turn();
+      expect(controllerActivity(controller)).toEqual([]);
+      await hook(controller.handlers, "agent_end")({ messages: [] }, context);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   // Oh My Pi holds every send a session_start handler makes and drains them at the end of its
@@ -9601,7 +9872,7 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
   });
 
-  test("the controller's session arms a sweep of its own, which it has none of to report activity on", async () => {
+  test("the operator's controller's session arms a sweep of its own, though it reports no activity", async () => {
     shortLimits();
     const ended: StallCall[] = [];
     setLegionStallProcessesForTests(() => fakeProcesses(ended));
@@ -9614,9 +9885,7 @@ describe("the stall watch the plugin's entry arms", () => {
       },
     };
     await hook(controller.handlers, "session_start")({}, context);
-    // Its `session_start` had no interval of its own before this change — the one the activity
-    // report rides is armed in the non-controller branch — so a sweep here is this entry's, and
-    // the records below are the proof that it runs.
+    // The operator's controller has no activity claim, so only its stall sweep runs here.
     expect(intervals.length).toBeGreaterThan(0);
 
     await hook(controller.handlers, "tool_call")(stuckCall, context);

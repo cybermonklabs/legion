@@ -91,6 +91,7 @@ const localObserveInterval = 2 * time.Second
 // channel its Wait goroutine closes when the process group's leader has gone.
 type localPane struct {
 	spec    runtime.SpawnSpec
+	at      time.Time
 	cmd     *exec.Cmd
 	locator runtime.Locator
 	pid     int
@@ -493,7 +494,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
 	}
 	pane := &localPane{
-		spec: spec, cmd: cmd, pid: pid, log: logPath, done: make(chan struct{}),
+		spec: spec, at: time.Now(), cmd: cmd, pid: pid, log: logPath, done: make(chan struct{}),
 		locator: runtime.Locator{
 			Runtime:     runtime.RuntimeTmux,
 			Claim:       spec.Claim,

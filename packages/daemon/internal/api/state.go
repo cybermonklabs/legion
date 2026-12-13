@@ -515,7 +515,8 @@ type ControllerLocator struct {
 	RegisteredAt time.Time `json:"registeredAt"`
 	// PluginContract is the contract the registered session's plugin declared, 0 when none
 	// recorded, always emitted.
-	PluginContract int `json:"pluginContract"`
+	PluginContract   int              `json:"pluginContract"`
+	EnvoyUnreachable *UnreachableView `json:"envoyUnreachable,omitempty"`
 }
 
 // ControllerLocatorOf is record as the state shows it under the runtime runtimeName names: the
@@ -1507,7 +1508,36 @@ type ClaimView struct {
 	// when the launch was recorded, never inferred at the read, so a reader places a
 	// session on the role catalog it was started on, the root architect's and the controller's
 	// among them, whose runs no step record covers.
-	LaunchProfile string `json:"launchProfile,omitempty"`
+	LaunchProfile    string           `json:"launchProfile,omitempty"`
+	EnvoyUnreachable *UnreachableView `json:"envoyUnreachable,omitempty"`
+}
+
+// Since is the count's origin, not its discovery time. An absent LastSeen means the daemon
+// has read no registration for this session.
+type UnreachableView struct {
+	Since    time.Time  `json:"since"`
+	LastSeen *time.Time `json:"lastSeen,omitempty"`
+}
+
+func UnreachableViewOf(r supervise.Reach) *UnreachableView {
+	if !r.Unreachable() {
+		return nil
+	}
+	return &UnreachableView{Since: r.Since, LastSeen: instant(r.LastSeen)}
+}
+
+// ControllerLocatorWithReach uses the claim read in the same snapshot, never a machine's boot copy.
+func ControllerLocatorWithReach(locator *ControllerLocator, claims []supervise.Claim) *ControllerLocator {
+	if locator == nil {
+		return nil
+	}
+	for _, c := range claims {
+		if c.Role == claim.RoleController && c.Session == locator.SessionID {
+			locator.EnvoyUnreachable = UnreachableViewOf(c.Reach)
+			break
+		}
+	}
+	return locator
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1604,6 +1634,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		UpdateReasons:     c.UpdateReasons,
 		ProviderErrorRun:  c.ProviderErrorRun,
 		LaunchProfile:     c.LaunchProfile,
+		EnvoyUnreachable:  UnreachableViewOf(c.Reach),
 		PendingTask:       PendingTaskViewOf(c.Pending),
 		// What the daemon last saw this claim's agent do, which the stall backstop and an
 		// operator read alike; nil for a claim whose agent has not stepped (StepViewOf).

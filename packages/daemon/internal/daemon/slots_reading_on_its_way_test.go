@@ -409,7 +409,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			// This idle process reports no background work. Its ready therefore owes no
 			// separate relaunch-notification task, whose actual queue time would date new work.
 			initial := h.m.Claim()
-			if known, err := r.st.PutClaimActivity(r.ctx, initial.Token, initial.Generation, claim.SessionActivity{At: raised}); err != nil || !known {
+			if known, err := r.st.PutClaimActivity(r.ctx, initial.Token, initial.Generation, claim.SessionActivity{At: raised}, raised); err != nil || !known {
 				r.t.Fatalf("record the idle process's empty activity report: known %v, %v", known, err)
 			}
 			h.observe(runtime.Gone, nil)

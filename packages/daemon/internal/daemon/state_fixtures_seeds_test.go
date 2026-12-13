@@ -216,6 +216,14 @@ func seedDaemonController(s *seeding) composition {
 		Locator: controllerClaimPodLocator(controller, "legion-legion-controller", "9d2a6f13-7c48-4e0b-b5a9-1f8e3d6c2a57", runtime.ControllerPodContainer),
 		Step: supervise.StepRecord{At: admitted.Add(55 * time.Second), TurnStartedAt: admitted.Add(52 * time.Second), Tool: "bash",
 			CallID: "toolu_ctl_2", ArgsBytes: 40, ArgsHash: "8d30be61f7c2904a", StartedAt: admitted.Add(55 * time.Second)}})
+	known, err := s.st.PutClaimReach(s.ctx, controller, supervise.Reach{
+		Session: "ses_controller", FirstReady: admitted.Add(-time.Hour),
+		Since: admitted.Add(-30 * time.Minute), LastSeen: admitted.Add(-31 * time.Minute),
+	})
+	s.must("the daemon controller's reach record", err)
+	if !known {
+		s.t.Fatal("no daemon controller claim for its reach record")
+	}
 	generation, err := s.st.MintController(s.ctx, "legion", []byte("controller-capability-hash"))
 	s.must("the controller's capability", err)
 	registered, err := s.st.RegisterController(s.ctx, "legion", generation, "ses_controller", []byte("controller-secret-hash"), admitted.Add(-30*time.Second), api.ServingFloor)

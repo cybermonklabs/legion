@@ -30,6 +30,9 @@ var ErrPauseEnded = errors.New("the pause this stop names has ended, so nothing 
 // that suspension ends no phase, and the wake that brings the pod back resumes the claim with the
 // task it kept (SuspendSource.RetiresPhaseTask).
 func suspend(m *Machine, ctx context.Context, ev Event) error {
+	if m.dispatchingReach() {
+		return holdSuspension(m, ctx, ev)
+	}
 	request, err := suspendRequest(m, ev)
 	if err != nil {
 		return err
@@ -100,54 +103,52 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	if err != nil {
 		return err
 	}
-	// Read before the refusal below and before anything is recorded, because this claim is the
-	// one the recovery that posts a suspension it will not have held reaches (api's
-	// suspendForFreshSession): refused here, the claim it is asked over would stand working over
-	// its dead process with no door left. A claim recording no process at all is left to that
-	// refusal: nothing was read of a process it does not have, and no process means no stop to
-	// make. A launch waiting its paced turn owns the process it waits over (launchWaits), and a
-	// compaction in flight is a claim whose session Oh My Pi is writing a summary of, which the
-	// compaction's own end gives back (compactEnded): neither is this row's to end.
-	if m.claim.Locator != nil && m.processGone && !m.launchWaits() && m.compacting == nil {
-		m.log.Info("supervise: a suspension reached a claim stored working over a process the daemon found gone; deciding it here",
-			"reason", request.Reason, "by", request.By, "incarnation", m.claim.Locator.Incarnation)
+	dispatching := m.dispatchingReach()
+	if m.claim.Locator != nil && m.processGone && !dispatching && !m.launchWaits() && m.compacting == nil {
 		return m.suspendOverADeadProcess(ctx, request)
 	}
-	// suspendRequest may return in the request's place a held suspension that outranks it (outranks),
-	// so the flag and the deadline below are read from the asker's own request (ev), not from that
-	// returned one: the outranking hold must not lend its stop timeout to a request, nor must a
-	// request whose asker reports a refusal as nothing happening be held.
 	if ev.(RequestSuspend).NeverHold {
-		return &RefusedError{State: m.claim.State, Request: "suspend",
-			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}
+		reason := "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"
+		if dispatching && !m.claim.inTurn() {
+			reason = "the claim has a pending relaunch stop, so a fresh-session suspension cannot run"
+		}
+		return &RefusedError{State: m.claim.State, Request: "suspend", Reason: reason}
 	}
 	deadline := ev.(RequestSuspend).Deadline
 	if ev.(RequestSuspend).By.Holds() {
 		deadline = m.deps.Clock.Now().Add(m.deps.Timeouts.Stop)
 	}
+	var held RequestSuspend
+	if m.held != nil {
+		held = *m.held
+	}
 	switch {
 	case m.held == nil:
-		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
-		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
-	case request.outranks(*m.held):
-		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
-			"by", request.By, "held", m.held.Reason, "heldBy", m.held.By)
-		m.held.By, m.held.Reason, m.held.Pause = request.By, request.Reason, 0
-	case request.Pause != 0 && m.held.By == SuspendedByReleased:
-		m.log.Info("supervise: the project's pause takes the held suspension over", "pause", request.Pause,
-			"heldPause", m.held.Pause, "held", m.held.Reason)
-		m.held.Pause, m.held.Reason = request.Pause, request.Reason
+		held = RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}
+	case request.outranks(held):
+		held.By, held.Reason, held.Pause = request.By, request.Reason, 0
+	case request.Pause != 0 && held.By == SuspendedByReleased:
+		held.Pause, held.Reason = request.Pause, request.Reason
 	}
-	// The held suspension's mark follows this request by the rank rule (stepMark).
-	m.held.StepSuspend = stepMark(m.held.By, m.held.StepSuspend, request)
-	// The held deadline only moves earlier, and the timer is re-armed only when that deadline comes
-	// before the one already armed: a stop the runtime refused is retried at the probe interval
-	// (suspendHeld), and a deadline later than that retry must not push it back.
-	if !deadline.IsZero() && (m.held.Deadline.IsZero() || deadline.Before(m.held.Deadline)) {
-		m.held.Deadline = deadline
-		if a, ok := m.timers[TimerSuspend]; !ok || deadline.Before(a.due) {
-			m.armAt(TimerSuspend, deadline, "")
-			m.log.Info("supervise: the held suspension stops the agent at its deadline if its turn has not ended", "deadline", deadline, "by", m.held.By)
+	held.StepSuspend = stepMark(held.By, held.StepSuspend, request)
+	if !deadline.IsZero() && (held.Deadline.IsZero() || deadline.Before(held.Deadline)) {
+		held.Deadline = deadline
+	}
+	if err := m.saveReachHold(ctx, SuspendingRelaunch(held)); err != nil {
+		return err
+	}
+	m.held = &held
+	if !held.Deadline.IsZero() {
+		if timer, armed := m.timers[TimerSuspend]; !armed || held.Deadline.Before(timer.due) {
+			m.armAt(TimerSuspend, held.Deadline, "")
+		}
+	}
+	if dispatching && (!m.turnOpen() || !held.Deadline.IsZero() && !m.deps.Clock.Now().Before(held.Deadline)) {
+		if err := m.reconcileRelaunch(ctx); err != nil && !errors.Is(err, ErrRelaunchPending) {
+			return err
+		}
+		if m.claim.State == StateSuspended {
+			return nil
 		}
 	}
 	return ErrSuspendHeld
@@ -452,6 +453,12 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 // stopped, and the next observation finds that process gone and recovers it as a daemon start over
 // the same row would (rebuild).
 func (m *Machine) suspendNow(ctx context.Context, request RequestSuspend, launch bool) error {
+	if m.dispatchingReach() && m.reachEnding == nil {
+		if err := m.saveReachHold(ctx, SuspendingRelaunch(request)); err != nil { return err }
+		err := m.reconcileRelaunch(ctx)
+		if m.dispatchingReach() { return errors.Join(ErrSuspendHeld, err) }
+		return err
+	}
 	launch = launch || m.stopOwesLaunch()
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
 		return fmt.Errorf("suspend %s: %w", m.claim.Token, err)

@@ -297,120 +297,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return fail("ensure its sandbox", err)
 	}
 	pod := r.storedPod(s.Name)
-	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
-	live := liveness.live
-	// A pod its node never started (neverStarted) is not live either: no launcher connects from it,
-	// so a launch that kept it would wait out its start bound on it, be charged a launch failure,
-	// and leave it for the next try to find again. It is replaced as a pod whose init failed is,
-	// and names nothing displaced, since no role ever ran in it. The warning gives the pod's age,
-	// how long its node has had it and the bound it was judged by, which is what says whether that
-	// node is the one to look at. A pod with a kept volume gets the longer bound a move of its
-	// volume needs (startBound). IssuePodContract reads a pod live by the same reading.
-	if live && liveness.stuck {
-		r.log.Warn("sandbox runtime: replacing a pod older than its start bound that its node has not made ready to start its containers",
-			"pod", pod.Name, "uid", pod.UID, "node", pod.Spec.NodeName, "notStartedFor", liveness.unstarted.Round(time.Second),
-			"scheduledFor", liveness.scheduledFor.Round(time.Second), "startBound", liveness.bound, "claim", spec.Claim)
-		live = false
+	decision, err := r.replacement(bounded, s, pod, &l)
+	if err != nil {
+		return fail("decide whether to keep its pod", err)
 	}
-	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
+	live, replace, covered := decision.live, decision.replace, decision.covered
+	replacement, lacks := decision.disk, decision.lacks
 	installing := l.spec.Plugins != nil
-	// A kept volume on which an init container failed for a cause local to it is reset: the launch
-	// replaces its Sandbox as it replaces one of the other disk shape (volumeReset). A change of
-	// the disk shape replaces the Sandbox too, so its reason comes first.
-	replacement := r.supersededDisk(s, l)
-	if replacement == "" {
-		replacement = volumeReset(s, pod)
-	}
-	covered := roundCovers(l.kind)
-	// A live pod no round covers is this launch's to replace for every kind of drift: every facet
-	// of the pod itself but the account comes through movedInPod, the account is read here as
-	// accountDrifted, and the shape its template was built from is read here too (roundCovers,
-	// shapeDrift). A launch installing a stale-plugin pair into such a pod reads the image of that
-	// shape alone (podImageDrift): it replaces a controller pod built on another image, whose
-	// launcher and Oh My Pi no install reaches, and keeps a controller pod whose other facets alone
-	// drifted, installing the pair into it.
-	//
-	// A pod running as a ServiceAccount other than the configured one is this launch's to
-	// replace only where no round covers that pod (accountDrift, roundCovers), and then whatever
-	// the launch is installing: no round will ever come for such a pod, the account is fixed for
-	// the pod's life, and until the pod is created afresh its agents go on holding the identity
-	// the old account grants. A pod a round covers is kept for the account as for its other
-	// drift, and that round, which first has every worker in it do the steps of its update
-	// message (supervise.UpdateTask), is what replaces it.
-	//
-	// A Sandbox of the other disk shape (replacement) ends a live pod only where the pod's shape
-	// record does not drift, the cutover from the release before the pod-owned disk. A drifted
-	// record keeps the pod working on its own disk until a release of it, the kinds a disk shape
-	// moves all draining. A pod that this launch replaces for any other reason takes such a Sandbox
-	// with it below. A reset comes with a pod that is not live: a pod whose init container failed,
-	// or no pod after ReplacePod or the release.
-	drifted := len(r.shapeDrift(s, l.shapeKey())) > 0
-	// moved is read of a live pod alone, as the expression below read it before: a pod that is not
-	// live may be no pod at all, and is replaced for that.
-	moved := live && slices.ContainsFunc(l.roles, func(role claim.Role) bool { return len(r.movedInPod(pod, role)) > 0 })
-	// forced is why this launch replaces the pod whether a round covers it or not: the pod is not
-	// live, the Sandbox has a disk shape this launch does not render and the pod's shape record
-	// does not drift, or a facet fixed for the pod's life moved. A pod no round covers is this
-	// launch's to replace for every drift below as well.
-	var forced string
-	switch {
-	case !live:
-		forced = "the pod was not live"
-	case replacement != "" && !drifted:
-		forced = "the issue's Sandbox has a disk shape that this launch does not render (" + string(replacement) + ")"
-	case moved:
-		forced = "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod"
-	}
-	replace := forced != "" ||
-		(!covered && (accountDrifted ||
-			(!installing && (drifted ||
-				len(r.leakCheckDrift(recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, string(pod.UID)))) > 0)) ||
-			(installing && podImageDrift(s, r.podShapes[l.shapeKey()]))))
-	// took is why this launch replaces a pod a round covers on its own account, rather than as the
-	// round's own replacement (R7 of #5285): forced, read before the pod's bindings and stored
-	// template (below), or what those find. The daemon is told what such a replacement took
-	// (Options.LaunchTook, launchTaken), which reads no workspace of a pod that is not live. The
-	// daemon is told nothing of the replacement of a pod no round covers (took "").
+	slot, _ := spec.Claim.Slot()
 	var took string
 	if covered {
-		took = forced
-	}
-	// A pod whose launchers are not bound to it is replaced by this launch on its own account
-	// (launcherBound), so the bindings are read before the update round is asked of the pod: a
-	// round's reading that keeps the pod, and tells the issue it stays, would be followed at once
-	// by this launch's replacement of it (the Legion reviewer's point 10).
-	//
-	// A pod this launch would keep that was built without the slot the launching claim runs in
-	// (claim.Token.Slot, its agent's name, a role's own or a plan agent's such as `implementer-2`)
-	// or the role of its step (lacks, runtime.PodLacks over builtRoles of the pod's own spec: a pod
-	// this launch would keep is live) has no launcher, Secret or volume of that slot, or none of
-	// that role's own resources, so its bindings are not read for a replacement: replacing it would
-	// end every role in it and delete the issue's disk with whatever they did not push. An update
-	// round that is over still replaces it below, and otherwise the launch waits for the pod's round
-	// or its release (runtime.AwaitsPodUpdate). A plan role takes no deployment overlays keyed
-	// by its name, so it judges only its effective slot (runtime.JudgedRole). New starts use
-	// its own or numbered own-role slot; legacy/injected aliases judge their actual slot too.
-	slot, _ := spec.Claim.Slot()
-	var lacks runtime.PodLack
-	if !replace {
-		judged := runtime.JudgedRole(spec.PlanRole, slot, spec.Role)
-		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
-	}
-	if !replace && !lacks.Any() {
-		unbound, err := r.launcherBound(bounded, s, pod, &l)
-		if err != nil {
-			return fail("read its pod's launcher bindings", err)
-		}
-		replace = unbound != ""
-		if covered && replace {
-			// One launcher bound wrongly says nothing of the others: a launcher of the pod that
-			// is connected and authenticated for it can still read the workspace (launchTaken,
-			// GPT-6.1 Sol's point 4 on #5285 at 0259f8af), and no read is made only where none
-			// can make it. A stored template that names no role's launcher is judged by no role,
-			// so the launch cannot tell what the pod carries, as where the template cannot be read
-			// (keptBy, below); launcherBound says which.
-			took = unbound
-		}
+		took = decision.why
 	}
 	// A live pod a round covers that this launch would keep may be the pod of an update round
 	// that is over: no role process runs in it, and nothing holds it, so the round is about to
@@ -1072,6 +969,10 @@ func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) 
 	if l.runsClaude() || (l.spec.ResumeSessionFile == "" && l.spec.ResumeSession == "") {
 		return nil
 	}
+	return r.resumeDirectoryCapability(l, s, pod)
+}
+
+func (r *Runtime) resumeDirectoryCapability(l launch, s *sandbox, pod *corev1.Pod) error {
 	image, other := imageDrift(pod, r.image)
 	if !other {
 		return nil

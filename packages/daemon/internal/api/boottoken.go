@@ -120,6 +120,23 @@ func (s recordingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, hol
 	return freed, nil
 }
 
+// SettleRelaunchAttempt records the claim a reservation's settlement stores: its new boot token is
+// the one the relaunch's pane presents. A failed answer may still have committed, so the claim
+// the store holds after it is read back and recorded; a token it never stored is never recorded.
+func (s recordingStore) SettleRelaunchAttempt(ctx context.Context, token claim.Token, id string, settlement supervise.RelaunchSettlement) (supervise.AttemptWrite, error) {
+	w, err := s.Store.SettleRelaunchAttempt(ctx, token, id, settlement)
+	if err != nil {
+		if stored, found, readErr := s.Store.ReadClaim(ctx, token); readErr == nil && found {
+			s.written(stored)
+		}
+		return w, err
+	}
+	if w.Confirmed() && w.Claim != nil {
+		s.written(*w.Claim)
+	}
+	return w, nil
+}
+
 func (s recordingStore) written(c supervise.Claim) {
 	if len(c.BootTokenHash) > 0 {
 		s.tokens.mu.Lock()

@@ -790,6 +790,7 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 		return fmt.Errorf("stop %s: kill-pane %s%s", loc.Claim, pane, exited(res))
 	}
 	r.untrack(loc)
+	r.endServicesOf(loc.Claim)
 	return nil
 }
 
@@ -805,6 +806,9 @@ func (r *Runtime) settleUnverified(loc runtime.Locator, pane string, inc incarna
 			"claim", loc.Claim, "detail", describeVerdict(pane, inc, v))
 	}
 	r.untrack(loc)
+	if v.reason == reasonPaneGone {
+		r.endServicesOf(loc.Claim)
+	}
 	return nil
 }
 

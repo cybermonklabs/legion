@@ -174,3 +174,38 @@ func TestAnOutOfMemoryEndOutsideTheRolesContainerIsNotMarked(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingReachRecoveryKeepsIndependentEndEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		phase corev1.PodPhase
+		state shimwire.LauncherState
+		end   corev1.ContainerStateTerminated
+		want  runtime.ProcessEndSource
+		oom   bool
+	}{
+		{"terminal pod", corev1.PodFailed, shimwire.LauncherState{}, erroredEnd, runtime.ProcessEndTerminalPod, false},
+		{"terminated container", corev1.PodRunning, shimwire.LauncherState{}, erroredEnd, runtime.ProcessEndTerminatedContainer, false},
+		{"independent OOM", corev1.PodFailed, shimwire.LauncherState{}, outOfMemoryEnd, runtime.ProcessEndTerminalPod, true},
+		{"stale predecessor", corev1.PodRunning, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1}}, outOfMemoryEnd, runtime.ProcessEndUnknown, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withWaitsToTheDeadline())
+			loc := g.spawn(workerSpec(t))
+			g.reportLauncher(workerToken, tc.state)
+			g.update(g.pod(loc.Sandbox.Name), func(p *corev1.Pod) {
+				p.Status = oneContainerStatus(tc.phase, endedContainer(runtime.IssuePodContainer, tc.end))
+			})
+			g.eventually("the original pod's end provenance", func() bool {
+				obs, err := g.r.Probe(g.ctx, loc)
+				return err == nil && obs.EndSource == tc.want && obs.OutOfMemory == tc.oom &&
+					(tc.want == runtime.ProcessEndUnknown || obs.Kind == runtime.Gone)
+			})
+			obs, err := g.r.Probe(g.ctx, loc)
+			if err != nil || obs.Locator.Incarnation != loc.Incarnation || (tc.oom && obs.Cause.Kind != runtime.DeathMemoryLimit) {
+				t.Fatalf("original-target evidence = %+v, %v", obs, err)
+			}
+		})
+	}
+}

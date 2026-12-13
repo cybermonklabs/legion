@@ -457,6 +457,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 			PluginContract: api.DaemonAPIVersion(),
+			TurnActivityHeartbeatContract: api.DaemonAPIVersion(),
 			RefreshGate:    supervise.NewRefreshGate(0),
 		}
 		if launches != nil {
@@ -541,6 +542,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				PluginContract: api.DaemonAPIVersion(),
+				TurnActivityHeartbeatContract: api.DaemonAPIVersion(),
 				Secrets:        enroller,
 				RefreshGate:    supervise.NewRefreshGate(0),
 			}
@@ -651,6 +653,7 @@ func newIssueRig(t *testing.T) *issueRig {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		TurnActivityHeartbeatContract: api.DaemonAPIVersion(),
 		Identity: func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 		},

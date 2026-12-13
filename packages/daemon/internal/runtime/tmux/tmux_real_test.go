@@ -311,10 +311,12 @@ func (s *streamStub) admit(conn net.Conn) {
 		return
 	}
 	stub := &stubConn{
-		writer:  shimwire.NewWriter(conn),
-		pending: map[string]chan shimwire.Response{},
-		events:  make(chan string, 64),
-		done:    make(chan struct{}),
+		generation: c.generation,
+		conn:       conn,
+		writer:     shimwire.NewWriter(conn),
+		pending:    map[string]chan shimwire.Response{},
+		events:     make(chan string, 64),
+		done:       make(chan struct{}),
 	}
 	if err := stub.writer.WriteFrame(shimwire.HelloAck{}); err != nil {
 		conn.Close()
@@ -339,6 +341,15 @@ func (s *streamStub) Conn(token claim.Token) (runtime.Conn, bool) {
 	defer s.mu.Unlock()
 	conn, ok := s.conns[token]
 	return conn, ok
+}
+
+func (s *streamStub) closeConn(token claim.Token) {
+	s.mu.Lock()
+	conn := s.conns[token]
+	s.mu.Unlock()
+	if conn != nil {
+		_ = conn.conn.Close()
+	}
 }
 
 // await is the claim's live connection, once its shim has said hello.
@@ -366,14 +377,16 @@ func (s *streamStub) await(t *testing.T, token claim.Token) *stubConn {
 // stubConn is one shim connection as a runtime.Conn. shutdowns counts the shutdown frames the
 // runtime sent through it.
 type stubConn struct {
-	seq       uint64
-	writer    *shimwire.Writer
-	mu        sync.Mutex
-	pending   map[string]chan shimwire.Response
-	next      int
-	events    chan string
-	done      chan struct{}
-	shutdowns atomic.Int32
+	seq        uint64
+	generation uint64
+	conn       net.Conn
+	writer     *shimwire.Writer
+	mu         sync.Mutex
+	pending    map[string]chan shimwire.Response
+	next       int
+	events     chan string
+	done       chan struct{}
+	shutdowns  atomic.Int32
 	// holdShutdowns makes Shutdown count its frame and never write it, so the pane's agent has no
 	// end of its own coming and only the release's grace can end it.
 	holdShutdowns atomic.Bool
@@ -459,6 +472,8 @@ func (c *stubConn) Shutdown(context.Context) error {
 }
 
 func (c *stubConn) Sequence() uint64 { return c.seq }
+
+func (c *stubConn) Generation() uint64 { return c.generation }
 
 func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string, time.Duration) error {
 	return errors.New("the stream stub does not adopt working copies")

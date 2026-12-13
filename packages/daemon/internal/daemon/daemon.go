@@ -2903,6 +2903,7 @@ type supervision struct {
 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
 	// stream listens. The worker stream and the reach keeper will open their lines through it.
 	alerts *fleetalert.Writer
+	reach *reachKeeper
 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
@@ -3240,6 +3241,7 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
+	bootAt := p.clock.Now()
 	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
 	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
 	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
@@ -3330,7 +3332,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BranchStarted:             p.branchStarted,
 		MarkBranchStarted:         p.markBranchStarted,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
 		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),
 		Clock:                     p.clock,
 		Log:                       log,
@@ -3367,6 +3368,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RefreshGate:        refreshGate,
 		PodStarts:          podStarts(cfg, p.clock),
 		PluginContract:     api.DaemonAPIVersion(),
+		TurnActivityHeartbeatContract: api.TurnActivityHeartbeatContract(),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, backends, c)
@@ -3384,6 +3386,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
+	keeper, err := supervisionOf.reachKeeperFor(bootAt, p.listener)
+	if err != nil {
+		cancel()
+		endDrain()
+		return nil, err
+	}
+	supervisionOf.reach = keeper
+	sup.deps.SessionGone = cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, keeper.registrationRead, log)
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
@@ -3487,11 +3497,11 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // session nothing beyond the wait it already had: the registration lapses on its own when its
 // record expires (the session bucket's maximum age, 5 minutes by default). With no listener
 // configured nothing is told.
-func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger) func(string) {
+func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, seen func(string, time.Time), log *slog.Logger) func(string) {
 	if envoyURL == "" {
 		return nil
 	}
-	stop := sessionStop{sessions: credential.publisher(envoyURL), log: log}
+	stop := sessionStop{sessions: credential.publisher(envoyURL), seen: seen, log: log}
 	return func(session string) {
 		goneAt := time.Now()
 		counted := inFlight.start()
@@ -3587,6 +3597,7 @@ type sessionStop struct {
 	sessions *notify.HTTPPublisher
 	log      *slog.Logger
 	budget   time.Duration
+	seen     func(string, time.Time)
 }
 
 // send is the work of the goroutine cleanSessionStop starts, with goneAt the moment the machine
@@ -3637,6 +3648,9 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 	if !registration.Registered {
 		s.log.Info("the Envoy listener answered no registration of a dead role's session, so none was stopped", "session", session)
 		return
+	}
+	if s.seen != nil && registration.LastSeen > 0 {
+		s.seen(session, time.UnixMilli(registration.LastSeen))
 	}
 	stopped, err := s.sessions.DeleteSession(ctx, session, notify.DeleteConditions{
 		ClientInstanceID:   registration.ClientInstanceID,
@@ -3771,6 +3785,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		defer s.wg.Done()
 		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
 		// it takes a hold mark of its own.
+		s.sweepReach(store.ForConcurrentWorker(s.supervisor.ctx))
 		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
 	}()
 	s.endPluginRounds(s.claims)
@@ -4316,6 +4331,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			}
 			continue
 		}
+		s.sweepReach(ctx)
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
@@ -4324,6 +4340,20 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		s.backstopStalledTurns(ctx, claims)
 		s.tellSilentPhaseWorkers(ctx, claims)
 	}
+}
+
+func (s *supervision) sweepReach(ctx context.Context) {
+	if s.reach == nil {
+		return
+	}
+	claims, err := s.supervisor.store.EveryClaimOfProject(ctx, s.cfg.Project)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("reach: read the project's claims", "error", err)
+		}
+		return
+	}
+	s.reach.sweep(ctx, claims)
 }
 
 // sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every
@@ -4453,6 +4483,9 @@ func (s *supervision) stop() {
 			reports.WaitMemoryKillReports()
 		}
 		s.sessionStops.wait()
+		if s.reach != nil {
+			s.reach.wait()
+		}
 		if s.alerts != nil {
 			s.alerts.Wait()
 		}
@@ -5461,7 +5494,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	state.ControllerLocator = api.ControllerLocatorOf(s.runtime, controller)
+	state.ControllerLocator = api.ControllerLocatorWithReach(api.ControllerLocatorOf(s.runtime, controller), claims)
 	if s.secretsLogin != nil {
 		state.AgentSecretsLogin = &api.AgentSecretsLoginView{State: s.secretsLogin.LoginStatus().State}
 	}

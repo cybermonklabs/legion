@@ -71,12 +71,13 @@ func supervisorOf(t *testing.T, claims ...supervise.Claim) *supervisor {
 func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *supervisor {
 	t.Helper()
 	deps := supervise.Deps{
-		Clock:          on.Clock,
-		Runtime:        on.Runtime,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
+		Clock:                         on.Clock,
+		Runtime:                       on.Runtime,
+		Limits:                        supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:                      supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:                24,
+		TurnActivityHeartbeatContract: 24,
+		RefreshGate:                   supervise.NewRefreshGate(0),
 	}
 	all := make([]*supervise.Machine, 0, len(claims))
 	for _, c := range claims {

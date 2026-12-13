@@ -182,7 +182,7 @@ func (r *readyWorkerRig) report(kinds ...string) {
 func putActivity(t *testing.T, st *store.Store, token claim.Token, launch uint64, kinds ...string) {
 	t.Helper()
 	known, err := st.PutClaimActivity(context.Background(), token, launch, claim.SessionActivity{
-		At: time.Now(), BackgroundWork: claim.BackgroundWork{Running: len(kinds) > 0, Kinds: kinds}})
+		At: time.Now(), BackgroundWork: claim.BackgroundWork{Running: len(kinds) > 0, Kinds: kinds}}, time.Now())
 	if err != nil || !known {
 		t.Fatalf("report the activity of %s: known=%v, %v", token, known, err)
 	}

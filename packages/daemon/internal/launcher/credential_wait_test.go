@@ -406,6 +406,7 @@ func TestAStopReadBeforeAnAnswerTheLauncherCannotWriteEndsItsGeneration(t *testi
 		defer m.mu.Unlock()
 		return m.child == nil && m.lastExit != nil && m.lastExit.Generation == 1
 	})
+	requireEndedBySIGTERM(t, m)
 }
 
 // A stop the reader has decoded but not yet queued as serve returns still ends its generation:
@@ -464,6 +465,7 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 		defer m.mu.Unlock()
 		return m.child == nil && m.lastExit != nil && m.lastExit.Generation == 1
 	})
+	requireEndedBySIGTERM(t, m)
 }
 
 // A stop the launcher refuses ends no start's wait: a start waits for its credential, and the
@@ -518,6 +520,17 @@ func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
 		t.Fatalf("the same start sent again = %#v, want the start it got, not a refusal as stopped", got)
 	}
 	testwait.Eventually(t, "the started child to run", func() bool { _, err := os.Stat(marker); return err == nil })
+}
+
+// requireEndedBySIGTERM reads the stopped generation's own wait status: the stop's SIGTERM reached
+// the child and ended it, which a written or decoded stop frame alone does not show.
+func requireEndedBySIGTERM(t *testing.T, m *manager) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastExit == nil || m.lastExit.Signal != syscall.SIGTERM.String() {
+		t.Fatalf("the stopped generation's exit = %+v, want its SIGTERM", m.lastExit)
+	}
 }
 
 // credentialExpiry is the expiry every case's hosts.yml names; nothing reads it.

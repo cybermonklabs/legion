@@ -4247,6 +4247,8 @@ type outboxClaimStore struct {
 	// onPut runs after each claim write while it is set, outside the store's lock, with the claim
 	// written: a case's hook into the moment a machine stores its claim (afterPut).
 	onPut func(supervise.Claim)
+	attempts     *supervisetest.Attempts
+	attemptsOnce sync.Once
 }
 
 // afterPut sets, or clears, the hook every later claim write runs (onPut).
@@ -4265,10 +4267,22 @@ func (s *outboxClaimStore) refuse(err error) {
 
 func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.mu.Lock()
-	if s.refused != nil {
-		defer s.mu.Unlock()
-		return s.refused
+	refused := s.refused
+	s.mu.Unlock()
+	if refused != nil {
+		return refused
 	}
+	stored, err := s.ledger().Written(c)
+	if err != nil {
+		return err
+	}
+	return s.keepClaim(stored)
+}
+
+// keepClaim is the raw row write the ledger's own settlements make after they have applied
+// their attempt transition, so it must not pass back through Written.
+func (s *outboxClaimStore) keepClaim(c supervise.Claim) error {
+	s.mu.Lock()
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
@@ -4279,6 +4293,52 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 		hook(c)
 	}
 	return nil
+}
+
+func (s *outboxClaimStore) ledger() *supervisetest.Attempts {
+	s.attemptsOnce.Do(func() {
+		s.attempts = &supervisetest.Attempts{
+			Claim: func(token claim.Token) (supervise.Claim, bool) {
+				c, ok, _ := s.ReadClaim(context.Background(), token)
+				return c, ok
+			},
+			Put:     s.keepClaim,
+			Deliver: func(token claim.Token, d supervise.Delivery) error { return s.PutDelivery(context.Background(), token, d) },
+			Retire: func(token claim.Token, id string) error {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if held, ok := s.deliveries[token]; ok && held.ID == id {
+					delete(s.deliveries, token)
+				}
+				return nil
+			},
+		}
+	})
+	return s.attempts
+}
+
+func (s *outboxClaimStore) ReadRelaunchAttempt(ctx context.Context, token claim.Token) (supervise.RelaunchAttempt, bool, error) {
+	return s.ledger().ReadRelaunchAttempt(ctx, token)
+}
+
+func (s *outboxClaimStore) BeginRelaunchAttempt(ctx context.Context, expected supervise.Claim, a supervise.RelaunchAttempt) (supervise.AttemptWrite, error) {
+	return s.ledger().BeginRelaunchAttempt(ctx, expected, a)
+}
+
+func (s *outboxClaimStore) DispatchRelaunchAttempt(ctx context.Context, token claim.Token, id, dispatchID string, plan runtime.RelaunchStopPlan) (supervise.AttemptWrite, error) {
+	return s.ledger().DispatchRelaunchAttempt(ctx, token, id, dispatchID, plan)
+}
+
+func (s *outboxClaimStore) RecordRelaunchEvidence(ctx context.Context, token claim.Token, id string, evidence runtime.Observation) (supervise.AttemptWrite, error) {
+	return s.ledger().RecordRelaunchEvidence(ctx, token, id, evidence)
+}
+
+func (s *outboxClaimStore) HoldRelaunchEnding(ctx context.Context, token claim.Token, id string, ending supervise.HeldEnding) (supervise.AttemptWrite, error) {
+	return s.ledger().HoldRelaunchEnding(ctx, token, id, ending)
+}
+
+func (s *outboxClaimStore) SettleRelaunchAttempt(ctx context.Context, token claim.Token, id string, settlement supervise.RelaunchSettlement) (supervise.AttemptWrite, error) {
+	return s.ledger().SettleRelaunchAttempt(ctx, token, id, settlement)
 }
 
 func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
@@ -4374,6 +4434,7 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
+		TurnActivityHeartbeatContract: 24,
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)

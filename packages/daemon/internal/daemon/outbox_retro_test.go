@@ -100,13 +100,14 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		RootHears:            (&workflowRuntime{pool: pool, records: records}).rootHears,
-		RetroWakeHolds:       (&workflowRuntime{pool: pool, records: records}).retroWakeHolds,
-		RetroAfterCloseHolds: (&workflowRuntime{pool: pool, records: records}).retroAfterCloseHolds,
-		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract:       24,
-		RefreshGate:          supervise.NewRefreshGate(0),
+		RootHears:                     (&workflowRuntime{pool: pool, records: records}).rootHears,
+		RetroWakeHolds:                (&workflowRuntime{pool: pool, records: records}).retroWakeHolds,
+		RetroAfterCloseHolds:          (&workflowRuntime{pool: pool, records: records}).retroAfterCloseHolds,
+		Limits:                        supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:                      supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:                24,
+		TurnActivityHeartbeatContract: 24,
+		RefreshGate:                   supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	r := &retroOutboxRig{t: t, ctx: ctx, pool: pool, records: records, st: st, sup: sup, rt: rt, facts: &outboxFactHandler{}}

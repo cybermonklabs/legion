@@ -46,6 +46,7 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 
 	read := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	wake := read.Add(5 * time.Minute)
+	receivedAfter := time.Now().UTC().Truncate(time.Microsecond)
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
 		Activity: claim.SessionActivity{
@@ -59,8 +60,8 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	}
 
 	stored := readActivity(t, h, token)
-	if !stored.at.Equal(read) {
-		t.Errorf("activity_at = %s, want %s", stored.at, read)
+	if stored.at.Before(receivedAfter) || stored.at.After(time.Now()) {
+		t.Errorf("activity_at = %s, want daemon receipt after %s", stored.at, receivedAfter)
 	}
 	if !stored.background {
 		t.Error("activity_background = false, want true")
@@ -75,6 +76,7 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 	// The work ended and no reminder is armed any more: an empty kind list and no wake are
 	// written as such, never left at what the last report said.
 	later := read.Add(time.Minute)
+	receivedAfter = time.Now().UTC().Truncate(time.Microsecond)
 	if recorder := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
 		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
 		Activity: claim.SessionActivity{
@@ -85,7 +87,7 @@ func TestClaimActivityIsWrittenOntoTheClaimAndReadBack(t *testing.T) {
 		t.Fatalf("the second activity = %d; body %s", recorder.Code, recorder.Body)
 	}
 	quiet := readActivity(t, h, token)
-	if !quiet.at.Equal(later) || quiet.background || quiet.kinds != "" || !quiet.reminder.IsZero() {
+	if quiet.at.Before(receivedAfter) || quiet.at.After(time.Now()) || quiet.background || quiet.kinds != "" || !quiet.reminder.IsZero() {
 		t.Errorf("the quiet report read back as %+v", quiet)
 	}
 }
@@ -196,5 +198,26 @@ func TestClaimActivityRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 
 	if stored := readActivity(t, h, token); !stored.at.IsZero() {
 		t.Errorf("a refused report left activity_at at %s", stored.at)
+	}
+}
+
+func TestClaimActivityUsesTheAPIsReceiptClock(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", "implementer")
+	registered := h.registered(boot, "ses_implementer")
+	received := time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
+	h.serveWith(Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+		ClaimActivity: h.store, Now: func() time.Time { return received },
+	})
+	rec := h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
+		Activity: claim.SessionActivity{At: received.Add(-25 * time.Minute)},
+	}, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("activity = %d: %s", rec.Code, rec.Body)
+	}
+	if got := readActivity(t, h, token); !got.at.Equal(received) {
+		t.Fatalf("activity date = %s, want API receipt %s", got.at, received)
 	}
 }

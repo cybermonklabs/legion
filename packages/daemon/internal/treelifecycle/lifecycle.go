@@ -47,6 +47,8 @@ var (
 	ErrLifecycleClosed = errors.New("tree cleanup is confirmed")
 	// ErrEpochStale refuses work bound to an earlier lifetime, rather than a store read that failed.
 	ErrEpochStale = errors.New("tree lifecycle epoch is stale")
+	// ErrEpochUnbound refuses a launch before admission has bound its claim to a tree lifetime.
+	ErrEpochUnbound = errors.New("unbound lifecycle epoch")
 	// ErrAuthorityHeld is an open lifecycle of the other authority: a workflow root whose key names
 	// a tree the operator opened, or the reverse. It refuses only that tree.
 	ErrAuthorityHeld = errors.New("tree lifecycle is open under another authority")
@@ -226,7 +228,7 @@ func BindWork(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, err
 // consuming a launch-failure budget.
 func CheckWork(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
 	if epoch == 0 {
-		return fmt.Errorf("check work of tree %s: unbound lifecycle epoch", tree)
+		return fmt.Errorf("check work of tree %s: %w", tree, ErrEpochUnbound)
 	}
 	bound, err := BindWork(ctx, tx, project, tree)
 	if err != nil {
@@ -236,6 +238,13 @@ func CheckWork(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint6
 		return staleEpochError{tree: tree, epoch: epoch, current: bound}
 	}
 	return nil
+}
+
+// Refuses distinguishes the tree's own barrier from a database operation that did not answer.
+// A later read cannot lift one of these without a lifecycle or claim transition.
+func Refuses(err error) bool {
+	return errors.Is(err, ErrCleanupReserved) || errors.Is(err, ErrLifecycleAbsent) ||
+		errors.Is(err, ErrLifecycleClosed) || errors.Is(err, ErrEpochStale) || errors.Is(err, ErrEpochUnbound)
 }
 
 // ReserveCleanup is the irreversible durable reservation. A retry returns the existing

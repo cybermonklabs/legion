@@ -466,6 +466,10 @@ func (c retriedClaims) Step(ctx context.Context, token claim.Token) (supervise.S
 	return c.store.ClaimStep(ctx, token)
 }
 
+func (c retriedClaims) ClaimReach(ctx context.Context, token claim.Token) (supervise.Reach, error) {
+	return c.store.ClaimReach(ctx, token)
+}
+
 // stillClock is time that never moves (supervise.Clock): a machine's timers are armed and never
 // fire, so a machine does only what the retry asked of it.
 type stillClock struct{}
@@ -517,8 +521,9 @@ func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string 
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second,
 			Stop: 10 * time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
+		PluginContract:                api.DaemonAPIVersion(),
+		TurnActivityHeartbeatContract: api.DaemonAPIVersion(),
+		RefreshGate:                   supervise.NewRefreshGate(0),
 	}
 	claims := retriedClaims{store: st, machines: map[claim.Token]*supervise.Machine{}}
 	generation := h.issue(t).Generation

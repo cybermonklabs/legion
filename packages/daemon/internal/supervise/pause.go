@@ -120,13 +120,17 @@ func (m *Machine) startCutShort() bool {
 // met by the claim's next decision. Its pause has ended when it is not the open pause, a later
 // pause's included: a later pause's own request writes its id on the hold (holdSuspension), so a
 // hold that still names an earlier one was taken over by no pause.
-func (m *Machine) dropEndedPauseHold() {
+func (m *Machine) dropEndedPauseHold(ctx context.Context) error {
 	if m.held == nil || m.held.Pause == 0 || m.pauseOpen(m.held.Pause) {
-		return
+		return nil
+	}
+	if err := m.saveReachHold(ctx, HeldEnding{}); err != nil {
+		return err
 	}
 	m.log.Info("supervise: the held suspension's pause has ended; it is dropped rather than run",
 		"pause", m.held.Pause, "reason", m.held.Reason)
 	m.dropHeld()
+	return nil
 }
 
 // launchMet is whether a launch of the claim waits on the machine now: a wake parked in the pacing,
@@ -380,6 +384,9 @@ func (m *Machine) owedStops() []PauseStop {
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
+		return err
+	}
+	if err := (attemptMachineStore{machine: m}).written(c, nil); err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)

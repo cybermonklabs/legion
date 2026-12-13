@@ -16,6 +16,7 @@ import {
   isRequestOf,
   isSelfCheck,
   messageStream,
+  newestMessage,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -185,6 +186,9 @@ interface RolePane {
   readonly workspace: string;
   /** Waits for a held Messages request `match` accepts that the case has not taken yet. */
   next(what: string, match: (request: Request) => boolean): Promise<Held>;
+  requested(match: (request: Request) => boolean): number;
+  answerEach(match: (request: Request) => boolean, blocks: readonly Block[]): void;
+  signal(signal: NodeJS.Signals): void;
   /** Waits through the shared wait until `probe` returns a value, failing at the row's deadline
    * or when omp exits. */
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
@@ -210,7 +214,7 @@ interface RolePane {
  * routing-hint compression — which is answered at once with one word, since none of them is a
  * turn and a held one would stall the host inside the work the case is reading.
  */
-async function startRolePane(): Promise<RolePane> {
+async function startRolePane(env: Record<string, string> = {}): Promise<RolePane> {
   const { binary, nats } = setup();
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
@@ -221,6 +225,10 @@ async function startRolePane(): Promise<RolePane> {
   const { home, workspace, sessions } = await ompRoot(binary, "legion-activity-", cleanup);
 
   const held: Held[] = [];
+  const taken = new Set<Held>();
+  let answering:
+    | { readonly match: (request: Request) => boolean; readonly blocks: readonly Block[] }
+    | undefined;
   const reports: LegionSessionActivityBody[] = [];
   const malformed: string[] = [];
   let sides = 0;
@@ -237,12 +245,17 @@ async function startRolePane(): Promise<RolePane> {
       }
       const answer = Promise.withResolvers<string>();
       const index = held.length;
-      held.push({
+      const entry: Held = {
         request,
         reply(blocks) {
           answer.resolve(messageStream(blocks, `msg_${index}`));
         },
-      });
+      };
+      held.push(entry);
+      if (answering?.match(request)) {
+        taken.add(entry);
+        entry.reply(answering.blocks);
+      }
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
       });
@@ -338,6 +351,7 @@ async function startRolePane(): Promise<RolePane> {
         [TIMER_RECORD_FILE]: timerRecordFile,
         [TIMER_RECORD_ROOTS]: import.meta.dir,
         BUN_OPTIONS: `--preload ${timerRecordPreload}`,
+        ...env,
       },
       onFrame: () => undefined,
     },
@@ -354,7 +368,6 @@ async function startRolePane(): Promise<RolePane> {
     closed
   );
 
-  const taken = new Set<Held>();
   const timerRecord = async (): Promise<readonly TimerStep[]> => {
     // A record that is missing or cannot be read fails the row, never reads as empty: an empty
     // record holds no interval, and the check of the pane's period below would read a defect.
@@ -386,6 +399,16 @@ async function startRolePane(): Promise<RolePane> {
       taken.add(request);
       return request;
     },
+    requested: (match) => held.filter((candidate) => match(candidate.request)).length,
+    answerEach(match, blocks) {
+      answering = { match, blocks };
+      for (const candidate of held) {
+        if (taken.has(candidate) || !match(candidate.request)) continue;
+        taken.add(candidate);
+        candidate.reply(blocks);
+      }
+    },
+    signal: (signal) => rpc.kill(signal),
     until: (what, probe) => waitFor(what, probe, closed),
     timerRecord,
     markRecord: (mark) => markRecord(timerRecordFile, mark),
@@ -555,6 +578,88 @@ test.skipIf(skip)(
         `the task subagent brought the report to ${JSON.stringify(bothReport.backgroundWork.kinds)}; ` +
         `the named bash service wrote ${await ticks()} heartbeats and was reported by nothing, ` +
         `across ${pane.reports.length} reports`
+    );
+  },
+  COLD_PANE_GUARD_MS
+);
+
+const HEARTBEAT_MS = 2_000;
+const STOPPED_WATCH_MS = 3 * HEARTBEAT_MS + 1_000;
+
+test.skipIf(skip)(
+  "a session blocked in wait on a named bash service keeps sending its report on the real Oh My Pi, and a stopped process sends none",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const pane = await startRolePane({ LEGION_TURN_ACTIVITY_HEARTBEAT_MS: String(HEARTBEAT_MS) });
+    const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
+    const ticks = async (): Promise<number> => {
+      try {
+        return (await readFile(heartbeat, "utf8")).split("\n").filter(Boolean).length;
+      } catch {
+        return 0;
+      }
+    };
+    const first = await pane.next("the role's first turn", isRoleTurn);
+    first.reply([
+      call("bash", {
+        command: `while true; do printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; sleep 0.2; done`,
+        name: SERVICE_NAME,
+      }),
+    ]);
+    const serviceTurn = await pane.next("the role's turn after the service started", isRoleTurn);
+    await pane.until("the service's first heartbeat", async () =>
+      (await ticks()) > 0 ? true : undefined
+    );
+
+    // Some pins return from wait on their own ladder. Calling it again keeps the same turn open.
+    const waitAgain = [call("wait", {})];
+    const turnsBefore = pane.requested(isRoleTurn);
+    const toolResult = (request: Request) =>
+      isRoleTurn(request) && newestMessage(request.body).includes('"tool_result"');
+    const resultsBefore = pane.requested(toolResult);
+    pane.answerEach(isRoleTurn, waitAgain);
+    serviceTurn.reply(waitAgain);
+    const waitCalled = Date.now();
+    const reportsBefore = pane.reports.length;
+    const ticksBefore = await ticks();
+    await pane.until("three reports inside the wait", () =>
+      pane.reports.length - reportsBefore >= 3 ? true : undefined
+    );
+    const waited = Date.now() - waitCalled;
+    const returns = pane.requested(isRoleTurn) - turnsBefore;
+    expect(pane.requested(toolResult) - resultsBefore).toBe(returns);
+    expect(await ticks()).toBeGreaterThan(ticksBefore);
+    const inWait = pane.reports.slice(reportsBefore);
+    for (const report of inWait) {
+      expect(report.backgroundWork).toEqual({ running: false, kinds: [] });
+      expect(Date.parse(report.at)).toBeGreaterThanOrEqual(waitCalled - 1_000);
+    }
+
+    pane.signal("SIGSTOP");
+    let atStop = 0;
+    let whileStopped = 0;
+    try {
+      // A report sent before SIGSTOP may still be on its way to this server.
+      await span(500, "an activity report already sent before SIGSTOP may still arrive");
+      atStop = pane.reports.length;
+      await span(
+        STOPPED_WATCH_MS,
+        "a frozen process cannot signal that its heartbeat timer did not fire"
+      );
+      whileStopped = pane.reports.length - atStop;
+    } finally {
+      pane.signal("SIGCONT");
+    }
+    expect(whileStopped).toBe(0);
+    await pane.until("a report once the process runs again", () =>
+      pane.reports.length > atStop ? true : undefined
+    );
+    expect(pane.malformed).toEqual([]);
+    console.error(
+      `in the wait on the service: ${inWait.length} reports in ${waited} ms at a ` +
+        `${HEARTBEAT_MS} ms heartbeat, the wait came back ${returns} times, ${whileStopped} ` +
+        `reports while the process was stopped for ${STOPPED_WATCH_MS} ms, and the service ` +
+        `wrote ${await ticks()} heartbeats`
     );
   },
   COLD_PANE_GUARD_MS

@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  Read Envoy's full session list, including unresponsive sessions, with registration times and
+  held roles. Failed or incomplete reads remain errors rather than empty lists. The live-proof
+  listener fixture supports separate live and gone windows and captures the production-pinned
+  listener's response shapes for the client tests.
+time: 2026-12-13T22:12:00Z
+custom:
+    Issue: envoy-session-list

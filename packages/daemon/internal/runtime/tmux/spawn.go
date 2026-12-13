@@ -645,6 +645,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
 	}
+	if spec.Generation > 1 {
+		if err := r.endServicesBefore(spec.Claim, spec.Generation-1, r.stopGrace); err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: end its earlier generation's named services: %w", spec.Claim, err)
+		}
+	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)

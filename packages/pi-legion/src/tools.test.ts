@@ -3328,6 +3328,67 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
 });
 
+test("read_state's summary marks each claim Envoy cannot reach, and the controller", async () => {
+  const claim = (session: string, envoyUnreachable?: { since: string; lastSeen?: string }) => ({
+    session,
+    state: "working",
+    lastTurnStart: "2026-11-12T15:45:39Z",
+    ...(envoyUnreachable === undefined ? {} : { envoyUnreachable }),
+  });
+  const state = legionState({
+    controllerLocator: {
+      runtime: "kubernetes",
+      external: true,
+      sessionId: "ses_controller",
+      registeredAt: "2026-11-12T10:00:00Z",
+      envoyUnreachable: {
+        since: "2026-11-12T18:20:00Z",
+        lastSeen: "2026-11-12T17:59:00Z",
+      },
+    },
+    issues: {
+      "ACME-209": {
+        key: "ACME-209",
+        generation: 1,
+        phase: "implementing",
+        status: "in_progress",
+        architect: claim("architect", { since: "2026-11-12T16:00:00Z" }),
+        workers: {
+          planner: { claim: claim("planner"), pass: 1, rounds: 0 },
+          implementer: {
+            claim: claim("implementer", {
+              since: "2026-11-12T16:11:01Z",
+              lastSeen: "2026-11-12T15:51:01Z",
+            }),
+            pass: 1,
+            rounds: 0,
+          },
+          checker: {
+            claim: claim("checker", { since: "2026-11-12T16:12:00Z" }),
+            pass: 1,
+            rounds: 0,
+          },
+        },
+      },
+    },
+  });
+  const lines = await summaryLinesOf(recordingDaemon({ state }).daemon);
+  expect(lines).toContain("controller unreachable 2026-11-12T18:20:00Z");
+  expect(lines).toContain(
+    "  architect working 2026-11-12T15:45:39Z - unreachable 2026-11-12T16:00:00Z"
+  );
+  expect(lines).toContain("  planner working 2026-11-12T15:45:39Z -");
+  expect(lines).toContain(
+    "  implementer working 2026-11-12T15:45:39Z - unreachable 2026-11-12T16:11:01Z"
+  );
+  expect(lines).toContain(
+    "  checker working 2026-11-12T15:45:39Z - unreachable 2026-11-12T16:12:00Z"
+  );
+
+  const reachable = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
+  expect(reachable.some((line) => line.startsWith("controller unreachable "))).toBe(false);
+});
+
 // The summary lists each worker of an issue's map, a role of the deployment's after Legion's own in
 // the order of the default steps, so the controller sees the claim that works a step.
 test("read_state's summary lists the claim of a role of the deployment under its issue", async () => {

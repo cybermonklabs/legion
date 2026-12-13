@@ -355,7 +355,9 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 		return nil
 	}
 	if outsideHandle {
-		m.dropEndedPauseHold()
+		if err := m.dropEndedPauseHold(ctx); err != nil {
+			return err
+		}
 		if err := m.settle(ctx); err != nil {
 			return err
 		}

@@ -378,6 +378,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.ClaimIssue(ctx, planToken)
 			return err
 		}),
+		one("internal/store Store.ClaimReach 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.ClaimReach(ctx, planToken)
+			return err
+		}),
 		one("internal/store Store.ClaimRole 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.ClaimRole(ctx, planToken)
 			return err
@@ -725,7 +729,11 @@ func writeRows() []planRow {
 			})
 		}),
 		one("internal/store Store.PutClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PutClaimActivity(ctx, planToken, 0, claim.SessionActivity{At: at})
+			_, err := f.st.PutClaimActivity(ctx, planToken, 0, claim.SessionActivity{At: at}, at)
+			return err
+		}),
+		one("internal/store Store.PutClaimReach 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.PutClaimReach(ctx, planToken, supervise.Reach{Session: "ses-plan", Since: at})
 			return err
 		}),
 		one("internal/store Store.PutClaimStep 1", byToken(), func(ctx context.Context, f *planFixture) error {

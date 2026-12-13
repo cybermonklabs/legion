@@ -214,13 +214,14 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	sup := newSupervisor(ctx, st, olderLauncherProject, t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: r.specs, Clock: clock, Log: quietLogger(),
-		ClaimActivity:      st.ClaimActivity,
-		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract:     api.DaemonAPIVersion(),
-		PluginRelaunchable: true,
-		RefreshGate:        supervise.NewRefreshGate(0),
-		Worker:             store.ForConcurrentWorker,
+		ClaimActivity:                 st.ClaimActivity,
+		Limits:                        supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:                      supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:                api.DaemonAPIVersion(),
+		TurnActivityHeartbeatContract: api.DaemonAPIVersion(),
+		PluginRelaunchable:            true,
+		RefreshGate:                   supervise.NewRefreshGate(0),
+		Worker:                        store.ForConcurrentWorker,
 		SessionLost: func(c supervise.Claim, cause supervise.SessionLoss, detail string) {
 			r.mu.Lock()
 			r.told = append(r.told, cause)

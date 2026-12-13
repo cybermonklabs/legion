@@ -243,6 +243,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/claude-transcript.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/claude-code.sh
+. "$root/scripts/e2e/lib/claude-code.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 # Nothing the run starts inherits the operator's production Dispatch bearer.
@@ -433,37 +435,14 @@ db_value() {
 
 # resolve_claude_code sets claude_bin, the Claude Code the run runs: the claude on PATH, and with
 # none, as in a Legion issue pod, the release $claude_code_pin pins, installed into $work as an
-# issue pod's own Claude launch installs it (claudeCodeBlock and claudeCodeCheckScript,
-# packages/daemon/internal/runtime/sandbox/plugins.go). The pin's package.json and
-# package-lock.json are copied in and `npm ci` runs no scripts, the lockfile's integrity hashes
-# verifying every tarball, with a cache in $work that is deleted once it succeeds, since nothing
-# reads it after; the binary is the platform package's own executable, never
-# node_modules/.bin/claude, a placeholder only the skipped postinstall replaces; and its --version
-# must name the release package.json pins.
+# issue pod's own Claude launch installs it (lib/claude-code.sh, install_pinned_claude_code).
 resolve_claude_code() {
-  local dir=$work/claude-code platform want printed got
   if command -v claude >/dev/null; then
     claude_bin=$(command -v claude)
     return 0
   fi
-  case $(uname -m) in
-    x86_64) platform=linux-x64 ;;
-    aarch64) platform=linux-arm64 ;;
-    *) fail "no claude is on PATH, and Claude Code has no Linux package for this machine, $(uname -m): the run installs linux-x64 on x86_64 and linux-arm64 on aarch64" ;;
-  esac
-  want=$(jq -er '.dependencies["@anthropic-ai/claude-code"] | strings' "$claude_code_pin/package.json") ||
-    fail "no claude is on PATH, and $claude_code_pin/package.json pins no @anthropic-ai/claude-code to install"
-  mkdir -p "$dir" "$work/npm-cache"
-  cp -- "$claude_code_pin/package.json" "$claude_code_pin/package-lock.json" "$dir/" ||
-    fail "could not copy $claude_code_pin/package.json and package-lock.json into $dir"
-  (cd "$dir" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$work/npm-cache") >"$evidence/logs/claude-code-install.log" 2>&1 ||
-    fail "npm ci of the Claude Code $claude_code_pin/package-lock.json pins into $dir failed; see $evidence/logs/claude-code-install.log"
-  rm -rf -- "$work/npm-cache"
-  claude_bin=$dir/node_modules/@anthropic-ai/claude-code-$platform/claude
-  printed=$("$claude_bin" --version 2>&1) || fail "the installed Claude Code $claude_bin --version failed: $printed"
-  read -r got _ <<<"$printed"
-  [ "$got" = "$want" ] ||
-    fail "the installed Claude Code $claude_bin --version printed '$printed', and $claude_code_pin/package.json pins $want"
+  claude_bin=$(install_pinned_claude_code "$claude_code_pin" "$work/claude-code" "$evidence/logs/claude-code-install.log") ||
+    fail "no claude is on PATH, and the Claude Code $claude_code_pin pins could not be installed (above)"
 }
 
 # resolve_omp readies the Oh My Pi every Oh My Pi pane runs. The daemon starts from this shell's

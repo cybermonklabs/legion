@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -70,6 +73,42 @@ func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
 	health := get(t, listener, "/healthz")
 	if got := health["session_max_age"]; got != "10m0s" {
 		t.Errorf("session_max_age = %v, want the 10m0s the caller asked for", got)
+	}
+}
+
+func TestTheWindowsTheCallerNamesReachTheListener(t *testing.T) {
+	t.Parallel()
+	listener := startCheckoutListener(t, testenvoy.Options{
+		LiveWindow:  2 * time.Second,
+		GoneHorizon: time.Minute,
+		SessionAge:  10 * time.Minute,
+	})
+
+	health := get(t, listener, "/healthz")
+	if got := health["session_max_age"]; got != "10m0s" {
+		t.Errorf("session_max_age = %v, want the 10m0s the caller asked for", got)
+	}
+	if got := health["session_gone_horizon"]; got != "1m0s" {
+		t.Errorf("session_gone_horizon = %v, want the 1m0s the caller asked for", got)
+	}
+	subscribe(t, listener, []byte(`{"session_id":"ses_windows","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"windows"}}`))
+	testwait.Eventually(t, "the session reads unresponsive after the caller's live window", func() bool {
+		var sessions []listenerwire.SessionInfo
+		raw := getRaw(t, listener, "/v1/sessions?include=unresponsive", listener.Token())
+		if err := json.Unmarshal(raw, &sessions); err != nil {
+			t.Fatalf("read the session list: %v", err)
+		}
+		return len(sessions) == 1 && sessions[0].State == "unresponsive"
+	})
+}
+
+func TestTheEnvironmentTheCallerNamesReachesTheListener(t *testing.T) {
+	t.Parallel()
+	listener := startCheckoutListener(t, testenvoy.Options{
+		Env: []string{"ENVOY_SESSION_MAX_AGE=3m"},
+	})
+	if got := get(t, listener, "/healthz")["session_max_age"]; got != "3m0s" {
+		t.Errorf("session_max_age = %v, want the 3m0s supplied in Env", got)
 	}
 }
 

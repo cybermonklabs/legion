@@ -301,6 +301,11 @@ const legionPendingTaskView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
+const legionEnvoyUnreachable = z.object({
+  since: timestamp,
+  lastSeen: timestamp.optional(),
+});
+
 /** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
  * absent while no process runs (queued, suspended, failed, retired), `capabilities` is absent
  * until a session of the claim reports on `claims/ready` (the controller's never does), and
@@ -411,6 +416,7 @@ const legionClaimView = z.object({
    * entry `launch-profile` is served the state with no such key (the daemon's
    * `withoutLaunchProfile`), so every reader takes it as optional. */
   launchProfile: nonEmptyString.optional(),
+  envoyUnreachable: legionEnvoyUnreachable.optional(),
 });
 
 /** `api.HandoffRecordView` — the Dispatch handoff record a worker's completion of its current
@@ -1726,6 +1732,7 @@ const legionControllerLocator = z.object({
   registeredAt: timestamp.optional(),
   /** 0 = no contract recorded. */
   pluginContract: z.number().int().nonnegative().optional(),
+  envoyUnreachable: legionEnvoyUnreachable.optional(),
 });
 
 /** `api.AgentSecretsLoginView` — the daemon's own agent-secrets token login's current status
@@ -2992,6 +2999,7 @@ export const LegionOperatorClaimResponse = z.object({
    * claim_launches row of that launch names none or the claim has none. These routes are the only
    * surface the controller's claim reaches, so the controller's launch profile is read here alone. */
   launchProfile: nonEmptyString.optional(),
+  envoyUnreachable: legionEnvoyUnreachable.optional(),
 });
 
 export type LegionOperatorClaim = z.output<typeof LegionOperatorClaimResponse>;
@@ -3756,11 +3764,15 @@ const ISSUE_RECORD_READS = [
   "architect.state",
   "architect.lastTurnStart",
   "architect.lastTurnEnd",
+  "architect.envoyUnreachable",
+  "architect.envoyUnreachable.since",
   "workers",
   "workers{}.claim",
   "workers{}.claim.state",
   "workers{}.claim.lastTurnStart",
   "workers{}.claim.lastTurnEnd",
+  "workers{}.claim.envoyUnreachable",
+  "workers{}.claim.envoyUnreachable.since",
   "designGate",
   "designGate.currentVersion",
   "designGate.approvedVersion",
@@ -3829,6 +3841,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionStateResponse: [
     "issues",
     ...ISSUE_RECORD_READS.map((field) => `issues{}.${field}`),
+    "controllerLocator",
+    "controllerLocator.envoyUnreachable",
+    "controllerLocator.envoyUnreachable.since",
     "admission",
     "admission.blocked[].issue",
     "admission.blocked[].blockedBy",

@@ -21,11 +21,11 @@ func (p presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 }
 
 // TestNewWithTransportPresentsWhatItsTransportSets: a publisher made with a transport sends every
-// call the daemon makes of the listener — the publish, the role lookup, the registration read and
-// the clean stop — through that transport, so each carries the Authorization the transport sets and
+// call the daemon makes of the listener — publish, role lookup, registration and session-list
+// reads, and clean stop — through that transport, so each carries its Authorization and
 // no bearer of the publisher's own. It follows no redirect: a 3xx is the listener's answer, never a
 // request to another URL with the daemon's token and a proof of it. The control is New with a
-// bearer: the same four calls carry `Bearer <token>`.
+// bearer: the same calls carry `Bearer <token>`.
 func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	const presented = "DPoP daemon-broker-token"
 	var mu sync.Mutex
@@ -39,6 +39,10 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 			if r.URL.Path == "/v1/roles/legion-example-controller" {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"holder":"ses-controller"}`))
+				return
+			}
+			if r.URL.Path == "/v1/sessions" {
+				_, _ = w.Write([]byte(`[]`))
 				return
 			}
 			http.NotFound(w, r)
@@ -63,6 +67,9 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 		if _, err := publisher.ReadSessionRegistration(ctx, "ses-role"); err != nil {
 			t.Fatalf("ReadSessionRegistration: %v", err)
 		}
+		if _, err := publisher.ListSessions(ctx); err != nil {
+			t.Fatalf("ListSessions: %v", err)
+		}
 		if _, err := publisher.DeleteSession(ctx, "ses-role", DeleteConditions{NotRegisteredAfter: time.Now()}); err != nil {
 			t.Fatalf("DeleteSession: %v", err)
 		}
@@ -76,6 +83,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 			"GET /v1/roles/legion-example-controller": authorization,
 			"GET /v1/registry/ses-role":               authorization,
 			"DELETE /v1/sessions/ses-role":            authorization,
+			"GET /v1/sessions":                        authorization,
 		}
 	}
 

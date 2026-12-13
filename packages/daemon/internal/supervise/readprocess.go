@@ -144,6 +144,20 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 			"incarnation", m.claim.Locator.Incarnation, "error", err)
 		return ProcessUnanswered
 	}
+	if m.pendingReach() {
+		if endedObservation(observation) {
+			w, err := m.deps.Store.RecordRelaunchEvidence(ctx, m.claim.Token, m.claim.RelaunchAttempt.ID, observation)
+			if err != nil {
+				return ProcessUnanswered
+			}
+			if !w.Confirmed() {
+				m.attemptSettled("RecordRelaunchEvidence", w)
+				return ProcessUnanswered
+			}
+			m.acceptAttempt(w)
+		}
+		return processReadOf(observation.Kind)
+	}
 	var clearErr error
 	if cleared, delivery, outlived := m.recordProcessVerdict(observation); cleared || outlived {
 		if cleared {

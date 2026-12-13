@@ -69,6 +69,9 @@ var _ supervise.Store = (*Store)(nil)
 // failed or held try still names its last actual launch. Unknown older rows stay unknown.
 const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
+	c.reach, c.relaunched_at, coalesce(c.relaunch_generation, 0),
+	c.process_backend, coalesce(c.process_backend_generation, 0), coalesce(c.process_backend_incarnation, ''),
+	(select a.payload from claim_relaunch_attempts a where a.claim_token=c.token),
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
 	c.boot_token_hash, c.capability_hash, c.uncertain_streak, c.last_start_row, c.serving_generation,
@@ -140,71 +143,6 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 // once the caller's transaction commits.
 func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	return s.putClaim(ctx, tx, c)
-}
-
-// PutClaimActivity writes the four activity columns of token's claim row and nothing else: what
-// that claim's session last reported of what it is doing (INFRA-945). The report is no part of
-// the claim's machine state — it arrives between a machine's writes, and the machine's in-memory
-// claim does not carry it — so one write of the whole row would erase every report sent since
-// that machine read its claim; the claim's own writes carry no report and leave these columns
-// alone but for a launch's, which clears them (putClaim), and the idle rule reads them through
-// its own view (IdleClaim).
-//
-// It writes only onto the launch the report belongs to, generation: a report of the claim's
-// earlier launch — a dead process's, authenticated just before the relaunch — is never written
-// over the launch's clear and the new process's empty report, since the update's own condition
-// names the generation.
-//
-// A report older than the one recorded is dropped rather than written: a session fires its
-// reports without an in-flight guard, so an earlier reading can land after a later one, and the
-// pod would then be released on a reading the session has already replaced.
-//
-// It answers whether the store held the claim at generation when the statement began, which is
-// not always whether it wrote. The answer is the outer select's, read from the snapshot the
-// statement took as it began, while an update that waits on a row lock checks its condition
-// again against the row the lock's holder committed (Postgres's READ COMMITTED). So a report of
-// the earlier launch whose statement began after the launch's write committed finds no row at
-// generation and is answered unknown, as the route answers a secret of a launch that is gone;
-// and one whose update waited behind that write's row lock writes nothing, since the row it
-// reads again is at the next generation, and is answered known all the same, so the route
-// answers it 204. A report dropped as older than the one recorded is answered known too.
-//
-// The report's own clock is bounded to the daemon's, as the listener's is (decodeListenerWake):
-// the session chooses every field of what it sends, and one reading dated ahead of the daemon's
-// clock — a session whose host stepped its clock forward, corrected back afterwards — would
-// drop every honest report after it under that same ordering guard, while the stale reading it
-// left behind went on counting as current, background work and all.
-func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, a claim.SessionActivity) (bool, error) {
-	if generation > math.MaxInt64 {
-		// No row holds it (putClaim refuses one), so no launch of the claim is this.
-		return false, nil
-	}
-	var reminder *time.Time
-	if a.Phase.NextReminderAt != nil && !a.Phase.NextReminderAt.IsZero() {
-		at := a.Phase.NextReminderAt.UTC()
-		reminder = &at
-	}
-	at := a.At.UTC()
-	if received := time.Now().UTC(); at.After(received) {
-		at = received
-	}
-	var known bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `with reported as (
-			update claims set activity_at = $2, activity_background = $3, activity_kinds = $4,
-				activity_next_reminder_at = $5, updated_at = now()
-			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token)
-			select exists (select 1 from claims where token = $1 and generation = $6)`,
-			// Only the three known kinds are kept (claim.BackgroundWork.KnownKinds): they reach the
-			// architect's worker-background-stalled notice and the daemon's log.
-			string(token), at, a.BackgroundWork.Running,
-			strings.Join(a.BackgroundWork.KnownKinds(), ","), reminder, int64(generation),
-		).Scan(&known)
-	})
-	if err != nil {
-		return false, fmt.Errorf("put the activity of claim %s: %w", token, err)
-	}
-	return known, nil
 }
 
 // PutClaimStep writes the eight step columns of token's claim row and nothing else: what the
@@ -298,48 +236,6 @@ func (s *Store) ClaimStep(ctx context.Context, token claim.Token) (supervise.Ste
 	return step, nil
 }
 
-// ClaimActivity is the activity report the store holds for launch generation of token's claim
-// (PutClaimActivity's columns, the phase reminder aside), and whether it holds one: what a
-// machine reads of the process it is letting go, which its own claim carries only as the machine
-// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd). It is read before the
-// launch's own write, which clears the four columns as it moves the generation (putClaim).
-//
-// Only a report of that launch is answered. The columns hold the report of the launch the row
-// records and of no other — a report is written onto the launch it was authenticated for alone
-// (PutClaimActivity), and the write that moves the generation clears them — so a row at another
-// generation, a row whose launch has reported nothing (activity_at null) and a token no claim
-// holds all answer no report.
-func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
-	if generation > math.MaxInt64 {
-		// No row holds it (putClaim refuses one), so no launch of the claim is this.
-		return supervise.ActivityReport{}, false, nil
-	}
-	var (
-		reportedAt *time.Time
-		report     supervise.ActivityReport
-		kinds      string
-	)
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select activity_at, activity_background, activity_kinds from claims
-			where token = $1 and generation = $2`, string(token), int64(generation)).Scan(&reportedAt, &report.Background, &kinds)
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return supervise.ActivityReport{}, false, nil
-	}
-	if err != nil {
-		return supervise.ActivityReport{}, false, fmt.Errorf("read the activity of claim %s at generation %d: %w", token, generation, err)
-	}
-	if reportedAt == nil {
-		return supervise.ActivityReport{}, false, nil
-	}
-	report.At = *reportedAt
-	// Kept comma-joined in the session's order, as scanClaim reads them: no kind is no slice.
-	if kinds != "" {
-		report.Kinds = strings.Split(kinds, ",")
-	}
-	return report, true, nil
-}
-
 // putClaim writes claim c inside tx, the transaction of a claim write and whatever goes with it,
 // and queues in the same transaction what the write owes Dispatch. The publication of c's issue's
 // role sessions is queued when the write changes the session the row names as the holder of c's
@@ -369,6 +265,9 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // neither, and each row it queued is woken once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
+	if err := guardRelaunchClaimWrite(ctx, tx, c); err != nil {
+		return err
+	}
 	if !holders && state == nil && !left {
 		return upsertClaimAndWork(ctx, tx, c)
 	}
@@ -548,6 +447,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		{"handshake's generation", c.Handshake.Generation},
 		{"generation of its resume by Oh My Pi's own lookup", c.AgentResumeGeneration},
 		{"generation of its reviewer's launch head", c.ReviewLaunchGeneration},
+		{"generation of its reach relaunch", c.LastRelaunchGeneration},
+		{"generation of its process backend", c.ProcessBackend.Generation},
 		{"serving retro run", uint64(c.ServingRetroRun)},
 		{"start's run", c.Start.Generation},
 		{"generation of the process whose end it records", c.ProcessEnded.Generation},
@@ -637,6 +538,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
 	working, workingIncarnation := workingRepositoryColumns(c)
+	var processBackend *string
+	var processBackendGeneration *int64
+	var processBackendIncarnation *string
+	if c.ProcessBackend.Matches(c) {
+		backend, generation, incarnation := string(c.ProcessBackend.Backend), int64(c.ProcessBackend.Generation), c.ProcessBackend.Incarnation
+		processBackend, processBackendGeneration, processBackendIncarnation = &backend, &generation, &incarnation
+	}
 	// The row whose sign-off mark the machine ended, 0 where it ended none.
 	var endedSignOff int64
 	if c.SignOffMarkAt.IsZero() {
@@ -664,14 +572,15 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase, start_generation, session_agent, step_suspended, launch_failure_times, readmissions,
 		retired_at_write_mark, stopped_at, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation)
+		start_owed_since, process_ended_incarnation, start_owed_generation, relaunched_at, relaunch_generation,
+		process_backend, process_backend_generation, process_backend_incarnation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, nullif($91::bigint, 0), $92, $93, $94)
 		on conflict (token) do update set
 		-- The five columns an index of claims reads keep their stored datum where the write sends
 		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
@@ -686,6 +595,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		session = case when claims.session = excluded.session then claims.session else excluded.session end,
 		session_file = excluded.session_file,
 		locator = excluded.locator, state = excluded.state, failure = excluded.failure,
+		process_backend = excluded.process_backend,
+		process_backend_generation = excluded.process_backend_generation,
+		process_backend_incarnation = excluded.process_backend_incarnation,
 		pod_end = excluded.pod_end,
 		launch_failures = excluded.launch_failures, deaths = excluded.deaths,
 		prompt_failures = excluded.prompt_failures,
@@ -778,13 +690,15 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_owed_since = excluded.start_owed_since,
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
-		-- The four activity columns (activity_at, activity_background, activity_kinds,
-		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
-		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
-		-- step_ended_at) are no part of a claim's write: PutClaimActivity and PutClaimStep own
-		-- them, and a machine's write carries whatever its in-memory claim last read, so a
-		-- report the session sent, or a step the stream reported, since that read would be
-		-- erased by the next state it persists.
+		relaunched_at = greatest(claims.relaunched_at, excluded.relaunched_at),
+		relaunch_generation = case
+			when claims.relaunched_at is null or excluded.relaunched_at > claims.relaunched_at
+				then excluded.relaunch_generation
+			when excluded.relaunched_at = claims.relaunched_at
+				then greatest(excluded.relaunch_generation, claims.relaunch_generation)
+			else claims.relaunch_generation end,
+		-- The activity report and its sent-time ordering fence, and the eight step columns,
+		-- are independently owned so a stale machine snapshot cannot overwrite newer evidence.
 		--
 		-- The one exception: a write that moves the generation is a launch (supervise's
 		-- launchNow), and it clears the report. The report describes the process that made it,
@@ -797,6 +711,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- view of another launch is a process the row's report does not describe.
 		activity_at = case when claims.generation <> excluded.generation
 			then null else claims.activity_at end,
+		activity_sent_at = case when claims.generation <> excluded.generation
+			then null else claims.activity_sent_at end,
 		activity_background = case when claims.generation <> excluded.generation
 			then false else claims.activity_background end,
 		activity_kinds = case when claims.generation <> excluded.generation
@@ -827,6 +743,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered,
+		instant(c.LastRelaunch), int64(c.LastRelaunchGeneration),
+		processBackend, processBackendGeneration, processBackendIncarnation,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1563,36 +1481,43 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 // nothing (fencedRefusal).
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
-			return err
-		}
-		if err := s.putClaim(ctx, tx, c); err != nil {
-			return err
-		}
-		var assignmentID, phaseName, planTask string
-		var assignmentRevision, issueGeneration, assignmentEntry int64
-		err := tx.QueryRow(ctx,
-			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
-			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry`,
-			string(c.Token), deliveryID,
-		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
-		}
-		if err != nil {
-			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
-		}
-		if completion := c.CompletionWrite; completion.Revision != 0 &&
-			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
-				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
-				string(completion.Phase) != phaseName || completion.PlanTask != planTask || completion.Entry != assignmentEntry) {
-			c.CompletionWrite = supervise.PhaseCompletion{}
-		}
-		if err := writePhaseCompletion(ctx, tx, c); err != nil {
-			return err
-		}
-		return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
+		return s.retireDeliveryTx(ctx, tx, c, deliveryID)
 	})
+}
+
+func (s *Store) retireDeliveryTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, deliveryID string) error {
+	if err := lockRelaunchOperation(ctx, tx, c.Token); err != nil {
+		return err
+	}
+	if err := lockCompletionTarget(ctx, tx, &c); err != nil {
+		return err
+	}
+	if err := s.putClaim(ctx, tx, c); err != nil {
+		return err
+	}
+	var assignmentID, phaseName, planTask string
+	var assignmentRevision, issueGeneration, assignmentEntry int64
+	err := tx.QueryRow(ctx,
+		`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
+		 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry`,
+		string(c.Token), deliveryID,
+	).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
+	}
+	if err != nil {
+		return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
+	}
+	if completion := c.CompletionWrite; completion.Revision != 0 &&
+		(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
+			issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
+			string(completion.Phase) != phaseName || completion.PlanTask != planTask || completion.Entry != assignmentEntry) {
+		c.CompletionWrite = supervise.PhaseCompletion{}
+	}
+	if err := writePhaseCompletion(ctx, tx, c); err != nil {
+		return err
+	}
+	return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
 }
 
 // MarkDeliveryRan records that the result of the prompt whose turn the claim's delivery's
@@ -1661,6 +1586,13 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		agentResumeGeneration                                int64
 		reviewLaunchGeneration                               int64
 		locator                                              []byte
+		reach                                                []byte
+		relaunchedAt                                         *time.Time
+		relaunchGeneration                                   int64
+		processBackend *string
+		processBackendGeneration int64
+		processBackendIncarnation string
+		relaunchAttempt []byte
 		working                                              *string
 		workingIncarnation                                   string
 		deliveryID, task                                     *string
@@ -1727,6 +1659,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
+		&reach, &relaunchedAt, &relaunchGeneration,
+		&processBackend, &processBackendGeneration, &processBackendIncarnation, &relaunchAttempt,
 		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &c.LeakCheckCause,
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
 		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.UncertainStreak,
@@ -1781,6 +1715,10 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.FailureCause, c.PendingCause = supervise.FailureCause(cause), supervise.FailureCause(pendingCause)
 	c.FailedAt = orZero(failedAt)
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
+	c.LastRelaunch, c.LastRelaunchGeneration = orZero(relaunchedAt), uint64(relaunchGeneration)
+	if err := json.Unmarshal(reach, &c.Reach); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s: decode its reach record: %w", token, err)
+	}
 	c.AgentResumeGeneration = uint64(agentResumeGeneration)
 	c.CompletedPhase.Generation, c.CompletedPhase.Phase = uint64(completedGeneration), phase.Phase(completedPhase)
 	c.ReviewLaunchGeneration = uint64(reviewLaunchGeneration)
@@ -1930,6 +1868,21 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			if err := json.Unmarshal(startAt, &c.Pending.StartAt); err != nil {
 				return supervise.Claim{}, fmt.Errorf("read claim %s: decode its delivery's start at the branch: %w", token, err)
 			}
+		}
+	}
+	if processBackend != nil {
+		c.ProcessBackend = supervise.ProcessBackend{Backend: runtime.Backend(*processBackend), Generation: uint64(processBackendGeneration), Incarnation: processBackendIncarnation}
+		if !c.ProcessBackend.Matches(c) {
+			c.ProcessBackend = supervise.ProcessBackend{}
+		}
+	}
+	if len(relaunchAttempt) > 0 {
+		c.RelaunchAttempt = &supervise.RelaunchAttempt{}
+		if err := json.Unmarshal(relaunchAttempt, c.RelaunchAttempt); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: decode relaunch attempt: %w", token, err)
+		}
+		if err := c.RelaunchAttempt.Validate(); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: invalid relaunch attempt: %w", token, err)
 		}
 	}
 	return c, nil

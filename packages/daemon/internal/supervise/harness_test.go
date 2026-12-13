@@ -437,6 +437,10 @@ func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.putClaimLocked(c, false)
+}
+
+func (s *memStore) putClaimLocked(c Claim, settling bool) error {
 	if err := s.failures["PutClaim"]; err != nil {
 		return err
 	}
@@ -450,6 +454,16 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	// that read must survive it.
 	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
+	if !settling {
+		next, err := ApplyClaimWrite(held.RelaunchAttempt, c, false)
+		if err != nil {
+			return err
+		}
+		c.RelaunchAttempt = next
+	}
+	c.ContinuedFence = nil
+	allowance := AllowanceOf(held).Kept(AllowanceOf(c))
+	c.LastRelaunch, c.LastRelaunchGeneration = allowance.At, allowance.Generation
 	if stored {
 		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = held.CompletedPhase, held.WorkRevision, held.WorkRevisionOp
 	} else {
@@ -1030,6 +1044,7 @@ func newBareHarness(t *testing.T) *harness {
 		// helper below records for every claim it brings up: a test exercising plugin staleness
 		// overrides it (or posts a RequestRegister naming a different one) itself.
 		PluginContract: 24,
+		TurnActivityHeartbeatContract: 24,
 		// The gate of a daemon that paces nothing, which grants every refresh: every Deps carries
 		// one and none is nil, and a test that wants the lane bounded builds its own
 		// (NewRefreshGate, gatedHarness).

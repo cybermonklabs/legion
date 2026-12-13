@@ -1,0 +1,15 @@
+{
+  "listener_revision": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
+  "listener_release": "legion-envoy-v38.2.0",
+  "listener_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:9a2dee9ec12cc4d11750dcdffec3961edad8520df2e5f26a1476fc8637c0e342",
+  "grants_revision": "8ab38252238f5c627bc406cd5e0a08d33d7ad2be",
+  "grants_release": "envoy-infra-v10.181.0",
+  "captured_at": "2026-12-13T22:11:45.319164102Z",
+  "configuration": {
+    "ENVOY_SESSION_LIVE_WINDOW": "5s",
+    "ENVOY_SESSION_GONE_HORIZON": "20s",
+    "ENVOY_SESSION_MAX_AGE": "3m"
+  },
+  "get_command": "curl --disable --noproxy '*' --connect-timeout 2 --max-time 5 -fsS -H @\"$RIG_AUTH_HEADER_FILE\" \"$RIG_LISTENER_URL/v1/sessions?include=unresponsive\"",
+  "refusal_command": "curl --disable --noproxy '*' --connect-timeout 2 --max-time 5 -sS -i -X POST -H @\"$RIG_AUTH_HEADER_FILE\" \"$RIG_LISTENER_URL/v1/sessions?include=unresponsive\""
+}

@@ -234,6 +234,10 @@ func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise
 	return s.store.ClaimStep(ctx, token)
 }
 
+func (s *testSupervisor) ClaimReach(ctx context.Context, token claim.Token) (supervise.Reach, error) {
+	return s.store.ClaimReach(ctx, token)
+}
+
 // refuseStep has every later read of one claim's step record fail with err, as a store that
 // refuses that narrow read does. The claims read the listing makes is a different read and is
 // left alone: a route about one claim makes this one and no other.
@@ -337,9 +341,10 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 			Timeouts: supervise.Timeouts{
 				Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 			},
-			PluginContract:     DaemonAPIVersion(),
-			PluginRelaunchable: relaunchable,
-			RefreshGate:        supervise.NewRefreshGate(0),
+			PluginContract:                DaemonAPIVersion(),
+			TurnActivityHeartbeatContract: DaemonAPIVersion(),
+			PluginRelaunchable:            relaunchable,
+			RefreshGate:                   supervise.NewRefreshGate(0),
 			// The daemon's own wiring: a tree a workflow issue backs does not close here.
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue

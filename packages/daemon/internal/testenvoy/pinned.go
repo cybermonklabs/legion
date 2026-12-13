@@ -18,9 +18,9 @@ import (
 // lists beside it: PinnedRevision. PinnedRelease is the release tag at that commit, which
 // `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers with PinnedRevision.
 const (
-	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4"
-	PinnedRevision = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
-	PinnedRelease  = "legion-envoy-v36.7.0"
+	PinnedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:9a2dee9ec12cc4d11750dcdffec3961edad8520df2e5f26a1476fc8637c0e342"
+	PinnedRevision = "9e78cb990a2efe948a5a6f99921e11fcb0d1f243"
+	PinnedRelease  = "legion-envoy-v38.2.0"
 )
 
 // The envoy-infra release whose NATS grants production renders, which the rig's nats-server gives
@@ -35,8 +35,8 @@ const (
 // `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers that tag with
 // PinnedGrantsRevision.
 const (
-	PinnedGrantsRevision = "0fb5a4e54f900ac50764bae4c96562f185fb394c"
-	PinnedGrantsRelease  = "envoy-infra-v10.130.0"
+	PinnedGrantsRevision = "8ab38252238f5c627bc406cd5e0a08d33d7ad2be"
+	PinnedGrantsRelease  = "envoy-infra-v10.181.0"
 )
 
 // PinnedBuild is the command scripts/e2e/lib/live-rig.sh builds the listener with, in

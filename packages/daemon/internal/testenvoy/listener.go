@@ -58,9 +58,17 @@ type Options struct {
 	// listener connects as, which a server with production's grants requires (the listener's own
 	// user, holding core.ListenerHostPermissions). Empty connects with no credential.
 	NATSSeedFile string
+	// LiveWindow lets a proof observe an unresponsive session without waiting for the
+	// production registration window (ENVOY_SESSION_LIVE_WINDOW).
+	LiveWindow time.Duration
+	// GoneHorizon lets a proof observe a session leave the list while its registration
+	// still remains in the bucket (ENVOY_SESSION_GONE_HORIZON).
+	GoneHorizon time.Duration
 	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
 	// record at all. Zero leaves the bucket's own maximum age.
 	SessionAge time.Duration
+	// Env supplies settings a proof needs beyond the named options, as NAME=value entries.
+	Env []string
 }
 
 // Listener is a running Envoy listener of one test: one process, started by Start and stopped by
@@ -140,9 +148,16 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	if options.NATSSeedFile != "" {
 		environment = append(environment, "NATS_NKEY_SEED_FILE="+options.NATSSeedFile)
 	}
+	if options.LiveWindow > 0 {
+		environment = append(environment, "ENVOY_SESSION_LIVE_WINDOW="+options.LiveWindow.String())
+	}
+	if options.GoneHorizon > 0 {
+		environment = append(environment, "ENVOY_SESSION_GONE_HORIZON="+options.GoneHorizon.String())
+	}
 	if options.SessionAge > 0 {
 		environment = append(environment, "ENVOY_SESSION_MAX_AGE="+options.SessionAge.String())
 	}
+	environment = append(environment, options.Env...)
 	if run := os.Getenv(runMarkEnv); run != "" {
 		environment = append(environment, runMarkEnv+"="+run)
 	}

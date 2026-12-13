@@ -1,10 +1,10 @@
-import { roleToken } from "@legion/contracts";
 import type {
   LegionActivityRequestBody,
   LegionSessionActivityBody,
 } from "@legion/contracts/legion-api";
 import { withBound } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
+import { integerSetting, type StallLimitsLog } from "./stall-limits";
 
 /**
  * What a live role's session reports of what it is doing (INFRA-945), so the daemon can decide
@@ -14,15 +14,26 @@ import type { ClaimCapability } from "./legion-phase-ops";
  * The module builds a report, compares two of them, renders the request that carries one and
  * sends that request under one of its two bounds: `reportActivityWithin` for the report a turn-end
  * handler awaits, `reportActivityBetweenTurns` for one no handler awaits. The hosts decide when to
- * send it: `packages/pi-legion/extensions/legion.ts` at `session_stop` and on a change, and
- * `packages/claude-envoy/src/legion-phase-hook.ts` at the `Stop` hook and when a timer clears the
- * reminder wake.
+ * send it: `packages/pi-legion/extensions/legion.ts` at `session_stop`, on a change and every five
+ * minutes of an open turn, and `packages/claude-envoy/src/legion-phase-hook.ts` at the `Stop` hook
+ * and when a timer clears the reminder wake.
  * Neither host decides what the report says, or how long it waits for the daemon to take it, so
  * the two say the same thing about the same session.
  *
  * A claim with no report after its last turn is never released, so a host that reports nothing
  * holds its pod rather than losing it: every failure here is a report not sent.
  */
+
+/** A quarter of the relaunch guard's twenty-minute quiet window leaves three missed heartbeats
+ * before a live turn can look frozen. Only the process's own timer sends these reports. */
+export const TURN_ACTIVITY_HEARTBEAT_MS = 300_000;
+
+export function turnActivityHeartbeatMs(
+  env: Record<string, string | undefined>,
+  log: StallLimitsLog
+): number {
+  return integerSetting(env, log, "LEGION_TURN_ACTIVITY_HEARTBEAT_MS", TURN_ACTIVITY_HEARTBEAT_MS, 1);
+}
 
 /** A backgrounded shell command, or anything else the host's async-job manager runs that is not a
  * subagent (`AsyncJob.type` on Oh My Pi: `bash`, `eval`). */
@@ -108,32 +119,17 @@ export function sameSessionActivity(
   );
 }
 
-/**
- * The body of `POST /legion/v1/claims/activity` for this session's report, or undefined when the
- * claim token cannot be spelled — no project on the pane's environment, or an issue key the token
- * rule refuses — which is a report not sent rather than a throw inside a host's hook.
- *
- * The claim token is the role token of the claim's project, issue and role, which is how the
- * daemon minted it (`claim.NewToken`) and how the phase reminder already spells the architect's
- * (`tellArchitect` in `src/phase-reminder.ts`). An architect reports as a phase worker does
- * (pi-legion), since the daemon releases a pod only when each of its live roles has reported;
- * claude-envoy runs phase workers alone, so its reports are theirs.
- */
+/** The registration is the authority for the token, session and secret: a controller has no issue
+ * or role token to reconstruct, and an agent's claim slot need not be its current role. */
 export function sessionActivityRequest(input: {
   readonly project: string | undefined;
-  readonly claim: ClaimCapability;
+  readonly claim: Pick<ClaimCapability, "claimToken" | "sessionID" | "secret">;
   readonly report: SessionActivityReport;
 }): LegionActivityRequestBody | undefined {
   const { claim, project } = input;
   if (project === undefined || project === "") return undefined;
-  let claimToken: string;
-  try {
-    claimToken = roleToken(project, claim.issue, claim.role);
-  } catch {
-    return undefined;
-  }
   return {
-    claimToken,
+    claimToken: claim.claimToken,
     sessionId: claim.sessionID,
     secret: claim.secret,
     activity: input.report,

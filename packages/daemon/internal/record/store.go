@@ -5750,7 +5750,8 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 // try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
 // are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx,
+	held_at, held_session, held_step, stored_for, stored_generation`
 
 // Enqueue inserts row (enqueue) with row.CreatedAt as its created_at, or the column's now() where
 // row.CreatedAt is zero, so a caller that dates the row by its own clock, as
@@ -7108,6 +7109,25 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
+func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken, session string, step json.RawMessage) error {
+	if _, err := tx.Exec(ctx, `update outbox set held_at = coalesce(held_at, now()),
+		held_step = case when held_session = '' then $4::jsonb else held_step end,
+		held_session = case when held_session = '' then $3 else held_session end
+		where id = $1 and `+heldUnder("$2"), id, leaseToken, session, step); err != nil {
+		return fmt.Errorf("hold outbox row %d for its session: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Postgres) StoreOutboxCopy(ctx context.Context, tx pgx.Tx, id int64, leaseToken, holder string, generation uint64) error {
+	if _, err := tx.Exec(ctx, `update outbox set
+		stored_generation = case when stored_for = $3 then stored_generation else $4 end,
+		stored_for = $3 where id = $1 and `+heldUnder("$2"), id, leaseToken, holder, generation); err != nil {
+		return fmt.Errorf("record outbox row %d's stored copy: %w", id, err)
+	}
+	return nil
+}
+
 // RoleRun reads one claim's run of issue as the store holds it (RunKey): the claim with token, and
 // the queued supervise rows of that claim of role (rows that name it, or name none where it is the
 // role's own claim). RoleRuns owns the query shape, so the one-claim caller and a state-report batch
@@ -7479,12 +7499,17 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var payload []byte
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
+	var heldAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx,
+		&heldAt, &out.HeldSession, &out.HeldStep, &out.StoredFor, &out.StoredGeneration}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)
 	out.Payload = append(json.RawMessage(nil), payload...)
+	if heldAt != nil {
+		out.HeldAt = *heldAt
+	}
 	if stateSeq != nil {
 		out.StateSeq = *stateSeq
 	}

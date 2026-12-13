@@ -372,6 +372,7 @@ interface StandinHooks {
    * start-turn mark set sent right before it.
    */
   readonly ready?: Hold;
+  readonly onActivity?: (body: Record<string, unknown>) => void;
   /**
    * Called with the session's id and the topics of each listener registration
    * (`/v1/interests/subscribe`) as it arrives. The Response it answers with, when it gives one,
@@ -508,6 +509,10 @@ async function serveController(
     }
     if (url.pathname === "/legion/v1/claims/ready") {
       await hooks.ready?.wait();
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/legion/v1/claims/activity") {
+      hooks.onActivity?.(body);
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/legion/v1/grants") {
@@ -2124,6 +2129,59 @@ test.skipIf(skip)(
       (await session.state()).isSettled ? true : undefined
     );
     expect(session.turns).toHaveLength(1);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "the daemon-launched controller reports its activity under its registration, between turns and at its start turn's end",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const reports: Record<string, unknown>[] = [];
+    let sid: string | undefined;
+    const session = await startDaemonController({
+      onRoleClaim: (claimed) => {
+        sid = claimed;
+      },
+      onActivity: (body) => {
+        reports.push(body);
+      },
+    });
+    const claimed = await session.until("the controller role's claim", () => sid);
+    const { claimToken, secret } = z
+      .object({ claimToken: z.string(), secret: z.string() })
+      .parse(
+        JSON.parse(
+          await readFile(
+            path.resolve(
+              import.meta.dir,
+              "../../contracts/fixtures/daemon-api/register-controller.json"
+            ),
+            "utf8"
+          )
+        )
+      );
+    const idle = {
+      claimToken,
+      sessionId: claimed,
+      secret,
+      activity: {
+        at: expect.any(String),
+        backgroundWork: { running: false, kinds: [] },
+        phase: { nextReminderAt: null },
+      },
+    };
+    await session.until("the interval's first activity report", () =>
+      reports.length > 0 ? true : undefined
+    );
+    expect(reports).toEqual([idle]);
+
+    session.deliver(START_MESSAGE);
+    (await session.nextTurn("the start turn's model request")).reply("Start procedure done.");
+    await session.until("the start turn's activity report", () =>
+      reports.length > 1 ? true : undefined
+    );
+    expect(reports).toEqual([idle, idle]);
   },
   COLD_PANE_GUARD_MS
 );

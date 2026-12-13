@@ -178,6 +178,12 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 	return s.rows[token].Step, nil
 }
 
+func (s *memoryClaims) ClaimReach(_ context.Context, token legionclaim.Token) (supervise.Reach, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	return s.rows[token].Reach, nil
+}
+
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
@@ -342,6 +348,7 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 		},
 		PluginContract: api.DaemonAPIVersion(),
+		TurnActivityHeartbeatContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the

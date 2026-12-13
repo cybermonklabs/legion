@@ -376,7 +376,8 @@ const SUMMARY_LEGEND =
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
-  "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
+  "neither active nor waiting; controller unreachable <since> while Envoy cannot reach the " +
+  "controller; wakes waiting <count> [next <earliest due time>], the " +
   "wakes the daemon's pacing holds until their turn, 0 outside a wave, or wakes waiting " +
   "unknown: where the daemon served no count; " +
   "intake give-ups <consumer> open <count> newest seq <stream sequence>, one line for each " +
@@ -393,7 +394,8 @@ const SUMMARY_LEGEND =
   "gate <current> approved <version|none> where the state names no spec step; for a spec step on " +
   "an ancestor's basis, gate <current> open_on_basis|pending_on_basis <ancestor> <version>: open on " +
   "a person's approval of that ancestor version, or waiting on the request for one) and <role> " +
-  "<claim state> <last turn start> <last turn end> lines, - for a value the daemon has none for. " +
+  "<claim state> <last turn start> <last turn end> [unreachable <since>] lines, - for a value " +
+  "the daemon has none for. " +
   "read_state with issue, issues, phase or settings returns the full records it names.";
 
 /**
@@ -449,6 +451,8 @@ function stateSummary(state: LegionState): string {
       lines.push(`held ${held.issue ?? "-"} ${held.reason ?? "-"}${by}`);
     }
   }
+  const controllerMark = state.controllerLocator?.envoyUnreachable;
+  if (controllerMark !== undefined) lines.push(`controller unreachable ${controllerMark.since}`);
   // Printed for every body, one without `wakesWaiting` or `intakeGiveUps` too, unlike the lines
   // above: a summary with no wakes line reads as one in which no wave holds the starts
   // (wakesWaitingSummary), and one with no give-ups line reads as none open.
@@ -535,8 +539,10 @@ function stateSummary(state: LegionState): string {
     for (const [role, claim] of claims) {
       // A working claim whose last turn began hours ago is wedged; an idle claim's end is when
       // it last did anything, and a dash is a turn the daemon recorded none of.
+      const mark =
+        claim.envoyUnreachable === undefined ? "" : ` unreachable ${claim.envoyUnreachable.since}`;
       lines.push(
-        `  ${role} ${claim.state} ${claim.lastTurnStart ?? "-"} ${claim.lastTurnEnd ?? "-"}`
+        `  ${role} ${claim.state} ${claim.lastTurnStart ?? "-"} ${claim.lastTurnEnd ?? "-"}${mark}`
       );
     }
   }

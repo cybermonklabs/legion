@@ -424,6 +424,11 @@ func (m *manager) cleanExitedGeneration() {
 // wait has already reaped is done: the handle reaches nothing then, where its pid could name
 // another role's role-init by now.
 func (m *manager) signalChild(active *child, sig syscall.Signal) error {
+	if m.signalFault != nil {
+		if err := m.signalFault(sig); err != nil {
+			return err
+		}
+	}
 	if !m.namespaced {
 		return signalGeneration(active.pid, sig)
 	}
