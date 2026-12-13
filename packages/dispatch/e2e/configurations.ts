@@ -327,8 +327,8 @@ export const clockProjectNames: readonly string[] = [
 ];
 
 /** A wall-clock file is spelled once here and read twice: by the pattern below, which the
- *  projects use to select files, and by `clockFileOnCommandLine`, which refuses a command that
- *  names one of these files without a project. */
+ *  projects use to select files, and by `timingFileWithoutProject`, which finds a command that
+ *  names one of these files without a project, for the configuration to refuse. */
 export const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
@@ -362,6 +362,14 @@ const firstLoadTimingStemPattern = new RegExp(
   `(?:${firstLoadTimingSpecNames.join("|")})(?=\\.|:|$)`
 );
 
+/** View-switch measurements run on demand, never in the CI wall-clock lane. */
+export const viewAckTimingProjectNames: readonly string[] = ["chromium-view-ack-timing"];
+export const viewAckTimingSpecNames: readonly string[] = ["issue-page-view-ack"];
+export const viewAckTimingSpecPattern = new RegExp(
+  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts`
+);
+const viewAckTimingStemPattern = new RegExp(`(?:${viewAckTimingSpecNames.join("|")})(?=\\.|:|$)`);
+
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
  *  fake listener reads (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts). Their rows are the ones
@@ -378,8 +386,18 @@ const firstLoadTimingStemPattern = new RegExp(
  *  e2e:clock`. The accountings that read the projects out of the default selection - the
  *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
  *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name both lists in one listing. */
+ *  (`e2e/tools/row-map.ts`) - name the clock, first-load timing, view-switch timing and bus lists
+ *  in one listing (`outOfDefaultProjectNames`). */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
+
+/** Every project out of the default selection that the suite's accountings list beside the
+ *  default ones, so their non-default rows remain part of every accounting. */
+export const outOfDefaultProjectNames: readonly string[] = [
+  ...clockProjectNames,
+  ...firstLoadTimingProjectNames,
+  ...viewAckTimingProjectNames,
+  ...busProjectNames,
+];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
  *  of these files reads what the fake listener took off the bus, and a bus project selects whole
@@ -418,13 +436,17 @@ export function busRunOf(projects: readonly string[]): boolean {
   return true;
 }
 
-/** The timing spec file a Playwright command names without selecting its project, or `undefined`.
- *  The CI clock files require any explicit project; first-load timing requires its own project.
- *  Both kinds are out of the default selection, so no bare run holds their rows, whatever
- *  Playwright then does with the rest of the line - for example, answer "No tests found", or run
- *  the whole default selection,
- *  which is what a filter dropped after a `--` leaves (the post-dash drop below). No such answer
- *  names a cure.
+/** A timing filter and the non-default lane its command has not selected. */
+export interface TimingFile {
+  readonly file: string;
+  readonly kind: "first-load" | "view-switch" | "wall-clock";
+}
+
+/** The timing spec file a Playwright command names without its required project, with its kind
+ *  (`TimingFile`): a wall-clock file where the command names no project, or an on-demand
+ *  timing file where it names no project or wildcard pattern matching that file's own project.
+ *  The configuration throws on an answer: otherwise Playwright may answer "No tests found",
+ *  or run the default selection after dropping a filter behind `--` (the post-dash drop below).
  *
  *  Reading begins after the `test` command word, and a command line with no such word answers
  *  `undefined`. A worker re-evaluates this configuration with Playwright's own argv rather than
@@ -444,8 +466,9 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  (`readsAsAnOption`: two or more characters beginning with `-`, a negative number aside) is a
  *  flag or a spelling that carries its own value, and is passed over.
  *  What is left is a positional filter, which Playwright matches as a regular expression against
- *  absolute file paths; this reader answers such a filter only where its text holds a wall-clock
- *  file's whole name, which is the rule the refusal is written for. A PARTIAL name is left alone:
+ *  absolute file paths; this reader answers a timing stem followed by `.`, `:` or the word's
+ *  end, so a stem, its file and that file with a line match, but a longer name beginning with
+ *  that stem does not. A PARTIAL name is left alone:
  *  measured at this head, `bunx playwright test --config e2e/playwright.config.ts --list nested`
  *  is not refused here and exits 1 with Playwright's own "No tests found. Make sure that
  *  arguments are regular expressions matching test files." above "Total: 0 tests in 0 files".
@@ -456,7 +479,7 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  beginning `--ui-`, read INSIDE the scan below (`commandLineTokens`) and before the
  *  `valuesTakenAt` step, so that a `--ui` an option swallowed is no carve-out and a `--ui` behind
  *  the `--` is none either. The answer is read only once the scan has ended, so a `--ui` written
- *  after a wall-clock file yields all the same.
+ *  after a timing file yields all the same.
  *
  *  Playwright has two listing paths and they read `default: false` differently. A plain command
  *  line leaves the flag unset - `runAllTestsWithConfig` calls
@@ -518,9 +541,8 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  the run is wider than one worker, so such a run still reports the page's own work or no
  *  reading at all.
  *
- *  The project question is `projectsOnCommandLine`'s, so `--project` is read once in this
- *  module. The scan steps over its values, then checks whether a positional timing file lacks
- *  the project selection it needs.
+ *  Project selection follows `projectsOnCommandLine`, including Playwright's `*` patterns.
+ *  Regex characters other than `*` are literal.
  *  The rule the reader follows is Playwright's own parser's: it answers the token that parser
  *  reads as a positional filter, and nothing else - with one exception, the post-dash drop
  *  above, where such a token reaches the runner as no filter and the reader refuses a command
@@ -528,25 +550,45 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  that read more than that refuses commands that DO run the files they name - `--grep
  *  heavy-bodies`, `--reporter list e2e/claim.e2e.ts`, `--shuffle e2e/heavy-bodies.e2e.ts`,
  *  whose path is a seed - which is the failure mode that matters here. */
-export function clockFileOnCommandLine(argv: readonly string[]): string | undefined {
+export function timingFileWithoutProject(argv: readonly string[]): TimingFile | undefined {
   const command = argv.indexOf("test");
   if (command === -1) return undefined;
   const projects = projectsOnCommandLine(argv);
-  // The scan reads the whole line before this answers, so a `--ui` written after a wall-clock
-  // file the line names still wins. A lone `-` is a positional to the scan, and holds no name.
+  const namesProject = projects.length > 0;
+  const namesLane = (names: readonly string[]) =>
+    projects.some((pattern) => {
+      const matcher = new RegExp(
+        `^${pattern
+          .split("*")
+          .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .join(".*")}$`
+      );
+      return names.some((name) => matcher.test(name));
+    });
+  const namesFirstLoadProject = namesLane(firstLoadTimingProjectNames);
+  const namesViewAckProject = namesLane(viewAckTimingProjectNames);
   const tokens = commandLineTokens(argv, command + 1);
   if (tokens.userInterface) return undefined;
-  // A CI clock file needs any project named, and the first-load timing file its own project.
-  const firstLoadNamed = firstLoadTimingProjectNames.some((name) => projects.includes(name));
-  const namesAClockFile = (word: string) =>
-    (projects.length === 0 && clockStemPattern.test(word)) ||
-    (!firstLoadNamed && firstLoadTimingStemPattern.test(word));
-  const named = tokens.beforeSeparator.find(namesAClockFile);
+  const timingFileIn = (words: readonly string[]): TimingFile | undefined => {
+    for (const word of words) {
+      if (!namesProject && clockStemPattern.test(word)) {
+        return { file: word, kind: "wall-clock" };
+      }
+      if (!namesFirstLoadProject && firstLoadTimingStemPattern.test(word)) {
+        return { file: word, kind: "first-load" };
+      }
+      if (!namesViewAckProject && viewAckTimingStemPattern.test(word)) {
+        return { file: word, kind: "view-switch" };
+      }
+    }
+    return undefined;
+  };
+  const named = timingFileIn(tokens.beforeSeparator);
   if (named !== undefined || tokens.afterSeparator.length === 0) return named;
   // Keep the refusal for every filter before the separator, even one the post-dash drop takes.
   // Filters after the separator matter too where a cluster such as `-x-` ends in `--` without
   // adding a `--` token for Playwright's drop to count from.
-  return keptFilters(argv, tokens).find(namesAClockFile);
+  return timingFileIn(keptFilters(argv, tokens));
 }
 
 /** What `commandLineTokens` reads of a `playwright test` command line. */
@@ -581,7 +623,7 @@ function commandLineTokens(argv: readonly string[], from: number): CommandLineTo
       afterSeparator = argv.slice(index + 1);
       break;
     }
-    // The user-interface carve-out of `clockFileOnCommandLine`, read here rather than over the
+    // The user-interface carve-out of `timingFileWithoutProject`, read here rather than over the
     // whole argv: a token an option swallowed is that option's value and no mode, and the scan
     // has already stopped at the `--` above. It is read before the `valuesTakenAt` step because
     // `--ui-host` and `--ui-port` take a value of their own and are user-interface spellings all
@@ -614,10 +656,11 @@ export interface FileSelection {
  *
  *  A `playwright test` command line is one whose word after the executable and the script is
  *  `test`: Playwright's parser reads its command there (`[node, playwright/cli.js, "test", ...]`).
- *  `clockFileOnCommandLine` above takes the word wherever it stands, since its answer only refuses
- *  the config this process loads. This answer outlives the process, so a `test` token at any
- *  other place of another program's argv does not count as a run's selection. A Playwright worker
- *  (`[node, .../workerProcessEntry.js]`) and each listener the harness starts carry no such word.
+ *  `timingFileWithoutProject` above takes the word wherever it stands, since its answer only
+ *  refuses the config this process loads. This answer outlives the process, so a `test` token at
+ *  any other place of another program's argv does not count as a run's selection. A Playwright
+ *  worker (`[node, .../workerProcessEntry.js]`) and each listener the harness starts carry no
+ *  such word.
  *
  *  The tokens after the word are read as Playwright's parser, commander, reads them
  *  (`parseOptions`, playwright-core/lib/utilsBundle.js:55070 at playwright 1.64.1), as
@@ -630,7 +673,7 @@ export interface FileSelection {
  *  the tokens after the FIRST `--` token of its argv, whether or not an option took that `--` as
  *  its value (playwright/lib/program.js:51-53). The `--` a cluster such as `-x-` ends in is no
  *  such token. This reader keeps the same slice, a negative end included (`keptFilters`);
- *  `clockFileOnCommandLine` says what that drop does to `--output -- <file>` and to `--grep --
+ *  `timingFileWithoutProject` says what that drop does to `--output -- <file>` and to `--grep --
  *  <file>`.
  *
  *  Each kept filter is read as `createFiltersFromArguments` reads it
@@ -643,7 +686,7 @@ export interface FileSelection {
  *  while a module of the harness loads.
  *
  *  A `--ui` or `--ui-*` token the scan reaches is a user-interface session, read in the one scan
- *  `clockFileOnCommandLine` reads too (`commandLineTokens`): a `--ui` that an option took as its
+ *  `timingFileWithoutProject` reads too (`commandLineTokens`): a `--ui` that an option took as its
  *  value, or one after the `--`, is none. Nothing here reads `--project`, `--grep`, `--test-list`,
  *  `--last-failed` or `--only-changed`. Each of them only narrows the files the filters keep, so a
  *  file this keeps may still run no row. */

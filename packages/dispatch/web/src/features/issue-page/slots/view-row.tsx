@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useDeferredValue,
@@ -13,17 +14,25 @@ import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
+import { parseIssuePath } from "../../refs/page-routes";
 import { useMediaQuery } from "../../shell/useDialog";
 import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads, useReadsSettled } from "../outline-reads";
-import { filterSignals, type PresetSignal } from "../presets";
+import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { readsAddress, useStableReadsAddress, useViewPress } from "../view-reads";
+import {
+  type ReadsAddress,
+  readsAddress,
+  useStableReadsAddress,
+  useViewPress as useViewReadsPress,
+} from "../view-reads";
+import { useFollowing } from "./following";
+import { useTakeViewPress, useViewPress } from "./view-press";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -64,16 +73,19 @@ import { readsAddress, useStableReadsAddress, useViewPress } from "../view-reads
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
  */
-export function ViewRowSlot(props: SlotProps): ReactNode {
-  const { issue, route } = props;
+export function ViewRowSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const reads = useStableReadsAddress(readsAddress(address, route, search));
-  // The address whose tree the signals are drawn from: the one drawn before, until React has
-  // drawn the new one's control, and built the new one's tree in a render after it.
-  const drawn = useDeferredValue(reads);
+  const drawn = useDeferredValue(useStableReadsAddress(readsAddress(address, route, search)));
+  return <ViewRowCounts drawn={drawn} issue={issue} />;
+}
+
+/** Count only the active view's reads, outside the press's immediate control update. */
+const ViewRowCounts = memo(function ViewRowCounts({
+  drawn,
+  issue,
+}: Pick<SlotProps, "issue"> & { readonly drawn: ReadsAddress }): ReactNode {
   const { namesHeld, readsHeld, root } = useOutlineReads(issue, drawn);
-  const readsSettled = useReadsSettled(issue, reads);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.
@@ -86,28 +98,58 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   );
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
-  const threads = threadsSignal(waiting);
+  return <ViewRowControls issue={issue} signals={signals} threads={threadsSignal(waiting)} />;
+});
+
+/** Read the live route below the count boundary, as the row's key bindings do, and the press of
+ *  a view control the page's stage took and has not followed yet (`useViewPress`), whose view the
+ *  row draws as the one on from that press's own commit. The row hands each press of a control to
+ *  that stage (`useTakeViewPress`). */
+function ViewRowControls({
+  issue,
+  signals,
+  threads,
+}: Pick<SlotProps, "issue"> & {
+  readonly signals: Readonly<Record<Filter, PresetSignal>> | undefined;
+  readonly threads: PresetSignal | undefined;
+}): ReactNode {
+  const { hash, pathname, search } = useLocation();
+  const following = useFollowing();
+  const press = useViewPress(following);
+  const takePress = useTakeViewPress();
+  const parsed = parseIssuePath(pathname, search);
+  const route = parsed ?? { key: issue.key, kind: "issue" };
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
-  const onPress = useViewPress(issue);
+  const onPress = useViewReadsPress(issue);
+  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const active = press?.preset ?? address.preset;
+  const readsSettled = useReadsSettled(
+    issue,
+    press === undefined
+      ? readsAddress(address, route, search)
+      : { filter: "", item: undefined, preset: press.preset, target: undefined }
+  );
+  if (parsed === undefined) return null;
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
       ref={row}
     >
       <IssuePresets
-        active={address.preset}
+        active={active}
         issueKey={issue.key}
         onPress={onPress}
         // The Outline control stands only beside the outline: every filter draws its own view, and
         // Dashboard draws none.
         outline={
-          paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
+          paned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
         }
         readsOut={!readsSettled}
         signals={signals}
+        takePress={takePress}
         threads={threads}
       />
     </div>

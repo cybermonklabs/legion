@@ -1,13 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import {
-  busProjectNames,
-  clockProjectNames,
-  firstLoadTimingProjectNames,
-  type Listing,
-  rowsOfListing,
-} from "../configurations";
+import { type Listing, outOfDefaultProjectNames, rowsOfListing } from "../configurations";
 import {
   type Exemption,
   exemptions,
@@ -32,8 +26,7 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // build B of its own, which this one does; and only DISPATCH_E2E_SIGNIN=oidc with
 // DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the dev
 // OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
-// The fourth names the non-default wall-clock, first-load timing and bus projects
-// (e2e/configurations.ts). A listing that names no project holds none of their rows.
+// Non-default timing and bus rows need an explicit listing or the union misses them.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN and
 // DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
@@ -65,7 +58,7 @@ const clockListing = retained(
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...firstLoadTimingProjectNames, ...busProjectNames])
+    projectArguments(outOfDefaultProjectNames)
   )
 );
 

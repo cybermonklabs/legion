@@ -209,6 +209,7 @@ export function DisplayMenu({
       appearance={triggerAppearance}
       busy={busy}
       control={CONTROL.displayMenu}
+      handOffOnPress={!closeOnChoice}
       label={trigger ?? label}
       onOpenChange={onOpenChange}
       open={open}
