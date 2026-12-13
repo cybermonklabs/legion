@@ -83,9 +83,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it. 400 " +
 			"STATE_INVALID for an undeclared state, 400 INVALID_ANSWER, 400 REASON_REQUIRED (an approval's Request " +
 			"changes with no text), 400 INVALID_RESOLUTION or CAP_EXCEEDED for a refused body, 409 ISSUE_CLOSED on " +
-			"a closed issue, 404 ASK_NOT_FOUND. " +
-			specWriterDocumentText("a retraction or a resolution of a block ask whose block, or a copy of it, is in its "+
-				"spec or Verification document,"),
+			"a closed issue, 404 ASK_NOT_FOUND.",
 		Handler:  s.putAskStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
@@ -117,7 +115,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			reasonMissingRefusal,
-			specWriterNotArchitectRefusal,
 			specFormBrokenRefusal,
 		),
 	}

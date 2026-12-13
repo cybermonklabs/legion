@@ -12,9 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPut, Pattern: "/comments/{id}/state", Auth: authAny, Versions: onlyV2,
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
 			"caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or " +
-			"rejected is closed. {state: open} reopens a resolved thread root, which needs the person scope (a resolved " +
+			"rejected is closed. {state: open} reopens a resolved thread root (a resolved " +
 			"reply or ask thread's comment is 400 INVALID_COMMENT). {state: accepted} accepts an anchored " +
-			"suggestion, which needs the person scope: its replacement is applied to the live document and a " +
+			"suggestion: its replacement is applied to the live document and a " +
 			"version is named after the comment, and the answer carries lost, whether the document already lacks " +
 			"the accepted text (null when the check reached no verdict); an anchor the document no longer holds is " +
 			"recorded orphaned and refused 409 ANCHOR_ORPHANED. A suggestion in a retired document takes no new " +
@@ -30,13 +30,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"If a concurrent browser deletion removes the change before version rendering, the accept returns 409 " +
 			"EDIT_LOST_TO_CONCURRENT_CHANGE and leaves the suggestion open; if it removes the change after " +
 			"rendering but before the version reaches the room, the accept stands and returns 200 with lost: true. " +
-			"{state: rejected} rejects a suggestion, which needs the person scope, and removes its mark. Accepting an " +
-			"unanchored suggestion, and accepting or rejecting a comment with no suggestion, are 400 " +
+			"{state: rejected} rejects a suggestion and removes its mark. Each of open, accepted and rejected records " +
+			"its writer: a session names itself in actor where its credential proves none; a person's own " +
+			"credential - a browser cookie, or a personal token holding the person scope - is that person and " +
+			"names nothing. Accepting an unanchored suggestion, and accepting or rejecting a comment with no suggestion, are 400 " +
 			"INVALID_SUGGESTION. A " +
 			"suggestion already accepted or rejected is a thread resolved by whoever decided it: accepting, rejecting or " +
-			"resolving it is 409 ALREADY_ACTIONED, but for the body equal to its state from the person who decided it. A " +
+			"resolving it is 409 ALREADY_ACTIONED, but for the body equal to its state from the writer who decided it. A " +
 			"body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an " +
-			"accept's answer with lost null), and {state: resolved} from the person who accepted or rejected a suggestion " +
+			"accept's answer with lost null), and {state: resolved} from the writer who accepted or rejected a suggestion " +
 			"is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever " +
 			"sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue " +
 			"for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
@@ -54,8 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 			// An accept whose replacement a concurrent change removed first (docs.ErrEditLost).
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
-		Authorities: []authorityRule{commentOpenAuthority, commentAcceptedAuthority, commentRejectedAuthority},
-		Scope:       scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		// A state projects the margin record again, and an accept writes the suggestion's

@@ -23,7 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			specWriterDocumentText("an edit of its spec or Verification document") + " " +
 			"The document is selected by id, for an issue or project document alike. A non-person-scoped batch " +
 			"that drops or retypes an answered ask block is 409 ANSWERED_ASK_KEPT and writes nothing. The refusal " +
 			"quotes each question and names its node and block address. A person's own credential with the person " +
@@ -69,7 +68,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
-			specWriterNotArchitectRefusal,
 		),
 	}
 })

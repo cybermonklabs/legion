@@ -777,6 +777,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// As its /api/v1 read's: a handoff id no seed writes, answered null.
 		"GET /api/v2/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 		"GET /api/v2/search-records":               searchedWindow,
+		"GET /api/v2/events/pages":                 url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},
