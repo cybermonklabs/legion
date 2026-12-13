@@ -190,8 +190,8 @@ func headCIRecords(t *testing.T) map[string][]releaserecordtest.HeadCase {
 
 // The head's store, Dispatch's readers of the requests and the head's read of the marks read each
 // CI record a deployed release wrote, field by field as the release encoded it, keep or ask for
-// what the release's own readers keep or ask for, settle the snapshot the release settles, and take
-// a field they do not know.
+// what the release's own readers keep or ask for, settle the snapshot of the ordinary runs the
+// release settles (readState), and take a field they do not know.
 func TestTheHeadReadsTheDeployedReleasesCIRecords(t *testing.T) {
 	t.Parallel()
 	for _, tag := range releaserecordtest.Tags(t) {
@@ -202,8 +202,8 @@ func TestTheHeadReadsTheDeployedReleasesCIRecords(t *testing.T) {
 }
 
 // Each deployed release's readers read the head's CI records, as they are written now, field by
-// field, kept or asked for what the head's readers keep or ask for, settled the snapshot the head
-// settles, and took a field they do not know.
+// field, kept or asked for what the head's readers keep or ask for, settled the snapshot of the
+// ordinary runs the head settles (readState), and took a field they do not know.
 func TestTheDeployedReleaseReadsTheHeadsCIRecords(t *testing.T) {
 	t.Parallel()
 	cases := headCIRecords(t)
