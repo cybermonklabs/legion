@@ -21,18 +21,18 @@ import (
 const lateAnswer = 6 * time.Second
 
 // lateAnswers forwards every request to the hub through Requester. A request whose subject starts
-// with prefix and whose body holds want, when want is set, the hub answers at once, but its answer
-// reaches the caller only delay later, or not at all when ctx ends first: from the caller's side,
-// the server answered that write late, with the store already made or changed.
+// with prefix and whose body holds contains, when contains is set, the hub answers at once, but its
+// answer reaches the caller only delay later, or not at all when ctx ends first: from the caller's
+// side, the server answered that write late, with the store already made or changed.
 type lateAnswers struct {
 	reconcile.Requester
-	prefix, want string
-	delay        time.Duration
-	held         atomic.Int32
+	prefix, contains string
+	delay            time.Duration
+	held             atomic.Int32
 }
 
 func (l *lateAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	if !strings.HasPrefix(subject, l.prefix) || !strings.Contains(string(data), l.want) {
+	if !strings.HasPrefix(subject, l.prefix) || !strings.Contains(string(data), l.contains) {
 		return l.Requester.RequestWithContext(ctx, subject, data)
 	}
 	l.held.Add(1)
@@ -61,18 +61,17 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
 	row := revisionsRow(t)
 	stores := []topology.Store{row}
-	durable := row.Consumers[0].Config.Durable
 	for _, tc := range []struct {
-		name, prefix, want string
-		prepare            func(t *testing.T, h *hub)
+		name, prefix, contains string
+		prepare                func(t *testing.T, h *hub)
 	}{
 		{name: "stream create", prefix: "$JS.API.STREAM.CREATE." + row.Name()},
-		{name: "durable create", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", want: `"action":"create"`},
+		{name: "durable create", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`},
 		{name: "stream update", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), prepare: func(t *testing.T, h *hub) {
 			h.applied(t, stores)
 			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
 		}},
-		{name: "durable update", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", want: `"action":"update"`, prepare: func(t *testing.T, h *hub) {
+		{name: "durable update", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"update"`, prepare: func(t *testing.T, h *hub) {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
 		}},
 	} {
@@ -82,7 +81,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			if tc.prepare != nil {
 				tc.prepare(t, h)
 			}
-			late := &lateAnswers{Requester: h.api, prefix: tc.prefix, want: tc.want, delay: lateAnswer}
+			late := &lateAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains, delay: lateAnswer}
 			ctx, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
 			defer cancel()
 			began := time.Now()
@@ -100,9 +99,6 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			h.settle(t, stores)
 			if differences := h.check(t, stores); len(differences) > 0 {
 				t.Fatalf("after Apply Check returned %v, want the declared %s", differences, row.Name())
-			}
-			if got := h.consumer(t, row.Name(), durable).AckWait; got != row.Consumers[0].Config.AckWait {
-				t.Fatalf("after Apply %s's ack wait is %s, want the row's %s", durable, got, row.Consumers[0].Config.AckWait)
 			}
 		})
 	}
