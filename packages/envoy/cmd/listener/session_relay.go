@@ -1737,10 +1737,8 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 
 // The reasons envoy_session_consumer_restarts_total counts a recreation of a session's consumer
 // by, beside metrics.Other for a recreation of none of them: a restart that created a consumer at
-// the start a failed restart left pending, one that created again a consumer whose next sequence
-// was past the stream's end, or one that created again a consumer with nothing awaiting an
-// acknowledgement for which the server still held a waiting pull request
-// (bus.SessionConsumers.RestartAtFloorDroppingRequests).
+// the start a failed restart left pending, or one that created again a consumer whose next
+// sequence was past the stream's end.
 const (
 	// consumerRestartRedeliver: a relay's restart deleted and created the consumer because messages
 	// it delivered awaited an acknowledgement (bus.SessionConsumerStart.Redeliver), as a paused

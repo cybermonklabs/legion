@@ -501,13 +501,12 @@ type SessionConsumerStart struct {
 	// StartSeq, so there too AckFloor is StartSeq-1. Every start a relay runs from carries it
 	// (cmd/listener relayPassedSet.prune).
 	AckFloor uint64
-	// Redeliver is the report of RestartAtFloor or RestartAtFloorDroppingRequests that it deleted
-	// and created again a consumer whose delivered messages awaited an acknowledgement, so the
-	// consumer it created delivers them again: what a paused relay's restart does. A restart that
-	// kept its consumer, one that recreated a consumer with nothing awaiting an acknowledgement (its
-	// next sequence past the stream's end, or a waiting pull request the server still held for it),
-	// one that created a consumer at the start a failed restart left pending, and every other call
-	// report it unset.
+	// Redeliver is RestartAtFloor's report that it deleted and created again a consumer whose
+	// delivered messages awaited an acknowledgement, so the consumer it created delivers them
+	// again: what a paused relay's restart does. A restart that kept its consumer, one that
+	// recreated a consumer with nothing awaiting an acknowledgement (its next sequence past the
+	// stream's end), one that created a consumer at the start a failed restart left pending, and
+	// every other call report it unset.
 	Redeliver bool
 	// LastSeq is the stream's last sequence as the stream read the call settled its start from
 	// read it: for a consumer the call created, after any delete of a restart, create's read, the

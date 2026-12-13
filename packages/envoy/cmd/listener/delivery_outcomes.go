@@ -75,7 +75,7 @@ const (
 	// expiryStreamRemoved: a framed copy the stream removed before the session completed it.
 	expiryStreamRemoved = "stream_removed"
 	// expirySessionGone: the messages a session's consumer still owed when a delete took it
-	// (sessionDelivery.tryDelete).
+	// (sessionDelivery.deleteConsumer).
 	expirySessionGone = "session_gone"
 )
 
