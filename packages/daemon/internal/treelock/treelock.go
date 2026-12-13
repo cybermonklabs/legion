@@ -75,6 +75,11 @@ type Scope struct {
 	// take also holds, read before it, the trees of the pull requests the merge's reads touch
 	// (withMergedTrees), and its base is the merged pull request's branch.
 	Merged *MergedRef
+	// Approval is a pull request whose approval the write applies (ForApproval): before it takes
+	// any lock, the take reads whether that pull request's issue stands in reviewing, where the
+	// approval owes the issue's slot (an admission grant), and answers ErrConditionFailed there, so
+	// the write runs again exclusive.
+	Approval *PullRequestRef
 	// Projects are projects whose barriers the take holds beside its own and those of the trees
 	// it resolves: the projects an earlier attempt of the same write resolved (spec R2), and for
 	// an exclusive take every project whose barrier it takes, in exclusive mode.
@@ -155,6 +160,19 @@ type MergedRef struct {
 func ForMergedPullRequest(repo string, number int, base string) Scope {
 	return Scope{Kind: KindTrees, PullRequests: []PullRequestRef{{Repo: repo, Number: number}},
 		Merged: &MergedRef{Repo: repo, Number: number, Base: base}}
+}
+
+// ForApproval is the scope of an approving review of pull request number of repo: that pull
+// request's tree, or LGT03 where it is not recorded. Where its issue stands in reviewing, the
+// approval's move out of reviewing binds the issue's slot past the review and admission restores
+// it in the same fact (admit's SettleFact): an admission grant, which reads the project's live
+// issues and writes its slots, so the take answers ErrConditionFailed before it takes anything and
+// the write runs again exclusive, its handlers once. An issue that enters reviewing after that read
+// and before the take is caught where admission reads: its project read is refused under the tree
+// scope, and the write runs again exclusive.
+func ForApproval(repo string, number int) Scope {
+	ref := PullRequestRef{Repo: repo, Number: number}
+	return Scope{Kind: KindTrees, PullRequests: []PullRequestRef{ref}, Approval: &ref}
 }
 
 // SharedUnfencedForTests is the shared barrier with no tree key, no write fence and no read
@@ -338,6 +356,14 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if err != nil {
 		return err
 	}
+	if scope.Approval != nil && h.taken == nil {
+		if grant, err := approvalOwesSlot(ctx, tx, *scope.Approval); err != nil || grant {
+			if err != nil {
+				return err
+			}
+			return ErrConditionFailed
+		}
+	}
 	if len(scope.Sessions) != 0 {
 		if scope, err = withSessionClaims(ctx, tx, h.project, scope); err != nil {
 			return err
@@ -419,6 +445,19 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	h.taken = &hold{kind: scope.Kind, roots: roots, issueKeys: scope.IssueKeys, projects: projects, base: scope.Base, unfenced: scope.unfenced}
 	startFlight(scope.Kind, roots)
 	return runAfterTake(ctx, scope, roots)
+}
+
+// approvalOwesSlot is whether an approval of pull request ref owes its issue's slot: the pull
+// request is recorded and its issue stands in reviewing (phase.Reviewing, whose text this package,
+// which imports no package of the daemon's, writes itself), so the approval's move out of
+// reviewing binds the slot past the review (ForApproval).
+func approvalOwesSlot(ctx context.Context, tx pgx.Tx, ref PullRequestRef) (bool, error) {
+	var reviewing bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests p join issues i on i.key = p.issue
+		where lower(p.repo) = lower($1) and p.number = $2 and i.phase = 'reviewing')`, ref.Repo, ref.Number).Scan(&reviewing); err != nil {
+		return false, fmt.Errorf("read whether the approval of %s#%d owes its issue's slot: %w", ref.Repo, ref.Number, err)
+	}
+	return reviewing, nil
 }
 
 // withSessionClaims is scope naming, beside its claims, the claim of project that holds each of

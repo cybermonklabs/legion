@@ -44,14 +44,14 @@ func wantScopes() map[string][]scopeCase {
 		// The ten pull request events, each by its repository and number.
 		"PullRequestOpened":       one(PullRequestOpened{Repo: scopeRepo, Number: 7}, pr),
 		"PullRequestSynchronized": one(PullRequestSynchronized{Repo: scopeRepo, Number: 7}, ifRecorded),
-		// A review takes its pull request's tree; an approval runs exclusive: the review App's
-		// approval moves its issue out of reviewing, which reads across trees (the load cell's
-		// smoke at 27e85b77: each such approval refused under its tree, "needs exclusive").
+		// A review takes its pull request's tree; an approval reads before any lock whether its
+		// issue stands in reviewing, where its move owes the issue's slot (an admission grant), and
+		// runs exclusive there (treelock.ForApproval).
 		"PullRequestReview": {
 			{name: "a comment", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "commented"}, want: pr},
 			{name: "a change request", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "changes_requested"}, want: pr},
-			{name: "an approval", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "approved"}, want: exclusive},
-			{name: "an approval in GitHub's case", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "APPROVED"}, want: exclusive},
+			{name: "an approval", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "approved"}, want: treelock.ForApproval(scopeRepo, 7)},
+			{name: "an approval in GitHub's case", fact: PullRequestReview{Repo: scopeRepo, Number: 7, State: "APPROVED"}, want: treelock.ForApproval(scopeRepo, 7)},
 		},
 		"PullRequestChecks":           one(PullRequestChecks{Repo: scopeRepo, Number: 7}, pr),
 		"PullRequestMergeability":     one(PullRequestMergeability{Repo: scopeRepo, Number: 7}, pr),
