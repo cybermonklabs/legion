@@ -2246,7 +2246,9 @@ func TestEachV2OnlyStatementLogsAShapeOfItsOwn(t *testing.T) {
 	}
 
 	t.Run("keyword fallback after a meaning timeout over two projects", func(t *testing.T) {
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		// 2 s, so the bound ends the held meaning statement and not the bm25 read before it, which
+		// would leave the meaning statement never started (endSearchStatementsAt says why).
+		endSearchStatementsAt(t, 2*time.Second)
 		release := holdMeaningStatements(t, database)
 		defer release()
 		query := url.Values{"q": {"lighthouse"}, "project": both}
