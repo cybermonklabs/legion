@@ -142,15 +142,18 @@ func wantScopes() map[string][]scopeCase {
 			{name: "a seed of an ancestor of another tree", fact: PendingBasisRead{Issue: scopeIssue, Ancestor: "ACME-9"},
 				want: treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, OptionalIssues: []string{"ACME-9"}, IssueKeys: []string{"ACME-9"}}},
 		},
-		"BasisChangesRead":    one(BasisChangesRead{Issue: scopeIssue}, issue),
-		"ReparentRead":        one(ReparentRead{Issue: scopeIssue}, exclusive),
-		"DispatchAskOpened":   one(DispatchAskOpened{Key: scopeIssue}, issue),
-		"DispatchAskRestored": one(DispatchAskRestored{Key: scopeIssue}, issue),
+		"BasisChangesRead": one(BasisChangesRead{Issue: scopeIssue}, issue),
+		"ReparentRead":     one(ReparentRead{Issue: scopeIssue}, exclusive),
+		// An ask's events write only its root's mirror row, and nothing where the record holds no
+		// root (workflow's recordedRoot): the issue's tree where it is recorded, and no tree where
+		// it is not.
+		"DispatchAskOpened":   one(DispatchAskOpened{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
+		"DispatchAskRestored": one(DispatchAskRestored{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
 		// A request's close writes onto the steps pending on it.
 		"DispatchAskClosed": one(DispatchAskClosed{Key: scopeIssue, Ask: "ask-1"},
-			treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, Resting: &treelock.RestingRef{Asks: []string{"ask-1"}}}),
-		"DispatchAskReply":      one(DispatchAskReply{Key: scopeIssue}, issue),
-		"DispatchApprovalMoved": one(DispatchApprovalMoved{Key: scopeIssue}, issue),
+			treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, Resting: &treelock.RestingRef{Asks: []string{"ask-1"}}}),
+		"DispatchAskReply":      one(DispatchAskReply{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
+		"DispatchApprovalMoved": one(DispatchApprovalMoved{Key: scopeIssue}, treelock.ForIssueIfRecorded(scopeIssue)),
 		"DispatchClaim":         one(DispatchClaim{Key: scopeIssue}, issue),
 		"DispatchResultChanged": one(DispatchResultChanged{Key: scopeIssue}, issue),
 		"MergeQueueReadDone":    one(MergeQueueReadDone{Issue: scopeIssue}, issue),
