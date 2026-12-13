@@ -73,7 +73,7 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		}
 		httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 		testcleanup.Add(t, httpServer.Close)
-		peer := connectPeer(t, httpServer.URL, artifactID, "alice")
+		peer := connectWriter(t, httpServer.URL, artifactID, "alice")
 		if roomBehind(t, service, artifactID) {
 			t.Fatal("the live room does not hold the stored 200,000-level chain")
 		}

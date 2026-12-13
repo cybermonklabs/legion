@@ -356,10 +356,15 @@ func checkedPageStored(t *testing.T, db *store.Store, id string) *crdt.Doc {
 // ───── pages and the API ─────────────────────────────────────────────────────
 
 // checkedPageRoom connects a writable page to the document on p, and returns once the room has
-// sent it the document.
+// sent it the document. The page sends its token as the editor's provider does: a socket joins its
+// room read-only, and the answer to its token is what makes it writable (docs'
+// Service.authorizeSchemaVersion).
 func checkedPageRoom(t *testing.T, p *dispatchProcess, id string) *docstest.Peer {
 	t.Helper()
 	page := docstest.Dial(t, p.documentURL(id), asUser(dispatchTestLogin), id, crdt.New())
+	if _, err := page.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("authenticate the page: %v", err)
+	}
 	testwait.Receive(t, "the room to send the page the document", page.Answers)
 	return page
 }

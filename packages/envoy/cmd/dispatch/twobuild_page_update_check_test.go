@@ -84,15 +84,15 @@ func skipBesideAChecker(t *testing.T, b *twoBuilds) {
 	}
 }
 
-// startTwoBuildPair starts two processes of binary, serving web, on b's database and NATS, and
+// startTwoBuildPair starts two processes of executable, serving web, on b's database and NATS, and
 // returns both once healthy.
-func startTwoBuildPair(t *testing.T, b *twoBuilds, binary, web string) (*dispatchProcess, *dispatchProcess) {
+func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable, web string) (*dispatchProcess, *dispatchProcess) {
 	t.Helper()
 	start := func() *dispatchProcess {
 		options := b.options(checkedPageSettleEnv)
-		options.Binary, options.WebDist = binary, web
-		p := startDispatchProcessWith(t, b.databaseURL(t), options)
-		p.waitHealthy(t)
+		options.WebDist = web
+		p := executable.start(t, b.databaseURL(t), options)
+		waitTwoBuildHealthy(t, p)
 		return p
 	}
 	return start(), start()
@@ -369,8 +369,8 @@ type checkedPageDeletions struct {
 func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
 	b := newTwoBuilds(t)
 	t.Logf("the earlier build is commit %s", b.build.commit)
-	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.binary, "")
-	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.path("envoy-dispatch"), b.build.path("web"))
+	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "")
+	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"))
 	for _, twoProcesses := range []bool{false, true} {
 		got, headRan := head[twoProcesses]
 		want, earlierRan := earlier[twoProcesses]
@@ -382,13 +382,13 @@ func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
 
 // runTwoBuildRowDeletionVariants runs, in a subtest named label, both variants of the deletions
 // (runTwoBuildRowDeletions), each in a subtest of its own and on a document of its own, on one
-// pair of processes of binary, serving web, which name names, and then stops the pair. It answers
-// what each variant that ran to its end gave, by twoProcesses.
-func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name, binary, web string) map[bool]checkedPageDeletions {
+// pair of processes of executable, serving web, which name names, and then stops the pair. It
+// answers what each variant that ran to its end gave, by twoProcesses.
+func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name string, executable twoBuildExecutable, web string) map[bool]checkedPageDeletions {
 	t.Helper()
 	gave := map[bool]checkedPageDeletions{}
 	t.Run(label, func(t *testing.T) {
-		a, other := startTwoBuildPair(t, b, binary, web)
+		a, other := startTwoBuildPair(t, b, executable, web)
 		checkedPageLogBuild(t, name, a)
 		for _, twoProcesses := range []bool{false, true} {
 			t.Run(fmt.Sprintf("two-processes=%t", twoProcesses), func(t *testing.T) {

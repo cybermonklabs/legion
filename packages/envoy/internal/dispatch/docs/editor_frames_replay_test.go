@@ -212,7 +212,7 @@ func replayEditorFrames(t *testing.T, sequence editorFrameSequence) {
 	}); err != nil {
 		t.Fatalf("store the sequence's state: %v", err)
 	}
-	socket := dialStatusFramePage(t, server.URL, artifactID, writableStatusFramePage())
+	socket := dialWritableStatusFramePage(t, server.URL, artifactID)
 	socket.handshake()
 	live := service.srv.GetDoc(artifactID)
 	if live == nil {
