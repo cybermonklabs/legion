@@ -50,7 +50,9 @@ interface PreparationIdentity {
   readonly id: string;
   readonly source: Node;
   readonly storedMarks: readonly Mark[] | null;
-  inputChanged: boolean;
+  /** The stored marks after the reader's last local input in the preparation, undefined before
+   *  any: settlement reads them, since a peer's redraw resets the live stored marks to null. */
+  inputMarks?: readonly Mark[] | null;
   element?: Y.XmlElement;
   current?: { readonly doc: Node; readonly pos: number };
 }
@@ -368,7 +370,6 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
       if (!current || current.phase === "settling" || !view || view.isDestroyed) return;
       current.phase = "settling";
       finishPendingCompositionInput(view);
-      const storedMarks = view.state.storedMarks;
       const witness = current.preparation;
       const preparation = witness && preparationOf(view.state.doc, witness);
       if (witness) {
@@ -396,9 +397,8 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
       host.session = undefined;
       const tr = closeHistory(view.state.tr);
       if (witness && preparation?.node.content.size === 0) {
-        tr.setStoredMarks(
-          witness.preparation.inputChanged ? storedMarks : witness.preparation.storedMarks
-        );
+        const { inputMarks, storedMarks } = witness.preparation;
+        tr.setStoredMarks(inputMarks === undefined ? storedMarks : inputMarks);
       }
       view.dispatch(tr);
       separateUndoStep(view);
@@ -609,14 +609,18 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
             mapPreparation(tr, before, witness, preparations.has(witness), view);
           }
         const active = host.session?.preparation;
-        if (active && root.getMeta(compositionKey) !== active) {
+        if (
+          active &&
+          root.getMeta(compositionKey) !== active &&
+          root.getMeta(ySyncPluginKey) === undefined
+        ) {
           const preparation = preparationOf(after.doc, active);
           if (
             preparation &&
             (preparation.node.content.size > 0 ||
               (tr.storedMarksSet && after.selection.$from.parent === preparation.node))
           ) {
-            active.preparation.inputChanged = true;
+            active.preparation.inputMarks = after.storedMarks;
           }
         }
         return {
@@ -713,7 +717,6 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
               id,
               source: paragraph,
               storedMarks: editor.state.storedMarks,
-              inputChanged: false,
               current: { doc: tr.doc, pos: paragraphPos },
             },
             separator,
