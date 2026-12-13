@@ -616,6 +616,9 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 			if err := settle(settleCtx, tx); err != nil {
 				return err
 			}
+			if hooks := hooksFor(fact); hooks != nil && hooks.Applied != nil {
+				hooks.Applied(ctx, row.Source, row.EventID, fact)
+			}
 			applied++
 		}
 		store.OnCommit(ctx, func() {
@@ -642,6 +645,11 @@ type TestHooks struct {
 	// AfterKeptRead runs after a kept kind's read of whether its pull request is recorded (found),
 	// before the fact keeps or applies.
 	AfterKeptRead func(ctx context.Context, source, eventID string, fact Fact, found bool)
+	// Applied runs inside the fact's transaction right after its handlers applied it (a fact the
+	// settle step lets apply), and for each kept fact a recording applies (replayRecorded), right
+	// after it and after the recorder's own, with the kept row's source and event id; a kept fact
+	// runs the hooks of its own number.
+	Applied func(ctx context.Context, source, eventID string, fact Fact)
 	// Unserialized takes away the fact lock and the pool's turn, so only the identity lock can put a
 	// fact that keeps and a recorder in series.
 	Unserialized bool

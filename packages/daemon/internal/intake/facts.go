@@ -3953,6 +3953,9 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
+		if hooks != nil && hooks.Applied != nil && apply {
+			hooks.Applied(ctx, source, eventID, fact)
+		}
 		// The pull requests the handlers recorded take the facts kept for them now, in this
 		// transaction, so no later fact of them overtakes those facts.
 		if err := replayRecorded(ctx, tx, rec, all); err != nil {

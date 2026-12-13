@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -295,6 +296,40 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 				t.Fatalf("CAPTURE-1's round decision = %q, want approved", decision)
 			}
 		})
+	}
+}
+
+// The Applied hook of #86 (intake.UseTestHooksFor) names each fact of #86 its handlers applied, in
+// the order they applied: the link read that records #86, then the synchronize kept for it, which
+// the recording applies, under the kept row's own source and event id. A close older than the
+// recording, which does nothing, is not named.
+//
+// Control: leave the hook out of replayRecorded, and the kept synchronize is not named.
+func TestTheAppliedHookNamesEachAppliedFactInOrder(t *testing.T) {
+	// Not parallel: hooks of #86 would reach every other test's #86.
+	r := newKindRig(t, "synchronize")
+	var mu sync.Mutex
+	var named []string
+	restore := intake.UseTestHooksFor(86, intake.TestHooks{Applied: func(_ context.Context, source, eventID string, fact intake.Fact) {
+		mu.Lock()
+		defer mu.Unlock()
+		named = append(named, fmt.Sprintf("%s/%s %s", source, eventID, replayApplyName(fact)))
+	}})
+	defer restore()
+	if err := r.deliver(5, "closed-86", replayFact("close", false)); err != nil {
+		t.Fatalf("keep the close: %v", err)
+	}
+	if err := r.deliver(15, "sync-86", replayFact("synchronize", false)); err != nil {
+		t.Fatalf("keep the synchronize: %v", err)
+	}
+	if err := r.linkRead("applied", "legion/CAPTURE-1", captureHead, intake.StreamPoint{Created: keptStream, Seq: 11}); err != nil {
+		t.Fatalf("the link read: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"outbox/link-read:CAPTURE-1:86:applied link read", "github/sync-86 synchronize to " + replayMovedHead[:7]}
+	if !slices.Equal(named, want) {
+		t.Fatalf("the Applied hook named %q, want %q", named, want)
 	}
 }
 
