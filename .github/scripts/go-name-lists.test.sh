@@ -15,7 +15,9 @@
 # daemon_test's -test.skip takes that no part runs; rule 1 fails naming a name a wrapper's
 # -test.run holds that no test file declares, under the wrapper's public label; rule 3 fails
 # naming the !race file's test once its only plain part is a race build, the tagged wrapper
-# covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; and a
+# covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
+# with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
+# reads its -test.run, and one whose env names no inner it holds fails by name; and a
 # failed query fails the check. go_build_tags.py lists the package's test files with the go on
 # PATH, as it does in CI.
 #
@@ -69,10 +71,12 @@ chmod +x "$work/bazel"
 
 # rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
 # --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
-# for race, an attribute the rule does not have).
+# for race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry,
+# KEY=VALUE.
 rule() {
   python3 - "$@" <<'PY'
 import json
+import os
 import sys
 
 label, kind, race, tags, data, *args = sys.argv[1:]
@@ -81,6 +85,9 @@ attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "strin
               {"name": "data", "stringListValue": listed(data)}]
 if race != "-":
     attributes.append({"name": "race", "stringValue": race})
+if os.environ.get("RULE_ENV"):
+    key, _, value = os.environ["RULE_ENV"].partition("=")
+    attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
 print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -93,6 +100,8 @@ defaults() {
   pack_run='^(TestPackOne|TestPackTwo)$$'
   pack_inner='$(rootpath :daemon_plugin_pack_test_inner)'
   norace_race=auto
+  tools_inner='$(rlocationpath :daemon_tools_test_inner)'
+  tools_run='^(TestA)$$'
 }
 
 # graph <file>: the fixture graph.
@@ -111,6 +120,11 @@ graph() {
     rule "$pkg:daemon_smoke_test" sh_test - - "$pkg:daemon_smoke_test_inner,//tools/bazelci/cmd/tagged-tests:tagged-tests" \
       --tagged '$(rootpath //tools/bazelci/cmd/tagged-tests)' smoke "$dir" '$(rootpath :daemon_smoke_test_inner)'
     rule "$pkg:daemon_smoke_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
+    # A with_tools_test with nothing between it and its inner (bazel/tools/defs.bzl): its env names
+    # the inner, and every one of its args goes to it.
+    RULE_ENV="LEGION_WRAPPED_TEST=$tools_inner" rule "$pkg:daemon_tools_test" sh_test - - \
+      "$pkg:daemon_tools_test_inner,//bazel/tools:go" -test.run "$tools_run"
+    rule "$pkg:daemon_tools_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$tools_run"
     # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
   } > "$1"
@@ -174,6 +188,22 @@ run_check unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the wrapper and its inner" \
   "$(contains "$out" "^$pkg:daemon_plugin_pack_test: its data holds the inner test $pkg:daemon_plugin_pack_test_inner, and its args name it in no \$(rootpath ...)")"
+
+echo "case: a with_tools_test's args are read as what it passes the inner its env names"
+defaults
+tools_run='^(TestA|TestGone)$$'
+run_check tools_run
+check "exits 1" "$(is "$status" 1)"
+check "names the name under the wrapper's public label" \
+  "$(contains "$out" "^$pkg:daemon_tools_test: its -test.run names TestGone, which no _test.go file of $dir")"
+
+echo "case: a with_tools_test whose env names no inner it holds fails by name"
+defaults
+tools_inner='$(rlocationpath //bazel/tools:with-tools.sh)'
+run_check tools_unnamed
+check "exits 1" "$(is "$status" 1)"
+check "names the wrapper, its inner and both forms" \
+  "$(contains "$out" "^$pkg:daemon_tools_test: its data holds the inner test $pkg:daemon_tools_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
 
 echo "case: a failed query fails the check"
 defaults
