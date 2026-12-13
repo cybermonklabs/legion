@@ -1,0 +1,2 @@
+# command: 'stat' '-f' '-c' '%T' '/sys/fs/cgroup'
+cgroup2fs

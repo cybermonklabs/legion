@@ -1,0 +1,2 @@
+# command: 'cat' '/proc/1/cgroup'
+0::/init.scope

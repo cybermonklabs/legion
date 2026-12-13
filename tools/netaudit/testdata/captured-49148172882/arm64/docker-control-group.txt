@@ -1,0 +1,2 @@
+# command: 'systemctl' 'show' 'docker' '-p' 'ControlGroup'
+ControlGroup=/system.slice/docker.service

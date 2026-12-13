@@ -1,0 +1,2 @@
+/usr/bin/bash: line 1: ghcr.io: Temporary failure in name resolution
+/usr/bin/bash: line 1: /dev/tcp/ghcr.io/443: Invalid argument

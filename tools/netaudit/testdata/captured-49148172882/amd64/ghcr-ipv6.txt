@@ -1,0 +1,4 @@
+# command: 'getent' 'ahostsv6' 'ghcr.io'
+::ffff:172.182.252.136 STREAM ghcr.io
+::ffff:172.182.252.136 DGRAM  
+::ffff:172.182.252.136 RAW    

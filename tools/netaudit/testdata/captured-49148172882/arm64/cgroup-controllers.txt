@@ -1,0 +1,2 @@
+# command: 'cat' '/sys/fs/cgroup/cgroup.controllers'
+cpuset cpu io memory hugetlb pids rdma misc dmem

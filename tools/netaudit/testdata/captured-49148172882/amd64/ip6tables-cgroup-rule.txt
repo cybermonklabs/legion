@@ -1,0 +1,1 @@
+# command: 'sudo' '-n' 'ip6tables' '-A' 'LEGION-NETAUDIT-CAPTURE' '-m' 'cgroup' '--path' 'legion.slice/legion-netaudit.slice' '-j' 'REJECT'

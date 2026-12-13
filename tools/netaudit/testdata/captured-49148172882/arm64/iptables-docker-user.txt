@@ -1,0 +1,3 @@
+# command: 'sudo' '-n' 'iptables' '-S' 'DOCKER-USER'
+-N DOCKER-USER
+-A DOCKER-USER -j RETURN

@@ -1,0 +1,5 @@
+# command: 'systemctl' 'show' 'legion-netaudit-holder.service' '-p' 'ControlGroup' '-p' 'MainPID' '-p' 'Delegate' '-p' 'Slice'
+MainPID=2350
+Slice=legion-netaudit.slice
+ControlGroup=/legion.slice/legion-netaudit.slice/legion-netaudit-holder.service
+Delegate=yes

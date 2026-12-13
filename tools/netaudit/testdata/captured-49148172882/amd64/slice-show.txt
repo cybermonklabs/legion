@@ -1,0 +1,2 @@
+# command: 'systemctl' 'show' 'legion-netaudit.slice' '-p' 'ControlGroup'
+ControlGroup=/legion.slice/legion-netaudit.slice

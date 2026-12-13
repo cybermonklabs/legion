@@ -1,0 +1,2 @@
+# command: 'ip6tables' '--version'
+ip6tables v1.8.10 (nf_tables)

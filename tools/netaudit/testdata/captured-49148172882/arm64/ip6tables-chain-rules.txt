@@ -1,0 +1,3 @@
+# command: 'sudo' '-n' 'ip6tables' '-S' 'LEGION-NETAUDIT-CAPTURE'
+-N LEGION-NETAUDIT-CAPTURE
+-A LEGION-NETAUDIT-CAPTURE -m cgroup --path "legion.slice/legion-netaudit.slice" -j REJECT --reject-with icmp6-port-unreachable

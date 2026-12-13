@@ -1,0 +1,1 @@
+# command: 'sudo' '-n' 'systemd-run' '--unit=legion-netaudit-holder' '--slice=legion-netaudit.slice' '-p' 'Delegate=yes' '--collect' 'sleep' '600'

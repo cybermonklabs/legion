@@ -1,0 +1,1 @@
+# command: 'sudo' '-n' 'systemd-run' '--quiet' '--wait' '--pipe' '--collect' '--slice=legion-netaudit.slice' '--uid=1001' 'bash' '-c' 'a=$(getent ahostsv6 ghcr.io | head -1 | cut -d" " -f1); exec 3<>"/dev/tcp/$a/443"'

@@ -1,0 +1,2 @@
+# command: 'systemctl' 'show' 'legion-netaudit.slice' '-p' 'ActiveState'
+ActiveState=active

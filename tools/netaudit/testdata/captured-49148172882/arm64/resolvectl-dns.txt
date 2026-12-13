@@ -1,0 +1,5 @@
+# command: 'resolvectl' 'dns'
+Global:
+Link 2 (eth0): 168.63.129.16
+Link 3 (ens1):
+Link 4 (docker0):

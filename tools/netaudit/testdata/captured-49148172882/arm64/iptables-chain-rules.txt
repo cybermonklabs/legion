@@ -1,0 +1,3 @@
+# command: 'sudo' '-n' 'iptables' '-S' 'LEGION-NETAUDIT-CAPTURE'
+-N LEGION-NETAUDIT-CAPTURE
+-A LEGION-NETAUDIT-CAPTURE -m cgroup --path "legion.slice/legion-netaudit.slice" -j REJECT --reject-with icmp-port-unreachable

@@ -1,0 +1,2 @@
+# command: 'readlink' '-f' '/usr/sbin/iptables'
+/usr/sbin/xtables-nft-multi

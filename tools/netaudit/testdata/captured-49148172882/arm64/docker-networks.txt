@@ -1,0 +1,4 @@
+# command: 'docker' 'network' 'ls' '--format' '{{json .}}'
+{"CreatedAt":"2026-12-13 18:33:05.820608037 +0000 UTC","Driver":"bridge","ID":"5419d7f4ca5f","IPv4":"true","IPv6":"false","Internal":"false","Labels":"","Name":"bridge","Scope":"local"}
+{"CreatedAt":"2026-12-07 21:39:26.044817678 +0000 UTC","Driver":"host","ID":"1114c34dbbd6","IPv4":"true","IPv6":"false","Internal":"false","Labels":"","Name":"host","Scope":"local"}
+{"CreatedAt":"2026-12-07 21:39:26.02954922 +0000 UTC","Driver":"null","ID":"9b2fa08708f2","IPv4":"true","IPv6":"false","Internal":"false","Labels":"","Name":"none","Scope":"local"}

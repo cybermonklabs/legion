@@ -1,0 +1,4 @@
+# command: 'getent' 'ahostsv4' 'ghcr.io'
+140.82.114.33   STREAM ghcr.io
+140.82.114.33   DGRAM  
+140.82.114.33   RAW    

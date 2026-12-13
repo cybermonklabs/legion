@@ -1,0 +1,2 @@
+/usr/bin/bash: line 1: : Name or service not known
+/usr/bin/bash: line 1: /dev/tcp//443: Invalid argument

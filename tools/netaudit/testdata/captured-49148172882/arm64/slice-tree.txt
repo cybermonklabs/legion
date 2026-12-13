@@ -1,0 +1,3 @@
+# command: 'find' '/sys/fs/cgroup/legion.slice' '-maxdepth' '2' '-name' 'cgroup.procs'
+/sys/fs/cgroup/legion.slice/legion-netaudit.slice/cgroup.procs
+/sys/fs/cgroup/legion.slice/cgroup.procs

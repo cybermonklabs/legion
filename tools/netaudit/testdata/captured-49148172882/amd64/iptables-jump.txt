@@ -1,0 +1,1 @@
+# command: 'sudo' '-n' 'iptables' '-I' 'OUTPUT' '1' '-j' 'LEGION-NETAUDIT-CAPTURE'
