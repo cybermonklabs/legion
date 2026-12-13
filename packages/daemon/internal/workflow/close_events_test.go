@@ -198,6 +198,79 @@ func readsQueued(t *testing.T, rig *waitRig, want int) {
 	}
 }
 
+// A CI settlement of the merged head is one more event that judges the close again: it queues the
+// read of the issue's checks due now, and decides nothing itself, since Dispatch's results read
+// says whether a check passes. The settlements that queue the root no read: one that stands for no
+// head the record holds, one of another issue's pull request, which reads that issue, and a
+// redelivery of one applied. A newer settlement over a read's backoff pulls the waiting row to
+// now, as any event does (TestAnEventMakesAWaitingBackoffReadDueNow), and queues no second one.
+func TestMergedHeadSettlementRequestsAnAuthoritativeCloseRead(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	before := beforeMergeNoResult("c-before", headOne)
+	before.CICheck = "unit"
+	rig.read(waitRoot, answerOf(waitRoot, nil, before, noResult("c-after", waitRootMerge)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.ranOut(waitRoot, "close_read")
+
+	stale := intake.PullRequestChecks{Repo: waitRepo, Number: waitRootNumber, HeadSHA: headTwo,
+		CheckRuns: []record.AttemptRun{{Name: "unit", ID: 72}}, Snapshot: "stale"}
+	rig.apply("stale-settlement", stale)
+	readsQueued(t, rig, 0)
+
+	// Another issue, of a tree of its own, in verifying on a merged pull request at the same head.
+	seedIssue(t, rig.pool, record.Issue{Key: waitChild, Repo: waitRepo, GitHubRepo: waitRepo, DefaultBranch: "main",
+		Tree: waitChild, Project: "LEGION", Phase: phase.Verifying, Generation: waitGeneration, Status: "testing", DispatchStatus: "testing"})
+	seedTreeLifecycle(t, rig.pool, waitChild)
+	seedPR(t, rig.pool, record.PullRequest{Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: "legion/" + waitChild, Base: "main", HeadSHA: headOne, State: record.PullRequestMerged, Failing: []string{}})
+	otherIssue := intake.PullRequestChecks{Repo: waitRepo, Number: waitChildNumber, HeadSHA: headOne,
+		CheckRuns: []record.AttemptRun{{Name: "unit", ID: 73}}, Snapshot: "other-issue"}
+	rig.apply("other-settlement", otherIssue)
+	readsQueued(t, rig, 0)
+	if got := rig.rows(waitChild, "close_read"); got != 1 {
+		t.Fatalf("%s's close_read rows after the settlement of its own pull request = %d, want 1", waitChild, got)
+	}
+
+	settlement := intake.PullRequestChecks{Repo: waitRepo, Number: waitRootNumber, HeadSHA: headOne,
+		CheckRuns: []record.AttemptRun{{Name: "unit", ID: 73}}, Snapshot: "current"}
+	rig.apply("merged-settlement", settlement)
+	if queued := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(queued) != 1 || !queued[0].nextAt.Equal(rig.now) {
+		t.Fatalf("close_read rows after the settlement = %+v, want one due now, at %s", queued, rig.now)
+	}
+	rig.stands(waitRoot, phase.Verifying, "testing")
+
+	rig.ranOut(waitRoot, "close_read")
+	rig.apply("merged-settlement-replayed", settlement)
+	readsQueued(t, rig, 0)
+
+	// The read the settlement asked for finds the merge's check unplaced, so its backoff leaves a
+	// row due later; a newer settlement makes that row due now.
+	rig.read(waitRoot, answerOf(waitRoot, nil, before, check("c-after", waitRootMerge, dispatch.PassStandsUnknown, dispatch.PassStandsReasonNotPlaced)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	backoff := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+	if len(backoff) != 1 || !backoff[0].nextAt.After(rig.now) {
+		t.Fatalf("close_read rows after a check Dispatch could not place = %+v, want the one the backoff queued, due after %s", backoff, rig.now)
+	}
+	out := rig.dueAt(backoff[0].id, rig.now.Add(time.Hour))
+	settlement.CheckRuns[0].ID = 74
+	settlement.Snapshot = "rerun"
+	rig.apply("rerun-settlement", settlement)
+	rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+	if len(rows) != 1 || rows[0].id != backoff[0].id || !rows[0].nextAt.Equal(rig.now) {
+		t.Fatalf("close_read rows after the newer settlement = %+v, want the backoff's own row %d due %s, which the backoff had left at %s",
+			rows, backoff[0].id, rig.now, out)
+	}
+
+	rig.ranOut(waitRoot, "close_read")
+	before.PassStands = dispatch.PassStands{Answer: dispatch.PassStandsYes,
+		Subjects: []dispatch.PassStandsSubject{{Basis: before.ComparedWith[0], Answer: dispatch.PassStandsYes}}}
+	rig.read(waitRoot, answerOf(waitRoot, nil, before, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+}
+
 // A read the backoff of a read that did not decide left waiting holds back every event that asks
 // for one: the ask queues no second row, and the row it finds can be due an hour out. An event
 // asks for a read now (askCloseRead), so the waiting row is made due now, and the issue still

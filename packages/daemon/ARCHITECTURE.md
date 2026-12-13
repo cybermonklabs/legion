@@ -117,6 +117,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - The daemon learns check conclusions from CI settlements delivered through Envoy.
   Its own GitHub head read counts checks still running (`internal/daemon/merge_state_query.go`, `graphQLPull.headChecks`).
   A settlement relays GitHub's conclusions to the workers and moves no issue; the worker holding the phase decides whether to wait, rerun or fix (`internal/workflow/review.go`).
+  An accepted settlement of a merged pull request queues a fresh Dispatch results read for its issue in verifying; the settlement itself is no check pass (`internal/workflow/close_wait.go`).
   `CompareAttemptSets`, `ClassifySettlement`, `EffectiveOutcome` and `ApplySettlement` in `internal/classify` order and apply those settlements.
   Their fence keeps the greatest accepted check-run id per name, including names absent from a later set; timestamps do not order check runs (`internal/classify/attempts.go`).
 

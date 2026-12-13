@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the daemon receives a new CI settlement for a merged pull request, it asks Dispatch again whether the issue can close. The notification itself cannot pass a check.
+time: 2026-12-13T17:02:11.039593793Z
+custom:
+    Issue: merged-checks

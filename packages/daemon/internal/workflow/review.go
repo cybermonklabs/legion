@@ -103,6 +103,9 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.readCloseAfterSettlement(ctx, tx, *pr); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.tellChecks(ctx, tx, before, pr, woken)
 }
 

@@ -767,6 +767,18 @@ func checkHeldBack(wait record.CloseWait) bool {
 	return len(wait.Beneath) > 0 || len(wait.PullRequests) > 0
 }
 
+// A settlement is only a wake: Dispatch's results read decides whether the check passes.
+func (e *Engine) readCloseAfterSettlement(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	if pr.State != record.PullRequestMerged {
+		return nil
+	}
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil || issue.Phase != phase.Verifying {
+		return err
+	}
+	return e.askCloseRead(ctx, tx, *issue)
+}
+
 // resultChanged is a change of what Dispatch computes for an issue's checks
 // (intake.DispatchResultChanged): a result recorded or retracted, a pull request's move, or a
 // deploy. It reads the issue once and takes one path. An issue in verifying has its checks read
