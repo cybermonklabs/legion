@@ -1605,6 +1605,79 @@ test("nested U+0020 boundaries keep every enclosing mark in getMarkdown and the 
   );
 });
 
+// The untyped paragraph's runtime blockId is absent from Markdown; every inline node, mark type
+// and mark attribute (including delimiter marker) is held exact without normalization.
+function exactParagraphContent(doc: ProseMirrorNode): readonly DocumentJSON[] {
+  const paragraph = (doc.toJSON() as DocumentJSON).content?.[0];
+  if (paragraph?.type !== "paragraph") {
+    throw new Error(`expected one paragraph, got ${paragraph?.type}`);
+  }
+  return paragraph.content ?? [];
+}
+
+test("trailing strong space inside strikethrough keeps strike over the space in getMarkdown and the headless writer", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const policy = {
+    softBreaks: "space",
+    rawHtml: "refuse",
+    typedBlocks: "strict",
+    mintIds: false,
+  } as const;
+  const tree: DocumentJSON = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "Zed ",
+            marks: [{ type: "strong", attrs: { marker: "*" } }, { type: "strike_through" }],
+          },
+          { type: "text", text: "x", marks: [{ type: "strike_through" }] },
+          { type: "text", text: "y" },
+        ],
+      },
+    ],
+  };
+  const expectedRanges: readonly MarkRange[] = [
+    ["strike_through", 0, 5],
+    ["strong", 0, 4],
+  ];
+  const input = documentFromJSON(engine.schema, tree);
+  const expectedContent = exactParagraphContent(input);
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setDocumentJSON(tree);
+      expect(exactParagraphContent(view.state.doc)).toEqual(expectedContent);
+      const live = handle.getMarkdown();
+      const headless = engine.serializeMarkdown(input);
+      expect(headless).toBe(live);
+      for (const [writer, markdown] of [
+        ["getMarkdown", live],
+        ["headless", headless],
+      ]) {
+        const label = `${writer}: ${JSON.stringify(markdown)}`;
+        const back = engine.parseMarkdown(markdown);
+        expect(exactParagraphContent(back), label).toEqual(expectedContent);
+        expect(markRangesOf(back), label).toEqual(expectedRanges);
+        const strict = host.call({ op: "read", markdown, policy });
+        if (!("doc" in strict)) throw new Error(`${label}: ${JSON.stringify(strict)}`);
+        const strictBack = documentFromJSON(engine.schema, strict.doc as DocumentJSON);
+        expect(exactParagraphContent(strictBack), label).toEqual(expectedContent);
+        expect(markRangesOf(strictBack), label).toEqual(expectedRanges);
+      }
+      const lost = engine.parseMarkdown("**~~Zed~~&#x20;**~~x~~y\n");
+      expect(() => expect(exactParagraphContent(lost)).toEqual(expectedContent)).toThrow();
+      expect(() => expect(markRangesOf(lost)).toEqual(expectedRanges)).toThrow();
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
 /** Each text run of `doc` with the names of its marks and the types of the nodes that hold it,
  *  outermost first, in document order. */
 function heldRunsOf(doc: ProseMirrorNode): (EdgeRun & { readonly holders: readonly string[] })[] {
