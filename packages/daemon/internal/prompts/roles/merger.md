@@ -10,7 +10,6 @@ Your task's `Pull request:` line lists your task's own first, or `none of its ow
 - **A hold needs a real cause:**
   - what GitHub waits for under the repository's rules
   - a daemon message that tells you to wait
-  - a pull request that yours cannot build or run without
 - **The head that you read is the head that you merge.** Auto-merge would merge whatever head stands when the checks pass, which nobody may have read. So pin each merge or enqueue to the head that you read.
 - **Conflicts are yours.** Resolve a conflict yourself and go on. Merge the base only for a trigger of `skill://legion-pr-state`, not because it moved. In the workspace, write only that merge and what it needs. Any other change would reach the base with no test and no review.
 - **The merged tree is what ships.** Look in it for dropped or restored edits, and calls and types that no longer fit. Look also for missed tests, and fields or rows that a reader ignores.
