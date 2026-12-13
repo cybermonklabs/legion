@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolegeneration",
+    srcs = [
+        "body.go",
+        "rolegeneration.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/rolegeneration",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+    ],
+)
+
+go_test(
+    name = "rolegeneration_test",
+    srcs = [
+        "advance_test.go",
+        "body_test.go",
+        "live_test.go",
+        "object_test.go",
+        "parallel_rule_test.go",
+        "rig_test.go",
+    ],
+    deps = [
+        ":rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "//packages/envoy/testparallel",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//transport/http",
+    ],
+)
