@@ -46,8 +46,8 @@ func writeFixture(t *testing.T, c Configuration) (string, string) {
 const live = "../../.."
 
 // liveCopy copies the checkout's catalog and workflows into a temporary root, applying each edit
-// (file relative to the root, old text, new text) exactly once, and returns the catalog and
-// ci.yaml paths.
+// (file relative to the root, old value, new value) exactly once, and returns the catalog and
+// ci.yaml paths. Catalog edits replace pattern source values; workflow edits replace text.
 func liveCopy(t *testing.T, edits ...[3]string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -66,21 +66,43 @@ func liveCopy(t *testing.T, edits ...[3]string) (string, string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := string(body)
 		for _, edit := range edits {
 			if edit[0] != file {
 				continue
 			}
-			if strings.Count(text, edit[1]) != 1 {
-				t.Fatalf("%s holds %q %d times, want once", file, edit[1], strings.Count(text, edit[1]))
+			matches := 0
+			if file == ".github/ci/configurations.json" {
+				var catalog File
+				if err := json.Unmarshal(body, &catalog); err != nil {
+					t.Fatal(err)
+				}
+				for i := range catalog.Configurations {
+					for j := range catalog.Configurations[i].PatternSets {
+						source := &catalog.Configurations[i].PatternSets[j].From
+						if *source == edit[1] {
+							*source = edit[2]
+							matches++
+						}
+					}
+				}
+				body, err = json.Marshal(catalog)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				text := string(body)
+				matches = strings.Count(text, edit[1])
+				body = []byte(strings.Replace(text, edit[1], edit[2], 1))
 			}
-			text = strings.Replace(text, edit[1], edit[2], 1)
+			if matches != 1 {
+				t.Fatalf("%s holds %q %d times, want once", file, edit[1], matches)
+			}
 		}
 		target := filepath.Join(root, file)
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
+		if err := os.WriteFile(target, body, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,9 +126,9 @@ func TestReadRefusesSourcesTheWorkflowsDoNotRun(t *testing.T) {
 		edit [3]string
 		want string
 	}{
-		{"caller does not call the executor workflow", [3]string{catalog, `"from":"contracts/contracts"`, `"from":"envoy-client/contracts"`},
+		{"caller does not call the executor workflow", [3]string{catalog, "contracts/contracts", "envoy-client/contracts"},
 			`ci.yaml has no job envoy-client that calls .github/workflows/ci-job-contracts.yaml`},
-		{"no executor group names the source", [3]string{catalog, `"from":"envoy-smoke/pulumi-host"`, `"from":"envoy-smoke/pulumi-hst"`},
+		{"no executor group names the source", [3]string{catalog, "envoy-smoke/pulumi-host", "envoy-smoke/pulumi-hst"},
 			`configuration "envoy-smoke-pulumi-host": pattern source "envoy-smoke/pulumi-hst": executor job envoy-smoke of .github/workflows/ci-job-envoy-smoke.yaml names it in no CONFIGURED_GROUP or BAZEL_UNIT entry`},
 		{"literal test step unit is no source", [3]string{".github/workflows/ci-job-contracts.yaml", "unit: contracts\n", "unit: contract\n"},
 			`.github/workflows/ci-job-contracts.yaml: job contracts: bazel-test source contracts/contract (job "contracts") is no pattern set's from`},
