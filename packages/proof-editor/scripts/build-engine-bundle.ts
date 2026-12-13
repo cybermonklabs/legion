@@ -53,6 +53,9 @@ const result = await Bun.build({
   entrypoints: [entry],
   target: "browser",
   format: "iife",
+  // Minification alone keeps Bun's development export condition, including per-character
+  // tokenizer assertions and debug calls. Match the browser's production assembly.
+  define: { "process.env.NODE_ENV": '"production"' },
   minify: true,
   plugins: [plainEntities],
 });

@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
     ],
@@ -22,10 +23,13 @@ go_library(
 go_test(
     name = "going_test",
     srcs = [
+        "answerer_engine_test.go",
         "answerer_test.go",
         "chat_test.go",
         "events_test.go",
         "filter_golden_test.go",
+        "filter_literal_test.go",
+        "filter_source_test.go",
         "filter_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -33,7 +37,9 @@ go_test(
     deps = [
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/mdengine",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

@@ -97,6 +97,7 @@ const packages = [
       { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
       { file: "lib/initialize/document.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
+      { file: "lib/initialize/text.js", marker: "elementGuard" },
     ],
   },
   {
@@ -115,6 +116,8 @@ const packages = [
       { file: "lib/attention.js", marker: "inlineSourceFact" },
       { file: "lib/code-text.js", marker: "inlineSourceFact" },
       { file: "lib/label-end.js", marker: "inlineSourceFact" },
+      { file: "lib/label-end.js", marker: "constructs.elementGuard" },
+      { file: "lib/attention.js", marker: "elementGuardMatch" },
       { file: "lib/html-text.js", marker: "inlineSourceFact" },
       { file: "lib/autolink.js", marker: "inlineSourceFact" },
       { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
@@ -133,7 +136,10 @@ const packages = [
   },
   {
     name: "micromark-extension-gfm-footnote",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
+    sources: [
+      { file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" },
+      { file: "lib/syntax.js", marker: "definedFootnotes" },
+    ],
   },
   {
     name: "micromark-extension-gfm-strikethrough",
@@ -149,6 +155,10 @@ const packages = [
       { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
       { file: "lib/index.js", marker: "inlineNestingCap" },
     ],
+  },
+  {
+    name: "mdast-util-to-markdown",
+    sources: [{ file: "lib/util/safe.js", marker: "position in infos" }],
   },
   {
     name: "mdast-util-find-and-replace",
@@ -190,6 +200,7 @@ function locate(from: string): Tree {
   const autolinkLiteral = resolve("mdast-util-gfm-autolink-literal", mdastGfm);
   resolve("mdast-util-find-and-replace", autolinkLiteral);
   resolve("remark-inline-links", from);
+  resolve("mdast-util-to-markdown", from);
   return at;
 }
 
@@ -301,6 +312,20 @@ const strictAttentionCap = { attentionNestingCap: { null: [101] } };
 let elementsCounted = 0;
 const strictElementCount = {
   elementCount: {
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
+  },
+  elementGuard: {
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
+  },
+  elementGuardMatch: {
     null: [
       () => {
         elementsCounted += 1;

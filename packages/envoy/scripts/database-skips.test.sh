@@ -248,6 +248,8 @@ if [ -z "$api_expected" ] || [ -z "$airlock_expected" ]; then
   exit 1
 fi
 
+bash "$SCRIPT_DIR/markdown-engine.sh"
+
 # plant NAME DIR BODY: an overlay file adding DIR/zz_planted_skip_test.go, in DIR's package, holding
 # BODY; its path is NAME.overlay.
 plant() {
@@ -282,12 +284,14 @@ for row in "internal/cipher/api ^(TestPlantedSkip|TestHealthzIsPublic)$" \
   judge "$([ "$(code "$name")" = 1 ] && [ "$(grep -c '^SKIP ' "$WORK/$name.out")" = 1 ] &&
     grep -qxF "SKIP $MODULE/$dir TestPlantedSkip" "$WORK/$name.out" &&
     grep -qxF 'database_skips=1' "$WORK/$name.out" && echo 0 || echo 1)" \
-    "control 1: a test planted in ./$dir/ that skips is counted, and fails the counter" "$(seen "$name")"
+    "control 1: a test planted in ./$dir/ that skips is counted, and fails the counter" "$(seen "$name")" \
+    "$(tr '\n' '|' <"$WORK/$name.err")"
   count "$name-none" env GOFLAGS="$GOFLAGS_EXEC -run=$run" bash "$COUNTER" \
     --var BROKER_TEST_DATABASE_URL --var DISPATCH_TEST_DATABASE_URL "./$dir/"
   judge "$([ "$(code "$name-none")" = 0 ] && grep -qxF 'database_skips=0' "$WORK/$name-none.out" &&
     grep -qxF 'go_test_exit=0' "$WORK/$name-none.out" && echo 0 || echo 1)" \
-    "control 1: the same run of ./$dir/ without the planted test passes" "$(seen "$name-none")"
+    "control 1: the same run of ./$dir/ without the planted test passes" "$(seen "$name-none")" \
+    "$(tr '\n' '|' <"$WORK/$name-none.err")"
 done
 
 echo "database-skips.test.sh: control 2, the variable unset" >&2
@@ -447,6 +451,7 @@ TREE="$WORK/tree"
 snapshot="$(git -C "$ENVOY" stash create)"
 git -C "$ENVOY" worktree add --detach --quiet "$TREE" "${snapshot:-HEAD}"
 tree_envoy="$TREE/${ENVOY#"$(git -C "$ENVOY" rev-parse --show-toplevel)/"}"
+bash "$SCRIPT_DIR/markdown-engine.sh" "$TREE"
 copy="$tree_envoy/scripts/database-skips.sh"
 # The copy is of the counter under test, which a working tree may hold uncommitted.
 grep -v "^$API TestSearchLatencyOnCorpus " "$COUNTER" >"$copy"
@@ -458,11 +463,13 @@ count deleted env GOFLAGS="$GOFLAGS_EXEC -run=$api_run" bash "$copy" \
   --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL ./internal/dispatch/api/
 judge "$([ "$(code deleted)" = 1 ] && [ "$(grep -c '^SKIP ' "$WORK/deleted.out")" = 1 ] &&
   grep -qxF "SKIP $API TestSearchLatencyOnCorpus" "$WORK/deleted.out" && echo 0 || echo 1)" \
-  "control 5: without its EXPECTED_SKIPS line, TestSearchLatencyOnCorpus's skip is counted" "$(seen deleted)"
+  "control 5: without its EXPECTED_SKIPS line, TestSearchLatencyOnCorpus's skip is counted" "$(seen deleted)" \
+  "$(tr '\n' '|' <"$WORK/deleted.err")"
 count kept env GOFLAGS="$GOFLAGS_EXEC -run=$api_run" bash "$COUNTER" \
   --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL ./internal/dispatch/api/
 judge "$([ "$(code kept)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/kept.out" && echo 0 || echo 1)" \
-  "control 5: the counter itself passes the same run, the table's tests skipping as expected" "$(seen kept)"
+  "control 5: the counter itself passes the same run, the table's tests skipping as expected" "$(seen kept)" \
+  "$(tr '\n' '|' <"$WORK/kept.err")"
 noreason="$tree_envoy/scripts/database-skips-noreason.sh"
 sed "s|^\($API TestSearchLatencyOnCorpus\) .*|\1|" "$COUNTER" >"$noreason"
 count noreason bash "$noreason" --report "$WORK/quiet.json" "${QUIET[@]}"

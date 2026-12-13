@@ -67,13 +67,14 @@ test("cut trees compare spaces, marks, attributes, ids and structure exactly", (
   }
 });
 
-test("a head cut must also equal its in-place block under the same policy", () => {
+test("the in-place check does not manufacture a main/head caller difference", () => {
   const result = compareBlockCuts(
     record([block()]),
     record([block({ in_place_latest: paragraph(" word") })])
   );
   expect(result.counts?.inPlaceMismatch).toBe(1);
-  expect(result.fields).toContainEqual(["cut:in_place", "cut in-place tree changed"]);
+  expect(result.diagnostics).toContainEqual(["cut:in_place", "cut in-place tree changed"]);
+  expect(result.fields.every(([, difference]) => difference === undefined)).toBe(true);
 });
 
 test("body callers do not substitute the latest-mode tree", () => {
@@ -115,6 +116,41 @@ test("refusals and changed block membership are caller differences", () => {
   ).toBe(2);
 });
 
+test("document writer offsets do not manufacture a changed block membership", () => {
+  const held = block({ context: "document", blockID: "same", from: 1, to: 10 });
+  const result = compareBlockCuts(record([held]), record([{ ...held, from: 3, to: 12 }]));
+  expect(result.counts?.splitChanged).toBe(0);
+  expect(result.fields.every(([, difference]) => difference === undefined)).toBe(true);
+});
+
+test("typed-block tokens and fields compare separately from cut trees and offsets", () => {
+  const metadata = {
+    id: "same",
+    type: "callout",
+    from: 1,
+    to: 10,
+    token: "old",
+    references: {},
+    attributes: [],
+  };
+  const held = block({ context: "document", blockID: "same", block: metadata });
+  const relocated = { ...held, block: { ...metadata, from: 3, to: 12 } };
+  expect(compareBlockCuts(record([held]), record([relocated])).counts?.fieldsChanged).toBe(0);
+  for (const change of [
+    { type: "requirement" },
+    { token: "new" },
+    { references: { checks: ["check"] } },
+    { attributes: [{ name: "kind", value: "warning" }] },
+  ]) {
+    const result = compareBlockCuts(
+      record([held]),
+      record([{ ...held, block: { ...metadata, ...change } }])
+    );
+    expect(result.counts?.fieldsChanged).toBe(1);
+    expect(result.counts?.treeChanged).toBe(0);
+    expect(result.fields).toContainEqual(["cut:fields", "cut typed block fields changed"]);
+  }
+});
 test("non-production item inputs compare body mode as well as latest", () => {
   const result = compareBlockCuts(
     record([block()]),
@@ -256,7 +292,7 @@ test("trailing whitespace-only code lines remain a counted difference of their o
   const result = compareBlockCuts(base, head);
   expect(result.counts?.inPlaceMismatch).toBe(1);
   expect(result.counts?.trailingWhitespaceCodeLines).toBe(1);
-  expect(result.fields).toContainEqual([
+  expect(result.diagnostics).toContainEqual([
     "cut:trailing_code_lines",
     "cut trailing whitespace-only code lines",
   ]);
@@ -266,6 +302,6 @@ test("trailing whitespace-only code lines remain a counted difference of their o
       record([block({ latest: code("word"), in_place_latest })])
     );
     expect(other.counts?.trailingWhitespaceCodeLines).toBe(0);
-    expect(other.fields).toContainEqual(["cut:in_place", "cut in-place tree changed"]);
+    expect(other.diagnostics).toContainEqual(["cut:in_place", "cut in-place tree changed"]);
   }
 });

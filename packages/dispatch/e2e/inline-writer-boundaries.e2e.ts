@@ -56,12 +56,24 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { fixture, type PmdocFixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type {} from "../web/src/features/doc/editor";
 
-import { createPriority, endPriority, listPriorities, markdownRoundTrip } from "./api";
+import {
+  baseUrl,
+  createIssue,
+  createNamedVersion,
+  createPriority,
+  createProject,
+  endPriority,
+  getArtifactVersion,
+  listPriorities,
+  markdownRoundTrip,
+  userHeaders,
+} from "./api";
 import {
   connectedDot,
   copy,
   copyFrom,
   documentEditor,
+  documentTransport,
   openIssue,
   pasteInto,
   placeCaretAtEnd,
@@ -71,7 +83,7 @@ import {
 } from "./editor";
 import { engineDocument, engineDocumentWriting, engineWriting } from "./read-back";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
-import { withAlice } from "./users";
+import { asUser, withAlice } from "./users";
 
 /** The schema's mark for each mark the inventory names. */
 const SCHEMA_MARK = {
@@ -463,6 +475,111 @@ const ASTRAL_DRAWN = builtReadings(ASTRAL_PASTED);
 
 /** What the person types into a new paragraph of an issue's document: two U+0020 and a word. */
 const SPACED_WORD = "  Zed";
+
+/** The six marks of the shared span fixture, each with the attributes its row sets. */
+const {
+  marks: RAW_MARKS,
+}: {
+  readonly marks: readonly {
+    readonly mark: string;
+    readonly attrs: Readonly<Record<string, string>>;
+  }[];
+} = JSON.parse(
+  readFileSync(
+    new URL("../../envoy/internal/dispatch/pmdoc/testdata/span-escape.json", import.meta.url),
+    "utf8"
+  )
+);
+
+/** Where the last paragraph of a tree holds one mark: that paragraph's text, the code-point range
+ *  [from, to) of each run of the mark, adjacent runs of equal attributes joined, and each run's
+ *  attributes. */
+interface MarkSpan {
+  readonly text: string;
+  readonly ranges: [number, number][];
+  readonly attrs: unknown[];
+}
+
+function markSpan(doc: DocumentJSON | undefined, mark: string): MarkSpan {
+  const paragraphs: DocumentJSON[] = [];
+  const visit = (node: DocumentJSON): void => {
+    if (node.type === "paragraph") paragraphs.push(node);
+    else for (const child of node.content ?? []) visit(child);
+  };
+  if (doc !== undefined) visit(doc);
+  let text = "";
+  const ranges: [number, number][] = [];
+  const attrs: unknown[] = [];
+  for (const child of paragraphs.at(-1)?.content ?? []) {
+    const from = [...text].length;
+    text += child.text ?? "";
+    const held = child.marks?.find(({ type }) => type === mark);
+    if (held === undefined) continue;
+    const to = [...text].length;
+    const previous = ranges.at(-1);
+    if (previous?.[1] === from && isDeepStrictEqual(attrs.at(-1), held.attrs ?? {})) {
+      previous[1] = to;
+    } else {
+      ranges.push([from, to]);
+      attrs.push(held.attrs ?? {});
+    }
+  }
+  return { attrs, ranges, text };
+}
+
+/** `pmdoc.Parse`'s tree of `markdown`, before any upload policy, from the server's parse test
+ *  hook. */
+async function pmdocParse(markdown: string): Promise<DocumentJSON> {
+  const response = await fetch(new URL("/api/v1/markdown/_test/parse", baseUrl), {
+    body: JSON.stringify({ markdown }),
+    headers: { ...(await userHeaders()), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  if (!response.ok)
+    throw new Error(`pmdoc.Parse hook ${response.status}: ${await response.text()}`);
+  return ((await response.json()) as { doc: DocumentJSON }).doc;
+}
+
+/** The document's tree as the server rebuilds it from stored collaborative updates, the
+ *  connections this process holds to its room at that read, and whether a room is resident. */
+interface DurableTree {
+  readonly tree: DocumentJSON;
+  readonly connections: number;
+  readonly resident: boolean;
+  readonly source: string;
+}
+
+async function durableTree(artifactId: string): Promise<DurableTree> {
+  const response = await fetch(
+    new URL(`/api/v1/artifacts/${artifactId}/_test/durable-tree`, baseUrl),
+    { headers: await userHeaders() }
+  );
+  if (!response.ok)
+    throw new Error(`durable-tree hook ${response.status}: ${await response.text()}`);
+  return (await response.json()) as DurableTree;
+}
+
+/** The tree the page's document editor holds, from its test handle. */
+function editorTree(page: Page): Promise<DocumentJSON | undefined> {
+  return documentEditor(page).evaluate(
+    (dom) => window.__dispatchEditorHandles?.get(dom)?.view.state.doc.toJSON() as DocumentJSON
+  );
+}
+
+/** A new context of alice's on the issue's document, its editor's test handle registered, once
+ *  the editor shows `text` and the document is connected. */
+async function openDocument(browser: Browser, issueKey: string, text: string) {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    window.__dispatchEditorHandles = new WeakMap();
+  });
+  const transport = await documentTransport(page);
+  await page.goto(`/issues/${issueKey}`);
+  await expect(documentEditor(page)).toContainText(text);
+  await expect(connectedDot(page)).toHaveText("connected");
+  return { context, page, transport };
+}
 
 /** The reading of `runs`, in order, counted in code points (`[...text].length`), as the
  *  inventory's ranges count them. */
@@ -1169,9 +1286,9 @@ test("touching and nested marks keep their marks at any junction", async ({ brow
 
 // The authorship span a person's typing makes over two spaces and a word keeps its exact range,
 // the two edge spaces included: the editor holds the span over the spaces and the word, the live
-// writer writes the span around both with nothing before it, and the engine and Go each read the
-// two spaces and the word under the span.
-// SLOW(>=2s): an issue written, its document connected, a Go rendering and two bun parses.
+// writer writes the span around both with nothing before it, and the engine and pmdoc.Parse each
+// read those exact bytes, before any upload policy, as the two spaces and the word under the span.
+// SLOW(>=2s): an issue written, its document connected, a bun parse and the server's parse hook.
 test("live span prefixes retain two spaces", async ({ browser }) => {
   const { alice, page } = await openIssue(browser, "Two spaces before an authored word", "Alpha");
   try {
@@ -1213,12 +1330,208 @@ test("live span prefixes retain two spaces", async ({ browser }) => {
         reading: { marks: [["proofAuthored", 0, 5]], text: SPACED_WORD },
       },
     ];
-    const { engine, go, rendered } = await readingsOf(written);
-    expectReadings(engine, spaced, "the engine's reading of the live writer's Markdown");
-    await attach("Go's rendering of the live writer's Markdown", rendered);
-    expectReadings(go, spaced, "Go's reading of the live writer's Markdown");
+    expectReadings(
+      documentReadings(engineDocument(written)),
+      spaced,
+      "the engine's reading of the live writer's Markdown"
+    );
+    const parsed = await pmdocParse(written);
+    await attach("pmdoc.Parse's tree of the live writer's Markdown", parsed);
+    expectReadings(
+      documentReadings(parsed),
+      spaced,
+      "pmdoc.Parse's reading of the live writer's Markdown"
+    );
   } finally {
     await alice.close();
+  }
+});
+
+// Each of the six raw marks the editor writes as a span, over two U+0020 and Zed with its fixture
+// attributes, built in the real document editor with its socket cut, so no raw mark reaches the
+// stored document. The editor holds the mark over [0,5] before getMarkdown, and the browser engine
+// and pmdoc.Parse each read the exact live bytes as the same mark with the same attributes over
+// the same range.
+// SLOW(>=2s): an issue opened in the live editor, six trees built and written, twelve parses.
+test("six raw marks keep two leading spaces and Zed inside their span through the live writer", async ({
+  browser,
+}) => {
+  expect(RAW_MARKS.map(({ mark }) => mark)).toEqual([
+    "proofAuthored",
+    "proofFlagged",
+    "proofApproved",
+    "proofComment",
+    "proofSuggestion",
+    "dispatchAsk",
+  ]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha",
+    title: "Six raw leading-space marks",
+  });
+  const { context, page, transport } = await openDocument(browser, issue.key, "Alpha");
+  const records: unknown[] = [];
+  try {
+    transport.hold();
+    await transport.sever();
+    const soft = expect.configure({ soft: true });
+    for (const { attrs, mark } of RAW_MARKS) {
+      const input: DocumentJSON = {
+        content: [
+          {
+            content: [{ marks: [{ attrs, type: mark }], text: SPACED_WORD, type: "text" }],
+            type: "paragraph",
+          },
+        ],
+        type: "doc",
+      };
+      const held = await documentEditor(page).evaluate((dom, tree) => {
+        const handle = window.__dispatchEditorHandles?.get(dom);
+        if (handle === undefined) throw new Error("the document editor has no test handle");
+        handle.setDocumentJSON(tree);
+        return handle.view.state.doc.toJSON() as DocumentJSON;
+      }, input);
+      const editorSpan = markSpan(held, mark);
+      expect(
+        editorSpan.attrs[0],
+        `${mark}: the editor's mark keeps the fixture attributes`
+      ).toMatchObject(attrs);
+      expect(
+        { ranges: editorSpan.ranges, text: editorSpan.text },
+        `${mark}: the editor's tree before getMarkdown`
+      ).toEqual({ ranges: [[0, 5]], text: SPACED_WORD });
+      const want = { attrs: editorSpan.attrs, ranges: [[0, 5]], text: SPACED_WORD };
+      const live = await documentEditor(page).evaluate((dom) => {
+        const handle = window.__dispatchEditorHandles?.get(dom);
+        if (handle === undefined) throw new Error("the document editor has no test handle");
+        return handle.getMarkdown();
+      });
+      const read = await documentEditor(page).evaluate((dom, markdown) => {
+        const handle = window.__dispatchEditorHandles?.get(dom);
+        if (handle === undefined) throw new Error("the document editor has no test handle");
+        handle.setMarkdown(markdown);
+        return handle.view.state.doc.toJSON() as DocumentJSON;
+      }, live);
+      const engine = markSpan(read, mark);
+      soft(engine, `${mark}: the browser engine's reading of the live bytes`).toEqual(want);
+      let parsed: DocumentJSON | undefined;
+      let refused: string | undefined;
+      try {
+        parsed = await pmdocParse(live);
+      } catch (error) {
+        refused = (error as Error).message;
+      }
+      soft(refused, `${mark}: pmdoc.Parse reads the live bytes`).toBeUndefined();
+      const go = markSpan(parsed, mark);
+      soft(go, `${mark}: pmdoc.Parse's reading of the live bytes`).toEqual(want);
+      records.push({
+        codePoints: [...editorSpan.text].map((character) => character.codePointAt(0)),
+        engine,
+        go,
+        held,
+        input,
+        live,
+        mark,
+        read,
+        refused,
+      });
+    }
+  } finally {
+    await attach("each raw mark: input tree, held tree, live bytes and both readings", records);
+    await context.close();
+  }
+});
+
+// A person's typing makes the authorship span over two U+0020 and Zed through the document's own
+// collaborative save. The typing page and the server's stored state hold it over [0,5] before a
+// version is named; the version's text reads as the two spaces and Zed with no Proof anchor. With
+// every page of the document closed, the server's tree rebuilt from stored updates is read first,
+// with no connection to its room, and then a fresh page: both hold the span as typed.
+// SLOW(>=2s): a typed span saved, a version named, the room left to unload, and a fresh page.
+test("a typed authorship span over two spaces and Zed survives its room's unload and a fresh page", async ({
+  browser,
+}) => {
+  test.setTimeout(10 * 60_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha",
+    title: "Durable authorship span",
+  });
+  const artifactId = issue.primary_artifact_id;
+  const evidence: Record<string, unknown> = {};
+  const soft = expect.configure({ soft: true });
+  try {
+    const typing = await openDocument(browser, issue.key, "Alpha");
+    let want: MarkSpan;
+    try {
+      await typeAtEnd(typing.page, SPACED_WORD);
+      await expect
+        .poll(async () => markSpan(await editorTree(typing.page), "proofAuthored").ranges)
+        .toEqual([[0, 5]]);
+      const typed = markSpan(await editorTree(typing.page), "proofAuthored");
+      evidence.typed = typed;
+      want = { attrs: typed.attrs.slice(0, 1), ranges: [[0, 5]], text: SPACED_WORD };
+      expect(typed, "the typing page's tree").toEqual(want);
+      await expect
+        .poll(async () => markSpan((await durableTree(artifactId)).tree, "proofAuthored"), {
+          message: "the server's stored state holds the typed span",
+          timeout: 30_000,
+        })
+        .toEqual(want);
+      evidence.storedBeforeVersion = await durableTree(artifactId);
+      const version = await createNamedVersion(artifactId, "Two spaces before an authored word", {
+        login: "alice",
+      });
+      const stored = (await getArtifactVersion(artifactId, version.number)).markdown;
+      evidence.version = { number: version.number, stored };
+      const plain = { attrs: [], ranges: [], text: SPACED_WORD };
+      soft(
+        markSpan(engineDocument(stored), "proofAuthored"),
+        "the engine's reading of the version"
+      ).toEqual(plain);
+      soft(
+        markSpan(await pmdocParse(stored), "proofAuthored"),
+        "pmdoc.Parse's reading of the version"
+      ).toEqual(plain);
+      soft(stored, "the version's text writes no Proof anchor").not.toContain("data-proof");
+    } finally {
+      await typing.context.close();
+    }
+    let reloaded: DurableTree | undefined;
+    await expect
+      .poll(
+        async () => {
+          reloaded = await durableTree(artifactId);
+          return reloaded.resident;
+        },
+        { intervals: [1_000], message: "the document's room leaves the process", timeout: 150_000 }
+      )
+      .toBe(false);
+    evidence.durable = reloaded;
+    expect(reloaded?.source, "the server's read comes from stored updates").toBe("stored updates");
+    expect(reloaded?.connections, "connections to the document's room at the server read").toBe(0);
+    expect(
+      markSpan(reloaded?.tree, "proofAuthored"),
+      "the server's tree from stored updates"
+    ).toEqual(want);
+    const fresh = await openDocument(browser, issue.key, "Zed");
+    try {
+      await expect
+        .poll(async () => markSpan(await editorTree(fresh.page), "proofAuthored"), {
+          message: "the fresh page's tree",
+        })
+        .toEqual(want);
+      evidence.fresh = markSpan(await editorTree(fresh.page), "proofAuthored");
+    } finally {
+      await fresh.context.close();
+    }
+  } finally {
+    await attach(
+      "the typed span: typing page, stored state, version, durable read and fresh page",
+      evidence
+    );
   }
 });
 
