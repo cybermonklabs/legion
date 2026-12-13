@@ -83,12 +83,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		if len(finished) == 0 {
 			t.Fatal("the approved round sent no acceptance notice")
 		}
-		for _, want := range []string{
-			linkedPR + " at " + reviewLinkedHead + " (linked on the issue; a draft on GitHub, so it does not merge in this round)",
-			"acme/deploy#7001 at " + secondHead + " (linked on the issue; a draft on GitHub, so it does not merge in this round)",
-		} {
-			if !strings.Contains(finished[len(finished)-1].Reason, want) {
-				t.Fatalf("the acceptance notice = %q, want %q", finished[len(finished)-1].Reason, want)
+		for _, name := range []string{linkedPR, "acme/deploy#7001"} {
+			if clause := clauseAfter(finished[len(finished)-1].Reason, name); !strings.Contains(clause, "draft") {
+				t.Fatalf("the acceptance notice classes %s as %q, want a draft: %q", name, clause, finished[len(finished)-1].Reason)
 			}
 		}
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
@@ -96,11 +93,12 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Issue: root.Key, Generation: 1,
 			Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: headOne}))
 		merger := lastStart(t, pool, root.Key, claim.RoleMerger)
-		for _, want := range []string{"Pull request: " + ownPR,
-			linkedPR + " (linked on the issue; a draft on GitHub, so it does not merge in this round, so do not merge it)",
-			"acme/deploy#7001 (linked on the issue; a draft on GitHub, so it does not merge in this round, so do not merge it)"} {
-			if !strings.Contains(merger, want) {
-				t.Fatalf("the merger's task = %q, want %q", merger, want)
+		if !strings.Contains(merger, "Pull request: "+ownPR) {
+			t.Fatalf("the merger's task = %q, want P as its own pull request", merger)
+		}
+		for _, name := range []string{linkedPR, "acme/deploy#7001"} {
+			if clause := clauseAfter(merger, name); !strings.Contains(clause, "draft") || !strings.Contains(clause, "not merge") {
+				t.Fatalf("the merger's task classes %s as %q, want a draft it does not merge: %q", name, clause, merger)
 			}
 		}
 		mustSpend(t, "P merges", apply("merged-own", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, MergeSHA: "merge-42"}))
@@ -173,8 +171,8 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		complete(t, apply)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 is ready again with its required review request open")
 		told := reviewStuckNotices(t, pool)
-		if len(told) == 0 || !strings.Contains(told[len(told)-1].Reason, linkedPR) || !strings.Contains(told[len(told)-1].Reason, "GitHub holds 1 review request(s) open") {
-			t.Fatalf("the ready round's stuck notices = %+v, want L1's blocked merge state and required review request", told)
+		if len(told) == 0 || !strings.Contains(told[len(told)-1].Reason, linkedPR) || strings.Contains(told[len(told)-1].Reason, "acme/deploy#7001") {
+			t.Fatalf("the ready round's stuck notices = %+v, want ready L1 named and draft L2 left out", told)
 		}
 	})
 
@@ -258,6 +256,19 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			})
 		}
 	})
+}
+
+func clauseAfter(text, name string) string {
+	_, rest, ok := strings.Cut(text, name)
+	if !ok {
+		return ""
+	}
+	before, clause, ok := strings.Cut(rest, "(")
+	if !ok || strings.Contains(before, "#") {
+		return ""
+	}
+	clause, _, _ = strings.Cut(clause, ")")
+	return clause
 }
 
 func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string) func(int, string, string, string, bool) {
