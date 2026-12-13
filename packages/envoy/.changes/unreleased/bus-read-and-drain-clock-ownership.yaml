@@ -17,6 +17,9 @@ body: |-
   The frozen-write fixture fails when its socket evidence is unavailable instead of skipping the original oracle.
   The marker-read deadline test drives its client's clock after the read is held and runs in parallel.
   It checks the marker-read count again after the create returns, preserving the whole-call exactly-once assertion.
+  SDK-facing bus fact waits share the test wait's lifetime without adding a timer under an unbounded test guard.
+  Bare keeper and reconnect fixtures hold their step/start guards on separate test-owned clocks.
+  The batch-pull test retains its one-second first expiry and both heartbeat values.
   Production settings are unchanged.
 time: 2026-12-11T22:57:22Z
 custom:

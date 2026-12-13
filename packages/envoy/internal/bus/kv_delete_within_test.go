@@ -129,6 +129,15 @@ func (kv *legacyDeletes) Delete(key string, opts ...nats.DeleteOpt) error {
 // from it carries too.
 type callerMark struct{}
 
+// deleteCallerDeadline keeps the caller deadline's arithmetic representable under -timeout 0.
+// It arms no timer: the embedded shared wait still owns the caller's lifetime.
+type deleteCallerDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d deleteCallerDeadline) Deadline() (time.Time, bool) { return d.at, true }
+
 // Every delete DeleteAt and DeleteAtRead send goes through the jetstream handle under a context
 // that ends with their caller's: DeleteAt's first delete and its delete after a record the server
 // wrote refused the first as a conflict (testnats.ServerCopiesKey, as
@@ -192,8 +201,12 @@ func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testi
 			legacy := &legacyDeletes{KeyValue: kv.Legacy()}
 			recording := &deleteContexts{KeyValue: kv.WatchHandle()}
 			handle := NewKeyValue(legacy, recording, kv.Streams())
-			rowEnd := rowWait(t)
-			deadline, _ := rowEnd.Deadline()
+			rowEnd := testwait.Context(t)
+			deadline, bounded := rowEnd.Deadline()
+			if !bounded {
+				deadline = time.Now().Add(time.Hour)
+				rowEnd = deleteCallerDeadline{Context: rowEnd, at: deadline}
+			}
 			handle.noStreamWait = time.Until(deadline) + time.Hour
 			caller := context.WithValue(rowEnd, callerMark{}, tc.name)
 			if err := tc.call(caller, handle); err != nil {

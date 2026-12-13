@@ -478,8 +478,8 @@ func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 	const (
 		limit = 16 << 10
 		// timeout is the outbox's own wait for a role forward's answer (roleForwardAckTimeout).
-		// Its timer, on the acknowledgement fake, never fires here. A separate window fake keeps
-		// the first pin and request's flush from timing out before the shared give-up.
+		// Its acknowledgement timer never fires here. The window fake holds the first pin;
+		// a flush reaching the Request's real deadline marks unconfirmed, not the refusal.
 		timeout = 5 * time.Second
 	)
 	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit),

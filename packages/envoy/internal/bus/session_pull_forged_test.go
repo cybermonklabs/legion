@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -46,30 +47,11 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 	}
 }
 
-// rowWaitMargin is what rowWait leaves of the test binary's deadline for a failed test's cleanups
-// and the package's later tests to report.
-const rowWaitMargin = 30 * time.Second
-
-// rowWait is a context that ends rowWaitMargin before the test binary's deadline: the bound of a
-// row's wait for something that comes, so a loaded machine only makes it come later, and one that
-// never comes fails the row by name. With no deadline (-timeout 0) it ends a day from now, which
-// stands for none: nats.go's FlushWithContext refuses a context without a deadline ("nats: context
-// requires a deadline"), and its jetstream package gives one without a deadline its own five
-// seconds.
+// rowWait shows the shared wait's context to SDK calls that require a deadline or
+// otherwise install their own timeout, without arming a deadline under -timeout 0.
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
-		t.Cleanup(cancel)
-		return ctx
-	}
-	if time.Until(deadline) <= rowWaitMargin {
-		t.Fatalf("the test binary's deadline leaves %s, not more than rowWaitMargin (%s): raise -timeout",
-			time.Until(deadline).Round(time.Millisecond), rowWaitMargin)
-	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-rowWaitMargin))
-	t.Cleanup(cancel)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 	return ctx
 }
 

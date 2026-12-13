@@ -276,19 +276,20 @@ func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
 // "no response from stream" while the stream is there, and returns a func that moves it back.
 func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueConfig) func() error {
 	t.Helper()
+	ctx := rowWait(t)
 	stream := "KV_" + config.Bucket
-	info, err := js.StreamInfo(stream, nats.Context(rowWait(t)))
+	info, err := js.StreamInfo(stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
 	served := info.Config
 	unserved := served
 	unserved.Subjects = []string{"$KV." + config.Bucket + ".unserved.>"}
-	if _, err := js.UpdateStream(&unserved, nats.Context(rowWait(t))); err != nil {
+	if _, err := js.UpdateStream(&unserved, nats.Context(ctx)); err != nil {
 		t.Fatalf("move the bucket's stream off its keys: %v", err)
 	}
 	return func() error {
-		_, err := js.UpdateStream(&served, nats.Context(rowWait(t)))
+		_, err := js.UpdateStream(&served, nats.Context(ctx))
 		return err
 	}
 }
@@ -313,8 +314,9 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	serve := keyUnserved(t, js, config)
 	before := legacy.conn.Stats().OutMsgs
 	put := make(chan error, 1)
+	ctx := rowWait(t)
 	go func() {
-		_, err := kv.PutWithin(rowWait(t), "key", []byte("value"))
+		_, err := kv.PutWithin(ctx, "key", []byte("value"))
 		put <- err
 	}()
 	awaitMessagesSent(t, legacy.conn, before, 4, "the put's first send and the read of the stream after it")

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -270,8 +271,14 @@ type keeperPassRow struct {
 func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPassRow {
 	t.Helper()
 	clock, logs := keeperTestClock(), captureLogs()
+	// The grant clock crosses backoffs; the keeper's hang guard must stay held until the test gives up.
+	client := &Client{
+		name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now,
+		logger: logs.logger, keptBuckets: buckets,
+		clock: movedAtTheGiveUp(t, clocktest.New(time.Now())), keeperStepGuard: UntilGiveUp(t),
+	}
 	return &keeperPassRow{t: t, js: newAnsweringJetStream(), clock: clock, logs: logs, stream: "KV_" + bucket,
-		buckets: buckets, client: &Client{name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now, logger: logs.logger, keptBuckets: buckets}}
+		buckets: buckets, client: client}
 }
 
 // pass runs one bucket pass.

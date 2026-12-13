@@ -295,6 +295,15 @@ A warning caused solely by prior server deletion needs product-handling analysis
 The separate conditional 100 ms `checkDrained` pending-message sleep stays unchanged as unasserted native fact polling, not an expiring bound or a joined worker.
 Re-read these two mechanisms on either dependency's upgrade; they introduce no new check or permission for another timer or test.
 
+`rowWait` supplies SDK-facing fact waits with the lifetime of `testwait.Context`.
+Its `clock.WithShownDeadline` view satisfies SDK deadline reads without adding another timer under `-timeout 0`.
+Capturing that context on the owning test goroutine keeps cleanup registration out of workers and escaping callbacks.
+The caller-deadline propagation test uses a representable, nonarming deadline input under `-timeout 0`, because adding an hour to the SDK view's maximum horizon can overflow.
+That input is not a separate hang guard.
+
+The bare clients in `newKeeperPassRow` and `TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion` have stationary client clocks and explicit test-owned step/start guards, including under `-timeout 0`.
+The keeper's stepped `reconnectErrClock` remains separate: advancing a grant backoff must not expire its step guard.
+
 A client whose requests, start, bucket reads, core subscriptions and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
 With a test give-up, `answered` samples the time left once for its request wait, start guard, bucket-read bound and core subscription-confirmation wait.
 Each later call reuses that duration, so it can run past the original give-up.
@@ -323,6 +332,8 @@ Window fakes supplied this way stand still until the shared give-up because thes
 They keep their acknowledgement options and explicit or nil window deadlines.
 The life-loss row also keeps its day-long Request timeout.
 A configured window clock also runs confirmation-flush timeouts through `flushWithin`, so a healthy flush still needs the server's answer rather than a clock move.
+The denied-window Request and full-stream Request still use their real Request deadlines for confirmation flush.
+Their separate window fakes hold the first pin, not that cutoff; an elapsed flush marks unconfirmed while the server's denial or refusal can still answer.
 Rows that assert a window or flush deadline keep their existing arm witnesses and clock movements.
 `TestASpentFlushWindowKeepsItsText` constructs its client through `ConnectLettingRetries` with `answered`, a stationary `WithClock`, `WithWriteDeadline(UntilGiveUp(t))`, and a separate stationary `WithWindowClock`.
 `TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd` passes its own stationary `WithClock` and `WithWriteDeadline(UntilGiveUp(t))` beside its driven `WithWindowClock` fake.

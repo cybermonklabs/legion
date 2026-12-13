@@ -1175,9 +1175,9 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
-	// 800 ms is the shortest expiry nats-server takes beside a 400 ms heartbeat: it refuses a pull
-	// request whose heartbeat is over half its expiry (nextReqFromMsg).
-	consumers.pullExpires, consumers.pullHeartbeat = 800*time.Millisecond, 400*time.Millisecond
+	// The request outlives two of its 400 ms heartbeats; the server refuses a heartbeat
+	// greater than half the expiry (nextReqFromMsg).
+	consumers.pullExpires, consumers.pullHeartbeat = time.Second, 400*time.Millisecond
 	consumers.pullClock = clocktest.New(time.Now())
 	// The messages are stored without waiting for each one's answer before the next is sent. They
 	// go out in order on one connection, so the server stores them in that order, and once nats.go
@@ -1906,9 +1906,10 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 		err      error
 	}
 	answered := make(chan answer, 1)
+	releaseCtx := t.Context()
 	started := time.Now()
 	go func() {
-		returned, err := pull.Release(t.Context())
+		returned, err := pull.Release(releaseCtx)
 		answered <- answer{returned, err}
 	}()
 	got := testwait.Receive(t, "Release on a link that stopped answering to end", answered)

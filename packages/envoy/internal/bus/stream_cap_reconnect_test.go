@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
@@ -70,17 +71,17 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 	looksOnce := make(chan bool, 1)
 	read := make(chan struct{})
 	var reads atomic.Int32
-	// The client is a struct of the row's own, not a constructor's, so it takes the request wait
-	// and start guard answered gives a constructor's options: the ensure once the connection is
-	// back needs its requests and start answered, even on a loaded runner.
+	// A reconnect slow to restore the stream must not lose to a product hang guard, even when
+	// -timeout 0 leaves answered's options unset.
 	options := parseConnectOptions(answered(t))
-	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), requestWait: options.requestWait, startGuard: options.startGuard, connectedVersion: func(ctx context.Context, conn *nats.Conn) (string, error) {
-		if reads.Add(1) == 1 {
-			looksOnce <- ctx.Err() != nil
-			defer close(read)
-		}
-		return natsversion.ConnectedVersion(ctx, conn)
-	}}
+	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), requestWait: options.requestWait,
+		clock: movedAtTheGiveUp(t, clocktest.New(time.Now())), startGuard: UntilGiveUp(t), connectedVersion: func(ctx context.Context, conn *nats.Conn) (string, error) {
+			if reads.Add(1) == 1 {
+				looksOnce <- ctx.Err() != nil
+				defer close(read)
+			}
+			return natsversion.ConnectedVersion(ctx, conn)
+		}}
 	ensured := make(chan error, 1)
 	go func() { ensured <- client.ensureStreamOn(context.Background(), conn) }()
 	if !testwait.Receive(t, "the ensure hook to read the reconnecting connection's version", looksOnce) {
