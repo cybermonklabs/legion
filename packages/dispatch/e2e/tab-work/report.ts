@@ -42,6 +42,9 @@ export interface TabWorkRun {
   readonly web: string;
 }
 
+/** Which checkout a run measured, as git says. */
+export type GitRun = Pick<TabWorkRun, "commit" | "dirty">;
+
 /** What `verdict.json` holds. A verdict of version 2 names its `run`; one of version 1 may leave it
  *  out. */
 export interface TabWorkVerdict {
@@ -300,12 +303,7 @@ function readRun(value: unknown, what: string): TabWorkRun {
 /** The checkout's commit and dirty state in `cwd`'s repository, or `"unknown"` where git is
  *  missing or refuses; never throws. `timeoutMs`, where given, bounds each git child, which is
  *  killed with SIGKILL at it and then reads as a refusal. */
-export function readGitRun(
-  cwd: string,
-  web: string,
-  gitBinary = "git",
-  timeoutMs?: number
-): TabWorkRun {
+export function readGitRun(cwd: string, gitBinary = "git", timeoutMs?: number): GitRun {
   const git = (args: readonly string[]): string | null => {
     try {
       const result = spawnSync(gitBinary, [...args], {
@@ -328,7 +326,6 @@ export function readGitRun(
   return {
     commit: head !== undefined && head !== "" ? head : "unknown",
     dirty: status === null ? "unknown" : status.trim() !== "",
-    web,
   };
 }
 /** The verdict `text` holds; a file that holds none throws, naming what it lacks. */

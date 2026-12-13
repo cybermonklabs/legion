@@ -9,7 +9,7 @@
  * <file>` in `packages/envoy`, and starts one stack on that database (`startStacks(1)`, which starts
  * no second Postgres when `DATABASE_URL` names one). It writes the shape's roster into the fake
  * listener, signs in as `alice` and as `bob`, and opens a `/ws/live` socket of `alice` with her
- * session cookie and `Origin` at the tab-work observer's address (`observerSocketAddress`,
+ * session cookie and `Origin` at the tab-work observer's address (`servedSocketAddress`,
  * `e2e/tab-work/observer.ts`), which names in `web_build` the entry chunk the server's `/` loads:
  * Dispatch refuses a signed-in socket that names no build. On it, it subscribes to the
  * events view and to the agent view of one listed session, feeds that session's stream through
@@ -46,7 +46,7 @@ import { shapeNamed } from "../shapes";
 import { armsStopListener } from "../signal-ignores";
 import { inboxAskOpened } from "../tab-work/classes";
 import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
-import { readGitRun, type TabWorkRun } from "../tab-work/report";
+import { type GitRun, readGitRun } from "../tab-work/report";
 
 const usage = "usage: bun e2e/tools/capture-live.ts --out <dir>";
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -178,7 +178,7 @@ async function main(out: string): Promise<void> {
     process.exit(2);
   }
   // Read before the run writes into `out`, which can be in this checkout.
-  const head = readGitRun(dispatchPackage, "head build");
+  const head = readGitRun(dispatchPackage);
   // Short, so the Postgres socket's path stays inside a unix socket's 107 bytes.
   const scratch = mkdtempSync(join(tmpdir(), "twc-"));
   const provider = stackPostgres({ dir: scratch, env: process.env, run: `capture-${process.pid}` });
@@ -248,7 +248,7 @@ async function main(out: string): Promise<void> {
     Object.assign(process.env, stack.env);
     const api = await import("../api");
     const { listedSession, setLiveSessions } = await import("../agents");
-    const { observerSocketAddress } = await import("../tab-work/observer");
+    const { servedSocketAddress } = await import("../tab-work/observer");
 
     const subjectsText = readFileSync(subjectsFile, "utf8");
     const subjects = plainObject(JSON.parse(subjectsText));
@@ -330,11 +330,7 @@ async function main(out: string): Promise<void> {
     );
 
     const log: CapturedFrame[] = [];
-    // The build `/` serves, which a signed-in socket must name.
-    const served = new URL("/", api.baseUrl);
-    const index = await fetch(served);
-    if (!index.ok) throw new Error(`the read of ${served.href} answered ${index.status}`);
-    const socketAddress = observerSocketAddress(api.baseUrl, await index.text());
+    const socketAddress = await servedSocketAddress(api.baseUrl);
     const first = new CaptureSocket(socketAddress, await api.userHeaders("alice"), 1, log);
     await first.opened;
     const started = first.frame("events_start", (frame) => frame.type === "events_start");
@@ -523,7 +519,7 @@ function shapeOf(frame: CapturedFrame): string {
   return `${frame.direction} ${type}${event}`;
 }
 
-function readme(log: readonly CapturedFrame[], head: TabWorkRun): string {
+function readme(log: readonly CapturedFrame[], head: GitRun): string {
   const seen = new Set(log.map(shapeOf));
   const missing = FRAME_SHAPES.filter((shape) => !seen.has(shape));
   const unexplained = missing.filter((shape) => UNCAPTURED_SHAPES[shape] === undefined);

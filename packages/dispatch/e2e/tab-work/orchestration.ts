@@ -26,9 +26,18 @@ export function failureText(error: unknown): string {
 }
 
 /** An answer's status, and its body's `code` where it names one: `503 EVENT_HEAD_UNAVAILABLE`. */
-export function answerStatus(answer: TabAnswer): string {
+function answerStatus(answer: TabAnswer): string {
   const code = field(answer.body, "code");
   return `${answer.status}${typeof code === "string" ? ` ${code}` : ""}`;
+}
+
+/** The wait between two reads answered 503 `EVENT_HEAD_UNAVAILABLE`: the app's own first wait
+ *  before it asks again (`queryRetryDelay`, `web/src/api/query-client.ts`). The refusal comes back
+ *  at once, and asking again at once would load the server the measure is timing. */
+export const HEAD_UNAVAILABLE_PAUSE_MS = 500;
+
+function pauseFor(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** What `readUntilHeadAvailable` came to: an answer, or none, with the bound of the read that had
@@ -40,15 +49,17 @@ type UntilHeadAvailable =
 /** Reads with `read` until an answer other than 503 `EVENT_HEAD_UNAVAILABLE`, which the server
  *  answers while no event id is proven final and which ends on its own
  *  (`packages/envoy/internal/dispatch/routes/router.go`), or until `deadline`. Each read waits at
- *  most `maxPerCallMs` and the time left, and `starting` hears each read start. A read with no
- *  answer, or no time left, ends the reads with the last unavailable answer where one came; a
- *  transport failure throws. */
+ *  most `maxPerCallMs` and the time left, and `starting` hears each read start; between two
+ *  unavailable answers it waits `HEAD_UNAVAILABLE_PAUSE_MS`, or the time left where less. A read
+ *  with no answer, or no time left, ends the reads with the last unavailable answer where one
+ *  came; a transport failure throws. */
 async function readUntilHeadAvailable(
   read: (signal: AbortSignal) => Promise<TabAnswer>,
   deadline: number,
   maxPerCallMs: number,
   starting: () => void,
-  now: () => number
+  now: () => number,
+  pause: (ms: number) => Promise<void>
 ): Promise<UntilHeadAvailable> {
   let lastUnavailable: TabAnswer | null = null;
   for (;;) {
@@ -71,6 +82,7 @@ async function readUntilHeadAvailable(
       answer.status === 503 && field(answer.body, "code") === "EVENT_HEAD_UNAVAILABLE";
     if (!unavailable || now() >= deadline) return { answer, answered: true };
     lastUnavailable = answer;
+    await pause(Math.max(0, Math.min(HEAD_UNAVAILABLE_PAUSE_MS, deadline - now())));
   }
 }
 
@@ -82,14 +94,16 @@ export async function readEventHead(
   maxPerCallMs: number,
   waitBoundMs: number,
   doing: (what: string) => void,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  pause: (ms: number) => Promise<void> = pauseFor
 ): Promise<bigint | string> {
   const headRead = await readUntilHeadAvailable(
     read,
     deadline,
     maxPerCallMs,
     () => doing("reading the event head before a window"),
-    now
+    now,
+    pause
   );
   if (!headRead.answered) {
     return headRead.boundMs === null
@@ -114,9 +128,10 @@ export async function readShownAnswer(
   path: string,
   read: (signal: AbortSignal) => Promise<TabAnswer>,
   ms: number,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  pause: (ms: number) => Promise<void> = pauseFor
 ): Promise<TabAnswer> {
-  const shown = await readUntilHeadAvailable(read, now() + ms, ms, () => undefined, now);
+  const shown = await readUntilHeadAvailable(read, now() + ms, ms, () => undefined, now, pause);
   if (!shown.answered) {
     throw new Error(`${path}: the server read had no answer in ${ms / 1000} s`);
   }
@@ -286,8 +301,9 @@ export async function boundedTabCall<T>(
     if (atBound !== undefined) {
       end("unanswered", boundAtMs);
       if (closedATab) {
+        const { readings } = judgeSettle({ ...atBound, probes: probed.probes });
         throw new Error(
-          `${never}; not a busy settle: a tab did not answer the probe at an earlier bound`
+          `${never}; not a busy settle: a tab did not answer the probe at an earlier bound; ${readings}`
         );
       }
       const judged = judgeSettle({ ...atBound, probes: probed.probes });

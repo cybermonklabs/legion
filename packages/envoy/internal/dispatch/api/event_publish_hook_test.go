@@ -49,20 +49,6 @@ var hookOwnerlessTypes = map[string]bool{
 	"user_agent_state.updated": true,
 }
 
-// hookMessageTypes are the message events, which a message's writers append on the message's
-// issue, or with no owner for a message on no issue (messageEvent). The hook takes an issue or no
-// owner for them, never a project, and exactly one of an issue and a project for every type that
-// neither list names.
-var hookMessageTypes = map[string]bool{
-	"message.accepted":  true,
-	"message.answered":  true,
-	"message.created":   true,
-	"message.deleted":   true,
-	"message.delivery":  true,
-	"message.edited":    true,
-	"message.withdrawn": true,
-}
-
 // hookOwnerOf is the owner the first row publishes eventType with payload on: none for a type the
 // broker appends with no owner, the issue a message event's payload names (none where it names
 // none), as messageEvent appends it, the project for a type whose writers append it on a project
@@ -73,7 +59,7 @@ func hookOwnerOf(t *testing.T, eventType string, payload json.RawMessage, issue,
 	switch {
 	case hookOwnerlessTypes[eventType]:
 		return nil
-	case hookMessageTypes[eventType]:
+	case strings.HasPrefix(eventType, "message."):
 		var message struct {
 			IssueKey *string `json:"issue_key"`
 		}
@@ -706,9 +692,11 @@ func TestTheEventPublishHook(t *testing.T) {
 			} {
 				requireHookRefusal(t, handler, path, body, http.StatusBadRequest, "EVENT_OWNER_INPUT", "")
 			}
-			// A message event is appended on its message's issue or with no owner, never on a
-			// project (messageEvent).
-			for _, eventType := range slices.Sorted(maps.Keys(hookMessageTypes)) {
+			// A message event takes an issue or no owner, never a project (messageEvent).
+			for _, eventType := range contracts.DispatchEventTypes {
+				if !strings.HasPrefix(eventType, "message.") {
+					continue
+				}
 				requireHookRefusal(t, handler, path, publishBody(eventType, map[string]string{"project": "ACME"}, fixtures[eventType]),
 					http.StatusBadRequest, "EVENT_OWNER_INPUT", "not a project")
 			}

@@ -39,7 +39,6 @@ import {
   type StepCompletion,
   TAB_WORK_GROUPS,
   withCrashes,
-  withinDeadline,
 } from "./bounds";
 import { classCall, TAB_WORK_CLASSES } from "./classes";
 import {
@@ -50,7 +49,7 @@ import {
   type TabWorkLine,
   unknownSizesPart,
 } from "./line";
-import { answerStatus, failureLine, failureText } from "./orchestration";
+import { failureLine, failureText, readShownAnswer } from "./orchestration";
 import type { TabWorkPage } from "./pages";
 import {
   leftOutLines,
@@ -155,12 +154,10 @@ export async function eachLimited<T>(
   );
 }
 
-/** Resolves only the owners read in completed hook windows. Each lookup waits at most `ms`, on
- *  every path, and its signal ends the read, its body included, once that passes. A failure, an
- *  answer of 500 or more, which says nothing of where the owner is, and a lookup with no answer
- *  leave the affected judgments UNKNOWN, and the report is still written. An answer below 500
- *  naming no issue, a refusal such as 403 or 404 among them, is another owner's read, not a failed
- *  lookup. */
+/** Resolves only the owners read in completed hook windows. Each lookup is read as a shown read is
+ *  (`readShownAnswer`), within `ms` on every path, and its signal ends the read, its body
+ *  included, once that passes. A lookup that fails leaves the affected judgments UNKNOWN, and the
+ *  report is still written. An answer naming no issue is another owner's read. */
 export async function resolveOwnerIssues(
   input: Pick<TabWorkReportInput, "log" | "outcomes" | "stop" | "planned" | "lost" | "origin">,
   lookup: (held: OwnerIssueRead, signal: AbortSignal) => Promise<TabAnswer>,
@@ -185,25 +182,13 @@ export async function resolveOwnerIssues(
   const ownerUnknowns = new Map<string, string>();
   await eachLimited([...ownerReads.values()], 6, async (held) => {
     try {
-      const answered = await withinDeadline(ms, (signal) => lookup(held, signal));
-      if (!answered.settled) {
-        const why = `${held.path}: the owner-issue lookup had no answer in ${ms / 1000} s`;
-        ownerUnknowns.set(held.id, why);
-        diagnose(why);
-        return;
-      }
-      if (answered.value.status >= 500) {
-        const why = `${held.path}: the owner-issue lookup answered ${answerStatus(answered.value)}`;
-        ownerUnknowns.set(held.id, why);
-        diagnose(why);
-        return;
-      }
-      const issue = issueOfOwnerAnswer(held.kind, answered.value);
+      const answer = await readShownAnswer(held.path, (signal) => lookup(held, signal), ms);
+      const issue = issueOfOwnerAnswer(held.kind, answer);
       if (issue !== null) {
         ownerIssues.set(held.id, issue);
       } else {
         diagnose(
-          `${held.id}: the server named no issue that holds it (status ${answered.value.status}), so a hook window reads it as another owner's`
+          `${held.id}: the server named no issue that holds it (status ${answer.status}), so a hook window reads it as another owner's`
         );
       }
     } catch (error) {

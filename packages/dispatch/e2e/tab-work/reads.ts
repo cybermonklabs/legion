@@ -21,10 +21,9 @@
  *
  * "Changed" is judged by the server's answers, read before and after a window as the tab's viewer
  * (`readAsTheTab` in `e2e/api.ts`): each answer is normalized, its digest kept, and two digests
- * compared. A server error is no answer: a read the server answers 503 `EVENT_HEAD_UNAVAILABLE`
- * is asked again until its deadline, and an answer of 500 or more that stands at the end makes
- * the window UNKNOWN (`readShownAnswer` in `e2e/tab-work/orchestration.ts`). Two lists of fields
- * are left out of the compare, each field with its reason, and the measure prints both:
+ * compared. `readShownAnswer` in `e2e/tab-work/orchestration.ts` says which answers count. Two
+ * lists of fields are left out of the compare, each field with its reason, and the measure prints
+ * both:
  *
  * - the volatile fields (`VOLATILE_FIELDS`), which change on every read whatever was written;
  * - the log-position fields (`LOG_POSITION_FIELDS`), which every committed event anywhere moves, so

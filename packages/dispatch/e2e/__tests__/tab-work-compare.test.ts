@@ -550,19 +550,13 @@ test("version 1 verdict without run reads back and compares with commit printed 
 test(
   "readGitRun reports commit and dirty state, and falls back to unknown when git is missing",
   async () => {
-    const missingGit = readGitRun(
-      dispatchPackage,
-      "head build",
-      "/nonexistent/git-binary-12345",
-      bounds.short
-    );
-    expect(missingGit).toEqual({ commit: "unknown", dirty: "unknown", web: "head build" });
+    const missingGit = readGitRun(dispatchPackage, "/nonexistent/git-binary-12345", bounds.short);
+    expect(missingGit).toEqual({ commit: "unknown", dirty: "unknown" });
 
     const outsideRepo = directories();
-    expect(readGitRun(outsideRepo, "/some/web", "git", bounds.short)).toEqual({
+    expect(readGitRun(outsideRepo, "git", bounds.short)).toEqual({
       commit: "unknown",
       dirty: "unknown",
-      web: "/some/web",
     });
 
     const repo = await committed(directories, { "file.txt": "hello\n" });
@@ -574,18 +568,10 @@ test(
     });
     expect(head.code).toBe(0);
     const sha = head.stdout.trim();
-    expect(readGitRun(repo, "head build", "git", bounds.short)).toEqual({
-      commit: sha,
-      dirty: false,
-      web: "head build",
-    });
+    expect(readGitRun(repo, "git", bounds.short)).toEqual({ commit: sha, dirty: false });
 
     writeFileSync(join(repo, "file.txt"), "changed\n");
-    expect(readGitRun(repo, "/custom/dist", "git", bounds.short)).toEqual({
-      commit: sha,
-      dirty: true,
-      web: "/custom/dist",
-    });
+    expect(readGitRun(repo, "git", bounds.short)).toEqual({ commit: sha, dirty: true });
   },
   // The missing binary starts no child. Then, one after another: the outside read's git children,
   // the committed tree's three and the rev-parse, and each read of the repository's.
@@ -608,15 +594,13 @@ test(
     const restore = captureEnvironment(["GIT_DIR"]);
     try {
       process.env.GIT_DIR = join(repo, ".git");
-      expect(readGitRun(repo, "head build", "git", bounds.short)).toEqual({
+      expect(readGitRun(repo, "git", bounds.short)).toEqual({
         commit: expect.stringMatching(/^[0-9a-f]{40,64}$/),
         dirty: false,
-        web: "head build",
       });
-      expect(readGitRun(outsideRepo, "head build", "git", bounds.short)).toEqual({
+      expect(readGitRun(outsideRepo, "git", bounds.short)).toEqual({
         commit: "unknown",
         dirty: "unknown",
-        web: "head build",
       });
     } finally {
       restore();

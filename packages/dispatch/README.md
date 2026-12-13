@@ -434,7 +434,7 @@ It accepts any type of `DISPATCH_EVENT_TYPES` and answers `{id, seq, type}`, so 
 The event log and the live feed carry it as they carry any event of that type.
 The hook accepts a cookie, trusted header or bearer, and `actor` names the session a bearer that proves none writes as, as on every write.
 It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `references.published` and `user_agent_state.updated`, which the server writes with no owner.
-A `message.*` event takes its message's issue or neither, never a project, as the server writes a message's events; with neither, its payload must address a session.
+A `message.*` event takes an issue or neither, never a project; with neither, its payload must address a session.
 The server embeds `packages/contracts/schemas/dispatch-event-payloads.schema.json` and reads `payload` with its type's contract.
 It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.
 An ask event's `id` is a uuid, and every ask event but `ask.opened` names an ask that an event of the log already opens.

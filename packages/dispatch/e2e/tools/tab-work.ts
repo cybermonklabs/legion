@@ -94,7 +94,10 @@ if (web !== null && !existsSync(join(web, "index.html"))) {
 }
 // Read before the run writes into the run directory, which may lie inside the checkout: what the
 // run writes there is no change of the checkout it measured.
-const runMeta = readGitRun(dispatchPackage, options.web === null ? "head build" : options.web);
+const runMeta = {
+  ...readGitRun(dispatchPackage),
+  web: options.web === null ? "head build" : options.web,
+};
 const out = options.out === null ? mkdtempSync(join(tmpdir(), "tab-work-")) : resolve(options.out);
 mkdirSync(out, { recursive: true });
 if (options.out === null) console.log(`tab-work: the run directory is ${out}`);

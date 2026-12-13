@@ -248,6 +248,15 @@ export function observerSocketAddress(baseUrl: string, indexHtml: string): strin
   return liveSocketAddress(base, entryChunkIn(indexHtml, new URL("/", base).href));
 }
 
+/** The observer's socket address for the build the server at `baseUrl` serves now: its `/` names
+ *  that build (`observerSocketAddress`). A `/` that does not answer 200 is refused. */
+export async function servedSocketAddress(baseUrl: string): Promise<string> {
+  const served = new URL("/", baseUrl);
+  const index = await fetch(served);
+  if (!index.ok) throw new Error(`the read of ${served.href} answered ${index.status}`);
+  return observerSocketAddress(baseUrl, await index.text());
+}
+
 /** Opens the observer on the server at `baseUrl`, in a context of `browser` of its own. */
 export async function openObserver(browser: Browser, baseUrl: string): Promise<Observer> {
   const context: BrowserContext = await browser.newContext({ baseURL: baseUrl });
@@ -283,13 +292,7 @@ export async function openObserver(browser: Browser, baseUrl: string): Promise<O
     if (signIn.status() !== 302) {
       throw new Error(`the observer's sign-in answered ${signIn.status()}`);
     }
-    // The build the server serves now, which the page names on its socket.
-    const served = new URL("/", baseUrl);
-    const index = await fetch(served);
-    if (!index.ok) {
-      throw new Error(`the observer's read of ${served.href} answered ${index.status}`);
-    }
-    const address = observerSocketAddress(baseUrl, await index.text());
+    const address = await servedSocketAddress(baseUrl);
     const page = await context.newPage();
     await page.exposeFunction(FRAME_BINDING, (text: string) => {
       frames.push(text);

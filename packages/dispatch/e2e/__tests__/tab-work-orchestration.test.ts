@@ -49,6 +49,7 @@ import {
   boundedTabCall,
   cleanupCalls,
   completeMeasuredRun,
+  HEAD_UNAVAILABLE_PAUSE_MS,
   inOwnResource,
   type LifecycleBounds,
   readEventHead,
@@ -475,7 +476,7 @@ async function runFixture(
           (async () => {
             throw new Error("no owner lookup was expected in this fixture");
           }),
-        1,
+        20,
         (line) => diagnostics.push(line)
       );
       let signIn: SignInOutcome | null = null;
@@ -819,10 +820,11 @@ describe("reading a shown read's answer", () => {
     });
   });
 
-  test("a 503 EVENT_HEAD_UNAVAILABLE is asked again within the read's deadline, and the answer after it is the read's, a refusal below 500 as much as a 200", async () => {
+  test("a 503 EVENT_HEAD_UNAVAILABLE is asked again within the read's deadline, after the app's own wait, and the answer after it is the read's, a refusal below 500 as much as a 200", async () => {
     for (const after of [signedIn, forbidden]) {
       const answers = [unavailable, unavailable, after];
       const signals: AbortSignal[] = [];
+      const pauses: number[] = [];
       const answer = await readShownAnswer(
         whoami,
         async (signal) => {
@@ -830,15 +832,20 @@ describe("reading a shown read's answer", () => {
           return answers.shift() ?? after;
         },
         1_000,
-        () => 0
+        () => 0,
+        async (ms) => {
+          pauses.push(ms);
+        }
       );
       expect(answer).toEqual(after);
       expect(signals).toHaveLength(3);
+      expect(pauses).toEqual([HEAD_UNAVAILABLE_PAUSE_MS, HEAD_UNAVAILABLE_PAUSE_MS]);
     }
   });
 
-  test("a 503 EVENT_HEAD_UNAVAILABLE that lasts to the read's deadline throws, naming it", async () => {
+  test("a 503 EVENT_HEAD_UNAVAILABLE that lasts to the read's deadline throws, naming it, and no wait between its reads outlasts the time left", async () => {
     let time = 0;
+    const pauses: number[] = [];
     await expect(
       readShownAnswer(
         whoami,
@@ -847,10 +854,14 @@ describe("reading a shown read's answer", () => {
           return unavailable;
         },
         3,
-        () => time
+        () => time,
+        async (ms) => {
+          pauses.push(ms);
+        }
       )
     ).rejects.toThrow("/auth/whoami: the server read answered 503 EVENT_HEAD_UNAVAILABLE");
     expect(time).toBe(3);
+    expect(pauses).toEqual([2, 1]);
   });
 });
 
@@ -1100,7 +1111,7 @@ describe("a call at its bound, and a settle's probe readings", () => {
     );
   });
 
-  test("once a settle's probe has closed a tab that did not answer it, a later bound of that call is no busy settle, though the open tabs' readings there are one: the call, never answering, rejects with the plain error, and its stop's verdict exits 2", async () => {
+  test("once a settle's probe has closed a tab that did not answer it, a later bound of that call is no busy settle, though the open tabs' readings there are one: the call, never answering, rejects with the plain error and those readings, and its stop's verdict exits 2", async () => {
     const settle = settleCall(TAB_WORK_PAGE_NAMES);
     const hung: SettleProbe = {
       answered: false,
@@ -1139,8 +1150,14 @@ describe("a call at its bound, and a settle's probe readings", () => {
     expect(outcome.error).toBeInstanceOf(Error);
     expect(outcome.error).not.toBeInstanceOf(BusySettleError);
     const message = outcome.error instanceof Error ? outcome.error.message : "";
+    const { readings } = judgeSettle({ ...later, probes: busy });
     expect(message).toBe(
-      `${what}: no answer in 0.001 s, and every tab the context holds open answered a probe in 120 s; not a busy settle: a tab did not answer the probe at an earlier bound`
+      `${what}: no answer in 0.001 s, and every tab the context holds open answered a probe in 120 s; not a busy settle: a tab did not answer the probe at an earlier bound; ${readings}`
+    );
+    // The readings name the bound, each open tab's probe, and the stalled tab against its target.
+    expect(message).toContain("wall-time bound 1 ms");
+    expect(message).toContain(
+      `issue: stalled, page-clock ${STALLED_CLOCK_MS} ms < target ${SETTLE_TARGET_MS} ms, task time`
     );
     expect(stops).toEqual([{ error: message, page: null, what, where: "ask.answered" }]);
     const [stop] = stops;
@@ -1578,14 +1595,21 @@ describe("the measured row and its concrete report finalizer", () => {
         return { body: {}, status: 503 };
       },
     });
-    const why = "/api/v1/asks/ask-1: the owner-issue lookup answered 503";
+    const why =
+      "/api/v1/asks/ask-1: the owner-issue lookup failed: /api/v1/asks/ask-1: the server read answered 503";
     expect(lookups).toBe(1);
     expect(verdict.unknowns).toEqual([
       { classType: "architecture.sync_failed", group: "requests", page: "issue", why },
     ]);
     expect(verdict.breaches.some((item) => item.read === "GET /api/v1/asks/ask-1")).toBe(false);
     expect(linesOf(out)[0]?.classes[0]?.unknown).toBe(why);
-    expect(diagnostics).toContain(why);
+    expect(
+      diagnostics.some(
+        (line) =>
+          line.startsWith("/api/v1/asks/ask-1: the owner-issue lookup failed:\n") &&
+          line.includes("/api/v1/asks/ask-1: the server read answered 503")
+      )
+    ).toBe(true);
     expect(exitOf(verdict)).toBe(2);
   });
 
@@ -1676,7 +1700,7 @@ describe("the measured row and its concrete report finalizer", () => {
       classType: "architecture.sync_failed",
       group: "requests",
       page: "issue",
-      why: "/api/v1/asks/ask-1: the owner-issue lookup had no answer in 0.001 s",
+      why: "/api/v1/asks/ask-1: the owner-issue lookup failed: /api/v1/asks/ask-1: the server read had no answer in 0.02 s",
     });
     expect(
       verdict.unknowns.some((item) => item.group === "run" && item.why.includes("ask.answered"))
@@ -1699,7 +1723,7 @@ describe("the measured row and its concrete report finalizer", () => {
         classType: "architecture.sync_failed",
         group: "requests",
         page: "issue",
-        why: "/api/v1/asks/ask-1: the owner-issue lookup had no answer in 0.001 s",
+        why: "/api/v1/asks/ask-1: the owner-issue lookup failed: /api/v1/asks/ask-1: the server read had no answer in 0.02 s",
       };
       expect(verdict.unknowns.filter((item) => item.crashOf === undefined)).toEqual([unanswered]);
       // The deadline ends the lookup's read, its body included, rather than leaving it running.

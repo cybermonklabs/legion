@@ -272,7 +272,7 @@ func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	case rule.owners == issueOrNoOwner && input.Project != nil:
 		writeError(w, r, apicode.EventOwnerInput,
-			fmt.Sprintf("%s is appended on its message's issue or with no owner: name its issue or neither, not a project", input.Type))
+			fmt.Sprintf("%s takes an issue or no owner: name an issue or neither, not a project", input.Type))
 		return
 	case rule.owners == issueOrProjectOwner && input.Issue == nil && input.Project == nil:
 		writeError(w, r, apicode.EventOwnerInput,

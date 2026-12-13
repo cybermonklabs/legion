@@ -43,6 +43,7 @@ import {
   type RequestsWindow,
   type RunStop,
   readJudgment,
+  SESSION_CONVERSATION_OPERATIONS,
   type SettleAtBound,
   type SettleJudgment,
   type SettleProbe,
@@ -826,9 +827,12 @@ describe("polls", () => {
 });
 
 describe("lists", () => {
-  test("each list family's operation id is in the committed OpenAPI entries", () => {
+  test("each list family's and each conversation read's operation id is in the committed OpenAPI entries", () => {
     const ids = new Set(API_OPERATIONS.map((operation) => operation.operationId));
-    const named = LIST_FAMILIES.flatMap((family) => family.operationIds);
+    const named = [
+      ...LIST_FAMILIES.flatMap((family) => family.operationIds),
+      ...SESSION_CONVERSATION_OPERATIONS,
+    ];
     expect(named.length).toBeGreaterThan(0);
     expect(named.filter((id) => !ids.has(id))).toEqual([]);
     expect(listFamilyOf("GET /api/v1/agents")).toBe("the roster");

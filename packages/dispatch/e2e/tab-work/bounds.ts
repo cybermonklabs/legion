@@ -47,8 +47,8 @@
  * routes read a node's graph edges, a document's references or its question map, not the
  * publication keyed `references:<artifact id>`. The spec reads, once for each id, the issue that
  * holds each ask and each document a hook window's reads name, from the server as the reader
- * (`ownerIssueRead`): only an answer below 500 naming no issue leaves an id unresolved. A lookup
- * that fails, answers 500 or more or has no answer makes the affected hook window UNKNOWN through
+ * (`ownerIssueRead`), as it reads a shown read (`readShownAnswer`): an answer naming no issue
+ * leaves an id unresolved, and a lookup that fails makes the affected hook window UNKNOWN through
  * `ownerUnknowns`. A read is the event's own when it names the event's issue. It is the
  * event's own when it names the document the event's frame names (`artifact_id`, not the
  * payload's `artifact_id` of a references publication). It is the event's own when it names an
@@ -321,9 +321,9 @@ function messageSessions(event: EventReading): string[] {
 }
 
 /** The issue that holds each ask and document the reads of hook windows name, as the server
- *  answered the reader, under `ownerIssueRead`'s `id`. Only an answer below 500 naming no issue
- *  leaves an id unresolved as another owner's read. A lookup that fails, answers 500 or more or
- *  has no answer instead makes the affected hook window UNKNOWN through `ownerUnknowns`. */
+ *  answered the reader, under `ownerIssueRead`'s `id`. An answer naming no issue leaves an id
+ *  unresolved as another owner's read. A lookup that fails (`readShownAnswer`) instead makes the
+ *  affected hook window UNKNOWN through `ownerUnknowns`. */
 export type OwnerIssues = ReadonlyMap<string, string>;
 
 function heldId(kind: "ask" | "artifact", id: string): string {
@@ -365,7 +365,7 @@ export function field(value: unknown, name: string): unknown {
 
 /** The issue the server's answer to `ownerIssueRead`'s path names: the ask's `ask.issue_key`, the
  *  document's `issue_key`. Null for a refusal, such as 403 or 404, and for an answer that names
- *  none, such as a project document's. An answer of 500 or more is a failed lookup. */
+ *  none, such as a project document's. */
 export function issueOfOwnerAnswer(kind: "ask" | "artifact", answer: TabAnswer): string | null {
   if (answer.status !== 200) return null;
   const held = field(kind === "ask" ? field(answer.body, "ask") : answer.body, "issue_key");
@@ -381,15 +381,12 @@ export function issueOfOwnerAnswer(kind: "ask" | "artifact", answer: TabAnswer):
 export function isOwnersRead(key: string, event: EventReading, ownerIssues: OwnerIssues): boolean {
   const owner = ownerOfRead(key);
   if (owner.ownerKind === "list") return false;
-  if (owner.ownerKind === "session" && messageSessions(event).includes(owner.ownerKey)) {
-    const { method, url } = parseReadKey(key);
-    const operation = routeOf(method, url.pathname)?.operation.operationId;
-    if (
-      operation === "getApiV1AgentsBySessionIdMessages" ||
-      operation === "getApiV2AgentsBySessionIdMessages"
-    ) {
-      return true;
-    }
+  if (
+    owner.ownerKind === "session" &&
+    messageSessions(event).includes(owner.ownerKey) &&
+    SESSION_CONVERSATION_OPERATIONS.includes(operationIdOf(key) ?? "")
+  ) {
+    return true;
   }
   if (owner.ownerKind === "session" || owner.ownerKind === "priority") {
     const eventOwner = eventOwnerOf(event);
@@ -746,13 +743,26 @@ export const LIST_FAMILIES: readonly {
   },
 ];
 
+/** The OpenAPI operation ids of a session's conversation read, which a message event that
+ *  addresses the session changes. The same test row as `LIST_FAMILIES` holds each id to the
+ *  committed OpenAPI entries. */
+export const SESSION_CONVERSATION_OPERATIONS: readonly string[] = [
+  "getApiV1AgentsBySessionIdMessages",
+  "getApiV2AgentsBySessionIdMessages",
+];
+
+/** The OpenAPI operation id of the read `key`, or undefined for a read of no route. */
+function operationIdOf(key: string): string | undefined {
+  const { method, url } = parseReadKey(key);
+  return routeOf(method, url.pathname)?.operation.operationId;
+}
+
 /** The most items a list read may ask for and be answered. */
 export const LIST_LIMIT = 200;
 
 /** The list family the read `key` belongs to, or undefined for a read of none. */
 export function listFamilyOf(key: string): string | undefined {
-  const { method, url } = parseReadKey(key);
-  const operationId = routeOf(method, url.pathname)?.operation.operationId;
+  const operationId = operationIdOf(key);
   return LIST_FAMILIES.find(
     (family) => operationId !== undefined && family.operationIds.includes(operationId)
   )?.family;
@@ -1246,10 +1256,15 @@ export interface SettleAtBound {
   readonly probes: readonly SettleProbe[];
 }
 
-/** The bound's judgment and all the details its breach or UNKNOWN prints. */
+/** The bound's judgment, and `readings`, all the details its breach or UNKNOWN prints. */
 export type SettleJudgment =
-  | { readonly busy: true; readonly settle: BusySettle; readonly why: string }
-  | { readonly busy: false; readonly why: string };
+  | {
+      readonly busy: true;
+      readonly settle: BusySettle;
+      readonly why: string;
+      readonly readings: string;
+    }
+  | { readonly busy: false; readonly why: string; readonly readings: string };
 
 function taskReadText(read: TaskTimeRead): string {
   if (read.state === "read") return `${read.ms} ms`;
@@ -1305,9 +1320,12 @@ export function judgeSettle(input: SettleAtBound): SettleJudgment {
     reason = "a stalled tab's task time is below half the wall time waited";
   }
   const readings = details.join("; ");
-  if (reason !== null) return { busy: false, why: `not a busy settle: ${reason}; ${readings}` };
+  if (reason !== null) {
+    return { busy: false, readings, why: `not a busy settle: ${reason}; ${readings}` };
+  }
   return {
     busy: true,
+    readings,
     settle: {
       boundMs,
       pages: stalled.map((tab) => tab.page),

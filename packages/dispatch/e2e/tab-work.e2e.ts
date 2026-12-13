@@ -1448,8 +1448,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     };
     /** The server's answer to the shown read `read`, asked as its tab asks it, authentication and
      *  body included, within one absolute deadline: progress never extends it, and its end aborts
-     *  the read in flight. An answer of 500 or more throws, so no server error is judged as an
-     *  answer (`readShownAnswer`). */
+     *  the read in flight. `readShownAnswer` says which answers count. */
     const answer = (read: ShownRead): Promise<TabAnswer> => {
       if (stop !== null) throw new Error("the run stopped before another shown read");
       doing("the server's answers to the shown reads");
