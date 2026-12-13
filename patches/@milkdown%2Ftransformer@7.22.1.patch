@@ -1,8 +1,35 @@
 diff --git a/lib/index.js b/lib/index.js
-index aa0cf0da162c5e4d20568180115de410068f8da3..23395f5ed7e3c0a4214dd506cba2a8d75dc1db34 100644
+index aa0cf0da162c5e4d20568180115de410068f8da3..ffb4276 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -260,10 +260,13 @@ var SerializerState = class extends Stack {
+@@ -63,11 +63,22 @@ var ParserState = class extends Stack {
+ 		this.#maybeMerge = (a, b) => {
+ 			if (this.#hasText(a) && this.#hasText(b) && Mark.sameSet(a.marks, b.marks)) return this.schema.text(a.text + b.text, a.marks);
+ 		};
++		// The node and mark types in the order the spread reads them: listed again only when the
++		// schema's lists change, not for each mdast node the parse matches.
++		let targets;
++		let targetNodes;
++		let targetMarks;
+ 		this.#matchTarget = (node) => {
+-			const result = Object.values({
+-				...this.schema.nodes,
+-				...this.schema.marks
+-			}).find((x) => {
++			const { nodes, marks } = this.schema;
++			if (nodes !== targetNodes || marks !== targetMarks) {
++				targetNodes = nodes;
++				targetMarks = marks;
++				targets = Object.values({
++					...nodes,
++					...marks
++				});
++			}
++			const result = targets.find((x) => {
+ 				return x.spec.parseMarkdown.match(node);
+ 			});
+ 			if (!result) throw parserMatchError(node);
+@@ -260,10 +271,13 @@ var SerializerState = class extends Stack {
  							...prevRest,
  							children: [...prevChildren, ...currChildren]
  						};
@@ -18,7 +45,7 @@ index aa0cf0da162c5e4d20568180115de410068f8da3..23395f5ed7e3c0a4214dd506cba2a8d7
  			}, []);
  			return node;
  		};
-@@ -344,7 +347,7 @@ var SerializerState = class extends Stack {
+@@ -344,7 +358,7 @@ var SerializerState = class extends Stack {
  			}
  			if (index < 0) return;
  			this.#openMarks.splice(index, 1);
