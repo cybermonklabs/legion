@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -189,12 +190,9 @@ search:
 	}
 }
 
-// u0085Table is a table of rows rows behind a header cell holding a\u0085, a strong a and an
-// emphasis ~, each held with `*`, and a body cell of `a` in each other row. Of the paragraphs and
-// tables a probe of the writer's spellings beside U+0085 tried (strong, emphasis and strikethrough
-// held with either marker, links split by them, U+1FFFE and U+000B beside them), this one's longest
-// writing passes its kept markdown by the most: every row is padded to the header's widest spelling.
-func u0085Table(t *testing.T, rows int) *Node {
+// headerTable is a table of rows rows: a header cell holding header, the JSON of its runs, and a
+// cell of `a` in each other row, which the writer pads to the header cell's width.
+func headerTable(t *testing.T, header []any, rows int) *Node {
 	t.Helper()
 	cell := func(kind string, content []any) map[string]any {
 		return map[string]any{
@@ -203,10 +201,6 @@ func u0085Table(t *testing.T, rows int) *Node {
 			"content": []any{map[string]any{"type": "paragraph", "content": content}},
 		}
 	}
-	marked := func(text, mark string) map[string]any {
-		return map[string]any{"type": "text", "text": text, "marks": []any{map[string]any{"type": mark, "attrs": map[string]any{"marker": "*"}}}}
-	}
-	header := []any{map[string]any{"type": "text", "text": "a\u0085"}, marked("a", "strong"), marked("~", "emphasis")}
 	children := []any{map[string]any{"type": "table_header_row", "content": []any{cell("table_header", header)}}}
 	for len(children) < rows {
 		children = append(children, map[string]any{"type": "table_row", "content": []any{
@@ -224,66 +218,87 @@ func u0085Table(t *testing.T, rows int) *Node {
 	return doc
 }
 
-// longestWriting is the fewest UTF-16 units a ceiling may hold doc's writings to and still write
-// it, starting the search at above: the most any of its writings assembles.
-func longestWriting(t *testing.T, doc *Node, above int) int {
-	t.Helper()
-	writes := func(ceiling int) bool {
-		_, err := renderViaEngine(doc, maxSpanCells, engineWriting{validate: true, ceiling: ceiling})
-		if err != nil && !errors.Is(err, ErrRenderTooLarge) {
-			t.Fatalf("a write within %d units: %v", ceiling, err)
-		}
-		return err == nil
+// linkedStrongRuns is the runs of one link to a 2,000-character address whose words are pieces
+// runs of a word and a strong word that closes on U+0085, as JSON: a strong mark cannot close on
+// U+0085, and every row of a table is padded to the width of a header holding these runs.
+func linkedStrongRuns(pieces int) []any {
+	link := map[string]any{"type": "link", "attrs": map[string]any{"href": "https://example.test/" + strings.Repeat("u", 2000), "title": nil}}
+	strong := map[string]any{"type": "strong", "attrs": map[string]any{"marker": "*"}}
+	var runs []any
+	for piece := range pieces {
+		runs = append(runs,
+			map[string]any{"type": "text", "text": fmt.Sprintf("w%d", piece), "marks": []any{link}},
+			map[string]any{"type": "text", "text": fmt.Sprintf("s%d\u0085", piece), "marks": []any{link, strong}},
+		)
 	}
-	low, high := 1, above
-	for !writes(high) {
-		low, high = high+1, 2*high
-	}
-	for low < high {
-		if middle := (low + high) / 2; writes(middle) {
-			high = middle
-		} else {
-			low = middle + 1
-		}
-	}
-	return high
+	return runs
 }
 
-// Beside U+0085 the serializer may write a document more than once, in other spellings of the
-// textblocks there, and each writing is held to builtTreeCeiling (builtTreeCeiling says why no
-// multiple covers every such tree). This measures the worst the probe found, a table whose rows
-// are padded to its header's longest spelling: its longest writing passes its kept markdown, by
-// about 6% (the ratio is logged), within the 9/4 builtTreeCeiling allows. Grown to a markdown just
-// under MaxDocumentBytes, a stop at MaxDocumentBytes refuses it, and RenderBuiltTree writes it as
-// Render does.
-func TestRenderBuiltTreeMeasuresTheLongestWritingBesideU0085(t *testing.T) {
-	t.Parallel()
-	small := u0085Table(t, 50)
-	kept, err := Render(small)
-	if err != nil {
-		t.Fatal(err)
+// rowsWithin is the most rows table(rows) may hold while its markdown fits MaxDocumentBytes, where
+// each row past the first adds the same bytes.
+func rowsWithin(t *testing.T, table func(rows int) *Node) int {
+	t.Helper()
+	size := func(rows int) int {
+		markdown, err := Render(table(rows))
+		if err != nil {
+			t.Fatalf("Render of %d rows: %v", rows, err)
+		}
+		return len(markdown)
 	}
-	longest := longestWriting(t, small, 2*len(kept))
-	t.Logf("50 rows: the longest writing assembles %d units, the kept markdown is %d bytes, %.4f times", longest, len(kept), float64(longest)/float64(len(kept)))
-	if longest <= len(kept) || 4*longest > 9*len(kept) {
-		t.Fatalf("the longest writing is %d units for %d bytes kept, want more than the kept markdown and at most 9/4 of it", longest, len(kept))
-	}
+	two, twelve := size(2), size(12)
+	return 2 + (MaxDocumentBytes-two)/((twelve-two)/10)
+}
 
-	one, err := Render(u0085Table(t, 2))
+// A strong mark that closes on U+0085 cannot be written as a strong mark, and the writer's
+// exception writes its words without it; no other spelling reads back as the tree. That writing is
+// the one kept, and RenderBuiltTree keeps it as Render does, at the size of a whole document: a tree
+// is refused by its size alone.
+func TestRenderBuiltTreeKeepsTheWritingThatLosesAMarkBesideU0085(t *testing.T) {
+	t.Parallel()
+	paragraph := &Node{Type: "paragraph", Children: []*Node{
+		{Type: "text", Text: "x"},
+		{Type: "text", Text: "Zed\u0085", Marks: []Mark{{Type: "strong"}}},
+		{Type: "text", Text: "y"},
+	}}
+	filler := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", MaxDocumentBytes-1000)}}}
+	doc := &Node{Type: "doc", Children: []*Node{filler, paragraph}}
+	want, err := Render(doc)
+	if err != nil || len(want) > MaxDocumentBytes {
+		t.Fatalf("Render = %d bytes, %v; want a document within %d", len(want), err, MaxDocumentBytes)
+	}
+	read, err := Parse(want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	perRow := (len(kept) - len(one)) / 48
-	doc := u0085Table(t, 2+(MaxDocumentBytes-len(one))/perRow)
-	want, err := Render(doc)
-	if err != nil || len(want) > MaxDocumentBytes || len(want)+2*perRow <= MaxDocumentBytes {
-		t.Fatalf("the grown table renders %d bytes (%v), want just under %d", len(want), err, MaxDocumentBytes)
-	}
-	if _, err := renderViaEngine(doc, maxSpanCells, engineWriting{validate: true, ceiling: MaxDocumentBytes}); !errors.Is(err, ErrRenderTooLarge) {
-		t.Fatalf("a stop at MaxDocumentBytes answered %v, want ErrRenderTooLarge: the grown table shows no writing past its markdown", err)
+	if last := read.Children[len(read.Children)-1]; len(last.Children) != 1 || len(last.Children[0].Marks) != 0 {
+		t.Fatalf("the paragraph reads back as %+v, want its words without the strong mark", last.Children)
 	}
 	written, err := RenderBuiltTree(doc)
 	if err != nil || written != want {
-		t.Fatalf("RenderBuiltTree of the grown table = %d bytes, %v; want Render's %d", len(written), err, len(want))
+		t.Fatalf("RenderBuiltTree = %d bytes, %v; want Render's %d bytes", len(written), err, len(want))
+	}
+}
+
+// A table whose header holds a link to a 2,000-character address, written in many pieces of which
+// each strong one closes on U+0085, is a whole document's worth of markdown at a few hundred rows,
+// every row padded to the header. Within MaxDocumentBytes it is written as Render writes it; with
+// twice the rows its kept writing passes MaxDocumentBytes, and the tree is refused.
+// mdengine's TestAWriteWithinItsCeilingSkipsASpellingThatPassesIt holds a writing longer than the
+// one kept to the ceiling.
+func TestRenderBuiltTreeStoresALinkedTableBesideU0085AndRefusesItPastTheCap(t *testing.T) {
+	t.Parallel()
+	table := func(rows int) *Node { return headerTable(t, linkedStrongRuns(20), rows) }
+	rows := rowsWithin(t, table)
+	doc := table(rows)
+	want, err := Render(doc)
+	if err != nil || len(want) > MaxDocumentBytes {
+		t.Fatalf("Render of %d rows = %d bytes, %v; want a document within %d", rows, len(want), err, MaxDocumentBytes)
+	}
+	written, err := RenderBuiltTree(doc)
+	if err != nil || written != want {
+		t.Fatalf("RenderBuiltTree of %d rows = %d bytes, %v; want Render's %d bytes", rows, len(written), err, len(want))
+	}
+	if _, err := RenderBuiltTree(table(2 * rows)); !errors.Is(err, ErrRenderTooLarge) {
+		t.Fatalf("RenderBuiltTree of %d rows = %v, want ErrRenderTooLarge", 2*rows, err)
 	}
 }

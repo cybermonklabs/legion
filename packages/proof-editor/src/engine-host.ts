@@ -36,6 +36,7 @@ import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-chec
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
+import { PastTheCeiling } from "./writing-ceiling.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
 const SYNTAX_READ = Symbol("syntax read");
@@ -926,15 +927,6 @@ function lineBounds(text: string): { readonly starts: number[]; readonly ends: n
   }
   ends.push(text.length);
   return { starts, ends };
-}
-
-/** What a write given a ceiling throws where the output one of its writings has assembled passes
- *  the ceiling (`WritingBound`). The host answers it as the write's refusal of the kind `ceiling`,
- *  as a read answers the element stop it throws (./element-stop.ts). */
-class PastTheCeiling extends Error {
-  constructor(readonly ceiling: number) {
-    super(`the writing passed ${ceiling} UTF-16 units of Markdown`);
-  }
 }
 
 /** A part of a writing that the writer is assembling, in UTF-16 units. */
