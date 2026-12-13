@@ -49,4 +49,5 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go background.WarmCommentLists(ctx)
 }

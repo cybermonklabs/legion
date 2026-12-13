@@ -170,6 +170,14 @@ func (c *commentListCache) forget() {
 	c.held = 0
 }
 
+// nearlyFull says whether the kept lists hold three quarters of their bound, past which a list a
+// starting server warms (warmCommentLists) would push out lists that readers read.
+func (c *commentListCache) nearlyFull() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.held >= c.limit/4*3
+}
+
 // commentListAnswer is the list owner answers at the present, scoped to filter and read with or
 // without its display trees, built from the list kept for it where there is one and whole
 // otherwise; basis is what the request's validator was read from. The list is kept for the next

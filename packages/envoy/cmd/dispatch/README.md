@@ -3033,6 +3033,12 @@ The per-feature listeners (the delivery live hub, the event stream relay and the
 Each pass of the settlement resumption arms at most 50 owed documents, closed and open issues' alike: first the documents that no pass tried, then the documents that a pass tried, oldest try first.
 The pass records each try in the database (`doc_settlements_pending.tried_at`), so the process that takes the lease next reads the same record.
 
+**The comment-list warm-up** (`api.Background.WarmCommentLists`, `internal/dispatch/api/comment_list_warm.go`) runs once in each process, with no lease, since each process keeps its comment lists in its own memory.
+After a random wait under 30 s, so that the two processes of a deploy do not build at once, it reads the issues with an event in the last 7 days and at least 10 comments, the largest first, at most 200.
+It builds each one's browser list (display trees, no `?artifact=` scope) as a read would, one at a time, and after each build waits as long as the build took, so it holds at most half of one connection.
+It stops at the end of that list, when the process shuts down, or when the kept lists hold three quarters of their bound, and logs `dispatch: warmed comment lists` with how many lists it built (`lists`), how many it counted (`counted`) and its time (`elapsed_ms`).
+A list it could not build is logged at WARN and left to its first read.
+
 **The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.

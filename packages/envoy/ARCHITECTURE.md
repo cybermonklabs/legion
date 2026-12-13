@@ -70,6 +70,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - A process keeps in memory only what it can build again from Postgres: the display trees, the list answers and the comment lists it built, each held to a share of the process's memory limit (`internal/dispatch/memorybudget`).
   The next build of a kept comment list reads only the comments marked since (`comment_list_marks`, `internal/dispatch/api/comment_list_rows.go`).
+  A process that starts builds, one at a time and paced, the comment lists of the issues with a recent event and the most comments, so their first reads build from a kept list (`internal/dispatch/api/comment_list_warm.go`).
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 

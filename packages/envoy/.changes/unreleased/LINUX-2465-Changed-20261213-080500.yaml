@@ -11,4 +11,7 @@ body: |-
   `memory.max`), between 64 MiB and 1 GiB; they were each held to 64 MiB. `GET /api/v1/asks/{id}`
   reads the ask's inbound count and its parts' ids in one round trip, and takes the count's generic
   plan from a connection's first read instead of planning it afresh for each of the first five.
+  A process that starts builds the browser's comment list of each issue with an event in the last
+  7 days and at least 10 comments, the largest first and at most 200 of them, one at a time with a
+  pause as long as each build, so their first reads after a deploy build from the kept list.
 time: 2026-12-13T08:05:00Z

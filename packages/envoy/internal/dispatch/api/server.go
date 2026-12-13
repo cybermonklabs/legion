@@ -822,6 +822,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 		EventHorizon:      s.horizon,
 		PostSystemMessage: s.postSystemMessage,
 		PrepareOpenAPI:    s.openAPI.load,
+		WarmCommentLists:  func(ctx context.Context) { s.warmCommentLists(ctx, commentListWarm) },
 	}
 }
 
@@ -857,6 +858,10 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// WarmCommentLists builds the comment lists a starting process keeps for the readers to come
+	// (warmCommentLists), paced, until ctx ends or the lists are built. The process runs it once,
+	// as it starts serving.
+	WarmCommentLists func(context.Context)
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
