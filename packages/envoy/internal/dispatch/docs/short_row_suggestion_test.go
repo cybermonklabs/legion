@@ -47,7 +47,7 @@ func TestASuggestionInsideAShortRowPadsEachShortRowAtItsEnd(t *testing.T) {
 			if _, _, ok := pmdoc.FindMark(liveTree(t, service, artifactID), "proofSuggestion", "s1"); ok {
 				t.Fatalf("the suggestion's mark survived %s", test.name)
 			}
-			waitForDocumentText(t, service, artifactID, "| H1 | H2 |\n| --- | --- |\n| A | B |\n| X |  |\n| Y |  |\n| C | D |\n")
+			waitForDocumentText(t, service, artifactID, "| H1 | H2 |\n| -- | -- |\n| A  | B  |\n| X  |    |\n| Y  |    |\n| C  | D  |\n")
 		})
 	}
 }
@@ -72,7 +72,7 @@ func TestRejectingAnInsertIntoTheHeaderRowPadsOnlyThatRowAtItsStart(t *testing.T
 	}
 
 	assertLiveCells(t, service, artifactID, [][]string{{"", "H2"}, {"A", "B"}, {"X", ""}})
-	waitForDocumentText(t, service, artifactID, "Intro H1\n\n|  | H2 |\n| --- | --- |\n| A | B |\n| X |  |\n")
+	waitForDocumentText(t, service, artifactID, "Intro H1\n\n|   | H2 |\n| - | -- |\n| A | B  |\n| X |    |\n")
 }
 
 // shortenLiveRows leaves each of rows, the header row 0, of the live document's one table with its

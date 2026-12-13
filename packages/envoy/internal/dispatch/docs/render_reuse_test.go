@@ -864,7 +864,7 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 			return appendBlocks(t, "A paragraph the browser typed.\n")
 		}},
 		{name: "delete only", deleteOnly: true, edit: func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
-			return dropBlock(t, "- Bullet 9 alpha")
+			return dropBlock(t, "* Bullet 9 alpha")
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

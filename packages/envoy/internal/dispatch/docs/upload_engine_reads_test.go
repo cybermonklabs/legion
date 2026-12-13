@@ -16,6 +16,7 @@ import (
 // references are found by, as c-engine-limits' repeated upload does. It runs alone, since the
 // engine's count is the process's.
 func TestARepeatedUploadOfItsOwnRenderingReadsTheEngineThreeTimes(t *testing.T) {
+	// Not parallel: it counts the shared engine's reads (mdengine.Shared().Reads), which every test beside it adds to.
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "# Uploads\n")
 	alice := model.Actor{Kind: "user", ID: "alice"}
