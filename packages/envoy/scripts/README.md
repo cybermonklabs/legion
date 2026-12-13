@@ -19,17 +19,56 @@ Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL`
 `DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
 All path arguments are absolute.
 The full build, cross-release rows, two-command proof, long build and control runs belong in
-`broker-multiprocess` CI, not an issue pod.
+the one `broker-multiprocess` CI job, not an issue pod.
+The job runs `maintenance`, `locks` and `schema` under its 60-minute job and 45-minute tagged-test guards.
+A pull request runs graph-reached work admitted by `.github/ci/pull-request-held-back.json`; labels do not override placement.
+Merge groups, scheduled runs and ordinary dispatches request the full eligible configured population.
+The `broker-multiprocess` unit is held back on pull requests; it still runs in merge groups.
 `build --broker-only` builds the broker and agent-secrets without a driver or controls.
 
 `maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
-that leaves a pending concurrent-index file unexecuted and unrecorded, a failed or interrupted
+that builds pending `0061`/`0062` under `8330002`, rechecks their recorded state under that key,
+and leaves a pending timestamped concurrent-index file unexecuted and unrecorded, a failed or interrupted
 build left unrecorded, a real concurrent build active beyond 300 seconds while the previous
 serving broker serves within its unchanged startup bound, interruption/INVALID-index repair,
 real grant-log work-pool saturation and connection hooks, work redial after a
 password-authenticated role's token changes (the first token refused with 28P01 on the work
 pool's route, each of two held new work backends minting and signing in with the changed one),
 two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
+The closed-set boot holds a database writer on each of `0061` and `0062`, as the explicit-runner
+hold does, and observes each build after its `pg_stat_progress_create_index` row appears.
+Its `pg_locks`/`pg_stat_activity` monitor samples every 20 ms through the first sample after
+health 200; a gap above 100 ms or no active build sample makes `closed-set-boot-lock` UNKNOWN.
+During each build or cleanup the backend must hold granted `8330002` and no granted `8330001`.
+`closed-set-boot-release` checks every boot backend after the last version record's 100 ms grace,
+and the first post-health sample without that grace, then captures every statement of another
+boot on the fully recorded database and requires no try of `8330002`.
+The separate `closed-set-recheck` run starts a head boot after explicit migrate's held `0061`
+build has a progress row.
+The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or
+version statement while the key is held, and none after explicit migrate records `0061`.
+Explicit migrate's record must precede its unlock.
+`closed-set-builder-exclusion` runs both start orders against the predecessor.
+Each first builder's `0061` build is held database-side; the second starts after its progress row.
+Both builders' complete statement records, not samples or final index state, decide exclusion.
+In the boot-first order, `closed-set-idle-retry` requires a refused explicit try, no sampled
+ungranted `8330002`, no open statement or transaction between tries, no cleanup of the
+in-progress INVALID index and no `0061` build after the boot's record.
+It records that `0061` indexes `oauth_access_tokens` and that the old build permits the explicit
+transactional prefix to reach its mixed-key acquisition; either missing fact makes it UNKNOWN.
+The statement records reuse `ciphertest/pgrelay`, including prepared and short statements and
+the PostgreSQL result of each try, without recording Bind parameter values.
+`runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no
+granted or waiting `8330002` while B retries the migration-runner class.
+Runner A's held build is the timestamped fixture, not a closed-set file.
+Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key,
+block on the mixed key, retain it during the long unrelated build, or take it before the runner
+class; only the corresponding sampled or statement-recorded cause catches each control.
+During the long timestamped build, the predecessor's boot serves within its 300-second bound while
+explicit `migrate` holds `8330002` only around the closed-set files
+(`old-boot-progress-unrelated-build`).
+The predecessor is the `BASELINE_SHA` broker the release builder makes; its own `0061`/`0062` must
+match head's byte for byte, and its build stamp must name that commit.
 The previous serving broker starts once the builder's `pg_stat_progress_create_index` row shows
 the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the
 route's login and enrollment.
@@ -53,6 +92,7 @@ migration-runner unlock expression, before forwarding its Parse or Query frame.
 It suppresses only the unlock's result rows, not an ordinal response after a counted commit.
 Membership checks pass unchanged, and CommandComplete, ReadyForQuery and both sockets remain
 intact so that only the command's uncertain-unlock cleanup can dispose of the backend.
+The disposal property also drops the answer to `8330002`'s unlock after `0061` and requires the reported error, the closed backend, and no `0062` statement or `DISCARD ALL` after it.
 Runner A of the two-command proof is the same kind of target, compiled from the probe source.
 Its writer holds it after it reports every migration applied, which it does only after
 PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
@@ -64,8 +104,18 @@ the image `testdata/audit-previous-broker-image` pins, records the image and dig
 Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
 
 `locks` drives each release's actual flow for every deployed advisory class and proves `TryHold` is nonblocking on real PostgreSQL.
+The `mixed-migration` row runs the merge-base release's serving boot and the head's explicit
+`migrate` on pending closed numbered concurrent files.
+It observes repeated idle tries with no open transaction, snapshot or advisory waiter, rather than
+requiring a blocked `pg_locks` waiter.
+Explicit migrate holds the canonical `MigrationRunner()` class for its whole run and takes
+`MixedMigration()` (`8330002`) second only across each shared `0061`/`0062` check, build and record.
+Serving boot builds those two under `MixedMigration()` when still pending; both runners leave
+timestamped concurrent builds to `envoy-broker migrate`.
+The explicit runner acknowledges the compatibility unlock before unrelated index or initialization
+work, so a merge-base boot can progress while that later work runs.
 The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
-The onepassword-budget row runs that release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
+The onepassword-budget row runs each release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
 `schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
 Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
 CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh`.
@@ -85,6 +135,18 @@ A control runs the same driver for its literal `must_fail` and `must_pass` prope
 unrelated control does not repeat the 305-second observation.
 Each required named test must emit its own terminal event and every required property must
 have evidence; missing input, a skip or a package-only pass is unjudged.
+The CI parent check reads `cipherd_test`'s result and cache provenance from
+`bazel-test/broker-multiprocess-broker-multiprocess-1/test-results.jsonl`.
+It joins each row marked `executed` to
+`go-test-events/bazel/broker-multiprocess-broker-multiprocess-1/executed.jsonl` by the complete BEP id.
+Each executed result must map to exactly one existing, nonempty event file.
+The join keeps configuration, run, shard and attempt distinct, so another result's passing events or top-level log cannot replace missing evidence.
+A cache-only result supplies no execution events for the parent check.
+It requires `TestAuditRuntimeMaintenancePrerequisite`,
+`TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass` and
+`TestTheMergeBaseBrokerServesOnTheHeadSchema` each to pass in
+`github.com/sjawhar/envoy/cmd/cipherd`.
+The target inherits the existing `external` tag through `test_tags`, so a cached pass cannot replace those execution events.
 An unrelated failure or an unfinished scenario cannot count as a caught control.
 The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
 not raw process logs, requests or credentials.
@@ -257,7 +319,7 @@ Missing evidence takes precedence over a measured failure, and a skip or smoke-o
 ### Retained process inputs
 
 Run process modes on an external disposable proof worker, not an issue pod.
-`pending`, `skew`, `held`, `reread`, `page-accounting` and `membership-migrate` invoke their named `TestCipherd…Process` drivers with `ACTION=run`.
+`pending`, `skew`, `held`, `page-accounting` and `membership-migrate` invoke their named `TestCipherd…Process` drivers with `ACTION=run`.
 The wrapper sets each driver's exact prefixed `SOURCE_ROOT`, `INPUTS`, `CAPTURE` and `LABEL` variables.
 Head must finish with passing native and structured evidence before the wrapper starts any control executable.
 A failed or incomplete head ends that mode, retaining its FAIL or UNKNOWN verdict.
@@ -266,7 +328,7 @@ The first uncaught or incomplete control ends the remaining control sequence for
 Completed evidence is retained; missing or unrun controls remain unproven, never passed.
 A passing head followed by caught controls still runs the full declared inventory.
 The wrapper requires both the native named terminal test event and the driver's single final `evidence.jsonl` summary.
-It records `test-exit-code` for the held/reread controls' passing-head checks.
+It records `test-exit-code` for the held controls' passing-head checks.
 Raw test output stays in private temporary storage; only safe structured driver records and native terminal events enter the report.
 
 For head, `--binaries` names either the retained input directory, its parent containing `head`, or a collection containing `MODE/head`.
@@ -274,8 +336,7 @@ For controls, `--mutants-dir` contains `LABEL` directories, optionally under `MO
 Skew uses the pending build's inputs.
 Each retained input directory holds `manifest.json` and `bin/driver`, plus every executable its existing driver requires.
 The pending, page-accounting and membership builders already retain `bin/driver`.
-For held and reread, retain the exact external test executable used for the build at `bin/driver` as well.
-Reread verifies that executable against the builder's `driver_sha256`.
+For held, retain the exact external test executable used for the build at `bin/driver` as well.
 The wrapper checks retained executable digests; the actual drivers check source, overlay and baseline identity again.
 No supplied executable has a build fallback.
 
@@ -285,8 +346,17 @@ Otherwise the retained manifest's baseline, then the explicitly supplied `BASELI
 Page accounting passes `PAGE_ACCOUNTING_SCALE` (default `full`) and the explicitly supplied `PAGE_ACCOUNTING_MEMBERSHIP_MIGRATE_REF`.
 A smoke run remains UNKNOWN.
 The full M3 run requires that reference to same-head M4 evidence.
-`all` runs all seven non-readiness modes in separate subdirectories, placing membership before page accounting to supply that reference.
-Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths.
+Page accounting retains thirteen controls, including `changed_tenfold_stream` and `dropped_membership_indexes`.
+Both use head executables through the existing input manifests and run at full tenfold scale as well as one-times.
+The changed-stream control adds one eligible record only in its disposable tenfold arm and must fail the independently computed cross-scale list comparison for that addition.
+The dropped-index control removes all four active membership-family indexes and must fail the selection budget on an otherwise correct actual broker page, in every required replay mode and physical state at both scales.
+Missing labels, incomplete observations, surviving controls and unrelated failures cannot produce exit 0.
+`cmd/cipherd/README.md` describes the complete comparisons and causal observations.
+`all` runs six modes in separate subdirectories: `plans`, `pending`, `skew`, `held`, `membership-migrate` and `page-accounting`.
+It places membership before page accounting to supply that reference.
+Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths for those executed modes only.
+R4's separately allocated direct proof is `TestCipherdRereadProcess`, documented in “Actual-process reread driver” below.
+There is no `reread` wrapper mode.
 The membership mode includes the fresh serving-boot component and requires twenty retained controls: its original fifteen, `fresh-boot-delayed-marker`, `fresh-boot-extra-probe`, `fresh-boot-cached-fallback`, `early-active-trigger` and `first-cutover-only`.
 `cmd/cipherd/README.md` describes their exact intended assertion failures and the separately named component-only entrypoint.
 The component-only entrypoint writes `component-summary`, not the whole-M4 `summary` consumed here or by M3.
@@ -345,7 +415,7 @@ Selection is required for every batch, and loading is required whenever the sele
 Both phases must name the same distinct candidate IDs, in the same order, and the count must equal their length.
 Duplicate phases, duplicate IDs and multiplied counts are refused.
 Loading's complete EXPLAIN envelope must include `Serialization` with its outside-root shared hit/read counters, which are added once to its Plan root.
-The bounds are `C <= 101`, `S < 457`, `H <= 41*C`, `C == 0 => H == 0`, and `T = S + H <= 4597`.
+The bounds are `C <= 101`, `S < 457`, `H <= 44*C`, `C == 0 => H == 0`, and `T = S + H <= 4900`.
 Missing raw plans, producer inputs or observations are UNKNOWN; measured bound or provenance violations fail.
 The wrapper neither collects production data nor supplies an unimplemented sampler/export producer.
 
@@ -628,6 +698,73 @@ NATS consumer. The NATS server is a process of this checkout's own build,
 stopped on exit with the listener and the two fake clients. CI runs it as the
 `envoy-e2e-local` job of `.github/workflows/ci.yaml` on every change that reaches
 a file the run reads (`//.github/ci/jobs:envoy-e2e-local_steps` holds them).
+
+## scrub-github-fixture
+
+Scrubs one recorded GitHub webhook body (JSON) for the load corpus
+(`fixtures/github/recorded/`), so the body holds no real host, login, email or id. It reads the body
+from a path, or from standard input with none or `-`, and writes the scrubbed body to standard
+output in jq's own form (two spaces of indentation, the keys in their input order).
+
+```bash
+packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
+```
+
+Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
+Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority, in the `git@` user of a `git@<host>:<path>` address and in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`, which name no user; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+A URL's authority, after its userinfo, ends where the generator's scan ends one: at its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is such a word.
+Each URL's host, and the host of each
+git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
+`example.invalid`, with `git@` kept and the organization's id mapped as below.
+Each email becomes `<scrubbed login>@example.invalid`.
+A GitHub noreply email, including `<digits>+<login>[bot]@users.noreply.github.com`, reuses the
+login's number without its numeric prefix or `[bot]` suffix.
+Each number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or
+`*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`. The same input value takes the same output value
+everywhere in one body. An id value also maps as a whole numeric token in a string, including URL
+paths and queries, `org-<digits>@` users and noreply address users; known id forms without a field get a
+new fixed value, and a whole string equal to a node id takes that node id's value. Issue, pull
+request, milestone and attempt URL numbers, avatar versions, ports, diff hunk headers and the SPDX
+slug's version in a repository's `license.url` (`/licenses/gpl-3.0`) stay; in other text, every number
+equal to no id stays too. SHA letter-and-digit runs and the hex references in a
+`compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
+A workflow job's whole `GitHub Actions <n>` runner name is also an id form when <n> equals that
+job's `runner_id`; its number takes the runner id's fixed value.
+The id rewrite reads the text as it came in, as the id checks do.
+It writes each login's word as the login's value and keeps each email whole, so an id never changes a login's or email's digits.
+The host and email rewrites that follow replace a whole host or email, and no login is rewritten after the id rewrite, so no later rewrite turns a number the id rewrite wrote into another.
+A run of sentence or markdown punctuation (`.` `,` `)` `]` `'` `` ` `` `*` `!` `?` `;` `:`) that ends a URL is no part of the URL, so the number before it is read as a path segment or query value like any other, and the punctuation stays.
+
+It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
+error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP address, a
+`<user>@<host>:` address whose user is neither `git` nor `org-<digits>`, a digits-only URL path
+segment or query value outside a known id or non-id context whose number equals no id in the
+body, and an id-equal numeric token outside a recognized id form in a field a consumer reads.
+When no such rule refuses the body, it writes the body it would write to its work directory, runs the corpus generator's scan on it (`webhook-corpus scan`, `loadtest/cmd/webhook-corpus/README.md`) and refuses each finding the same way, `<field>: <what>` as the scan prints it: a host other than `example.invalid`, a string shaped as a credential, or a login it did not write.
+The scan reads a dotted name left outside a URL's scheme and authority, an email or a git address as a host when its last label is a top-level domain in the public suffix list's ICANN section, or `.internal` or `.local`, so `github.com/octocat` or `mycompany.de` in a text, and `github.com` after an `@` that begins no email, as in `<name>@github.com`, are refused.
+Such a name is found wherever it starts, after a `.`, a backtick or a `]` too, and a `\.` (an escaped period) parts its labels as a `.` does, so the rest of a host that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``) is refused.
+A label may hold letters of any script, and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.` does.
+The scan converts the name with `golang.org/x/net/idna` before the public-suffix lookup, so `evil.рф` is looked up as `evil.xn--p1ai` and refused as `evil.рф`, as are `evil.中国` and `evil。de`, and it refuses a name that cannot be converted, such as `ab--cd.zz`, whose label has `--` in its third and fourth places.
+The scan reads a URL's path, query and fragment as it reads any other text, so the `notes.md` of `https://github.com/o/r/blob/main/notes.md` is refused.
+The scrub rewrites a host only where it stands as a URL's authority, an email's host or a git address's host, so the scan is the only guard against a host written inside a path, as in `https://example.invalid/redirect/evil.de/x`.
+A name that equals a file-name token of the scan's exemption list, whole and as written (`README.md`), is no host, and a file name that a recorded body needs, in a URL's path as in any other text, passes only as such a token; the rule and the list live in `loadtest/cmd/webhook-corpus/scan.go`, so one rule refuses a host in the scrub and in the generator.
+A scan that cannot run (no Go, a build error, a scan that exits 2) refuses the body too, writing nothing: `could not run the generator's scan`, with the first line of its error.
+It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
+Field paths match case-insensitively for
+ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
+rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
+a usage error exits 2. It needs jq 1.7 or later.
+It also needs the generator's scan: the built generator binary that `WEBHOOK_CORPUS` names when it is set, or else Go, to `go run ./loadtest/cmd/webhook-corpus scan` from `packages/envoy`.
+
+A URL's userinfo runs to the last `@` before its path, query or fragment, as URL parsers read it, so a URL whose user is an email or whose password holds an `@` is refused whole, and no refusal prints a part of either.
+A URL glued to the character before it (`-https://user@host`) is refused for its userinfo too, `git@` included.
+
+`scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
+payload-examples through it and compares the output with the expected body byte for byte, reads the
+same body on standard input, checks a comment's text, and checks each refusal and exit status.
+It needs jq 1.7 or later, and Go when `WEBHOOK_CORPUS` is unset: it builds nothing, so each scrub it runs takes the scrub's own `go run` of the generator.
+Its Bazel target, `scrub_github_fixture_test`, holds the generator binary in its data and sets `WEBHOOK_CORPUS` to it, so each scrub there runs that binary.
+CI runs it in the `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`).
 
 ## e2e-refill.sh
 
@@ -3026,10 +3163,17 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 For a shallow scratch repository, fetch the requested SHA into it before running the script.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
-`--receipt <file>` writes the final receipt line, including its newline, to exactly `<file>` before printing the same line to standard error.
-The receipt says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
-The run fails without printing a success receipt if the file cannot be written; it creates no parent directory.
-Without `--receipt` it writes no receipt file, since callers that build in parallel must not share one.
+The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
+The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
+Each after it is `sha256sum`'s line, `<sha-256 in hex>  <path from <dir>>`, for one part a later test reads, in this order: `envoy-dispatch`, `dispatch.js`, `web/index.html`, and the entry chunk `web/assets/<name>.js`, the one `<script type="module" crossorigin src="/assets/<name>.js"></script>` that `web/index.html` names.
+So a caller that reads only the receipt can compare those parts with another digest of them.
+A `--web-only` request lists only `web/index.html` and the entry chunk, also when `<dir>` holds a full build.
+A `web/index.html` that names no entry chunk, or more than one, fails the run without a receipt.
+`--receipt <file>` first retains a byte-exact snapshot of every immediate regular file in `web/assets/` whose name ends in `.js`, including empty files, in a new `<file>.scripts/` directory under the same base names.
+It excludes nested files and non-`.js` assets, and refuses an immediate `.js` symlink or other non-regular member, or an entry outside that immediate population.
+Both fresh and reused builds, including `--web-only`, write the snapshot before writing the unchanged receipt lines, each with its newline, to exactly `<file>` and then printing them.
+An existing `<file>.scripts`, a failed copy, or an unwritable receipt fails the run without printing a success receipt; the script creates no parent directory.
+Without `--receipt` it writes neither a receipt file nor a snapshot, since callers that build in parallel must not share one.
 `--resolve` rejects `--receipt`.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full

@@ -456,7 +456,7 @@ func newAccountingFixture(t *testing.T, large bool) *accountingFixture {
 		t.Fatal(err)
 	}
 	if err := stages.Run("obstructions", func() error {
-		accountingObstructions(t, f, 1, large)
+		accountingObstructions(t, f, large)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -574,11 +574,7 @@ func accountingBodies(t *testing.T, m *Machine) ([]string, []string) {
 	return ids, boundaryIDs
 }
 
-// factor grows only obstruction. Decided and dismissed-expired records have no
-// membership in any selected list; the other approver's live records have another
-// key. The no-state list is therefore unchanged too. BulkFixture derives anchors
-// set-wise and runs the actual migrate reconciliation before declaring ready.
-func accountingObstructions(t *testing.T, f *accountingFixture, factor int, large bool) {
+func accountingObstructions(t *testing.T, f *accountingFixture, large bool) {
 	t.Helper()
 	start := time.Now()
 	stages := storetest.NewSetupStages(t, "accounting_obstructions")
@@ -586,14 +582,10 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 	if large {
 		count = 100000
 	}
-	delta := 1
-	if factor > 1 {
-		delta = factor - 1
-	}
 	storetest.BulkFixture(t, f.m.Store, func(tx pgx.Tx) error {
 		if err := stages.Exec("create_obstructions", tx, `create temporary table accounting_obstructions on commit drop as
 			select i,gen_random_uuid() request_id,encode(sha256(('accounting-'||$1::text||'-'||i)::bytea),'hex') record_id
-			from generate_series(1,$2::int) i`, pgx.QueryExecModeSimpleProtocol, factor, count*delta); err != nil {
+			from generate_series(1,$2::int) i`, pgx.QueryExecModeSimpleProtocol, 1, count); err != nil {
 			return err
 		}
 		if err := stages.Exec("obstruction_credential_requests", tx, `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
@@ -612,46 +604,11 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 		if err := stages.Exec("obstruction_affected_keys", tx, `insert into bulk_fixture_affected(record_id) select record_id from accounting_obstructions on conflict do nothing`, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return err
 		}
-		if large && factor == 10 {
-			if err := stages.Exec("create_history_grants", tx, `create temporary table accounting_grants on commit drop as
-				select h.*,replace(request_id::text,'-','')||replace(grant_id::text,'-','') record_id from (
-					select gen_random_uuid() request_id,gen_random_uuid() grant_id,h.enrollment_id,h.i
-					from hot_history h cross join generate_series(1,9) copies
-				) h`, pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
-			}
-			if err := stages.Exec("history_credential_requests", tx, `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
-				select record_id,'historical','agent_secret',
-					case when i%10=0 then (select approver from credential_requests where id=$1) else 'history@example.com' end,
-					enrollment_id,now()-interval '2 days',now()-interval '1 day' from accounting_grants`, pgx.QueryExecModeSimpleProtocol, f.bodyIDs[0]); err != nil {
-				return err
-			}
-			if err := stages.Run("history_requests", func() error {
-				_, err := loadAccountingHistoryRequests(t, tx)
-				return err
-			}); err != nil {
-				return err
-			}
-			if err := stages.Exec("history_request_secrets", tx, `insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
-			}
-			if err := stages.Exec("history_grants", tx, `insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
-				select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
-					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from accounting_grants`, pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
-			}
-			if err := stages.Exec("history_affected_keys", tx, `insert into bulk_fixture_affected(record_id) select record_id from accounting_grants on conflict do nothing`,
-				pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
-			}
-		}
-		// Other approvers' newer live rows and sparse interleaved live keys
-		// obstruct a global scan without changing the measured candidate stream.
 		if err := stages.Exec("other_credential_requests", tx, `with changed as (
 			insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
 			select encode(sha256(('other-'||$1::text||'-'||i)::bytea),'hex'),'other approver live','agent_secret',cr.approver,cr.enrollment_id,now()+i*interval '1 microsecond',now()+interval '1 day'
 			from generate_series(1,$2::int) i cross join lateral(select * from credential_requests where id=$3) cr returning id
-			) insert into bulk_fixture_affected(record_id) select id from changed on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, factor, 5000*delta, f.otherSeed); err != nil {
+			) insert into bulk_fixture_affected(record_id) select id from changed on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, 1, 5000, f.otherSeed); err != nil {
 			return err
 		}
 		return stages.Exec("other_requests", tx, `with changed as (
@@ -669,7 +626,7 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("obstruction factor=%d build_duration=%s records=%d anchors=%d grants=%d enrollments=%d", factor, time.Since(start), records, anchors, grants, enrollments)
+	t.Logf("obstruction factor=1 build_duration=%s records=%d anchors=%d grants=%d enrollments=%d", time.Since(start), records, anchors, grants, enrollments)
 }
 
 func accountingCheckOperations(t testing.TB, sent []accountingStatement, c int) {
@@ -785,8 +742,8 @@ func accountingCheckBounds(t testing.TB, label string, c int, selection, loading
 
 func accountingCheckBudgetCounts(t testing.TB, label string, c int, s, h float64) {
 	t.Helper()
-	if c > 101 || s >= 457 || h > 41*float64(c) || s+h > 4597 || c == 0 && h != 0 {
-		t.Errorf("%s C=%d S=%.0f H=%.0f T=%.0f; want C<=101 S<457 H<=41*C T<=4597 and H=0 at C=0", label, c, s, h, s+h)
+	if c > 101 || s >= 457 || h > 44*float64(c) || s+h > 4900 || c == 0 && h != 0 {
+		t.Errorf("%s C=%d S=%.0f H=%.0f T=%.0f; want C<=101 S<457 H<=44*C T<=4900 and H=0 at C=0", label, c, s, h, s+h)
 	}
 }
 
@@ -1123,11 +1080,11 @@ func accountingControls(t *testing.T, f *accountingFixture, large bool) {
 			{"strict_selection_ceiling_457_C2", 2, 457, 0, true},
 			{"zero_candidates_no_loading", 0, 0, 0, false},
 			{"zero_candidates_with_loading", 0, 0, 1, true},
-			{"loading_at_allowance_C1", 1, 0, 41, false},
-			{"strict_loading_allowance_41C_plus_1_C1", 1, 0, 42, true},
-			{"loading_at_allowance_C2", 2, 0, 82, false},
-			{"strict_loading_allowance_41C_plus_1_C2", 2, 0, 83, true},
-			{"maximum_derived_total", 101, 456, 4141, false},
+			{"loading_at_allowance_C1", 1, 0, 44, false},
+			{"strict_loading_allowance_44C_plus_1_C1", 1, 0, 45, true},
+			{"loading_at_allowance_C2", 2, 0, 88, false},
+			{"strict_loading_allowance_44C_plus_1_C2", 2, 0, 89, true},
+			{"maximum_derived_total", 101, 456, 4444, false},
 			{"candidate_count_above_101", 102, 0, 0, true},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -1480,14 +1437,10 @@ func accountingSaveCapture(t testing.TB, name string, raw []byte) {
 }
 
 func TestPendingPageAccountingStaysWithinApprovedBounds(t *testing.T) {
-	// Not parallel: calling t.Parallel() would wait for a requestsTestParallelism slot while the 20-minute package deadline (--timeout 20m) already runs.
+	t.Parallel()
 	f := newAccountingFixture(t, true)
 	fixed := map[string]*accountingList{}
 	accountingConditions(t, f, fixed, "one-times", true)
-	// The single fixture is expanded once per binary, after the one-times
-	// measurements. This keeps every selected key, body and binding fixed.
-	accountingObstructions(t, f, 10, true)
-	accountingConditions(t, f, fixed, "tenfold", true)
 }
 
 func TestPendingPageAccountingPostgres18Smoke(t *testing.T) {

@@ -25,6 +25,11 @@ body: |-
   when a later page fails. The approval page keeps its 100-decision bound and exact count of
   unshown requests.
 
+  Serving boot retains the canonical closed-numbered concurrent-index exception
+  and stops before timestamped concurrent files. The explicit migration command
+  initializes membership on its same owned connection after every file commits
+  and the shared compatibility key is released, before whole-command cleanup.
+
   Local rig banner readers decode exports without readonly-variable errors when
   the caller keeps a readonly log binding.
 
@@ -44,6 +49,19 @@ body: |-
   collection with an ambiguous-database reason, while an ANALYZE in the fixture
   database invalidates it with a reason for a protected relation, a system
   catalog, an unresolved relation, or any other relation, and no progress row or
-  empty progress view accepts a backend. The full one-times and tenfold accounting
-  matrix runs before the package's parallel tests; the package's deadline is
-  unchanged.
+  empty progress view accepts a backend.
+
+  Page accounting enforces S<457, H<=44*C, C<=101 and T<=4900, including
+  outside-root serialization once and no loading at C=0. CI retains the full
+  one-times matrix and every one-times control as a parallel test. The actual-process
+  proof retains both history scales and compares independently derived candidate-key
+  and visible lists. Its changed_tenfold_stream control adds one eligible record in
+  its disposable tenfold arm and requires that exact cross-scale mismatch.
+  Its dropped_membership_indexes control retains the actual broker page and requires
+  selection-budget failure in every replay mode and physical state at both scales.
+  These fixture and index controls reuse the head executables.
+  Package, step and job deadlines are unchanged.
+
+  The hot-reads wrapper no longer has a reread mode. Its all report includes only
+  the six modes it runs. The direct reread-process proof is documented separately;
+  the wrapper adds no reread-specific runtime record. The held mode is unchanged.

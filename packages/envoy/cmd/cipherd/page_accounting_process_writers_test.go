@@ -109,7 +109,8 @@ func (s *pageAccountingSuite) writers(t *testing.T) {
 				s.vacuum(t)
 			}
 			for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
-				ok = s.walk(t, "writer/"+name, ada, states, 100) && ok
+				_, walked := s.walk(t, "writer/"+name, ada, states, 100)
+				ok = walked && ok
 			}
 		}
 		s.e.require(t, "writer/"+name, ok)
@@ -234,7 +235,8 @@ func (s *pageAccountingSuite) boundaries(t *testing.T) {
 			membershipSQL(t, s.db, `update page_accounting_clock.at set at=$1`, boundary.at.Add(delta))
 			ok := true
 			for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
-				ok = s.walk(t, fmt.Sprintf("exact_%s_boundary/%s", boundary.name, delta), "boundary-viewer@example.com", states, 100) && ok
+				_, walked := s.walk(t, fmt.Sprintf("exact_%s_boundary/%s", boundary.name, delta), "boundary-viewer@example.com", states, 100)
+				ok = walked && ok
 			}
 			var stored string
 			_ = s.db.QueryRow(t.Context(), `select state from requests where id=$1`, s.writerRequest).Scan(&stored)
@@ -250,7 +252,8 @@ func (s *pageAccountingSuite) boundaries(t *testing.T) {
 	}
 	s.e.write(t, map[string]any{"kind": "native-sweep", "command": cmd.Args, "exit_code": 0, "output": string(output), "at": deadline.Add(time.Microsecond)})
 	for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
-		s.e.require(t, "after_sweep/"+strings.Join(states, "+"), s.walk(t, "after_sweep", "boundary-viewer@example.com", states, 100))
+		_, ok := s.walk(t, "after_sweep", "boundary-viewer@example.com", states, 100)
+		s.e.require(t, "after_sweep/"+strings.Join(states, "+"), ok)
 	}
 	s.stop(t)
 	membershipSQL(t, s.db, `set search_path=public`)
@@ -480,7 +483,7 @@ create table page_accounting_lease_intent as select id,lease_expires_at,revoked_
 				s.vacuum(t)
 			}
 			for _, filter := range pageAccountingFilters() {
-				if !s.walk(t, "real_peer_guard_control", ada, filter.states, 100) {
+				if _, ok := s.walk(t, "real_peer_guard_control", ada, filter.states, 100); !ok {
 					t.Fatal("real peer page failed while expiry was guarded")
 				}
 			}

@@ -128,7 +128,6 @@ go_test(
         "mint_line_test.go",
         "minted_installations_test.go",
         "moved_session_test.go",
-        "page_accounting_history_test.go",
         "page_accounting_test.go",
         "page_session_test.go",
         "parallel_rule_test.go",

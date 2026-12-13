@@ -1,6 +1,7 @@
 // Package pgmigratetest holds the shared checks of Envoy's migration sets: embedding the whole
 // directory, recognizing the tables a migration touches, and holding the runner's first lock to
-// the locks each migration takes (CheckFirstLocksAgainstLocks).
+// the locks each migration takes (CheckFirstLocksAgainstLocks). Both runners' sets use numbers up
+// to their closing file and then UTC timestamps, held to migrationid.Check by their store tests.
 package pgmigratetest
 
 import (

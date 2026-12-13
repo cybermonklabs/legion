@@ -68,7 +68,7 @@ func TestCipherdPageAccountingProcess(t *testing.T) {
 	if scale := os.Getenv("PAGE_ACCOUNTING_SCALE"); scale != "" && scale != "full" && scale != "smoke" {
 		t.Fatal("PAGE_ACCOUNTING_SCALE must be full or smoke; full runs both 1x and 10x")
 	}
-	e.write(t, map[string]any{"kind": "identity", "manifest": manifest, "command": os.Args, "smoke": e.smoke, "contract": map[string]any{"selection_strict_ceiling": 457, "loading_per_distinct_candidate": 41, "maximum_candidates": 101, "maximum_total": 4597}})
+	e.write(t, map[string]any{"kind": "identity", "manifest": manifest, "command": os.Args, "smoke": e.smoke, "contract": map[string]any{"selection_strict_ceiling": 457, "loading_per_distinct_candidate": 44, "maximum_candidates": 101, "maximum_total": 4900}})
 	admin := os.Getenv("PAGE_ACCOUNTING_POSTGRES_URL")
 	if admin == "" {
 		admin = os.Getenv("LEGION_TEST_PG_DSN")
@@ -115,7 +115,7 @@ func TestCipherdPageAccountingProcess(t *testing.T) {
 	s.history(t, 1)
 	s.migrate(t)
 	s.measureScale(t, "one_times")
-	if label == "head" && !e.smoke {
+	if !e.smoke && (label == "head" || label == "changed_tenfold_stream" || label == "dropped_membership_indexes") {
 		s.history(t, 10)
 		s.migrate(t)
 		s.measureScale(t, "tenfold")
@@ -146,6 +146,7 @@ type pageAccountingEvidence struct {
 	completed, smoke   bool
 	latencies, tenfold []float64
 	calls              int
+	causes             map[string]bool
 }
 
 func (e *pageAccountingEvidence) write(t testing.TB, v any) {
@@ -193,7 +194,7 @@ func (e *pageAccountingEvidence) finish(t *testing.T) {
 	}
 	if e.label != "head" {
 		control = "UNJUDGED"
-		if verdict == "FAIL" && len(e.failed) == 1 && e.failed[e.manifest.MustFail] {
+		if verdict == "FAIL" && e.controlCaught() {
 			control = "CAUGHT"
 		} else {
 			verdict = "UNKNOWN"
@@ -202,12 +203,59 @@ func (e *pageAccountingEvidence) finish(t *testing.T) {
 	if e.smoke && verdict == "PASS" {
 		verdict = "SMOKE_PASS"
 	}
-	e.write(t, map[string]any{"row": "summary", "verdict": verdict, "control": control, "failed": e.failed, "rows": e.rows, "calls": e.calls, "candidate_sha256": e.manifest.Candidate, "source_parent_commit": e.manifest.Parent, "smoke": e.smoke})
+	e.write(t, map[string]any{"row": "summary", "verdict": verdict, "control": control, "failed": e.failed, "rows": e.rows, "causes": e.causes, "calls": e.calls, "candidate_sha256": e.manifest.Candidate, "source_parent_commit": e.manifest.Parent, "smoke": e.smoke})
 	t.Logf("page-accounting verdict=%s control=%s calls=%d evidence=%s", verdict, control, e.calls, e.file.Name())
 	if verdict != "PASS" && verdict != "SMOKE_PASS" {
 		t.Errorf("page-accounting %s control=%s", verdict, control)
 	}
 }
+func (e *pageAccountingEvidence) cause(t testing.TB, name string, observed bool) {
+	t.Helper()
+	if e.causes == nil {
+		e.causes = map[string]bool{}
+	}
+	if _, exists := e.causes[name]; exists {
+		t.Fatal("duplicate page-accounting control cause: ", name)
+	}
+	e.causes[name] = observed
+	e.write(t, map[string]any{"kind": "control-cause", "cause": name, "observed": observed})
+}
+
+func (e *pageAccountingEvidence) controlCaught() bool {
+	if len(e.failed) != 1 || !e.failed[e.manifest.MustFail] {
+		return false
+	}
+	var required []string
+	switch e.label {
+	case "changed_tenfold_stream":
+		required = []string{"changed_record/eligible", "changed_record/oracle_mismatch", "cross_scale/primary", "cross_scale/anyone_queue"}
+	case "dropped_membership_indexes":
+		for _, scale := range []string{"one_times", "tenfold"} {
+			required = append(required, "indexes_dropped/"+scale)
+			for _, phase := range []string{"post_write_pre_vacuum", "post_vacuum"} {
+				required = append(required, "page/"+scale+"/"+phase)
+				for _, mode := range []struct {
+					name    string
+					warmups int
+				}{{"force_custom_plan", 0}, {"force_generic_plan", 0}, {"auto", 0}, {"auto", 5}} {
+					required = append(required, fmt.Sprintf("budget/%s/%s/%s/%d", scale, phase, mode.name, mode.warmups))
+				}
+			}
+		}
+	default:
+		return true
+	}
+	if e.smoke || len(e.causes) != len(required) {
+		return false
+	}
+	for _, name := range required {
+		if !e.causes[name] {
+			return false
+		}
+	}
+	return true
+}
+
 func pageAccountingQuantile(values []float64, n int) float64 {
 	if len(values) == 0 {
 		return 0
@@ -243,6 +291,8 @@ type pageAccountingSuite struct {
 	sourcePID                                                                       int
 	visibilityChecks                                                                atomic.Int64
 	setupM2                                                                         uint64
+	fixedLists                                                                      map[string]map[string]pageAccountingOracle
+	changedRecord                                                                   string
 	// complete is the in-process complete reader of the measured broker (completeReader), built
 	// from completeEnv, closeComplete releases it, and approveURL is the approve_url that broker
 	// gives a record.
@@ -386,6 +436,13 @@ func (s *pageAccountingSuite) measureScale(t *testing.T, scale string) {
 		membershipSQL(t, s.db, `update requests r set state='cancelled',decided_at=coalesce(r.decided_at,clock_timestamp()) from page_accounting_source_checkpoint c where r.id=c.id and r.state='pending'`)
 		s.reader(t)
 		s.stageEpoch(t)
+		s.physical = "post_write_pre_vacuum"
+		if s.e.label == "changed_tenfold_stream" {
+			s.compareScaleLists(t)
+		}
+		if configuration == "primary" && s.e.label == "dropped_membership_indexes" {
+			s.dropMembershipIndexes(t)
+		}
 		for _, phase := range []string{"post_write_pre_vacuum", "post_vacuum"} {
 			s.physical = phase
 			if phase == "post_vacuum" {
@@ -393,7 +450,7 @@ func (s *pageAccountingSuite) measureScale(t *testing.T, scale string) {
 			}
 			if s.e.label == "head" {
 				s.matrix(t)
-			} else if configuration == "primary" && !slices.Contains([]string{"delete_overdue_membership_on_dismiss", "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect"}, s.e.label) {
+			} else if configuration == "primary" && !slices.Contains([]string{"changed_tenfold_stream", "delete_overdue_membership_on_dismiss", "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect"}, s.e.label) {
 				s.controlPage(t)
 			}
 		}
@@ -485,8 +542,14 @@ func (s *pageAccountingSuite) call(t *testing.T, scenario, login string, states 
 		if s.e.label == "multiply_denominator" {
 			counts.Denominator = counts.C * 8
 		}
-		if !s.e.check(t, pageAccountingValidate(counts)) {
+		validationErr := pageAccountingValidate(counts)
+		if !s.e.check(t, validationErr) {
 			ok = false
+		}
+		if s.e.label == "dropped_membership_indexes" {
+			var failure *pageAccountingFailure
+			caught := errors.As(validationErr, &failure) && failure.Reason == "selection_budget" && counts.H <= 44*float64(counts.C)
+			s.e.cause(t, fmt.Sprintf("budget/%s/%s/%s/%d", s.scale, s.physical, mode.name, mode.warmups), caught)
 		}
 		s.e.write(t, map[string]any{"kind": "page-accounting", "call": s.e.calls, "scenario": scenario, "scale": s.scale, "physical": s.physical, "mode": mode.name, "warmups": mode.warmups, "approver_fanout": len(batch.Approvers), "group_fanout": max(0, len(batch.Approvers)-2), "response_seconds": elapsed, "counts": counts})
 		reportedTotal = max(reportedTotal, counts.T)

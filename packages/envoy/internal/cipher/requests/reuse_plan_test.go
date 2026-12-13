@@ -924,8 +924,6 @@ func TestReuseColdEndingLargeCorpus(t *testing.T) {
 	_, _, login := hotReadFixtureOn(t, st)
 	history := 10000
 	if scale == "10x" {
-		// Match accountingObstructions' tenfold recipe: nine more copies
-		// of hot_history, with the same enrollment and history distributions.
 		storetest.BulkFixture(t, st, func(tx pgx.Tx) error {
 			_, err := tx.Exec(t.Context(), `create temporary table cold_reuse_history on commit drop as
 				select gen_random_uuid() request_id,gen_random_uuid() grant_id,h.enrollment_id,h.i

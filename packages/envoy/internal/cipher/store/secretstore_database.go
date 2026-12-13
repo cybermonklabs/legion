@@ -38,7 +38,6 @@ func (t poolTx) QueryRow(ctx context.Context, sql string, args ...any) secretsto
 	return t.tx.QueryRow(ctx, sql, args...)
 }
 
-// LockRequestCount takes the registry's onepassword-budget class until the transaction ends.
 func (t poolTx) LockRequestCount(ctx context.Context) error {
 	return advisory.Xact(ctx, t.tx, advisory.OnePasswordBudget())
 }

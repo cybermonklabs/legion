@@ -26,6 +26,9 @@
     "dispatch-memory": null
   },
   "dispatch-two-builds": null,
+  "broker-multiprocess": {
+    "broker-multiprocess": null
+  },
   "envoy-smoke": null,
   "envoy-go-build": {
     "envoy-go-build": null

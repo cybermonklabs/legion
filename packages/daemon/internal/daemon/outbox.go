@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -35,10 +34,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -228,15 +227,11 @@ type outbox struct {
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs
 	// at the next sweep rather than up to outboxLease of the wall clock later.
 	sweepEvery time.Duration
-	provision  func(context.Context, workspace.Request) (workspace.Workspace, error)
-	// remove removes a workspace from the daemon's host, handed its repository's store lock, which
-	// it holds for every step on the shared clone and lets go before it deletes the workspace's
-	// files (workspace.Remove).
-	remove func(context.Context, workspace.Workspace, sync.Locker) error
-	// checkedOut is whether a workspace on the daemon's host finished its checkout
-	// (workspace.CheckedOut): a launch provisions one that did not, and one that did but still
-	// carries a checkout marker (unprovisioned, ensureWorkspace).
-	checkedOut func(context.Context, workspace.Workspace) (bool, error)
+	// acts makes every act on a workspace of this daemon's host (workspaceActs): in this process
+	// where the deployment names no pane user, and in that user's own helper where it names one
+	// (paneActs). newOutbox is given the daemon's own; a test that builds the outbox by hand puts
+	// a stand-in of its own here.
+	acts workspaceActs
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
 	// on each repository's shared clone but for the checkouts — the clone's `jj git fetch`, its
@@ -390,7 +385,11 @@ type outboxTrees interface {
 // newOutbox builds the outbox. controllerLaunched is `controller: daemon` (config.ControllerLaunch),
 // which decides whether the launched controller claim holds the controller's role topic back
 // (heldTopic).
-func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, tools map[string]string, controllerLaunched bool, log *slog.Logger) *outbox {
+//
+// acts is how every act on a workspace of this host is made — in this process where the
+// deployment names no pane user, and in that user's own helper where it names one — over the git
+// and jj boot resolved (newPaneActs, daemonTools).
+func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts workspaceActs, controllerLaunched bool, log *slog.Logger) *outbox {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -398,23 +397,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: supervisor, trees: trees, tokens: tokens,
 		handlers: handlers, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
 		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
-		log: log, now: time.Now, clock: supervise.RealClock{},
-		// WarmCodegraphIndexInBackground runs here, never in provisionWorkspace: every outbox
-		// test injects its own `provision`, so only this production closure starts codegraph.
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisioned, err := workspace.Provision(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
-			if err != nil {
-				return workspace.Workspace{}, err
-			}
-			workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, provisioned.Dir)
-			return provisioned, nil
-		},
-		remove: func(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
-			return workspace.Remove(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), working, store)
-		},
-		checkedOut: func(ctx context.Context, working workspace.Workspace) (bool, error) {
-			return workspace.CheckedOut(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), working)
-		},
+		log: log, now: time.Now, clock: supervise.RealClock{}, acts: acts,
 	}
 }
 
@@ -4218,7 +4201,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
 		// The shared rule resolved the claim and its slot above; a second agent's slot
-		// (`implementer-2`) need not be the role of its step.
+		// (`implementer-2`) need not be the role of its step. A role of the plan needs that slot
+		// alone, since it has no deployment-owned resources (roleWaitsForItsPod).
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
@@ -5952,6 +5936,14 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 // as a provision of the issue's workspace takes them. The reviewer reads that store without
 // changing the checkout. Under a runtime whose pods provision their own workspaces it does
 // nothing: the reviewer's role-init prepares the objects there.
+//
+// The acts make the preparation (paneActs.PrepareReview): in this process with no pane user, and
+// in the pane user's helper under one, since the shared clone is then that user's. A commit the
+// store lacks is fetched from where reviewFetchURL says, trusting the configured git origin's CA
+// bundle for its base alone (reviewOrigin.Git), with the implement App's read lease of the owner
+// GitHub holds the record's repository under now, minted only when that fetch runs, under the
+// store lock and the context the act hands it, which under a pane user is the act's own bound
+// (reviewOrigin): the acts write it to a one-shot credential where they make a provision's.
 func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil
@@ -5961,7 +5953,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		return err
 	}
 	served := r.repositories.serving(repo)
-	readToken := func() (string, error) {
+	readToken := func(ctx context.Context) (string, error) {
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
@@ -5975,12 +5967,11 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	defer releaseIssue()
 	issue.Lock()
 	defer issue.Unlock()
-	store, releaseStore := r.provisions.stores.take(located.Clone)
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	store.Lock()
-	defer store.Unlock()
-	origin := workspace.OriginWithToken(reviewFetchURL(r.gitOrigin, repo, served), readToken, r.stateDir).Trusting(r.gitOrigin)
-	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git}), located.Dir, base, head, origin)
+	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
+		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: readToken, Git: r.gitOrigin},
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
 }
 
 // reviewFetchURL is where a tmux review fetches the commits its issue's shared clone lacks: GitHub
@@ -5996,31 +5987,20 @@ func reviewFetchURL(origin workspace.GitOrigin, repo, served ghrepo.Repository) 
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or
 // "" when it is whole and carries no checkout marker: its directory is absent from the daemon's host
-// ("missing"), its checkout never finished ("not checked out", checkedOut), or its checkout
-// finished and the marker its provision removes after that is still there ("checkout marker left",
-// workspace.HasCheckoutMarker), which the provision then removes before the pane starts, as an
-// issue pod's provision at each pod start removes it.
+// ("missing"), its checkout never finished ("not checked out"), or its checkout finished and the
+// marker its provision removes after that is still there ("checkout marker left"), which the
+// provision then removes before the pane starts, as an issue pod's provision at each pod start
+// removes it.
+//
+// The three reads are one act (paneActs.Unprovisioned, workspace.Unprovisioned): under a pane
+// user the workspace and its jj repository belong to that user, which the daemon may not read,
+// so the whole of the read runs there and answers this one word.
 func (r *outbox) unprovisioned(ctx context.Context, key string, working workspace.Workspace) (string, error) {
-	if _, err := os.Stat(working.Dir); errors.Is(err, os.ErrNotExist) {
-		return "missing", nil
-	} else if err != nil {
-		return "", fmt.Errorf("read the workspace of %s: %w", key, err)
-	}
-	whole, err := r.checkedOut(ctx, working)
+	found, err := r.acts.Unprovisioned(ctx, working)
 	if err != nil {
-		return "", fmt.Errorf("read whether the workspace of %s finished its checkout: %w", key, err)
+		return "", fmt.Errorf("read whether the workspace of %s needs a provision: %w", key, err)
 	}
-	if !whole {
-		return "not checked out", nil
-	}
-	marked, err := workspace.HasCheckoutMarker(working.Dir)
-	if err != nil {
-		return "", fmt.Errorf("read whether the workspace of %s kept a checkout marker: %w", key, err)
-	}
-	if marked {
-		return "checkout marker left", nil
-	}
-	return "", nil
+	return found, nil
 }
 
 // provisionIn provisions key's workspace in repo, at defaultBranch for an issue with no branch, as
@@ -6033,7 +6013,10 @@ func (r *outbox) unprovisioned(ctx context.Context, key string, working workspac
 // (provisionLocks.slot), which workspace.Provision takes for the checkout alone, once it has let
 // the store lock go. The order is issue turn, store lock, checkout place, and nothing that holds a
 // place waits on a store lock, so the three never wait in a cycle, and a provision waiting on its
-// repository's store lock holds no place another repository's checkout needs.
+// repository's store lock holds no place another repository's checkout needs. What the provision
+// logs is a warning, relayed within the bound the act holds every act's lines within
+// (paneuser.Relay); why a launch found its workspace in need of a provision is the act's answer,
+// cut to paneuser.LineKept, since under a pane user a helper of that user's answers it.
 func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string, onlyMissing bool) error {
 	located, err := workspace.Location(r.stateDir, repo, key)
 	if err != nil {
@@ -6048,42 +6031,49 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 		if err != nil || found == "" {
 			return err
 		}
-		r.log.Warn("provisioning the workspace a claim's launch found missing, not checked out or still marked", "issue", key, "repository", repo.String(), "found", found)
+		r.log.Warn("provisioning the workspace a claim's launch found missing, not checked out or still marked", append([]any{"issue", key, "repository", repo.String()}, paneuser.CutAttrs("found", found)...)...)
 	}
 	if r.tokens == nil {
 		return errors.New("supervise executor has no GitHub App token manager")
 	}
 	// The token is minted when the provision opens GitHub, under the repository's store lock
-	// (workspace.FromGitHub), never here: a provision may wait on that lock behind its
-	// repository's whole queue, longer than a cached token has left to live. Its owner is the one
-	// GitHub holds the repository under now (serving), since a configured rename's transfer moved
-	// the repository onto that owner's installation; the address below stays the repository the
-	// record names. GitHub's own documentation of a transfer says "All links to the previous
-	// repository location are automatically redirected to the new location. When you use `git
-	// clone`, `git fetch`, or `git push` on a transferred repository, these commands will
-	// redirect to the new repository location or URL", so the clone this provisions reaches the
-	// repository under either name — and the name it keeps is what this issue's workspace, its
-	// shared clone and, under the Sandbox runtime, its pod's feed and repository cache are keyed
-	// by, which a rename must not move.
+	// (paneActs.Provision) and the context the act hands it, never here: a provision may wait on
+	// that lock behind its repository's whole queue, longer than a cached token has left to live.
+	// Its owner is the one GitHub holds the repository under now (serving), since a configured
+	// rename's transfer moved the repository onto that owner's installation; the address below
+	// stays the repository the record names. GitHub's own documentation of a transfer says "All
+	// links to the previous repository location are automatically redirected to the new
+	// location. When you use `git clone`, `git fetch`, or `git push` on a transferred repository,
+	// these commands will redirect to the new repository location or URL", so the clone this
+	// provisions reaches the repository under either name — and the name it keeps is what this
+	// issue's workspace, its shared clone and, under the Sandbox runtime, its pod's feed and
+	// repository cache are keyed by, which a rename must not move.
 	served := r.repositories.serving(repo)
-	mint := func() (string, error) {
+	mint := func(ctx context.Context) (string, error) {
 		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())
 		if err != nil {
 			return "", fmt.Errorf("mint the implement App token for %s to provision %s: %w", served, key, err)
 		}
 		return lease.Token, nil
 	}
-	store, releaseStore := r.provisions.stores.take(located.Clone)
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	if _, err := r.provision(ctx, workspace.Request{
+	provisioned, err := r.acts.Provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
-		Source:       workspace.FromGitHub(mint, r.stateDir),
 		Origin:       r.gitOrigin,
-		Log:          func(line string) { r.log.Warn("provisioning: "+line, "issue", key) },
 		StoreLock:    store,
 		CheckoutSlot: r.provisions.slot,
-	}); err != nil {
+	}, mint, paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "provisioning: ", Attrs: []any{"issue", key}})
+	if err != nil {
 		return fmt.Errorf("provision workspace for %s: %w", key, err)
+	}
+	// A warm-up that could not be started fails no provision: the launch this provision serves
+	// needs the workspace, and an agent whose index was not built reads the source instead, as it
+	// does on a host with no codegraph at all. Its error quotes what the pane user's helper
+	// answered, which the act cut to paneuser.LineKept where it read it (PaneAct), naming the
+	// bytes it cut.
+	if err := r.acts.WarmCodegraphIndex(ctx, r.stateDir, provisioned.Dir); err != nil {
+		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err.Error())
 	}
 	return nil
 }
@@ -6823,6 +6813,17 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // with no pods answers nothing, and the start goes on as before. The pod's other roles keep
 // working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains.
 //
+// A plan role takes no deployment overlays keyed by its name, so a start judges only its
+// effective slot. New starts use its own or numbered own-role claim (record.PlanStep.RunsAsAgent);
+// legacy/injected aliases also judge the slot they actually name. The plan is read
+// (planRoleReader.of) only where slot and role differ. runtime.JudgedRole is shared with the
+// pod-update walk (podPlanRoles.judged, startPodLack) and Sandbox launches into kept pods. A read
+// that fails decides nothing: a start whose row waits on its pod (record.OutboxRow.AwaitsPodSince)
+// answers the wait its last try left, in that try's text and as runtime.ErrAwaitsPodUpdate
+// (heldPodWait), so the row's retry keeps its wait and its date (retryAt), by which the walk lists
+// it (pods.StartWaitsForPodSQL), and its next try reads the plan again; a start that does not wait
+// yet fails with the read's error.
+//
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod, which the walk switches on
 // (reconcileIssuePodUpdate). Where the walk owns the pod, the walk decides what becomes of the
 // wait, by its own clock and rules, and tells the controller what holds its round back where
@@ -6851,10 +6852,25 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	pod, lack := podRoles.PodLacks(issue.Key, slot, role)
+	judged := role
+	if runtime.OtherSlot(slot, role) {
+		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
+		if err != nil {
+			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
+			if row.AwaitsPodSince == nil {
+				return err
+			}
+			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
+				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
+			return wait.Errorf("%w", heldPodWait(row.LastError))
+		}
+		judged = runtime.JudgedRole(defined, slot, role)
+	}
+	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
 	if !lack.Any() {
 		return nil
 	}
+	lack = runtime.JudgedLack(lack, judged, role)
 	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
 	if !told {
@@ -6874,6 +6890,15 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	}
 	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
+
+// heldPodWait is the wait for its pod a start's last try left (record.OutboxRow.LastError), which
+// a try that cannot judge the pod answers again (roleWaitsForItsPod): its text is that wait's, and
+// it is runtime.ErrAwaitsPodUpdate, so the row's retry keeps the wait (retryAt).
+type heldPodWait string
+
+func (w heldPodWait) Error() string { return string(w) }
+
+func (heldPodWait) Unwrap() error { return runtime.ErrAwaitsPodUpdate }
 
 // podMade is how a wait on an issue's pod says the pod was made, from what runtime.PodLacks found
 // it was built without (lack): "without " its names where the pod lacks the slot of the claim's
@@ -7876,12 +7901,17 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	defer releaseIssue()
 	issueTurn.Lock()
 	defer issueTurn.Unlock()
-	store, releaseStore := r.provisions.stores.take(working.Clone)
+	store, releaseStore := r.provisions.stores.take(working.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	if err := r.remove(ctx, working, store); err != nil {
+	if err := r.acts.Remove(ctx, working, store, r.removalLines(row.Issue)); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
-	// Remove a retired review clone under the same lock as the issue workspace.
+	// Remove a retired review clone under the same lock as the issue workspace. Such a clone is
+	// the daemon's own under either mode, so its removal runs in this process: a daemon of an
+	// earlier build made it as its own user, with no pane user, under `reviews`, which no row of
+	// the state directory's table hands to the pane user (tmux.StateDirLayout). The pane user
+	// writes nothing there, so no pane can have left an entry of its own for this removal to
+	// follow. A directory that is not there is nothing to remove.
 	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
 	if err != nil {
 		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)
@@ -7890,6 +7920,13 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 		return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+// removalLines is the logger a removal of key's workspace hands its act (paneActs.Remove): what
+// the act logs — under a pane user, its wait for the shared clone's lock, which a pane may hold —
+// is a warning, relayed within the bound every act's lines are held to (paneuser.Relay).
+func (r *outbox) removalLines(key string) paneuser.Lines {
+	return paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "workspace removal: ", Attrs: []any{"issue", key}}
 }
 
 // recordedIssue is key's issue as the record holds it, nil when the daemon keeps none: the one

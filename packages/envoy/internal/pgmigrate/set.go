@@ -50,10 +50,9 @@ type Migration struct {
 //
 // An entry is <version>_<name>.up.sql, a forward migration, or <version>_<name>.down.sql, a
 // rollback script an operator runs by hand and no runner applies. <version> is decimal digits
-// naming a positive number the runners' bigint version column holds: one of the numbers a set
-// grew up with or, for every migration added since its numbered series closed, the UTC moment its
-// author created it, 14 digits YYYYMMDDHHMMSS.
-// Load refuses the whole set, naming the files, when:
+// naming a positive number the runners' bigint version column holds: one of the numbers a set grew
+// up with or, for every migration added since its numbered series closed, the UTC moment its author
+// created it, 14 digits YYYYMMDDHHMMSS. Load refuses the whole set, naming the files, when:
 //
 //   - two forward migrations share a version: a runner records a migration by its version, so it
 //     would apply the first, pass over the rest as already applied, and report success;

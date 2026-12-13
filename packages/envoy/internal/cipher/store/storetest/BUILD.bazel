@@ -10,7 +10,10 @@ go_library(
     ],
     embedsrcs = ["bulk_history.sql"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",

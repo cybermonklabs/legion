@@ -30,6 +30,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   The default placeholder prefix is `agent-secrets-placeholder-` (`internal/cipher/placeholder`).
   `cmd/cipher/airlock.go` sets the command's `HTTPS_PROXY` and proxy trust.
   `internal/cipher/proxy` inserts the real credential only into requests its rules allow.
+  Serving boot applies transactional prefixes and the canonical closed numbered concurrent files under `MixedMigration()`, then stops before the first pending timestamped concurrent file.
+  The explicit `envoy-broker migrate` command holds `MigrationRunner()` for the whole run and takes `MixedMigration()` only around each shared file's check, build and record.
+  After every file commits and that compatibility key is released, it initializes pending-list membership on the same owned connection, under the command's original deadline and before cleanup.
+  Serving boot never initializes membership; explicit pages use the complete answer until that phase commits readiness.
 
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.

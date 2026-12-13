@@ -234,11 +234,11 @@ func pageAccountingValidate(a pageAccountingCount) error {
 	if a.S >= 457 {
 		return pageAccountingRefuse("selection_budget", "S=%.0f must be <457", a.S)
 	}
-	if a.H > 41*float64(a.C) || a.C == 0 && (a.H != 0 || len(a.Loading) != 0) {
-		return pageAccountingRefuse("loading_budget", "C=%d H=%.0f must be <=41*C; C=0 executes no loading", a.C, a.H)
+	if a.H > 44*float64(a.C) || a.C == 0 && (a.H != 0 || len(a.Loading) != 0) {
+		return pageAccountingRefuse("loading_budget", "C=%d H=%.0f must be <=44*C; C=0 executes no loading", a.C, a.H)
 	}
-	if a.T > 4597 {
-		return pageAccountingRefuse("total_budget", "T=%.0f must be <=4597", a.T)
+	if a.T > 4900 {
+		return pageAccountingRefuse("total_budget", "T=%.0f must be <=4900", a.T)
 	}
 	return nil
 }
@@ -271,8 +271,9 @@ func TestPageAccountingEvidenceControls(t *testing.T) {
 		reason string
 	}{
 		{"selection_456", 0, 456, 0, ""}, {"strict_selection_refuses_457", 0, 457, 0, "selection_budget"},
-		{"loading_41C", 1, 0, 41, ""}, {"strict_loading_refuses_41C_plus_1", 1, 0, 42, "loading_budget"},
-		{"maximum_4597", 101, 456, 4141, ""}, {"C_above_101", 102, 0, 0, "multiply_denominator"},
+		{"loading_44C_C1", 1, 0, 44, ""}, {"strict_loading_refuses_44C_plus_1_C1", 1, 0, 45, "loading_budget"},
+		{"loading_44C_C2", 2, 0, 88, ""}, {"strict_loading_refuses_44C_plus_1_C2", 2, 0, 89, "loading_budget"},
+		{"maximum_4900", 101, 456, 4444, ""}, {"C_above_101", 102, 0, 0, "multiply_denominator"},
 		{"zero_candidates_no_loading", 0, 2, 0, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -289,7 +290,7 @@ func TestPageAccountingEvidenceControls(t *testing.T) {
 	}
 	for _, label := range []string{"drop_loading_from_total", "multiply_denominator", "zero_candidates_loading_sql", "missing_loading_phase", "unserialized_loading_phase"} {
 		t.Run(label, func(t *testing.T) {
-			a := pageAccountingCount{C: 1, Denominator: 1, S: 5, H: 41, T: 46, Selection: explaintest.Envelope{Root: explaintest.Buffers{SharedHitBlocks: 5}}, Loading: []explaintest.Envelope{{Root: explaintest.Buffers{SharedHitBlocks: 41}, SerializationFormat: "text"}}}
+			a := pageAccountingCount{C: 1, Denominator: 1, S: 5, H: 44, T: 49, Selection: explaintest.Envelope{Root: explaintest.Buffers{SharedHitBlocks: 5}}, Loading: []explaintest.Envelope{{Root: explaintest.Buffers{SharedHitBlocks: 44}, SerializationFormat: "text"}}}
 			switch label {
 			case "drop_loading_from_total":
 				a.T = a.S

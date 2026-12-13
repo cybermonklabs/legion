@@ -702,17 +702,27 @@ func membershipApplyFiles(t *testing.T, s *Store, set fstest.MapFS) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Release()
+	discard := false
+	defer func() {
+		if discard {
+			closeMigrationRunner(ctx, conn)
+			return
+		}
+		conn.Release()
+	}()
 	run := s.locking.ForRun()
+	check := validatePending(set, func(pgmigrate.Migration) bool { return true })
 	for {
-		pending, err := s.migrateTransactionalOn(ctx, run, conn.Conn(), migrations)
+		pending, err := s.migrateTransactionalOn(ctx, run, conn.Conn(), migrations, check)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if pending == nil {
 			return
 		}
-		if err := s.applyNonTransactional(ctx, run, conn.Conn(), migrations, *pending); err != nil {
+		uncertain, err := s.applyPending(ctx, run, conn.Conn(), migrations, *pending)
+		discard = uncertain
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

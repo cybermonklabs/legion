@@ -66,27 +66,39 @@ and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the numbered prefix keeps its ids, names and identities.
+the numbered files, whose series closed at `0063_oauth_refresh_tokens_redeemable.up.sql` (recorded once in
+`migrationid`), keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
-Serving boot still applies transactional migrations, but stops at the first pending file marked
-`-- pgmigrate:non-transactional` and leaves that file and every later pending file for `migrate`.
+Serving boot applies transactional migrations and builds the closed numbered set's concurrent
+indexes, `0061` and `0062`, under `MixedMigration()` below.
+It stops at the first pending timestamped file marked `-- pgmigrate:non-transactional` and leaves
+that file and every later pending file for `migrate`.
 It logs the first pending file rather than executing later files ahead of it.
-Run `migrate` before rolling out a release with such files.
-The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
-dedicated connection; it holds no boot key `8330001` across the build.
+Run `migrate` before rolling out a release with timestamped concurrent files.
+That step also builds `0061` and `0062` when the database does not already record them; a fresh
+serving boot builds those two itself before continuing to later transactional files.
+Both runners use `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
+dedicated connection; neither holds boot key `8330001` across a build.
 A failed build records no version; a retry removes its own invalid index before rebuilding it.
 Explicit commands serialize before any version-table write on the canonical advisory registry's
 `MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
 Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
 PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
-The holder keeps the class through every concurrent build and version record, then explicitly
-unlocks before resetting its dedicated connection.
+The holder keeps that class through every concurrent build and version record.
+For each pending closed numbered concurrent file, it acquires `MixedMigration()` second, the
+deployed session-bigint class `mixed-migration`, key `8330002`, by the same idle `TryHold` polling.
+It keeps that key through the file's check, build and version record, then acknowledges its unlock
+before unrelated work.
+Serving boot takes only `MixedMigration()`, only while a closed numbered file is pending, and
+rechecks the recorded state under that key before building.
+Each runner explicitly unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
 The deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 The explicit runner initializes pending memberships after every pending migration file commits.
+It uses the same owned runner connection and command deadline, after releasing `MixedMigration()` and before whole-command cleanup.
 Its source projection reads at most two request rows per record and rejects source multiplicity at reconciliation rather than selecting an arbitrary request.
 Seed and backfill transactions change at most 1,000 anchors each.
 Reconciliation reads pages of at most 25,000 rows within one read-only `REPEATABLE READ` snapshot.
@@ -188,6 +200,11 @@ PAGE_ACCOUNTING_ACTION=run PAGE_ACCOUNTING_LABEL=head PAGE_ACCOUNTING_SOURCE_ROO
 
 The default corpus retains one million grants, at least 10,000 enrollments, 602 body inputs and four real-writer controls.
 The same run grows irrelevant history and other-approver records tenfold without changing selected identities or keys.
+The driver retains each traversal's existing independent oracle candidate-key and visible lists, then compares tenfold with one-times after the first physical-state matrix.
+This comparison adds no oracle read, warmup or source write to the ordinary measured arm.
+The `selected_stream_fixed` evidence field is the result of that comparison; the epoch witness is not compared across scales because tenfold adds launcher history.
+The ordinary CI accounting test retains its complete one-times matrix, fixed-list authoritative-answer comparison and controls, with a leading `t.Parallel()`.
+Only the duplicated tenfold expansion leaves that CI test; this process proof retains both scales.
 `PAGE_ACCOUNTING_SCALE=smoke` uses smaller history and body fixtures and reports `SMOKE_PASS`, never a full result.
 The 1,000-hidden-record traversal remains in smoke mode.
 Each traversal is compared with the in-process `Machine.PendingForApprover` complete reader on the same database, in the route's own entry form (`api.PendingEntries`), because the broker refuses an unmarked list over 100 candidates.
@@ -195,7 +212,7 @@ Each HTTP page has its own completed nonce-bounded `pgrelay.StartCapture` window
 The driver replays the captured SQL and losslessly decoded bindings through the shared `explaintest.ExplainEnvelopeIn` helper with TEXT serialization.
 Forced custom, forced generic, fresh default and warmed default plans are retained separately, before explicit vacuum and after it.
 Every call must use one selection batch, at most one loading statement and one read-only REPEATABLE READ snapshot.
-The bounds are `C <= 101`, `S < 457`, `H <= 41*C` and `T = S + H <= 4,597`; zero candidates execute no loading SQL.
+The bounds are `C <= 101`, `S < 457`, `H <= 44*C` and `T = S + H <= 4,900`; zero candidates execute no loading SQL.
 Hidden and unverifiable candidates count once in `C`.
 The evidence retains each traversal's call count and uncapped total, including `hidden_1000_then_one_visible_traversal`.
 Each response must finish before the route's four-second deadline.
@@ -261,7 +278,16 @@ Run each retained control with its own label, inputs and fresh capture directory
 `history_scan`, `per_id_loading`, `drop_loading_from_total`, `multiply_denominator`,
 `second_visible_lookahead`, `second_selection_batch`, `empty_cursor_on_short_page`,
 `delete_overdue_membership_on_dismiss`, `delay_interval_until_sweep`,
-`disable_old_writer_trigger` and `stale_backfill_resurrect`.
+`disable_old_writer_trigger`, `stale_backfill_resurrect`, `changed_tenfold_stream`
+and `dropped_membership_indexes`.
+The last two reuse the head executables and run both full history scales on their own disposable databases.
+At tenfold only, `changed_tenfold_stream` adds one distinct eligible record for `alice@example.com` through `storetest.BulkFixture`.
+The real independent oracle must observe exactly that addition in the no-state, pending and combined lists, with every other compared list unchanged.
+The computed `selected_stream_fixed=false` must then fail exactly `cross_scale_fixed_list`; setup or unrelated failures cannot catch the control.
+`dropped_membership_indexes` drops the four active membership-family indexes on each scale's primary copy.
+Its actual broker expired page must retain all 101 independently expected candidate keys, the visible payload and exact cursor.
+Selection must fail its budget in custom, generic, fresh default and warmed default plans, before and after explicit vacuum, at both scales.
+Every mutation, page-equality and per-mode failure observation is required; missing or wrong causal evidence cannot catch either control.
 Only `control=CAUGHT` with exactly the declared failure reason is a caught control.
 Setup failures and unrelated failures report `UNKNOWN`.
 Fast local checks of the numeric and real-wire trace validators are:
@@ -270,6 +296,8 @@ Fast local checks of the numeric and real-wire trace validators are:
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess ./cmd/cipherd \
   -run '^TestPageAccounting(Evidence|Trace)Controls$' -count=1 -parallel=1 -timeout=85s -v
+go test -tags=hotreadsprocess ./cmd/cipherd \
+  -run '^TestPageAccounting(CrossScaleLists|CrossScaleEvidence|AddedRecordCause|ScaleControlCauses)$' -count=1 -parallel=1 -timeout=85s -v
 ```
 
 ### Membership initialization process driver
@@ -307,9 +335,10 @@ Build mode retains each exact candidate/control source tree, build command, sour
 and executable digest in its private `manifest.json`.
 Run mode verifies those inputs and never builds a missing program.
 The head starts with a fresh serving-boot case before any template, throughput preflight or explicit migrate of this run.
-That case creates an empty owned database, starts the retained head serving binary, and reads its committed schema and exact migration prefix while the first concurrent-index file is still pending.
+That case creates an empty owned database, starts the retained head serving binary, and reads its committed schema and exact migration prefix while the first timestamped concurrent-index file above the canonical numbered closing is still pending.
 Both membership relations and the incomplete current marker must exist.
-The wire history and catalogs must show no concurrent build, membership rows, generation progress or membership trigger installation at boot, including after the source fixture is populated.
+The wire history permits only exact canonical closed-numbered concurrent builds and must show no timestamped concurrent build.
+The catalogs must show no membership secondary indexes, membership rows, generation progress or membership trigger installation at boot, including after the source fixture is populated.
 The case first checks the empty database, then creates the canonical signed request through the serving broker and uses `storetest.ClonePendingRecords` to reach 251 records on its enrollment.
 All 251 stay pending; the expired-only filter and the other approver have no authoritative row.
 For every supported filter and both approvers, unmarked and explicit pre-readiness calls must be refused `503 PENDING_GENERATION_NOT_READY` with `Retry-After` and no `pending` or `next_after` member.
