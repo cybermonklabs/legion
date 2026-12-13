@@ -823,6 +823,7 @@ describe("header composition", () => {
       "card.tsx": `import { Person, Time, AgentName, Timestamp, PersonForm, TimeForm, Chip } from "@legion/design"; export function Card() { return <div>${byline}</div>; }`,
     });
     expect(result.counts).toEqual({ control: 1, value: 0, free: 0 });
+    expect(result.headerComponents).toEqual([{ component: "Card", file: "card.tsx" }]);
     expect(result.items[0]?.what).toContain("byline");
   });
 
@@ -911,6 +912,7 @@ describe("header composition", () => {
     });
     expect(result.counts.control).toBe(1);
     expect(result.items[0]?.what).toContain("Attribution in a header context");
+    expect(result.headerComponents).toEqual([{ component: "UnlistedCard", file: "card.tsx" }]);
   });
 
   test.each([...rules.UI_HEADER_SIBLING_COMPONENTS])(
@@ -1003,7 +1005,7 @@ describe("header composition", () => {
     ]);
   });
 
-  test("local namesakes do not satisfy headerCards, populate inventories, or protect a byline", () => {
+  test("local namesakes cannot satisfy headerCards or conceal a legacy header from the inventory", () => {
     const result = census(
       {
         "local.tsx": [
@@ -1019,7 +1021,7 @@ describe("header composition", () => {
         ],
       }
     );
-    expect(result.headerComponents).toEqual([]);
+    expect(result.headerComponents).toEqual([{ component: "Card", file: "local.tsx" }]);
     expect(result.tooltipComponents).toEqual([]);
     expect(result.counts).toEqual({ control: 2, value: 0, free: 0 });
     expect(result.items.map(({ what }) => what)).toEqual([
@@ -1048,6 +1050,7 @@ describe("header composition", () => {
       ].join("\n"),
     });
     expect(result.counts.control).toBe(1);
+    expect(result.headerComponents).toEqual([{ component: "Byline", file: "byline.tsx" }]);
     expect(result.items[0]?.what).toContain("byline");
   });
 

@@ -231,7 +231,8 @@ The focus and scroll support shares one instance across an app and the controls.
 An app imports `focus-place`, `reader-acts`, `narrow-bar`, `roving` and `native-anchoring` through their public entries, rather than keeping local copies.
 `watchFocusLeaving` cancels a pending hand-off once the reader moves elsewhere, even if a later removal drops that focus onto the body.
 `AnchoringHold` restores a box's inline anchoring rule only when its last holder releases it.
-The dialog hook's `restoreFocusTo` callback returns `undefined` for its saved opener, `null` to veto both restoration and target inheritance, or an element to override the target.
+`Dialog` restores its saved opener by default; `restoreFocusTo` can return an element to override it or `false` to veto restoration, including through a replacement dialog.
+Nested dialogs retain their own opener when an owned portalled list autofocuses.
 
 `Tooltip` uses `z-popup` outside a dialog and `z-popup-modal` inside one.
 Its portal keeps the modal context, so the popup stays above the backdrop without a host override.
@@ -265,6 +266,13 @@ Dispatch's is `packages/dispatch/web/scripts/design-app.ts`, and the consumer's 
 
 - `functionBranches`: the explicit branches of each class function, each a label and the class string it returns, such as `inputClasses(true)` and `inputClasses(false)`.
   `checks/class-branches` exports `SHELL_CLASS_FUNCTION_BRANCHES` for the shared `inputClasses` branches.
+
+- `headerCards`: each card-header or item-row caller, its named places and its reachable states.
+  The browser proof executes those states; a declaration alone is not coverage.
+
+- `tooltipCallers`, optional: caller identities and case identifiers, with the app's route and enabled, shell or suppressed context.
+  The app owns the seeds and browser drivers; the package imports none of them.
+  Source discovery remains independent of these declarations.
 
 - `exemptions`: the checks' app-specific scan settings and exceptions.
   `rawColorDirectories` excludes directories from the raw-colour scan.

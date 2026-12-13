@@ -34,6 +34,16 @@ export interface HeaderCardEntry {
   readonly states: readonly HeaderCardState[];
 }
 
+export interface TooltipCallerEntry {
+  readonly component: string;
+  readonly file: string;
+  readonly cases: readonly {
+    readonly id: string;
+    readonly route: string;
+    readonly context: "page" | "shell" | "suppressed";
+  }[];
+}
+
 /** Paths are absolute and resolved by the application declaring this object. */
 export interface DesignApp {
   readonly sourceRoots: readonly string[];
@@ -45,6 +55,8 @@ export interface DesignApp {
   readonly builtDir: string;
   readonly functionBranches: readonly FunctionBranches[];
   readonly headerCards: readonly HeaderCardEntry[];
+  /** Scenario identifiers are data; the application owns their browser drivers and seeds. */
+  readonly tooltipCallers?: readonly TooltipCallerEntry[];
   readonly exemptions: {
     readonly rawColorDirectories?: readonly string[];
     readonly literalFiles?: readonly string[];

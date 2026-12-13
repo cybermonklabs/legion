@@ -233,10 +233,26 @@ test("Tab wraps through summary while skipping disabled and tabindex -1 controls
         <button type="button" disabled>
           Disabled
         </button>
+        <details>
+          <summary tabIndex={-1}>Disclosure outside the Tab order</summary>
+          <p>Words outside the Tab order</p>
+        </details>
       </Sheet>
       <button type="button">Behind the dialog</button>
     </KeymapProvider>
   );
+  const summary = screen.getByText("More settings");
+  // Happy DOM omits the native summary's implicit Tab stop.
+  Object.defineProperty(summary, "tabIndex", {
+    configurable: true,
+    get: () =>
+      summary.hasAttribute("tabindex")
+        ? Reflect.get(HTMLElement.prototype, "tabIndex", summary)
+        : 0,
+    set: (value: number) => {
+      Reflect.set(HTMLElement.prototype, "tabIndex", value, summary);
+    },
+  });
   try {
     const first = screen.getByRole("button", { name: "First control of Settings" });
     await waitFor(() => expect(first).toHaveFocus());
@@ -246,8 +262,11 @@ test("Tab wraps through summary while skipping disabled and tabindex -1 controls
     expect(first).toHaveFocus();
     await user.tab({ shift: true });
     expect(screen.getByText("More settings")).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(first).toHaveFocus();
   } finally {
     view.unmount();
+    Reflect.deleteProperty(summary, "tabIndex");
   }
 });
 
@@ -597,6 +616,7 @@ for (const immediate of [false, true]) {
       expect(screen.getByRole("textbox", { name: "Status words" })).toHaveFocus();
       await user.keyboard("{Escape}{Escape}");
       expect(screen.queryByRole("dialog", { name: "Inner" })).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Sheet" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Open the inner" })).toHaveFocus();
       await user.keyboard("{Escape}");
       expect(screen.getByRole("button", { name: "Open the sheet" })).toHaveFocus();
@@ -724,8 +744,9 @@ function pageInlineStyles(): readonly string[] {
 
 test("nested modals isolate the page and keep scroll locked until the last modal closes", async () => {
   const user = userEvent.setup();
+  // An earlier test's released lock comes off a task after it unmounts.
+  await waitFor(() => expect(pageScrollLocked()).toBe(false));
   const before = pageInlineStyles();
-  expect(pageScrollLocked()).toBe(false);
   const view = render(
     <KeymapProvider>
       <button type="button">Behind</button>
@@ -892,6 +913,7 @@ test("a kept-mounted thread closed while focus is in its portalled list returns 
     act(() => closeThread.current());
     // A kept-mounted popup finishes its exit after the close commits.
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Sheet" })).toBeInTheDocument();
     expect(opener).toHaveFocus();
   } finally {
     view.unmount();

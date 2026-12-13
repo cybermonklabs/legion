@@ -1,5 +1,6 @@
 import { Button, Tooltip } from "@legion/design";
 import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import { useTooltips } from "@legion/design/components/surface";
 import { dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
@@ -119,6 +120,7 @@ export function EarlierApproval({
   /** The palette it draws in (`TONES`): `main`'s, unless the ask body's host hands the page's. */
   palette?: AskPalette;
 }): ReactNode {
+  const tooltips = useTooltips();
   const [diffOpen, setDiffOpen] = useState(false);
   const tones = TONES[palette];
   const { approved } = approval;
@@ -134,8 +136,8 @@ export function EarlierApproval({
         {` ${ASK_APPROVAL_WORDS.approved.on}`}{" "}
         <Tooltip content={approved.at}>
           {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users focus the time element to read its exact timestamp tooltip. */}
-          <time dateTime={approved.at} tabIndex={0} {...marks?.authorText}>
-            {approved.at.slice(0, 10)}
+          <time dateTime={approved.at} tabIndex={tooltips ? 0 : undefined} {...marks?.authorText}>
+            {tooltips ? approved.at.slice(0, 10) : approved.at}
           </time>
         </Tooltip>{" "}
         {`${ASK_APPROVAL_WORDS.approved.by} `}

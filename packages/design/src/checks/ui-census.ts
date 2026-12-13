@@ -344,9 +344,10 @@ function inspectHeader(
   component: Component,
   record: RecordItem,
   design: DesignName
-): { header: boolean; tooltip: boolean } {
+): { header: boolean; tooltip: boolean; legacyHeader: boolean } {
   let header = false;
   let tooltip = false;
+  let legacyHeader = false;
   let person: Opening | undefined;
   let time = false;
   visitComponent(component, (opening) => {
@@ -361,12 +362,15 @@ function inspectHeader(
     if (!protectedByline && people.has(name)) person ??= opening;
     if (!protectedByline && times.has(name)) time = true;
     if (attributions.has(foundation ?? "") && attributionInHeader(opening, component, design)) {
+      legacyHeader = true;
       record("control", opening, "Attribution in a header context outside CardHeader or Row");
     }
   });
-  if (person && time)
+  if (person && time) {
+    legacyHeader = true;
     record("control", person, "person and time byline outside CardHeader, Row, or Attribution");
-  return { header, tooltip };
+  }
+  return { header, tooltip, legacyHeader };
 }
 
 type TypeDeclaration = ts.TypeAliasDeclaration | ts.InterfaceDeclaration;
@@ -1180,7 +1184,13 @@ function inspectSource(
   colors: ReadonlySet<string>,
   record: RecordItem,
   props: (container: PropsContainer) => void,
-  onComponent: (name: string, node: ts.Node, header: boolean, tooltip: boolean) => void
+  onComponent: (
+    name: string,
+    node: ts.Node,
+    header: boolean,
+    tooltip: boolean,
+    legacyHeader: boolean
+  ) => void
 ): void {
   const design = designImports(source);
   /** Each local name of an `@assistant-ui/react` value import: the export it names, or undefined
@@ -1236,13 +1246,13 @@ function inspectSource(
       name &&
       (ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node))
     ) {
-      const { header, tooltip } = inspectHeader(node, record, design);
-      onComponent(name, node, header, tooltip);
+      const { header, tooltip, legacyHeader } = inspectHeader(node, record, design);
+      onComponent(name, node, header, tooltip, legacyHeader);
     }
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       if (design(node) === "Tooltip") {
         const caller = helperCaller(node);
-        if (caller !== undefined) onComponent(caller.name, caller.at, false, true);
+        if (caller !== undefined) onComponent(caller.name, caller.at, false, true, false);
       }
       const tag = node.tagName.getText();
       const type = stringBranches(attributeExpression(attribute(node, "type")));
@@ -1522,19 +1532,25 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
       continue;
     }
     const source = ts.createSourceFile(physical(absolute), text, ts.ScriptTarget.Latest, true);
-    inspectSource(source, colors, record, propsIn(source), (component, node, header, tooltip) => {
-      const key = `${file}:${component}`;
-      const ref = { component, file };
-      if (header) headers.set(key, ref);
-      if (tooltip) tooltips.set(key, ref);
-      components.push({
-        absolute: normalized(absolute),
-        file,
-        component,
-        line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-        header,
-      });
-    });
+    inspectSource(
+      source,
+      colors,
+      record,
+      propsIn(source),
+      (component, node, header, tooltip, legacy) => {
+        const key = `${file}:${component}`;
+        const ref = { component, file };
+        if (header || legacy) headers.set(key, ref);
+        if (tooltip) tooltips.set(key, ref);
+        components.push({
+          absolute: normalized(absolute),
+          file,
+          component,
+          line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+          header,
+        });
+      }
+    );
   }
   for (const entry of options.headerCards ?? []) {
     const path = normalized(entry.file);

@@ -10,6 +10,7 @@ import {
   type RowNoun,
   useDataTable,
 } from "@legion/design/components/DataTable";
+import { Dialog, DialogPopup, DialogTitle } from "@legion/design/components/Dialog";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { Pager } from "@legion/design/components/Pager";
@@ -342,6 +343,7 @@ function SampleEmpty() {
 function SampleDialogs() {
   const [open, setOpen] = useState(false);
   const [runs, setRuns] = useState(0);
+  const [settings, setSettings] = useState(false);
   return (
     <>
       <button type="button" onClick={() => setOpen(true)}>
@@ -360,6 +362,29 @@ function SampleDialogs() {
           }}
         />
       ) : null}
+      <button type="button" onClick={() => setSettings(true)}>
+        Open settings sample
+      </button>
+      <Dialog open={settings} onOpenChange={setSettings}>
+        <DialogPopup aria-label="Sample settings">
+          <DialogTitle>Sample settings</DialogTitle>
+          <button type="button">First setting</button>
+          <details>
+            <summary>More settings</summary>
+            <p>Additional sample settings.</p>
+          </details>
+          <button type="button" disabled>
+            Unavailable setting
+          </button>
+          <button type="button" tabIndex={-1}>
+            Pointer-only setting
+          </button>
+          <details>
+            <summary tabIndex={-1}>Pointer-only disclosure</summary>
+            <p>Additional pointer-only settings.</p>
+          </details>
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }

@@ -362,6 +362,25 @@ async function interactions(page: Page) {
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+  const settingsTrigger = section("dialogs").getByRole("button", { name: "Open settings sample" });
+  await page.keyboard.press("Tab");
+  await expect(settingsTrigger).toBeFocused();
+  await page.keyboard.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Sample settings", exact: true });
+  const firstSetting = settings.getByRole("button", { name: "First setting", exact: true });
+  const summary = settings.locator("summary").filter({ hasText: /^More settings$/ });
+  await expect(firstSetting).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(summary).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(firstSetting).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(summary).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(firstSetting).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(settingsTrigger).toBeFocused();
 }
 async function browserCheck(mode = "browser") {
   const { chromium } = await import("@playwright/test");

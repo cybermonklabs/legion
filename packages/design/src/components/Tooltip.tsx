@@ -4,6 +4,7 @@ import {
   cloneElement,
   type ReactElement,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -29,6 +30,11 @@ export interface TooltipProps {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: BaseTooltip.Root.Props["onOpenChange"];
+  /** Uses the caller's existing focus owner, without adding a keyboard stop. Refs are read
+   *  after every commit so replacing their node does not leave a tooltip on the old owner. */
+  keyboardOwner?: HTMLElement | RefObject<HTMLElement | null> | null;
+  /** An active-descendant item claims its shared keyboard owner only while it is current. */
+  keyboardOwnerActive?: boolean;
   /** Keeps the trigger's element, ref and focus while the content comes and goes: with no
    *  content, or `disabled`, the trigger stays inside a disabled Base UI tooltip, which opens
    *  nothing and adds no attribute to it, rather than being drawn bare. */
@@ -85,25 +91,38 @@ function takesFocus(element: Element): boolean {
 /** The control that holds the keyboard focus for a trigger no key focuses: the nearest one it is
  *  drawn inside (`around`), whose focus the tooltip hears, or the first one it holds, whose focus
  *  Base UI hears as it bubbles to the trigger. */
-type FocusOwner = { readonly element: HTMLElement; readonly around: boolean };
+type FocusOwner = {
+  readonly element: HTMLElement;
+  readonly around: boolean;
+  readonly trigger: HTMLElement;
+};
 
 function focusOwnerOf(trigger: HTMLElement): FocusOwner | null {
   for (let at = trigger.parentElement; at !== null; at = at.parentElement) {
-    if (takesFocus(at)) return { element: at, around: true };
+    if (takesFocus(at)) return { element: at, around: true, trigger };
   }
   const inside = trigger.querySelector(FOCUSABLE_INSIDE);
   return inside instanceof HTMLElement && inside.closest("[inert]") === null
-    ? { element: inside, around: false }
+    ? { element: inside, around: false, trigger }
     : null;
 }
 
-/** The triggers drawn inside each focus owner. Of several, the first in the document opens on
- *  the owner's focus, so one focus opens one tooltip. */
-const ownerClaims = new Map<HTMLElement, Set<HTMLElement>>();
+/** An owner that left the page, went inert or was disabled holds no focus to describe. */
+function availableOwner(element: HTMLElement): boolean {
+  return (
+    element.isConnected && element.closest("[inert]") === null && !element.matches(":disabled")
+  );
+}
 
-function firstClaim(claims: ReadonlySet<HTMLElement>): HTMLElement | undefined {
+/** The triggers drawn inside each focus owner, each with its close. Of several, the first in the
+ *  document opens on the owner's focus, so one focus opens one tooltip; a pointer opening one
+ *  closes the others. */
+type CloseClaim = (event: Event, reason: BaseTooltip.Root.ChangeEventDetails["reason"]) => void;
+const ownerClaims = new Map<HTMLElement, Map<HTMLElement, CloseClaim>>();
+
+function firstClaim(claims: ReadonlyMap<HTMLElement, unknown>): HTMLElement | undefined {
   let first: HTMLElement | undefined;
-  for (const claim of claims) {
+  for (const claim of claims.keys()) {
     if (
       first === undefined ||
       first.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_PRECEDING
@@ -124,10 +143,14 @@ function describe(element: Element, id: string, on: boolean): void {
   else element.setAttribute("aria-describedby", ids.join(" "));
 }
 
-/** A focus change of an owner, as Base UI's own focus opening reports one. */
-function focusChange(event: FocusEvent, trigger: Element): BaseTooltip.Root.ChangeEventDetails {
+/** A change of an owner, as Base UI's own focus or hover opening reports one. */
+function ownerChange(
+  event: Event,
+  trigger: Element,
+  reason: BaseTooltip.Root.ChangeEventDetails["reason"] = "trigger-focus"
+): BaseTooltip.Root.ChangeEventDetails {
   const details: BaseTooltip.Root.ChangeEventDetails = {
-    reason: "trigger-focus",
+    reason,
     event,
     trigger,
     isCanceled: false,
@@ -160,87 +183,155 @@ function AllowedTooltip({
   open: controlledOpen,
   defaultOpen = false,
   onOpenChange,
+  keyboardOwner,
+  keyboardOwnerActive = true,
 }: TooltipProps & { live: boolean }) {
   const layer = usePopupLayerClass();
   const popupId = useId();
   const triggerId = trigger.props.id ?? `${popupId}-trigger`;
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
+  const [keyboardTarget, setKeyboardTarget] = useState<HTMLElement | null>(null);
+  const keyboardTargetRef = useRef(keyboardTarget);
+  keyboardTargetRef.current = keyboardTarget;
   const open = controlledOpen ?? uncontrolledOpen;
   const changeOpen = (next: boolean, details: BaseTooltip.Root.ChangeEventDetails) => {
     onOpenChange?.(next, details);
-    if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
+    if (details.isCanceled) return;
+    if (next) {
+      const target = details.event.target;
+      setKeyboardTarget(
+        details.reason === "trigger-focus"
+          ? target instanceof HTMLElement
+            ? target
+            : details.trigger instanceof HTMLElement
+              ? details.trigger
+              : null
+          : null
+      );
+      const requested =
+        keyboardOwner && "current" in keyboardOwner ? keyboardOwner.current : keyboardOwner;
+      const sharedOwner = requested ?? owner?.element;
+      if (sharedOwner && details.reason === "trigger-hover") {
+        for (const [other, close] of ownerClaims.get(sharedOwner) ?? []) {
+          if (other !== triggerRef.current) close(details.event, details.reason);
+        }
+      }
+    }
+    if (controlledOpen === undefined) setOpen(next);
   };
   const changeOpenRef = useRef(changeOpen);
   changeOpenRef.current = changeOpen;
-  // A tooltip opens where the keyboard focus already goes. A plain element no key focuses opens
-  // its tooltip on the focus of the control it is drawn inside, or of the control it holds, and
-  // the focused control is what the tooltip describes. It takes no Tab stop of its own.
+  // A tooltip opens where the keyboard focus already goes: a plain element no key focuses opens
+  // on the focus of the control it is drawn inside or holds, or of the caller's explicit owner.
+  // It takes no Tab stop of its own.
   const plain = !triggerTakesFocus(trigger);
+  const explicitOwner = keyboardOwner !== undefined;
   const triggerRef = useRef<HTMLElement | null>(null);
   const attachTrigger = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node;
   }, []);
   const [owner, setOwner] = useState<FocusOwner | null>(null);
-  // Read at every commit: the trigger's node, and the control around or inside it, can change
-  // while the trigger stays plain and live.
-  useLayoutEffect(() => {
+  // Read after every commit, once each ref in the tree is attached: an explicit owner drawn around
+  // the trigger gets its ref after the trigger's own effects. The trigger's node, the control
+  // around or inside it, and an explicit owner's ref can each change while the trigger stays live.
+  useEffect(() => {
     const element = triggerRef.current;
-    const next = plain && live && element !== null ? focusOwnerOf(element) : null;
+    const requested =
+      keyboardOwner && "current" in keyboardOwner ? keyboardOwner.current : keyboardOwner;
+    let next: FocusOwner | null = null;
+    if (live && element !== null) {
+      if (explicitOwner) {
+        if (keyboardOwnerActive && requested && availableOwner(requested))
+          next = { element: requested, around: true, trigger: element };
+      } else if (plain) {
+        const candidate = focusOwnerOf(element);
+        if (candidate && availableOwner(candidate.element)) next = candidate;
+      }
+    }
+    if (
+      live &&
+      owner !== null &&
+      owner.element !== next?.element &&
+      keyboardTarget === owner.element
+    ) {
+      changeOpenRef.current(false, ownerChange(new FocusEvent("blur"), owner.element));
+    }
     setOwner((previous) =>
-      previous?.element === next?.element && previous?.around === next?.around ? previous : next
+      previous?.element === next?.element &&
+      previous?.around === next?.around &&
+      previous?.trigger === next?.trigger
+        ? previous
+        : next
     );
   });
-  useEffect(() => {
-    const triggerElement = triggerRef.current;
-    if (owner === null || !owner.around || triggerElement === null) return;
-    const { element } = owner;
-    const claims = ownerClaims.get(element) ?? new Set<HTMLElement>();
-    claims.add(triggerElement);
+  useLayoutEffect(() => {
+    if (owner === null || !owner.around) return;
+    const { element, trigger: triggerElement } = owner;
+    const claims = ownerClaims.get(element) ?? new Map<HTMLElement, CloseClaim>();
+    claims.set(triggerElement, (event, reason) => {
+      changeOpenRef.current(false, ownerChange(event, element, reason));
+    });
     ownerClaims.set(element, claims);
     const show = (event: FocusEvent) => {
-      if (focusVisible(element) && firstClaim(claims) === triggerElement)
-        changeOpenRef.current(true, focusChange(event, element));
+      if (availableOwner(element) && focusVisible(element) && firstClaim(claims) === triggerElement)
+        changeOpenRef.current(true, ownerChange(event, element));
     };
     const hide = (event: FocusEvent) => {
       if (firstClaim(claims) === triggerElement)
-        changeOpenRef.current(false, focusChange(event, element));
+        changeOpenRef.current(false, ownerChange(event, element));
     };
     element.addEventListener("focus", show);
     element.addEventListener("blur", hide);
+    const invalidate = () => {
+      if (availableOwner(element)) return;
+      if (keyboardTargetRef.current === element)
+        changeOpenRef.current(false, ownerChange(new FocusEvent("blur"), element));
+      setOwner((current) => (current?.element === element ? null : current));
+    };
+    const observer = explicitOwner ? new MutationObserver(invalidate) : null;
+    if (observer) {
+      for (let at: HTMLElement | null = element; at !== null; at = at.parentElement) {
+        observer.observe(at, {
+          attributes: true,
+          attributeFilter: ["disabled", "inert"],
+          childList: true,
+        });
+      }
+    }
+    if (explicitOwner && element.ownerDocument.activeElement === element)
+      show(new FocusEvent("focus"));
     return () => {
       element.removeEventListener("focus", show);
       element.removeEventListener("blur", hide);
+      observer?.disconnect();
       claims.delete(triggerElement);
       if (claims.size === 0) ownerClaims.delete(element);
     };
-  }, [owner]);
+  }, [owner, explicitOwner]);
+  const keyboardTargetAvailable =
+    keyboardTarget === null ||
+    (availableOwner(keyboardTarget) &&
+      (explicitOwner
+        ? owner?.element === keyboardTarget
+        : owner?.around
+          ? owner.element === keyboardTarget
+          : triggerRef.current?.contains(keyboardTarget) === true));
+  const visible = open && (!live || keyboardTargetAvailable);
+  // A pointer's opening describes the hovered trigger; a keyboard opening describes the element
+  // that holds the focus.
   useLayoutEffect(() => {
-    if (owner === null || !(open && live)) return;
-    const active = document.activeElement;
-    // Around the trigger, the owner holds the focus. Inside it, the control that holds the focus
-    // now is described, and with none of them focused (a pointer opened it) the trigger is.
-    const triggerElement = triggerRef.current;
-    const described = owner.around
-      ? owner.element
-      : active instanceof HTMLElement &&
-          active !== triggerElement &&
-          triggerElement?.contains(active)
-        ? active
-        : triggerElement;
+    if (!(visible && live)) return;
+    const described = keyboardTarget ?? triggerRef.current;
     if (described === null) return;
     describe(described, popupId, true);
     return () => describe(described, popupId, false);
-  }, [owner, open, live, popupId]);
-  const descriptions = (trigger.props["aria-describedby"] ?? "")
-    .split(/\s+/)
-    .filter((id) => id !== "" && id !== popupId);
-  if (open && live && owner === null) descriptions.push(popupId);
+  });
   // Render-element props win Base UI's merge. A composed trigger can key its DOM by its id,
   // so the tooltip must not replace that identity when it becomes enabled or disabled.
   const children = cloneElement(trigger, {
     id: trigger.props.id,
     ...(live ? undefined : { "data-trigger-disabled": undefined }),
-    "aria-describedby": descriptions.join(" ") || undefined,
+    "aria-describedby": trigger.props["aria-describedby"],
   });
   // `open` stays as it is while disabled: Base UI then closes an open tooltip through
   // `onOpenChange`, so an uncontrolled tooltip does not open again when its content returns.
@@ -250,7 +341,7 @@ function AllowedTooltip({
     <BaseTooltip.Provider delay={delay}>
       <BaseTooltip.Root
         disabled={!live}
-        open={open}
+        open={visible}
         triggerId={triggerId}
         onOpenChange={changeOpen}
       >
@@ -260,6 +351,15 @@ function AllowedTooltip({
           ref={attachTrigger}
           render={children}
           delay={delay}
+          onMouseEnter={() => {
+            if (open && live) setKeyboardTarget(null);
+          }}
+          onFocus={(event) => {
+            if (explicitOwner) event.preventBaseUIHandler();
+          }}
+          onBlur={(event) => {
+            if (explicitOwner) event.preventBaseUIHandler();
+          }}
         />
         <BaseTooltip.Portal>
           <BaseTooltip.Positioner sideOffset={4} className={layer}>

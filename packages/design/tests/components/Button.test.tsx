@@ -1,6 +1,9 @@
 import { expect, mock, test } from "bun:test";
 import { Button, type ButtonProps } from "@legion/design/components/Button";
 import { buttonClassName } from "@legion/design/components/recipes";
+import { Tooltip } from "@legion/design/components/Tooltip";
+import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
@@ -187,3 +190,80 @@ test("disabled remains a native opt-out from the Tab order", async () => {
     view.unmount();
   }
 });
+
+test("a caller's disabled-button tooltip wrapper takes focus, blocks activation and preserves host keys", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const click = mock();
+    const press = mock();
+    const submit = mock();
+    const ref = createRef<HTMLButtonElement>();
+    function Host() {
+      const [lastKey, setLastKey] = useState("");
+      return (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+          onKeyDown={(event) => {
+            if (!event.defaultPrevented && "hlwjkos".includes(event.key)) setLastKey(event.key);
+          }}
+        >
+          <Tooltip content="No other agent is available">
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the caller opts into this disabled-only tooltip stop. */}
+            {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would change the form's structure; the named group only announces which control is unavailable. */}
+            <span role="group" aria-label="Open beside" tabIndex={0}>
+              <Button
+                disabled
+                ref={ref}
+                name="open-beside"
+                type="submit"
+                onClick={click}
+                onPress={press}
+              >
+                Open beside
+              </Button>
+            </span>
+          </Tooltip>
+          <Button type="submit">Submit</Button>
+          <output aria-label="Last workspace key">{lastKey}</output>
+        </form>
+      );
+    }
+    const view = render(<Host />);
+    try {
+      await user.tab();
+      await tick(0);
+      const wrapper = screen.getByRole("group", { name: "Open beside" });
+      const button = screen.getByRole("button", { name: "Open beside" });
+      expect(wrapper).toHaveFocus();
+      expect(wrapper).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("type", "submit");
+      expect(button).toHaveAttribute("name", "open-beside");
+      expect(ref.current).toBe(button);
+      expect(button).not.toHaveAttribute("aria-describedby");
+      await user.keyboard("{Enter} ");
+      expect(click).not.toHaveBeenCalled();
+      expect(press).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+      for (const key of "hlwjkos") {
+        await user.keyboard(key);
+        expect(screen.getByRole("status", { name: "Last workspace key" })).toHaveTextContent(key);
+        expect(wrapper).toHaveFocus();
+      }
+      await user.click(button);
+      expect(screen.getByRole("button", { name: "Open beside" })).toBe(button);
+      expect(ref.current).toBe(button);
+      expect(click).not.toHaveBeenCalled();
+      expect(press).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Submit" }));
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(click).not.toHaveBeenCalled();
+      expect(press).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  }));

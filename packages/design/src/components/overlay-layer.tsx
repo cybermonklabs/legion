@@ -151,12 +151,14 @@ export function useOverlayFinalFocus(
         other.open &&
         other.element !== null &&
         other.element !== parent?.current &&
-        dialogOwnsFocus(other.element, document.activeElement)
+        dialogOwnsFocus(other.element, document.activeElement) &&
+        (own.element === null || !dialogOwnsFocus(own.element, other.element))
       )
         return false;
     }
     if (target === false) return false;
-    if (target && (target !== own.invoker || own.handoff)) return target;
+    // A nested list can autofocus before Base UI captures the dialog's opener.
+    if (target && (parent?.current || target !== own.invoker || own.handoff)) return target;
     return true;
   }, [own, parent]);
   focusReturns.set(finalFocus, own);
