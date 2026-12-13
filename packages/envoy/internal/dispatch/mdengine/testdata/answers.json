@@ -759,7 +759,7 @@
      ]
     }
    },
-   "answer": "{\"markdown\":\"see &#x61;**😀Zed** here\\n\\nsee **Zed😀**&#x61; here\\n\\nsee &#x61;**𝄞Zed** here\\n\\nsee **Zed𝄞**&#x61; here\\n\\nsee &#x61;*😀Zed* here\\n\\nsee *Zed😀*&#x61; here\\n\\nsee &#x61;*𝄞Zed* here\\n\\nsee *Zed𝄞*&#x61; here\\n\\nsee &#x61;~~😀Zed~~ here\\n\\nsee ~~Zed😀~~&#x61; here\\n\\nsee &#x61;~~𝄞Zed~~ here\\n\\nsee ~~Zed𝄞~~&#x61; here\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":26},{\"path\":[1],\"from\":28,\"to\":54},{\"path\":[2],\"from\":56,\"to\":82},{\"path\":[3],\"from\":84,\"to\":110},{\"path\":[4],\"from\":112,\"to\":136},{\"path\":[5],\"from\":138,\"to\":162},{\"path\":[6],\"from\":164,\"to\":188},{\"path\":[7],\"from\":190,\"to\":214},{\"path\":[8],\"from\":216,\"to\":242},{\"path\":[9],\"from\":244,\"to\":270},{\"path\":[10],\"from\":272,\"to\":298},{\"path\":[11],\"from\":300,\"to\":326}]}"
+   "answer": "{\"markdown\":\"see a**😀Zed** here\\n\\nsee **Zed😀**a here\\n\\nsee a**𝄞Zed** here\\n\\nsee **Zed𝄞**a here\\n\\nsee a*😀Zed* here\\n\\nsee *Zed😀*a here\\n\\nsee a*𝄞Zed* here\\n\\nsee *Zed𝄞*a here\\n\\nsee a~~😀Zed~~ here\\n\\nsee ~~Zed😀~~a here\\n\\nsee a~~𝄞Zed~~ here\\n\\nsee ~~Zed𝄞~~a here\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":21},{\"path\":[1],\"from\":23,\"to\":44},{\"path\":[2],\"from\":46,\"to\":67},{\"path\":[3],\"from\":69,\"to\":90},{\"path\":[4],\"from\":92,\"to\":111},{\"path\":[5],\"from\":113,\"to\":132},{\"path\":[6],\"from\":134,\"to\":153},{\"path\":[7],\"from\":155,\"to\":174},{\"path\":[8],\"from\":176,\"to\":197},{\"path\":[9],\"from\":199,\"to\":220},{\"path\":[10],\"from\":222,\"to\":243},{\"path\":[11],\"from\":245,\"to\":266}]}"
   },
   {
    "request": {
@@ -2194,6 +2194,104 @@
      "bytes": 1048614,
      "answerBytes": 1048901,
      "answerSHA256": "a8c058b2e493402ad05a9de4d139901469e6c21787c0854c838510954b243d66"
+    }
+   ]
+  },
+  {
+   "name": "footnote definitions beside typed blocks",
+   "head": "",
+   "unit": "[^%d]: It; it.\n\n:::requirement{#s-%d}\nIt[^%d].\n:::\n\n",
+   "tail": "",
+   "numbered": true,
+   "syntax": true,
+   "readings": [
+    {
+     "repeats": 1400,
+     "bytes": 77879,
+     "answerBytes": 2049512,
+     "answerSHA256": "2c64e7d13bf51f5405ce5c9a028a9ae84aa637ba8af9955acf2896e0d340e5ca"
+    },
+    {
+     "repeats": 2800,
+     "bytes": 159079,
+     "answerBytes": 4152961,
+     "answerSHA256": "29547b2620cae5ab6f6643f4ab8676127afaff2260cd684d2f85726d3ff87ee4"
+    },
+    {
+     "repeats": 5600,
+     "bytes": 321479,
+     "answerBytes": 8388961,
+     "answerSHA256": "5924a9a00faaecf7b4f8aeda74a354b803e0cd2cad43f1f910a7f3af7e102299"
+    },
+    {
+     "repeats": 11200,
+     "bytes": 649882,
+     "answerBytes": 16889370,
+     "answerSHA256": "a30d68b3cc32a8f09642fa31fad945a124ceec87840b13fd0571e039572b7537"
+    },
+    {
+     "repeats": 22400,
+     "bytes": 1333082,
+     "answerBytes": 34160489,
+     "answerSHA256": "8c64d6d67589202997ca0ab7043eb50a647f6ff37d6403852b91c0ee6d434e89"
+    },
+    {
+     "repeats": 17735,
+     "bytes": 1048517,
+     "answerBytes": 26883089,
+     "answerSHA256": "090e4f1e8574fd67aed188542a78d0d4763cedb3e3023061106b95e67266bd9a"
+    }
+   ]
+  },
+  {
+   "name": "declarations on quoted lines",
+   "head": "",
+   "unit": "> <!a\n",
+   "tail": "\nb>",
+   "policy": {
+    "softBreaks": "space",
+    "rawHtml": "refuse",
+    "typedBlocks": "none",
+    "mintIds": false,
+    "syntaxOnly": true
+   },
+   "syntax": true,
+   "readings": [
+    {
+     "repeats": 10922,
+     "bytes": 65535,
+     "answerBytes": 637464,
+     "answerSHA256": "733002c4efc2bb1aa7227ce57945ba4a87cb71dc16c4b1738535e2944e8474e4"
+    },
+    {
+     "repeats": 21844,
+     "bytes": 131067,
+     "answerBytes": 1302578,
+     "answerSHA256": "8bb0b0a127b00cd93f3ef99d33372774df74610191ceb87952d1e8f51e78a04a"
+    },
+    {
+     "repeats": 43688,
+     "bytes": 262131,
+     "answerBytes": 2678750,
+     "answerSHA256": "f3d622923c755437ae2833a0a01aed1f29718d1d769e50f875f022093d415447"
+    },
+    {
+     "repeats": 87376,
+     "bytes": 524259,
+     "answerBytes": 5431094,
+     "answerSHA256": "cd9d61a18bd51c7a9230a614786dd4e1f0dea3b7d85c6cd2a98068ec8b1a1934"
+    },
+    {
+     "repeats": 174752,
+     "bytes": 1048515,
+     "answerBytes": 10968130,
+     "answerSHA256": "39ac36bb861091dce4fb40eb2e899dd6066c49fb7e65f07d07f67d943521c1b1"
+    },
+    {
+     "repeats": 174762,
+     "bytes": 1048575,
+     "answerBytes": 10968800,
+     "answerSHA256": "de31b1a7a667c9d2532102f2ffa22afc4991c1d312fb5538fe53495b3b8111dc"
     }
    ]
   }

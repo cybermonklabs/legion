@@ -89,8 +89,12 @@ func runTimedRow(t *testing.T, testName string) {
 	}
 }
 
+// runTimedRowChild runs one timed row, engine leaf or control in a child process of its own. The
+// process's shared-read cache would answer a repeat of a warm call's Markdown without the parser,
+// so the child keeps none (withoutSharedReads) and every measured parse reaches the engine.
 func runTimedRowChild(t *testing.T) {
 	t.Helper()
+	withoutSharedReads(t)
 	if mode := os.Getenv(countedSizeEnv); mode == "engine" || mode == "engine-control" {
 		runEngineCostChild(t, mode == "engine-control")
 		return
@@ -177,13 +181,14 @@ var engineCostRows = map[string]func() []countedShape{
 
 // runEngineCostRow holds each leaf of the test's row by its CPU time (engineCostSeries), each in a
 // process of its own with one processor, as runTimedRow does, and then a control that the same
-// verdict must fail: the row's first leaf's operation called on every prefix of its input that is
-// a whole number of its smallest size, work that grows with the square of the input. A parse at
-// the cap refuses or stops at its first doubling, so a row that starts with one takes its first
-// rendering read for the control.
+// verdict must fail: the row's first leaf's operation called on its whole input once for each
+// smallest size the input holds, work that grows with the square of the input even where each
+// call's own fixed cost outweighs the cost of its input. A parse at the cap refuses or stops at
+// its first doubling, so a row that starts with one takes its first rendering read for the
+// control. The row, its leaves and its control run one at a time, never beside another test:
+// children side by side read doublings past the bound that the same leaves alone did not.
 func runEngineCostRow(t *testing.T) {
 	t.Helper()
-	t.Parallel()
 	row := t.Name()
 	shapes := engineCostRows[row]()
 	if len(shapes) == 0 {
@@ -200,12 +205,10 @@ func runEngineCostRow(t *testing.T) {
 			name = strings.ReplaceAll(name, " ", "␠")
 		}
 		t.Run(name+"/"+leaf.operation, func(t *testing.T) {
-			t.Parallel()
 			runEngineCostChildOf(t, row, leaf, false)
 		})
 	}
-	t.Run("a quadratic control over each prefix", func(t *testing.T) {
-		t.Parallel()
+	t.Run("a quadratic control repeating the whole input", func(t *testing.T) {
 		runEngineCostChildOf(t, row, control, true)
 	})
 	runTimedRow(t, row)
@@ -250,7 +253,7 @@ func runEngineCostChild(t *testing.T, control bool) {
 		failure := engineCostSeries(t, leaf, control)
 		switch {
 		case control && failure == "":
-			t.Fatalf("%s on each prefix of its input: the CPU verdict passed work that grows with the square of the input", leaf.name)
+			t.Fatalf("%s on its whole input once for each smallest size it holds: the CPU verdict passed work that grows with the square of the input", leaf.name)
 		case control:
 			t.Logf("engine CPU: the verdict caught the quadratic control: %s", failure)
 		case failure != "":
@@ -275,21 +278,29 @@ func refusedAtItsBound(err error) bool {
 // (cputest.MeasureThread). It starts at the leaf's smallest recorded size and doubles it while the
 // body stays within the most a document may hold (MaxDocumentBytes) and within the leaf's own end
 // (countedShape.seriesEnd), and answers the first doubling that cost more than engineCostGrowth
-// times the CPU time of the size before it, or "". Each run checks its operation's outcome. A
-// refusal for the elements or the nesting the document makes ends the series past the recorded
-// sizes, and fails it within them. A control calls the operation on each prefix of the input that
-// is a whole number of the smallest size, in turn.
+// times the CPU time of the size before it, or "". Each size's log line also holds the elapsed
+// time of the same calls, which the verdict does not read. Each run checks its operation's
+// outcome. A refusal for the elements or the nesting the document makes ends the series past the
+// recorded sizes, and fails it within them. A control calls the operation on the whole input once
+// for each smallest size it holds.
 func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 	t.Helper()
 	smallest := leaf.sizes[0]
 	if smallest <= 0 || leaf.sizes[1] < smallest {
 		t.Fatalf("%s: the recorded sizes %v must be positive and increasing", leaf.name, leaf.sizes)
 	}
-	measure := func(size int) (time.Duration, error) {
+	// The first call starts the engine and compiles its code, which a cold reading of the
+	// smallest size would count, so that the first doubling could not fail. Whether it read
+	// through the engine says whether each measured call must.
+	before := engineReads(t)
+	_, _, warm := leaf.prepare(t, smallest)
+	warm()
+	reads := engineReads(t) > before
+	measure := func(size int) (time.Duration, time.Duration, error) {
 		if control {
-			return engineCPU(t, leaf, size, smallest)
+			return engineCPU(t, leaf, size, smallest, reads)
 		}
-		return engineCPU(t, leaf, size, size)
+		return engineCPU(t, leaf, size, size, reads)
 	}
 	var previous time.Duration
 	previousSize := 0
@@ -299,7 +310,7 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 			t.Logf("engine CPU: %s: the series ends before %d units, %d bytes, past the %d a document may hold", leaf.name, size, characters, MaxDocumentBytes)
 			return ""
 		}
-		cpu, capped := measure(size)
+		cpu, wall, capped := measure(size)
 		if capped != nil {
 			if size <= leaf.sizes[1] {
 				t.Fatalf("%s at its recorded size of %d units: %v", leaf.name, size, capped)
@@ -308,14 +319,14 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 			return ""
 		}
 		for again := 1; previousSize > 0 && float64(cpu) > float64(previous)*engineCostGrowth && again < engineCostSamples; again++ {
-			if before, _ := measure(previousSize); before < previous {
+			if before, _, _ := measure(previousSize); before < previous {
 				previous = before
 			}
-			if after, _ := measure(size); after < cpu {
-				cpu = after
+			if after, afterWall, _ := measure(size); after < cpu {
+				cpu, wall = after, afterWall
 			}
 		}
-		t.Logf("engine CPU: %s: %d units, %d bytes: %v", leaf.name, size, characters, cpu)
+		t.Logf("engine CPU: %s: %d units, %d bytes: %v, elapsed %v", leaf.name, size, characters, cpu, wall)
 		if previousSize > 0 && cpu > time.Duration(float64(previous)*engineCostGrowth) {
 			return fmt.Sprintf("%s: the CPU time grew %.2f times, from %v at %d units to %v at %d units, want at most %.1f times",
 				leaf.name, float64(cpu)/float64(previous), previous, previousSize, cpu, size, engineCostGrowth)
@@ -325,27 +336,35 @@ func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
 	return ""
 }
 
-// engineCPU is the thread CPU time of one run of the leaf's operation on each input of a whole
-// number of step units up to size, which is one input where step is size. It answers the refusal
-// of the operation's own bound where one run met it.
-func engineCPU(t *testing.T, leaf countedShape, size, step int) (time.Duration, error) {
+// engineCPU is the thread CPU time of size/step runs of the leaf's operation on its input of size
+// units, one run where step is size, and the elapsed time of the same runs in the window
+// cputest.MeasureThread kept. It answers the refusal of the operation's own bound where one run
+// met it. Where the operation reads, each measured call must have made an engine read.
+func engineCPU(t *testing.T, leaf countedShape, size, step int, reads bool) (time.Duration, time.Duration, error) {
 	t.Helper()
 	var capped error
+	executed := 0
+	var elapsed time.Duration
+	before := engineReads(t)
 	cpu := cputest.MeasureThread(func(runs int) func() {
 		var calls []func() countedResult
-		for range runs {
-			for end := step; end <= size; end += step {
-				_, _, call := leaf.prepare(t, end)
-				calls = append(calls, call)
-			}
+		for range runs * (size / step) {
+			_, _, call := leaf.prepare(t, size)
+			calls = append(calls, call)
 		}
 		return func() {
+			start := time.Now()
 			for _, call := range calls {
 				if result := call(); result.capped != nil {
 					capped = result.capped
 				}
+				executed++
 			}
+			elapsed = time.Since(start) / time.Duration(runs)
 		}
 	})
-	return cpu, capped
+	if got := engineReads(t) - before; reads && got < uint64(executed) {
+		t.Fatalf("%s at %d units: %d measured calls made %d engine reads, want at least one each", leaf.name, size, executed, got)
+	}
+	return cpu, elapsed, capped
 }

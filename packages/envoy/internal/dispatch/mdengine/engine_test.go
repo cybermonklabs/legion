@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,18 +28,39 @@ type fixture struct {
 		Request json.RawMessage `json:"request"`
 		Answer  string          `json:"answer"`
 	} `json:"calls"`
-	CostReads []struct {
-		Name     string `json:"name"`
-		Head     string `json:"head"`
-		Unit     string `json:"unit"`
-		Tail     string `json:"tail"`
-		Readings []struct {
-			Repeats      int    `json:"repeats"`
-			Bytes        int    `json:"bytes"`
-			AnswerBytes  int    `json:"answerBytes"`
-			AnswerSHA256 string `json:"answerSHA256"`
-		} `json:"readings"`
-	} `json:"costReads"`
+	CostReads []costShape `json:"costReads"`
+}
+
+// costShape is one cost row of the fixture: Head, Unit repeated, then Tail, read under Policy
+// (the strict policy where it names none). A numbered shape's unit carries its 1-based repeat
+// number in place of each `%d`.
+type costShape struct {
+	Name     string      `json:"name"`
+	Head     string      `json:"head"`
+	Unit     string      `json:"unit"`
+	Tail     string      `json:"tail"`
+	Numbered bool        `json:"numbered"`
+	Policy   *ReadPolicy `json:"policy"`
+	Syntax   bool        `json:"syntax"`
+	Readings []struct {
+		Repeats      int    `json:"repeats"`
+		Bytes        int    `json:"bytes"`
+		AnswerBytes  int    `json:"answerBytes"`
+		AnswerSHA256 string `json:"answerSHA256"`
+	} `json:"readings"`
+}
+
+func (shape costShape) markdown(repeats int) string {
+	if !shape.Numbered {
+		return shape.Head + strings.Repeat(shape.Unit, repeats) + shape.Tail
+	}
+	var text strings.Builder
+	text.WriteString(shape.Head)
+	for repeat := range repeats {
+		text.WriteString(strings.ReplaceAll(shape.Unit, "%d", strconv.Itoa(repeat+1)))
+	}
+	text.WriteString(shape.Tail)
+	return text.String()
 }
 
 func readFixture(t *testing.T) fixture {
@@ -287,11 +309,12 @@ func TestTheDefaultLimitsHoldAMebibyteDocument(t *testing.T) {
 	}
 }
 
-// costRequest is gen.ts's request for a cost-row read: a strict read that mints no id.
+// costRequest is gen.ts's request for a cost-row read, which mints no id.
 type costRequest struct {
 	Op       string     `json:"op"`
 	Markdown string     `json:"markdown"`
 	Policy   ReadPolicy `json:"policy"`
+	Syntax   bool       `json:"syntax"`
 }
 
 // docOutline is a ProseMirror document as a cost row compares its tree: each node's type and its
@@ -333,7 +356,7 @@ var treesBeforeTheRepair = map[string]func(repeats int) string{
 	},
 }
 
-// TestCostlyInlineReadsStayLinear holds the inline cost repairs of micromark-core-commonmark's patch
+// TestCostlyInlineReadsStayLinear holds the shared parser's cost repairs
 // (packages/proof-editor/docs/upstream.md) to the bundle's complete answers under Bun, with the
 // real adapter's default limits, and a shape whose tree before the repair is known
 // (treesBeforeTheRepair) to that tree. Each doubling may use at most 2.5 times the previous size's
@@ -357,12 +380,16 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 			}
 			var previous time.Duration
 			var previousRepeats int
+			policy := strictPolicy
+			if shape.Policy != nil {
+				policy = *shape.Policy
+			}
 			for _, reading := range shape.Readings {
-				markdown := shape.Head + strings.Repeat(shape.Unit, reading.Repeats) + shape.Tail
+				markdown := shape.markdown(reading.Repeats)
 				if len(markdown) != reading.Bytes {
 					t.Fatalf("%s/%d has %d bytes, want %d", shape.Name, reading.Repeats, len(markdown), reading.Bytes)
 				}
-				request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: strictPolicy})
+				request, err := json.Marshal(costRequest{Op: "read", Markdown: markdown, Policy: policy, Syntax: shape.Syntax})
 				if err != nil {
 					t.Fatal(err)
 				}

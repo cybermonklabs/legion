@@ -77,13 +77,15 @@ export function interruptsParagraph(html: string): boolean {
 }
 
 /** The index of `node` among `parent`'s children: the top of `state.indexStack`, where
- *  `containerPhrasing` keeps the index of the child it writes, else found by search, -1 where
- *  `parent` does not hold it. */
+ *  `containerPhrasing` keeps the index of the child it writes, or the one after it, which it writes
+ *  first for the character after that child (a handler without a peek, as the text handler is),
+ *  else found by search, -1 where `parent` does not hold it. A search for each sibling a peek
+ *  writes would cost the square of the number of children. */
 export function indexIn(parent: Parent, node: Phrasing, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
-  return parent.children[index] === node
-    ? index
-    : (parent.children as readonly unknown[]).indexOf(node);
+  if (parent.children[index] === node) return index;
+  if (parent.children[index + 1] === node) return index + 1;
+  return (parent.children as readonly unknown[]).indexOf(node);
 }
 
 /**

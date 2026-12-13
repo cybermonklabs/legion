@@ -12,10 +12,15 @@
  * them; and read a typed block the schema does not know, which the strict reader refuses. No
  * request mints an id, so the answers are the same on every run.
  * The cost rows read shapes whose parse once cost more than their length: repeated resource-title
- * openers, emphasis delimiters, and the closing runs after a reference that the text package's
- * `TestExtractTrimsALongClosingRunInLinearTime` reads, each at four doubling sizes, the largest
- * about 1 MiB where the shape has a 1 MiB form. Their complete answers are recorded by length
- * and SHA-256 rather than copying mebibytes of repeated text into this file.
+ * openers, emphasis delimiters, the closing runs after a reference that the text package's
+ * `TestExtractTrimsALongClosingRunInLinearTime` reads, footnote definitions beside typed blocks as
+ * the specform package's `many_footnotes` judgment reads them, and the quoted declarations whose
+ * syntax tree the text package's `TestCodeRangesReadUnclosedInlineHTMLInLinearTime` reads. Each is
+ * read at doubling sizes, the largest about 1 MiB where the shape has a 1 MiB form; the footnotes
+ * also at the specform judgment's own largest size, past 1 MiB, and both new shapes at the most
+ * repeats a 1 MiB document holds. A numbered shape's unit carries its 1-based repeat number in
+ * place of each `%d`, so no two footnotes share a label. Their complete answers are recorded by
+ * length and SHA-256 rather than copying mebibytes of repeated text into this file.
  */
 
 import { createHash } from "node:crypto";
@@ -82,6 +87,58 @@ ask({
 ask({ op: "writeAttributes", name: "ask", attributes: [{ name: "id", value: "a b" }] });
 ask({ op: "read", markdown: ":::nothing{}\nWords.\n:::\n", policy: strict });
 
+const mebibyte = 1 << 20;
+
+type CostShape = {
+  name: string;
+  head: string;
+  unit: string;
+  tail: string;
+  numbered?: boolean;
+  policy?: Record<string, unknown>;
+  syntax?: boolean;
+};
+
+const costMarkdown = (shape: CostShape, count: number): string => {
+  if (!shape.numbered) return shape.head + shape.unit.repeat(count) + shape.tail;
+  const units: string[] = [];
+  for (let repeat = 1; repeat <= count; repeat += 1) {
+    units.push(shape.unit.replaceAll("%d", String(repeat)));
+  }
+  return shape.head + units.join("") + shape.tail;
+};
+
+/** The most repeats of shape whose Markdown a 1 MiB document holds. */
+const withinMebibyte = (shape: CostShape): number => {
+  const fits = (count: number) => Buffer.byteLength(costMarkdown(shape, count)) <= mebibyte;
+  let low = 0;
+  let high = 1;
+  while (fits(high)) high *= 2;
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
+};
+
+const footnotes: CostShape = {
+  name: "footnote definitions beside typed blocks",
+  head: "",
+  unit: "[^%d]: It; it.\n\n:::requirement{#s-%d}\nIt[^%d].\n:::\n\n",
+  tail: "",
+  numbered: true,
+  syntax: true,
+};
+const quotedDeclarations: CostShape = {
+  name: "declarations on quoted lines",
+  head: "",
+  unit: "> <!a\n",
+  tail: "\nb>",
+  policy: { ...strict, typedBlocks: "none", syntaxOnly: true },
+  syntax: true,
+};
+
 const url = "https://dispatch.example/issues/CORE-1";
 const costReads = [
   {
@@ -89,7 +146,7 @@ const costReads = [
     head: "",
     unit: "[a](x (",
     tail: " [@Alice](dispatch://agent/x) now.",
-    repeats: [1000, 2000, 4000, 8000, Math.floor(((1 << 20) - 34) / 7)],
+    repeats: [1000, 2000, 4000, 8000, Math.floor((mebibyte - 34) / 7)],
   },
   { name: "emphasis delimiters", head: "", unit: ")_", tail: "", repeats: [8192, 16384, 32768, 65536] },
   {
@@ -113,12 +170,22 @@ const costReads = [
     tail: "",
     repeats: [131072, 262144, 524288, 1048576],
   },
-].map(({ repeats, ...shape }) => ({
+  { ...footnotes, repeats: [1400, 2800, 5600, 11200, 22400, withinMebibyte(footnotes)] },
+  {
+    ...quotedDeclarations,
+    repeats: [10922, 21844, 43688, 87376, 174752, withinMebibyte(quotedDeclarations)],
+  },
+].map(({ repeats, ...shape }: CostShape & { repeats: number[] }) => ({
   ...shape,
   readings: repeats.map((count) => {
-    const markdown = shape.head + shape.unit.repeat(count) + shape.tail;
-    const answer = engine.call(JSON.stringify({ op: "read", markdown, policy: strict }));
-    if (JSON.parse(answer).doc === undefined) throw new Error(`${shape.name}/${count}: ${answer}`);
+    const markdown = costMarkdown(shape, count);
+    const answer = engine.call(
+      JSON.stringify({ op: "read", markdown, policy: shape.policy ?? strict, syntax: shape.syntax === true })
+    );
+    const read = JSON.parse(answer);
+    if (read.refusal !== undefined || read.error !== undefined || (read.doc ?? read.syntax) === undefined) {
+      throw new Error(`${shape.name}/${count}: ${answer.slice(0, 300)}`);
+    }
     return {
       repeats: count,
       bytes: Buffer.byteLength(markdown),
