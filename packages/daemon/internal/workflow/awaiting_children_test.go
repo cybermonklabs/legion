@@ -832,22 +832,22 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 	}
 }
 
-// A start of one task's step is held by an open Dispatch child unless the entry of that step's own
-// role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption), whatever
-// entry another task's role stands on. LEGION-208, at step under an open child, runs task a at the
-// checker's step and holds task b at the linter's for a failed claim, each step its own agent's,
-// and c, which needs both, waits: two steps of roles the deployment defines (deploymentEngine's
-// checker and linter) stand at the one phase step, so the issue's phase, and the first step that
-// runs at it, are a's checker's. The architect's retry of b starts b's step again. Where the
-// checker's run stands on an entry a move out of retro raised and the linter's on none, the child
-// holds b's start: LEGION-208 waits in awaiting_children holding step, and no linter is started.
-// Where the linter's run stands on such an entry and the checker's on none, R9 leaves b's start
-// alone, and the linter is started again while the child is open.
+// A retried start of a task's step is held by an open Dispatch child unless the entry of that
+// step's own role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption),
+// whatever entry the role of an earlier step at the same phase stands on. LEGION-208's one task
+// runs `checker linter`, two steps of roles the deployment defines (deploymentEngine's checker and
+// linter) at the one phase step, and is held at the linter's step 2 for a failed claim under an
+// open child. The architect's retry starts the linter's step again. Where the checker's ended run
+// stands on an entry a move out of retro raised and the linter's on none, the child holds the
+// start: LEGION-208 waits in awaiting_children holding step, and no linter is started. Where the
+// linter's run stands on such an entry and the checker's on none, R9 leaves the start alone, and
+// the linter is started again while the child is open. An unbound child holds no start of a plan
+// of several tasks (unboundChildrenHold), so the two steps are one task's.
 //
-// The fault it catches is the exemption read for the role of the issue's phase, not the role of the
-// step of the starting task (its control: samePhaseExempt reading the role of the first running
-// step at the issue's phase, which reads a's checker for b's start and decides each row the other
-// way).
+// The fault it catches is the exemption read for the role the phase alone names, the first step at
+// step on the task's line, not the role of the step at the task's place (its control:
+// samePhaseExempt reading record.PlaceRoleAt of Walk.PlaceOf(step), the checker, which decides
+// each row the other way).
 func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -856,8 +856,8 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 		accepted claim.Role
 		held     bool
 	}{
-		{name: "another task's role stands on an entry out of retro", accepted: "checker", held: true},
-		{name: "the task's own role stands on an entry out of retro", accepted: "linter"},
+		{name: "an earlier step's role stands on an entry out of retro", accepted: "checker", held: true},
+		{name: "the retried step's own role stands on an entry out of retro", accepted: "linter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -865,34 +865,33 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			for task, role := range map[string]claim.Role{"a": "checker", "b": "linter"} {
+				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskHeld, place: stepPlace(2)})
+			for place, role := range []claim.Role{"checker", "linter"} {
 				token := agentClaim(t, root.Key, claim.Agent(role))
-				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: token, StepTask: task, StepPlace: 1})
-				entry := record.RunEntry{Entry: 1, Task: "work of " + task}
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: token, StepTask: "a", StepPlace: place + 1})
+				entry := record.RunEntry{Entry: 1, Task: "work of " + string(role)}
 				if role == tc.accepted {
 					entry.From = phase.Retro
 				}
-				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1}, token, entry, stepClock, true)
+				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place + 1}, token, entry,
+					stepClock.Add(time.Duration(place)*time.Minute), role == "linter")
 			}
 			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
-			mustTake(t, "the architect's retry of b", applyFacts(t, pool, engine)("retry-b",
-				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
+			mustTake(t, "the architect's retry", applyFacts(t, pool, engine)("retry",
+				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try the linter again"}))
 
 			issue := issueOf(t, pool, engine, root.Key)
 			starts := roleStartsOf(t, pool, root.Key, "linter")
 			if tc.held {
 				if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step || len(starts) != 0 {
-					t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
+					t.Fatalf("%s after the retry stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
 						root.Key, issue.Phase, issue.ChildrenWait, starts)
 				}
 				return
 			}
 			if issue.Phase != phase.Step || issue.ChildrenWait != nil || len(starts) != 1 {
-				t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
+				t.Fatalf("%s after the retry stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
 					root.Key, issue.Phase, issue.ChildrenWait, starts)
 			}
 		})

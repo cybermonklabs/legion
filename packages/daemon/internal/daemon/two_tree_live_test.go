@@ -369,8 +369,14 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
 			h.t.Fatalf("tree-identities: decode daemon /healthz: %v", err)
 		}
-		if health.Project != h.cfg.Project || health.Status != "ok" {
-			h.t.Fatalf("tree-identities: running daemon health %+v, want project %s", health, h.cfg.Project)
+		// /healthz names the project by its token (daemon's claim.ProjectToken of `project`), the
+		// spelling every claim and store row carries, not the Dispatch key the file gives.
+		project, err := claim.ProjectToken(h.cfg.Project)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if health.Project != project || health.Status != "ok" {
+			h.t.Fatalf("tree-identities: running daemon health %+v, want project %s", health, project)
 		}
 		h.observe("daemon-boot", map[string]any{"pid": cmd.Process.Pid, "executableSha256": actual,
 			"binaryContract": server.Contract, "sourceContract": server.SourceContract, "healthContract": contract,

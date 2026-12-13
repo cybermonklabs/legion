@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -65,8 +67,33 @@ func seed() error {
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		// The move out of admitted writes the run's row of run_retros, and this seed makes no move:
-		// with no row the run walks retro then merge, not the retro beside the merge its start writes.
+		// The move out of admitted writes the default plan and the run's row of run_retros, and this
+		// seed makes no move: a run with neither walks retro then merge on today's line, not the retro
+		// beside the merge. These rows are the release's own default plan (workflow's defaultRows),
+		// with its one task running at the implementer's step.
+		defaults := config.Project{}.RunsByDefault()
+		steps := make([]record.PlanStep, len(defaults))
+		implementer := 0
+		for i, step := range defaults {
+			steps[i] = record.PlanStep{Issue: input.Issue, Generation: issue.Generation, Task: plan.DefaultTask, Position: i + 1, Role: step.Role,
+				Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}
+			if step.Role == string(claim.RoleImplementer) {
+				implementer = i + 1
+			}
+		}
+		if implementer == 0 {
+			return fmt.Errorf("the release's default steps name no implementer")
+		}
+		version := record.PlanVersion{Issue: input.Issue, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+		task := record.PlanTask{Issue: input.Issue, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+			StepsByDefault: true, State: record.TaskWaiting}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, input.Issue, issue.Generation, plan.DefaultTask,
+			record.TaskPlace{Kind: record.PlaceStep, Position: implementer}, record.TaskRunning); err != nil {
+			return err
+		}
 		if err := records.MarkRunStarted(ctx, tx, input.Issue, issue.Generation, input.Issue, time.Now(), true); err != nil {
 			return err
 		}

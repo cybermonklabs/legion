@@ -221,12 +221,13 @@ func (r *lateCompletionLive) rollbackRetained(before twoTreePane) {
 	}
 	after := r.twoTree.pane(before.Claim.Token)
 	if before.Session != after.Session || before.PanePID != after.PanePID || before.ShimPID != after.ShimPID ||
-		before.BridgePID != after.BridgePID || before.ShimDigest != after.ShimDigest || before.BridgeDigest != after.BridgeDigest ||
+		before.BridgePID != after.BridgePID || before.HostPID != after.HostPID || before.HostStart != after.HostStart ||
+		before.ShimDigest != after.ShimDigest || before.BridgeDigest != after.BridgeDigest ||
 		before.Claim.Generation != after.Claim.Generation || before.Claim.PluginContract != after.Claim.PluginContract ||
 		!reflect.DeepEqual(before.PluginDigests, after.PluginDigests) {
-		r.t.Fatalf("retained-session-pids-at-support: original session=%s pane=%d shim=%d bridge=%d generation=%d contract=%d digests=%s/%s plugins=%v; support session=%s pane=%d shim=%d bridge=%d generation=%d contract=%d digests=%s/%s plugins=%v",
-			before.Session, before.PanePID, before.ShimPID, before.BridgePID, before.Claim.Generation, before.Claim.PluginContract, before.ShimDigest, before.BridgeDigest, before.PluginDigests,
-			after.Session, after.PanePID, after.ShimPID, after.BridgePID, after.Claim.Generation, after.Claim.PluginContract, after.ShimDigest, after.BridgeDigest, after.PluginDigests)
+		r.t.Fatalf("retained-session-pids-at-support: original session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v; support session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v",
+			before.Session, before.PanePID, before.ShimPID, before.BridgePID, before.HostPID, before.HostStart, before.Claim.Generation, before.Claim.PluginContract, before.ShimDigest, before.BridgeDigest, before.PluginDigests,
+			after.Session, after.PanePID, after.ShimPID, after.BridgePID, after.HostPID, after.HostStart, after.Claim.Generation, after.Claim.PluginContract, after.ShimDigest, after.BridgeDigest, after.PluginDigests)
 	}
 }
 

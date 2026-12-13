@@ -103,16 +103,22 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	if !repeat.isError || repeated.Attrs["status"] != float64(http.StatusConflict) || repeated.Attrs["code"] != "HANDOFF_ALREADY_RECORDED" {
 		t.Fatalf("merger-receipt-repeat-fence: %s, tool %+v", answeredLine(repeated), repeat)
 	}
+	// A completion at another commit is of the task of the claim's latest run, the merger's ended
+	// step, while the issue stands in verifying, which no step of the merger runs: it is refused
+	// HANDOFF_NOT_CURRENT_PHASE (intake.EntryFence) and records nothing.
 	r.workspaceJJ("new", "-r", r.testerCommit)
-	noRun, noRunAt := r.repeatCompletion(claim.RoleMerger, "report a merger completion with no run or receipt", map[string]any{"op": "handoff_complete", "summary": "An operator task is not a new merge run."})
-	refused := r.settledAnswer("the merger's completion with no run", noRunAt, r.token(claim.RoleMerger))
-	if !noRun.isError || refused.Attrs["status"] != float64(http.StatusConflict) || refused.Attrs["code"] != "HANDOFF_NO_RUN" {
-		t.Fatalf("merger-no-run-fence: %s, tool %+v", answeredLine(refused), noRun)
+	other, otherAt := r.repeatCompletion(claim.RoleMerger, "report a merger completion at another commit after its step ended", map[string]any{"op": "handoff_complete", "summary": "An operator task is not a new merge run."})
+	refused := r.settledAnswer("the merger's completion at another commit", otherAt, r.token(claim.RoleMerger))
+	if !other.isError || refused.Attrs["status"] != float64(http.StatusConflict) || refused.Attrs["code"] != "HANDOFF_NOT_CURRENT_PHASE" {
+		t.Fatalf("merger-ended-step-fence: %s, tool %+v", answeredLine(refused), other)
 	}
 	if r.mergerCompletionOwed() || r.unrelatedTasks() != before {
 		t.Fatal("merger-repeat-state-fence: repeat changed owed completion or unrelated tasks")
 	}
-	r.note("the same merger completion is HANDOFF_ALREADY_RECORDED; a different commit with no served run is HANDOFF_NO_RUN; both made one real request")
+	if gotGeneration, gotEntry := r.mergerReceipt(r.head); gotGeneration != generation || gotEntry != entry {
+		t.Fatalf("merger-repeat-state-fence: receipt moved to %d:%d, want %d:%d", gotGeneration, gotEntry, generation, entry)
+	}
+	r.note("the same merger completion is HANDOFF_ALREADY_RECORDED; one at another commit after the merger's step ended is HANDOFF_NOT_CURRENT_PHASE; both made one real request and left the receipt")
 }
 
 func (r *lateCompletionLive) mergerCompletionOwed() bool {

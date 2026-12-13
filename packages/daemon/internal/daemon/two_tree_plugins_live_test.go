@@ -42,6 +42,7 @@ func (r *lateCompletionLive) upgradeHeldOldPanes(retro *paneCall) *twoTreeOldTur
 	for token, want := range map[claim.Token]twoTreePane{r.token(claim.RoleMerger): before.merger, r.token(claim.RoleImplementer): before.retro} {
 		got := h.pane(token)
 		if got.Session != want.Session || got.PanePID != want.PanePID || got.ShimPID != want.ShimPID || got.BridgePID != want.BridgePID ||
+			got.HostPID != want.HostPID || got.HostStart != want.HostStart ||
 			got.ShimDigest != want.ShimDigest || got.BridgeDigest != want.BridgeDigest || !reflect.DeepEqual(got.PluginDigests, want.PluginDigests) {
 			r.t.Fatalf("old-plugins-retained-mid-turn: %s before %+v after %+v", token, want, got)
 		}
