@@ -800,6 +800,424 @@
     }
   },
   {
+    "name": "lists-after-indented-code",
+    "markdown": "An item numbered 2 after indented code and a blank line.\n\n    code\n\n2. word\n\nAn item whose marker line holds nothing, after indented code.\n\n    code\n-\n  word\n\nAn item numbered 2 in a quote whose own line opens after indented code.\n\n    code\n\u003e 2. b\n\nAn item holding an empty item after indented code, then its words.\n\n    code\n- -\n\n  text\n",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item numbered 2 after indented code and a blank line."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 2
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "word"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item whose marker line holds nothing, after indented code."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "word"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item numbered 2 in a quote whose own line opens after indented code."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "ordered_list",
+              "attrs": {
+                "order": 2
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item holding an empty item after indented code, then its words."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true
+              },
+              "content": [
+                {
+                  "type": "paragraph"
+                },
+                {
+                  "type": "bullet_list",
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "text"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item numbered 2 after indented code and a blank line."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 2
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "word"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item whose marker line holds nothing, after indented code."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "word"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item numbered 2 in a quote whose own line opens after indented code."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "ordered_list",
+              "attrs": {
+                "order": 2
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "b"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "An item holding an empty item after indented code, then its words."
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": true
+              },
+              "content": [
+                {
+                  "type": "paragraph"
+                },
+                {
+                  "type": "bullet_list",
+                  "content": [
+                    {
+                      "type": "list_item",
+                      "attrs": {
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "text"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "person-addresses-beside-an-email",
     "markdown": "Ask dispatch://person/john.doe@example.com or dispatch://person/person-2@example.com, or mail john.doe@example.com.\n",
     "latest": {

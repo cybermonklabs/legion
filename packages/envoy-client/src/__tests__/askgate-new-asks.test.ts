@@ -275,15 +275,16 @@ describe("an opener the server would not read as an ask block opens nothing", ()
 });
 
 // Dispatch's parser lets an empty item, or one numbered other than 1, open no list where it would
-// interrupt a block the browser editor holds open (pmdoc's emptyItemGuard and
-// interruptsOpenBlock). Each expectation is what the server's parser read from the same markdown.
+// interrupt a paragraph (pmdoc's emptyItemGuard and interruptsOpenBlock); indented code before it
+// holds none of that rule. Each expectation is what the server's parser reads from the same
+// markdown.
 describe("an item numbered 10 opens a list only where the browser editor's parser lets it", () => {
   for (const [name, markdown, asks] of [
-    ["right after indented code", "    code\n10. :::ask{#window}\n    Which?\n    :::", []],
+    ["right after indented code", "    code\n10. :::ask{#window}\n    Which?\n    :::", ["window"]],
     [
       "after indented code and a blank line",
       "    code\n\n10. :::ask{#window}\n    Which?\n    :::",
-      [],
+      ["window"],
     ],
     [
       "in an item opened on a paragraph's next line",
@@ -310,9 +311,7 @@ describe("an item numbered 10 opens a list only where the browser editor's parse
       "> Quote.\n    code\n10. :::ask{#window}\n    Which?\n    :::",
       ["window"],
     ],
-    // After indented code, a line of only `>` counts as blank only where the list opens in no
-    // container that its own line opens (pmdoc's interruptsOpenBlock). Here the `>` line opened
-    // the quote a line before the item, so the code holds nothing open on the item's line.
+    // A quote that opens a line before the item holds its list after indented code too.
     [
       "after indented code and a line of `>` that opens the quote",
       "    code\n>\n> 10. :::ask{#window}\n>     Which?\n>     :::",

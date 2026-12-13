@@ -23,9 +23,9 @@ import (
 type emptyItemGuard struct{ parser.BlockParser }
 
 // pastCodeAttr marks a list the guard opens where indented code is the construct the browser
-// editor's parser holds open (heldByIndentedCode): a list that the browser read as a paragraph
-// before micromark's pull request 273. The mark changes no reading of its own; Continue reads it to
-// keep the browser's reading of an empty item in such a list, and only there.
+// editor's parser holds open (heldByIndentedCode): one of the lists micromark's pull request 273
+// opens. The mark changes no reading of its own; Continue reads it to keep the browser's reading
+// of an empty item in such a list, and only there.
 var pastCodeAttr = []byte("pmdoc-opened-past-code")
 
 // emptyItemPastCodeKey holds, from the last blank line after an empty item, whether that item's
@@ -63,8 +63,8 @@ func (p emptyItemGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Co
 // Goldmark's flag of an empty item followed by a blank line is one for the whole parse, so a list
 // nested in an item that sets it closes the outer list at the next line too, which the browser
 // editor's parser does not. Continue keeps the outer list open there only where the empty item's
-// list is one pastCodeAttr marks, or lies inside one: a text no older build read as a list keeps
-// every other reading, refusals included, as before.
+// list is one pastCodeAttr marks, or lies inside one; elsewhere goldmark closes it, and the
+// browser reading that Go cannot hold is refused (emptyItemEndsOuterItem).
 func (p emptyItemGuard) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
 	line, segment := reader.PeekLine()
 	item, ok := node.LastChild().(*ast.ListItem)
