@@ -603,11 +603,21 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // notice that their base moved, so the push is applied as the base push of that branch too
 // (basePush), as it would be with no linked pull request on it, under the repository GitHub sent
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
+//
+// A push to a linked head on which the record holds no pull request writes nothing on the head, so
+// it takes no tree (intake.ScopeOf, treelock.ForPullRequestHeadIfRecorded); its read of the head's
+// pull requests here, in its transaction, is the condition it holds no tree on. Finding one under a
+// hold with no tree (treelock.NoTree) ends the attempt before it writes (treelock.ErrConditionFailed),
+// so the push runs again exclusive and applies.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
 	if fact.After == record.NoCommit {
 		return intake.Result{}, nil
 	}
 	prs, err := e.pullRequestsOnBranch(ctx, tx, fact.Repo, fact.Branch)
+	_, isIssueBranch := claim.BranchIssue(fact.Branch)
+	if err == nil && !isIssueBranch && len(prs) != 0 && treelock.NoTree(ctx) {
+		err = treelock.ErrConditionFailed
+	}
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -616,7 +626,7 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 			return intake.Result{}, err
 		}
 	}
-	if _, isIssueBranch := claim.BranchIssue(fact.Branch); !isIssueBranch {
+	if !isIssueBranch {
 		return e.basePush(ctx, tx, intake.BasePush{Repo: fact.BaseRepository(), Branch: fact.Branch, After: fact.After})
 	}
 	return intake.Result{}, nil

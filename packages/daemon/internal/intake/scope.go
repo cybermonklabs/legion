@@ -105,6 +105,16 @@ func typeScope(fact Fact) treelock.Scope {
 		// (openStackedChecks): it holds their trees, read before its take, and may read the pull
 		// requests on that branch (treelock.ForMergedPullRequest).
 		return treelock.ForMergedPullRequest(f.Repo, f.Number, f.Base)
+	case PullRequestLinkReadDone:
+		if f.State == record.PullRequestMerged {
+			// A read that shows the linked pull request merged applies the merge (workflow's
+			// linkReadOf), which tells the pull requests based on its branch: the merge's scope,
+			// beside the tree of the issue that links it.
+			scope := treelock.ForMergedPullRequest(f.Repo, f.Number, f.Base)
+			scope.Issues = []string{f.Issue}
+			return scope
+		}
+		return treelock.ForIssues(f.Issue)
 	case PullRequestClosed:
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestDequeued:
@@ -117,11 +127,9 @@ func typeScope(fact Fact) treelock.Scope {
 			// so it takes no tree of that project.
 			return treelock.ForOwnIssueIfRecorded(issue)
 		}
-		return treelock.ForPullRequestHead(f.Repo, f.Branch, f.BaseRepository())
+		return treelock.ForPullRequestHeadIfRecorded(f.Repo, f.Branch, f.BaseRepository())
 	case ListenerWake:
 		switch f.Kind {
-		case ListenerWakeRole:
-			return treelock.ForClaims(f.Role)
 		case ListenerWakeAgent, ListenerWakeFollowed:
 			// An agent's message and a followed topic are read and written by their session
 			// (workflow's wake): the tree of the claim that holds it, or no tree where none does.
@@ -132,7 +140,9 @@ func typeScope(fact Fact) treelock.Scope {
 			// class): no tree.
 			return treelock.None()
 		}
-		return treelock.Exclusive()
+		// A role message, and any kind the handler does not name, which it reads as one
+		// (workflow's listenerWake): the claim its role names.
+		return treelock.ForClaims(f.Role)
 	case ControllerMemoryGuardKill:
 		// Its one write is the project's own controller notice of the kill, a row of no tree that
 		// the write fence passes under a shared scope, since no fact folds it into another.
@@ -171,17 +181,38 @@ func typeScope(fact Fact) treelock.Scope {
 	case DispatchArtifact:
 		// Its handler reads every step of another root that rests on the document (workflow's
 		// basisArtifact), which the ancestor guard allows under the key of the document's issue:
-		// its tree's, or its own issue key where it is not recorded.
-		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key}}
+		// its tree's, or its own issue key where it is not recorded. It writes onto those steps
+		// (their pending-basis seeds and notices), so it holds their trees, read before its take.
+		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key},
+			Resting: &treelock.RestingRef{Artifacts: []string{f.ArtifactID}}}
+	case DispatchAskClosed:
+		// A request's close ends the steps pending on it, of any tree (GatesByPendingAsk): it holds
+		// their trees, read before its take.
+		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Key}, Resting: &treelock.RestingRef{Asks: []string{f.Ask}}}
 	case DispatchIssue:
+		var scope treelock.Scope
 		if !f.HandedOver {
 			// An issue without the legion label may have no record: its update takes its tree
 			// where it is recorded and its own issue key, under which the leave cue's read of the
-			// steps resting on it (workflow's readBasisOnCue) is allowed. A labelled issue with no
-			// record is refused at the take (LGT03) and runs exclusive, as its admission must.
-			return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key}}
+			// steps resting on it (workflow's readBasisOnCue) is allowed.
+			scope = treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key}}
+		} else {
+			// A labelled issue with no record is admission's to record (an admission grant), and a
+			// labelled todo of a child whose tree ended moves it to a root of its own (a move
+			// between trees): the take reads both before it takes anything and begins either
+			// exclusive, with its reason (treelock.Scope.Admits, Moves).
+			scope = treelock.ForIssues(f.Key)
+			scope.Admits = f.Key
+			if f.Status == "todo" {
+				scope.Moves = f.Key
+			}
 		}
-		return treelock.ForIssues(f.Key)
+		if f.ShowsLeave() {
+			// The leave cue writes onto the steps of other trees resting on the issue: it holds
+			// their trees, read before its take.
+			scope.Resting = &treelock.RestingRef{Issues: []string{f.Key}}
+		}
+		return scope
 	}
 	if issue, ok := IssueOf(fact); ok {
 		return treelock.ForIssues(issue)

@@ -36,12 +36,37 @@ const SlotOwed Fallback = "slot_owed"
 // exclusive barrier with the start reason SlotOwed, and counts no fallback (StartOf).
 var ErrSlotOwed = errors.New("tree lock: the approval owes its issue's slot, an admission grant, so it begins exclusive")
 
+// Admission is the reason a Dispatch update of a labelled issue the record does not hold begins
+// exclusive: its record is admission's (an admission grant, spec R2), which reads the project
+// (Scope.Admits).
+const Admission Fallback = "admission"
+
+// ErrAdmission ends, before it takes anything, the first attempt of a Dispatch update whose read
+// before the take finds its labelled issue unrecorded (Scope.Admits): the fact begins exclusive with
+// the start reason Admission.
+var ErrAdmission = errors.New("tree lock: the issue is not recorded, and its record is admission's, so the update begins exclusive")
+
+// TreeMove is the reason a Dispatch update that moves a child of a tree to a root of its own
+// begins exclusive: a move between trees (spec R2), whose write names the tree it leaves and the
+// one it opens (Scope.Moves).
+const TreeMove Fallback = "tree_move"
+
+// ErrTreeMove ends, before it takes anything, the first attempt of a Dispatch update whose read
+// before the take finds it moves its issue out of its tree (Scope.Moves): the fact begins exclusive
+// with the start reason TreeMove.
+var ErrTreeMove = errors.New("tree lock: the update moves its issue out of its tree, so it begins exclusive")
+
 // StartOf is the reason the first attempt of a write that err ended begins the write exclusive,
-// and whether it does: SlotOwed for ErrSlotOwed, which an approval answers before it takes
+// and whether it does: SlotOwed, Admission or TreeMove, which a take answers before it takes
 // anything. Any other error is a fallback, which Next names.
 func StartOf(err error) (Fallback, bool) {
-	if errors.Is(err, ErrSlotOwed) {
+	switch {
+	case errors.Is(err, ErrSlotOwed):
 		return SlotOwed, true
+	case errors.Is(err, ErrAdmission):
+		return Admission, true
+	case errors.Is(err, ErrTreeMove):
+		return TreeMove, true
 	}
 	return "", false
 }
@@ -59,6 +84,17 @@ func ForBase(repo, branch string) Scope {
 // reads again in its transaction (ErrConditionFailed).
 func ForPullRequestIfRecorded(ref PullRequestRef) Scope {
 	return Scope{Kind: KindTrees, OptionalPullRequests: []PullRequestRef{ref}}
+}
+
+// ForPullRequestHeadIfRecorded is the scope of a push to branch, the head branch of a pull request
+// an issue links in repo: the tree of every pull request recorded on that head, and no tree where
+// none is (recordedHeads), since such a push writes nothing on the head; its handler reads the
+// head's pull requests again in its transaction (ErrConditionFailed). The push is also the base push
+// of branch in baseRepo, the repository GitHub sent it in, so the scope allows that base's read of
+// its open pull requests (ProjectReadOfBase); a write that read leads to on a pull request of
+// another tree trips the write fence.
+func ForPullRequestHeadIfRecorded(repo, branch, baseRepo string) Scope {
+	return Scope{Kind: KindTrees, OptionalHeads: []HeadRef{{Repo: repo, Branch: branch}}, Base: &BaseRef{Repo: baseRepo, Branch: branch}}
 }
 
 // NoTree says whether ctx's transaction holds the barrier shared and no tree key: the take of a
@@ -94,5 +130,30 @@ func recordedPullRequests(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, e
 		}
 	}
 	scope.PullRequests, scope.OptionalPullRequests = prs, nil
+	return scope, nil
+}
+
+// recordedHeads is scope with each of its optional heads on which the record holds a pull request
+// moved into its heads, whose trees the take resolves, and the rest dropped, read before the take
+// as recordedPullRequests reads: a pull request recorded on the head between the two is in no key
+// the take holds, and the handler's own read in the transaction finds it (ErrConditionFailed). A
+// head counts as recorded as legion_tree_scope resolves one: a row on its branch, the repository
+// compared without case, joined to its issue; one statement a head.
+func recordedHeads(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
+	if len(scope.OptionalHeads) == 0 {
+		return scope, nil
+	}
+	heads := slices.Clone(scope.Heads)
+	for _, ref := range scope.OptionalHeads {
+		var recorded bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests p join issues i on i.key = p.issue
+			where lower(p.repo) = lower($1) and p.branch = $2)`, ref.Repo, ref.Branch).Scan(&recorded); err != nil {
+			return Scope{}, fmt.Errorf("read whether a pull request is recorded on %s:%s: %w", ref.Repo, ref.Branch, err)
+		}
+		if recorded {
+			heads = append(heads, ref)
+		}
+	}
+	scope.Heads, scope.OptionalHeads = heads, nil
 	return scope, nil
 }
