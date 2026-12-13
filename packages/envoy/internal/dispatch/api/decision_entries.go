@@ -515,6 +515,9 @@ func (s *server) readDecisionEntries(ctx context.Context, who model.Actor, key s
 			}
 		}
 	}
+	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
+	// question, read as every read of the question reads it, and a decision's is its block rendered
+	// alone (decisionread's ownWords), which opens with the block's own line.
 	called := s.entryFootnotes(ctx, entries, reader, outline)
 	for index := range entries {
 		if outline && entries[index].wordsOmittable() {

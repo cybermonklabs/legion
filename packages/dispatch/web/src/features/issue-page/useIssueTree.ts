@@ -230,7 +230,7 @@ export function nodeReferences(
   }
   for (const ask of declined) {
     if ("words_omitted" in ask || askState(ask) !== "declined") continue;
-    for (const reference of citedReferences(ask.resolution?.reason ?? "")) {
+    for (const reference of citedReferences(ask.resolution?.reason ?? "", { wholeText: true })) {
       addAskedReference(refs, reference);
     }
   }
@@ -240,7 +240,8 @@ export function nodeReferences(
 /** References in a drawn node's words, including an answered question's answer. */
 function addNodeCitations(refs: Set<string>, node: TreeNode): void {
   for (const reference of citedReferences(nodeWords(node))) addAskedReference(refs, reference);
-  for (const reference of citedReferences(node.answer?.text ?? "")) {
+  // An answer's text is a whole stored text, where a node's words are a projection of pieces.
+  for (const reference of citedReferences(node.answer?.text ?? "", { wholeText: true })) {
     addAskedReference(refs, reference);
   }
 }
