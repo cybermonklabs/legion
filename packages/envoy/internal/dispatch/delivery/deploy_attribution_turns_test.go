@@ -179,7 +179,7 @@ func TestOneRepositoryWithManyPullRequestsHoldsBackNoOtherRepository(t *testing.
 			if tc.unreadable {
 				fake.answerInstallation("acme/gadgets", http.StatusNotFound)
 			}
-			rig := &attributionRig{ctx: ctx, pool: pool, compares: newCompareAnswers(t, fake), r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())}
+			rig := &attributionRig{ctx: ctx, pool: pool, compares: newCompareAnswers(t, fake), r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())}
 
 			merged := time.Now().Add(-48 * time.Hour)
 			const many = 250

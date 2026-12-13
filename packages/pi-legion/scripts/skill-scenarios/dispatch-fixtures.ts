@@ -2,8 +2,8 @@
 // owner-cases-rig.test.ts, owner-cases-score.test.ts, replay-writes.test.ts), so their worlds name
 // each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser),
 // named as built from the commit a test's case asks for (parserFor, parserProgramFor).
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
@@ -116,18 +116,50 @@ export function checkoutServed(
 
 const servedParsers = new Map<string, DispatchBlocks>();
 
-/** A real parser of a served commit, shared through KEPT_PARSERS. Only a missing build needs a
- * checkout, made under directory from the calling test file's temporary-directory fixture. */
+/** A real parser of a served commit, shared through KEPT_PARSERS and built from the checkout of
+ * that commit kept beside it (servedCheckout). Only a missing build needs that checkout, and it
+ * makes it, under the build's lock, where none is kept yet, staged under directory from the
+ * calling test file's temporary-directory fixture. */
 export function servedParser(commit: string, directory: string): DispatchBlocks {
   const held = servedParsers.get(commit);
   if (held !== undefined) return held;
   const parser = keptDispatchBlocks(KEPT_PARSERS, commit, (binary) => {
-    const checkout = path.join(directory, "checkout");
-    checkoutServed(commit, checkout);
+    const checkout = keptCheckout(commit, directory);
     buildDispatchBlocks(path.join(checkout, "packages/envoy"), commit, binary);
   });
   servedParsers.set(commit, parser);
   return parser;
+}
+
+/** The checkout of a served commit kept beside its parser (servedParser), so a test file that
+ * reads the commit's sources, as the captured-ask tests' oracle builds from them, shares the one
+ * fetch and checkout the kept build was made from rather than making its own. A kept build that
+ * stands without one, as one an older run or the rig (rebuild.ts keptParsers) kept does, gets one
+ * here, staged under directory as servedParser stages its own; the parser is opened or built
+ * first, so a missing build makes the checkout under its lock. */
+export function servedCheckout(commit: string, directory: string): string {
+  servedParser(commit, directory);
+  return keptCheckout(commit, directory);
+}
+
+/** The checkout of `commit` kept in KEPT_PARSERS, `<commit>-checkout`: one per commit, since it
+ * depends on nothing else, where each kept build of that commit, one per digest of the program's
+ * sources (keptDispatchBlocks), is built from it. It is checked out under `directory`, then
+ * renamed into place whole, so no call reads half a checkout and a call killed while it checks out
+ * leaves nothing there. A call that another worker's rename beat leaves its own copy under
+ * `directory`, which the calling test file's fixture removes. */
+function keptCheckout(commit: string, directory: string): string {
+  const checkout = path.join(KEPT_PARSERS, `${commit}-checkout`);
+  if (existsSync(checkout)) return checkout;
+  const staged = path.join(directory, `served-checkout-${randomUUID()}`);
+  checkoutServed(commit, staged);
+  try {
+    renameSync(staged, checkout);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+  }
+  return checkout;
 }
 
 /** The tests' parser (repositoryParser) named as built from `commit`: a test's case asks for a
