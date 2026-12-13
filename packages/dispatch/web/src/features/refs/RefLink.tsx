@@ -12,6 +12,7 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useState } 
 import { dispatchOrigins, hereHref } from "../../api/origins";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/shell-classes";
+import { isDocumentBlock } from "./block-reference";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
@@ -157,10 +158,14 @@ export function RefLink({
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture, status, title } = target;
-  // A link whose words its author wrote keeps them, so it reads no label and makes none of the
-  // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
-  // a post as its citation only where its words are its address.
-  const label = useReferenceLabel(reads === "words" ? undefined : route, target, address);
+  // Worded links keep their author's words and make no citation reads. A block of a deleted
+  // document also shows the deletion beside those words.
+  const documentBlock = isDocumentBlock(route);
+  const label = useReferenceLabel(
+    reads === "words" && !documentBlock ? undefined : route,
+    target,
+    address
+  );
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);
@@ -229,6 +234,16 @@ export function RefLink({
           />{" "}
         </>
       )}
+      {reads === "words" &&
+      documentBlock &&
+      !missing &&
+      label.deleted &&
+      label.text !== undefined ? (
+        <>
+          {drawnName(label.text, true)}
+          {" · "}
+        </>
+      ) : null}
       <IssueMarked issue={issue}>
         {wordsKept ? null : named === undefined ? (
           markedWords(text, marked)
