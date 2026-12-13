@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// scratchTemplate is the database one boot of this process's Dispatch binary migrated, which every
-// scratch Dispatch of that binary takes a file copy of (scratchDispatchClone), because a boot on an
-// empty database runs every one of Dispatch's migrations before it serves.
+// scratchTemplate is the database one boot of this process's first Dispatch binary migrated, which
+// every scratch Dispatch of this tree, production build or dispatchd-test, takes a file copy of
+// (scratchDispatchClone), because a boot on an empty database runs every one of Dispatch's
+// migrations before it serves.
 var scratchTemplate scratchDispatchTemplate
 
 type scratchDispatchTemplate struct {

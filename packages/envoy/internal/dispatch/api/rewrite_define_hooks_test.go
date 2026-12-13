@@ -14,8 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A newer document's failed Rewrite keeps its question and reports the document's own refusal.
-// InjectUnknownElementForTest is available only in the testhooks build.
+// A person's Rewrite of a decision block whose document a newer build wrote an element into fails
+// with the document's own refusal (409 DOC_NEWER_CONTENT), in the words the edit route answers it
+// with, and the block keeps its question: the person is told to try again rather than that
+// Dispatch could not write the rewrite. Writing that element is docs.InjectUnknownElementForTest,
+// which only the testhooks build declares.
 func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
