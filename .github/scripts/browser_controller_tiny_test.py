@@ -1652,8 +1652,22 @@ class NativeWindowControls(unittest.TestCase):
         for _ in range(count):
             self.assertEqual(self.dns_firewall.packet(4, "127.0.0.11", 41023, "udp", original_port=53), "REJECT")
 
-    def exercise_interval(self, mode="success"):
+    def exercise_interval(self, mode="success", *, socket_sampler=None, sample_seconds=None, sleep_step=None):
         facts, messages, clock = {}, {}, [200.0]
+        stop_at = [None]
+        socket_sampler = mock.Mock() if socket_sampler is None else socket_sampler
+        def end_native():
+            if mode == "cancelled":
+                tiny.interrupted(15, None)
+            elif mode == "timeout":
+                clock[0] = 900 - tiny.FINISH_SECONDS - tiny.CLEANUP_SECONDS
+            else:
+                messages["finish.json"] = {**self.binding, "native_outcome": mode}
+        def sleep(seconds):
+            clock[0] += seconds if sleep_step is None else sleep_step
+            if stop_at[0] is not None and clock[0] >= stop_at[0]:
+                stop_at[0] = None
+                end_native()
         box = mock.Mock()
         box.read.side_effect = lambda name: messages.get(name)
         def write(name, value):
@@ -1673,22 +1687,20 @@ class NativeWindowControls(unittest.TestCase):
             elif name == "native-ready.json":
                 self.ip_packets(2)
                 self.dns_packets(3)
-                clock[0] += tiny.NATIVE_SECONDS
                 messages["native.json"] = self.binding
-                if mode == "cancelled":
-                    tiny.interrupted(15, None)
-                elif mode == "timeout":
-                    clock[0] = 900 - tiny.FINISH_SECONDS - tiny.CLEANUP_SECONDS
+                if sample_seconds is None:
+                    clock[0] += tiny.NATIVE_SECONDS
+                    end_native()
                 else:
-                    messages["finish.json"] = {**self.binding, "native_outcome": mode}
+                    stop_at[0] = clock[0] + sample_seconds
         box.write.side_effect = write
         self.ip_packets(10)
         with mock.patch.object(tiny.time, "monotonic", side_effect=lambda: clock[0]), \
-                mock.patch.object(tiny.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                mock.patch.object(tiny.time, "sleep", side_effect=sleep), \
                 mock.patch.object(tiny, "STOPPED", False):
             try:
                 tiny.observe_native_interval(tiny.Diagnostics(), facts, box, self.binding, self.ip, self.dns,
-                                             lambda: None, 900, "mailbox")
+                                             lambda: None, 900, "mailbox", socket_sampler)
             except tiny.Refusal:
                 if mode not in ("cancelled", "timeout", "insufficient"):
                     raise
@@ -1716,6 +1728,92 @@ class NativeWindowControls(unittest.TestCase):
         self.assertTrue(facts["native_finished"])
         self.assertIn("native-ready.json", messages)
         self.assertFalse(self.ip_firewall.chains[4]["OUTPUT"])
+
+    def test_socket_samples_stay_inside_native_counters_through_finish_cancel_and_timeout(self):
+        for mode in ("success", "failure", "cancelled", "timeout", "insufficient"):
+            with self.subTest(mode=mode):
+                proc = SocketProcFixture(self)
+                proc.table("udp", [proc.row("udp", 701)])
+                proc.process(101, "node", fds={3: "socket:[701]"})
+                sampler = proc.sampler()
+                facts, _ = self.exercise_interval(mode, socket_sampler=sampler, sample_seconds=3)
+                samples = facts["native_socket_samples"]
+                if mode == "insufficient":
+                    self.assertEqual(samples["status"], "not-started")
+                    self.assertEqual(samples["samples"], [])
+                    proc.network.verify.assert_not_called()
+                else:
+                    self.assertGreaterEqual(len(samples["samples"]), 2)
+                    for row in samples["samples"]:
+                        self.assertEqual(row["programs"], [{"program": "node", "processes": 1, "sockets": 1}])
+                        self.assertGreaterEqual(row["started"], facts["native_start_observation_end"])
+                        self.assertLessEqual(row["ended"], facts["native_end_observation_begin"])
+                    self.assertTrue(facts["native_window"]["available"])
+                    self.assertIn("native_end", facts)
+                    self.assertEqual(facts.get("native_finished", False), mode in ("success", "failure"))
+                    if mode == "timeout":
+                        self.assertEqual(samples["status"], "partial")
+                        self.assertGreater(samples["last_sample_to_finish_seconds"], 1)
+                with mock.patch.object(sampler, "_sample", side_effect=AssertionError("sampled after native end")):
+                    sampler.poll()
+
+    def test_sampler_failures_preserve_full_interval_end_counters_and_rule_cleanup(self):
+        for phase in ("start", "poll", "finish"):
+            for mode in ("success", "failure", "cancelled", "timeout"):
+                with self.subTest(phase=phase, mode=mode):
+                    if not self.ip.created:
+                        self.ip.install()
+                        self.dns.install()
+                    proc = SocketProcFixture(self)
+                    proc.table("udp", [proc.row("udp", 701)])
+                    proc.process(101, "node", fds={3: "socket:[701]"})
+                    sampler = proc.sampler()
+                    original = getattr(sampler, phase)
+                    def fail_observer(*args, **kwargs):
+                        original(*args, **kwargs)
+                        raise RuntimeError("private-sampler-detail /private/process")
+                    with mock.patch.object(sampler, phase, side_effect=fail_observer) as failed:
+                        facts, _ = self.exercise_interval(mode, socket_sampler=sampler,
+                                                          sample_seconds=360, sleep_step=1)
+                    failed.assert_called_once()
+                    self.assertGreaterEqual(facts["native_end_observation_begin"],
+                                            facts["native_start_observation_end"] + 360)
+                    self.assertTrue(facts["native_window"]["available"])
+                    self.assertEqual(facts["native_window"]["ip"]["packets_delta"], 2)
+                    self.assertEqual(facts["native_window"]["dns"]["packets_delta"], 3)
+                    samples = facts["native_socket_samples"]
+                    self.assertEqual(samples["lifecycle_failures"][phase], 1)
+                    self.assertEqual(samples["status"], "partial" if phase == "poll" else "unavailable")
+                    self.assertNotIn("private-sampler-detail", json.dumps(samples))
+                    self.assertNotIn("/private/process", json.dumps(samples))
+                    self.assertEqual(facts.get("native_finished", False), mode in ("success", "failure"))
+                    if mode in ("success", "failure"):
+                        self.assertEqual(facts["native_outcome"], mode)
+                    self.assertEqual(self.ip.attached, {4, 6})
+                    self.assertEqual(self.dns.attached, {4})
+                    self.dns.remove()
+                    self.ip.remove()
+                    empty = {4: {"OUTPUT": [], "FORWARD": []}, 6: {"OUTPUT": [], "FORWARD": []}}
+                    self.assertEqual(self.ip_firewall.chains, empty)
+                    self.assertEqual(self.dns_firewall.chains, empty)
+
+    def test_observer_guards_do_not_swallow_core_owned_counter_failures(self):
+        proc = SocketProcFixture(self)
+        sampler = proc.sampler()
+        actual = self.ip.snapshot
+        calls = [0]
+        def snapshot():
+            calls[0] += 1
+            if calls[0] == 4:
+                raise tiny.Refusal("core-owned-counter-fixture")
+            return actual()
+        with mock.patch.object(self.ip, "snapshot", side_effect=snapshot), \
+                mock.patch.object(sampler, "poll", side_effect=RuntimeError("private observer failure")):
+            with self.assertRaisesRegex(tiny.Refusal, "core-owned-counter-fixture"):
+                self.exercise_interval(socket_sampler=sampler, sample_seconds=360, sleep_step=1)
+        self.assertEqual(calls[0], 4)
+        self.assertEqual(self.ip.attached, {4, 6})
+        self.assertEqual(self.dns.attached, {4})
 
     def test_cancellation_and_service_deadline_keep_end_counters_without_claiming_native_completion(self):
         for mode in ("cancelled", "timeout"):
@@ -1893,6 +1991,7 @@ class NativeAdmissionControls(unittest.TestCase):
                 box.read.return_value = None
                 box.wait.return_value = {"cleanup_complete": cleanup, "native_finished": True, "native_start": {},
                                          "job_firewall_restoration_verified": cleanup,
+                                         "native_socket_samples": {"status": "unavailable"},
                                          "runner_unchanged": True, "failure": None}
                 with mock.patch.object(tiny, "bound_report", return_value=(Path("checkout"), self.binding, report)), \
                         mock.patch.object(tiny, "Mailbox", return_value=box), \
@@ -1913,6 +2012,7 @@ class NativeAdmissionControls(unittest.TestCase):
                 self.assertEqual(report["cleanup_status"], "success" if cleanup else "failure")
                 self.assertEqual(report["controller_status"], "success" if cleanup else "failure")
                 self.assertEqual(report["complete"], cleanup)
+                self.assertEqual(report["socket_sampler_status"], "unavailable")
                 self.assertEqual(box.write.call_args.args[0], "finish.json")
                 if not cleanup:
                     canaries.assert_not_called()
@@ -1969,7 +2069,7 @@ class NativeServiceCleanupControls(unittest.TestCase):
                     }
                     return supplied[stage] if stage in supplied else actual_run(stage, path, action, *args, **kwargs)
                 diagnostic.run = run
-                def observe(diagnostic, facts, channel, bound, owned, dns_owned, verify, deadline, path):
+                def observe(diagnostic, facts, channel, bound, owned, dns_owned, verify, deadline, path, socket_sampler):
                     self.assertEqual(owned.attached, {4, 6})
                     self.assertEqual(dns_owned.attached, {4})
                     self.assertEqual(deadline, 900)
@@ -2023,6 +2123,424 @@ class NativeServiceCleanupControls(unittest.TestCase):
                 self.assertFalse(done["native_finished"])
                 job_network.close.assert_called_once_with()
                 socket_surface.close.assert_called_once_with()
+
+
+class SocketProcFixture:
+    def __init__(self, test):
+        temporary = tempfile.TemporaryDirectory()
+        test.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "proc"
+        self.root.mkdir()
+        self.markers = Path(temporary.name) / "namespaces"
+        self.markers.mkdir()
+        self.job_id, self.other_id = "a" * 64, "b" * 64
+        self.servers = ["192.0.2.53", "2001:db8::53"]
+        self.process(100, "init")
+        current = (self.root / "100/ns/net").stat()
+        self.network = mock.Mock(pid=100, process={"pid": 100, "start_ticks": 11},
+                                 expected=[current.st_dev, current.st_ino])
+        for table in ("tcp", "udp", "tcp6", "udp6"):
+            self.table(table, [])
+
+    def identity(self, pid, ticks=11):
+        fields = ["S"] + ["0"] * 19
+        fields[19] = str(ticks)
+        (self.root / str(pid) / "stat").write_text(f"{pid} (fixture) " + " ".join(fields) + "\n")
+
+    def process(self, pid, name, *, container=None, net="job", pid_space="job", suffix="", fds=None):
+        path = self.root / str(pid)
+        (path / "ns").mkdir(parents=True)
+        (path / "fd").mkdir()
+        self.identity(pid)
+        (path / "comm").write_bytes((name.encode() if isinstance(name, str) else name) + b"\n")
+        (path / "cgroup").write_text("0::/system.slice/docker-" + (container or self.job_id) + ".scope" + suffix + "\n")
+        for kind, label in (("net", net), ("pid", pid_space)):
+            marker = self.markers / (kind + "-" + label)
+            marker.touch(exist_ok=True)
+            os.link(marker, path / "ns" / kind)
+        for fd, target in (fds or {}).items():
+            (path / "fd" / str(fd)).symlink_to(target)
+        return path
+
+    def table(self, name, rows):
+        path = self.root / "100/net"
+        path.mkdir(exist_ok=True)
+        header = "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
+        (path / name).write_text(header + "".join(rows))
+
+    def row(self, table, inode, remote=None, port=53):
+        family = 6 if table.endswith("6") else 4
+        address = ipaddress.ip_address(remote or self.servers[family == 6])
+        packed = address.packed
+        encoded = "".join(f"{int.from_bytes(packed[index:index + 4], tiny.sys.byteorder):08X}"
+                          for index in range(0, len(packed), 4))
+        local = "0" * (32 if family == 6 else 8)
+        return f"0: {local}:C001 {encoded}:{port:04X} 01 00000000:00000000 00:00000000 00000000 1001 0 {inode}\n"
+
+    def sampler(self):
+        return tiny.NameserverSocketSampler(self.network, self.job_id, self.servers, proc=self.root)
+
+    def sample(self, sampler=None):
+        sampler = self.sampler() if sampler is None else sampler
+        sampler.start(10)
+        with mock.patch.object(tiny.time, "monotonic", return_value=10), mock.patch.object(tiny, "STOPPED", False):
+            sampler.poll()
+        return sampler.finish(10.5)
+
+
+class NameserverSocketSamplerControls(unittest.TestCase):
+    def test_tcp_udp_ipv4_ipv6_and_shared_fds_join_only_job_processes(self):
+        proc = SocketProcFixture(self)
+        proc.table("tcp", [proc.row("tcp", 701)])
+        proc.table("udp", [proc.row("udp", 702)])
+        proc.table("tcp6", [proc.row("tcp6", 703, "::ffff:192.0.2.53")])
+        proc.table("udp6", [proc.row("udp6", 704)])
+        proc.process(101, "node", fds={3: "socket:[701]", 4: "socket:[701]", 5: "socket:[702]", 6: "/private/file"})
+        proc.process(102, "node", suffix="/child", fds={3: "socket:[701]"})
+        proc.process(103, "chrome", fds={3: "socket:[703]", 4: "socket:[704]"})
+        proc.process(104, "foreign-job", container=proc.other_id, fds={3: "socket:[701]"})
+        proc.process(105, "foreign-net", net="other", fds={3: "socket:[701]"})
+        proc.process(106, "nested-node", pid_space="child", suffix="/nested", fds={3: "socket:[701]"})
+        outside = proc.process(107, "other-root", fds={3: "socket:[701]"})
+        (outside / "cgroup").write_text("0::/different.slice/docker-" + proc.job_id + ".scope\n")
+        report = proc.sample()
+        row = report["samples"][0]
+        self.assertEqual(report["status"], "available")
+        self.assertEqual(row["programs"], [{"program": "chrome", "processes": 1, "sockets": 2},
+                                           {"program": "nested-node", "processes": 1, "sockets": 1},
+                                           {"program": "node", "processes": 2, "sockets": 2}])
+        self.assertEqual(row["coverage"]["table_reads"], 8)
+        self.assertEqual(row["coverage"]["matching_sockets"], 4)
+        self.assertEqual(row["coverage"]["attributed_sockets"], 4)
+        self.assertEqual(row["coverage"]["processes_excluded"], 3)
+        self.assertEqual(row["coverage"]["unattributed_sockets"], 0)
+
+    def test_unconnected_udp_foreign_destinations_and_other_ports_are_not_attributed(self):
+        proc = SocketProcFixture(self)
+        proc.table("udp", [proc.row("udp", 701, "0.0.0.0", 0), proc.row("udp", 702, "192.0.2.99"),
+                           proc.row("udp", 703, port=443)])
+        proc.process(101, "node", fds={3: "socket:[701]", 4: "socket:[702]", 5: "socket:[703]"})
+        row = proc.sample()["samples"][0]
+        self.assertTrue(row["scope_verified"])
+        self.assertEqual(row["coverage"]["table_reads"], 8)
+        self.assertEqual(row["coverage"]["matching_sockets"], 0)
+        self.assertEqual(row["programs"], [])
+
+    def test_missing_or_wrong_job_scope_never_falls_back_to_host_processes(self):
+        for fault in ("root-cgroup", "foreign-cgroup", "malformed-cgroup", "job-reused", "job-net-changed"):
+            with self.subTest(fault=fault):
+                proc = SocketProcFixture(self)
+                proc.table("udp", [proc.row("udp", 701)])
+                proc.process(101, "node", fds={3: "socket:[701]"})
+                if fault == "root-cgroup":
+                    (proc.root / "100/cgroup").write_text("0::/\n")
+                elif fault == "foreign-cgroup":
+                    (proc.root / "100/cgroup").write_text("0::/docker/" + proc.other_id + "\n")
+                elif fault == "malformed-cgroup":
+                    (proc.root / "100/cgroup").write_text("private unsupported scope\n")
+                elif fault == "job-reused":
+                    proc.identity(100, 12)
+                else:
+                    proc.network.expected = [0, 0]
+                row = proc.sample()["samples"][0]
+                self.assertEqual(row["status"], "unavailable")
+                self.assertFalse(row["scope_verified"])
+                self.assertEqual(row["programs"], [])
+                self.assertEqual(row["coverage"]["processes_scanned"], 0)
+
+    def test_owner_incarnation_namespace_cgroup_and_socket_races_discard_attribution(self):
+        for fault in ("reused", "gone", "namespace", "cgroup", "fd-gone", "socket-gone"):
+            with self.subTest(fault=fault):
+                proc = SocketProcFixture(self)
+                proc.table("udp", [proc.row("udp", 701)])
+                owner = proc.process(101, "node", fds={3: "socket:[701]"})
+                actual_readlink = tiny.os.readlink
+                changed = [False]
+                def readlink(path, **kwargs):
+                    value = actual_readlink(path, **kwargs)
+                    if value == "socket:[701]" and not changed[0]:
+                        changed[0] = True
+                        if fault == "reused":
+                            proc.identity(101, 12)
+                        elif fault == "gone":
+                            (owner / "stat").unlink()
+                        elif fault == "namespace":
+                            (owner / "ns/net").unlink()
+                            (owner / "ns/net").write_text("different namespace")
+                        elif fault == "cgroup":
+                            (owner / "cgroup").write_text("0::/docker/" + proc.other_id + "\n")
+                        elif fault == "fd-gone":
+                            raise FileNotFoundError(errno.ENOENT, "private descriptor")
+                        else:
+                            proc.table("udp", [])
+                    return value
+                with mock.patch.object(tiny.os, "readlink", side_effect=readlink):
+                    row = proc.sample()["samples"][0]
+                self.assertTrue(changed[0])
+                self.assertEqual(row["programs"], [])
+                self.assertGreater(row["issues"]["races"], 0)
+                self.assertNotEqual(row["status"], "available")
+
+    def test_missing_or_malformed_tables_and_permissions_are_not_empty_complete_scans(self):
+        for fault in ("missing", "malformed", "permission"):
+            with self.subTest(fault=fault):
+                proc = SocketProcFixture(self)
+                proc.table("udp", [proc.row("udp", 701)])
+                proc.process(101, "node", fds={3: "socket:[701]"})
+                if fault == "missing":
+                    (proc.root / "100/net/tcp6").unlink()
+                elif fault == "malformed":
+                    (proc.root / "100/net/tcp6").write_text("private malformed table\n")
+                actual_open = tiny.os.open
+                def open_file(path, flags, *args, **kwargs):
+                    if fault == "permission" and path == "fd":
+                        raise PermissionError(errno.EACCES, "private permission", "/private/process")
+                    return actual_open(path, flags, *args, **kwargs)
+                with mock.patch.object(tiny.os, "open", side_effect=open_file):
+                    report = proc.sample()
+                row = report["samples"][0]
+                self.assertEqual(row["status"], "partial")
+                if fault == "permission":
+                    self.assertEqual(row["programs"], [])
+                    self.assertGreater(row["issues"]["permission"], 0)
+                    self.assertEqual(row["coverage"]["unattributed_sockets"], 1)
+                else:
+                    self.assertEqual(row["programs"], [{"program": "node", "processes": 1, "sockets": 1}])
+                    self.assertEqual(row["coverage"]["table_reads"], 6)
+                self.assertNotIn("private", json.dumps(report))
+
+    def test_program_names_are_not_stripped_and_unrepresentable_names_remain_unknown(self):
+        for name, expected, partial in ((" node ", " node ", False), ("λ-client", "λ-client", False),
+                                        ("123456789abcdef", "123456789abcdef", True),
+                                        (b"\xff", None, True), ("bad\nname", None, True)):
+            with self.subTest(name=name):
+                proc = SocketProcFixture(self)
+                proc.table("udp", [proc.row("udp", 701)])
+                proc.process(101, name, fds={3: "socket:[701]"})
+                row = proc.sample()["samples"][0]
+                self.assertEqual(row["programs"], [] if expected is None else [
+                    {"program": expected, "processes": 1, "sockets": 1}])
+                self.assertEqual(row["status"], "partial" if partial else "available")
+                if expected is None:
+                    self.assertEqual(row["coverage"]["unattributed_sockets"], 1)
+                if expected == "123456789abcdef":
+                    self.assertEqual(row["coverage"]["names_at_kernel_limit"], 1)
+
+    def test_read_process_descriptor_table_and_program_bounds_are_explicit(self):
+        cases = (("SOCKET_MAX_PROCESSES", 1), ("SOCKET_MAX_PROCESS_FDS", 1), ("SOCKET_MAX_FDS", 1),
+                 ("SOCKET_TABLE_BYTES", 16), ("SOCKET_MAX_TABLE_ROWS", 0), ("SOCKET_MAX_PROGRAMS", 1))
+        for bound, value in cases:
+            with self.subTest(bound=bound):
+                proc = SocketProcFixture(self)
+                proc.table("udp", [proc.row("udp", 701), proc.row("udp", 702)])
+                proc.process(101, "node", fds={3: "socket:[701]", 4: "socket:[702]"})
+                proc.process(102, "chrome", fds={3: "socket:[702]"})
+                with mock.patch.object(tiny, bound, value):
+                    row = proc.sample()["samples"][0]
+                self.assertNotEqual(row["status"], "available")
+                if bound == "SOCKET_MAX_PROGRAMS":
+                    self.assertEqual(len(row["programs"]), 1)
+                    self.assertEqual(row["coverage"]["programs_omitted"], 1)
+                else:
+                    self.assertGreater(row["issues"]["bounds"], 0)
+
+    def test_report_growth_cadence_gaps_and_post_finish_reads_are_bounded(self):
+        proc = SocketProcFixture(self)
+        proc.table("udp", [proc.row("udp", 701)])
+        proc.process(101, "node", fds={3: "socket:[701]"})
+        sampler = proc.sampler()
+        sampler.start(10)
+        clock = [10]
+        with mock.patch.object(tiny.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(tiny, "SOCKET_MAX_SAMPLES", 2):
+            sampler.poll()
+            clock[0] = 10.5
+            sampler.poll()
+            self.assertEqual(len(sampler.samples), 1)
+            clock[0] = 13
+            sampler.poll()
+            clock[0] = 14
+            sampler.poll()
+            report = sampler.finish(14.5)
+            with mock.patch.object(sampler, "_sample", side_effect=AssertionError("sampler read after finish")):
+                clock[0] = 20
+                sampler.poll()
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(len(report["samples"]), 2)
+        self.assertEqual(report["samples_omitted"], 1)
+        self.assertEqual(report["missed_intervals"], 2)
+        self.assertEqual(report["maximum_start_gap_seconds"], 3)
+        with mock.patch.object(tiny, "SOCKET_REPORT_BYTES", 1):
+            bounded = proc.sample()
+        self.assertEqual(bounded["samples"], [])
+        self.assertEqual(bounded["samples_omitted"], 1)
+        self.assertEqual(bounded["status"], "unavailable")
+
+    def test_deadline_interrupt_unknown_scope_and_program_only_public_shape(self):
+        proc = SocketProcFixture(self)
+        proc.table("udp", [proc.row("udp", 701)])
+        proc.process(101, "node", fds={3: "socket:[701]"})
+        sampler = proc.sampler()
+        with mock.patch.object(tiny, "SOCKET_SAMPLE_SECONDS", 0):
+            bounded = proc.sample(sampler)
+        self.assertEqual(bounded["samples"][0]["status"], "unavailable")
+        self.assertGreater(bounded["samples"][0]["issues"]["bounds"], 0)
+        sampler = proc.sampler()
+        sampler.start(10)
+        with mock.patch.object(tiny.time, "monotonic", return_value=10), mock.patch.object(tiny, "STOPPED", True):
+            sampler.poll()
+        self.assertEqual(sampler.finish(11)["status"], "unavailable")
+        report = proc.sample()
+        forbidden = {"pid", "inode", "address", "cgroup", "argv", "cmdline", "environ", "environment", "fd", "exception"}
+        def check(value):
+            if isinstance(value, dict):
+                self.assertFalse(forbidden & value.keys())
+                for child in value.values():
+                    check(child)
+            elif isinstance(value, list):
+                for child in value:
+                    check(child)
+        check(report)
+        public = json.dumps(report)
+        for private in (proc.job_id, proc.servers[0], proc.servers[1], "socket:[701]", "/system.slice/", "/private/"):
+            self.assertNotIn(private, public)
+        self.assertEqual(report["samples"][0]["programs"], [{"program": "node", "processes": 1, "sockets": 1}])
+
+    def test_zero_inode_and_socket_appearing_during_scan_are_partial_not_negative_proof(self):
+        proc = SocketProcFixture(self)
+        proc.table("udp", [proc.row("udp", 0)])
+        row = proc.sample()["samples"][0]
+        self.assertEqual(row["status"], "partial")
+        self.assertEqual(row["coverage"]["zero_inode_rows"], 2)
+        self.assertEqual(row["programs"], [])
+        proc.table("udp", [])
+        sampler = proc.sampler()
+        actual = sampler._tables
+        reads = [0]
+        def tables(directory, row, deadline):
+            value = actual(directory, row, deadline)
+            reads[0] += 1
+            if reads[0] == 1:
+                proc.table("udp", [proc.row("udp", 701)])
+            return value
+        with mock.patch.object(sampler, "_tables", side_effect=tables):
+            row = proc.sample(sampler)["samples"][0]
+        self.assertEqual(row["status"], "partial")
+        self.assertEqual(row["programs"], [])
+        self.assertGreater(row["issues"]["races"], 0)
+
+    def test_all_owned_descriptors_close_after_read_failure_and_success(self):
+        for denied in (False, True):
+            with self.subTest(denied=denied):
+                proc = SocketProcFixture(self)
+                proc.table("udp", [proc.row("udp", 701)])
+                proc.process(101, "node", fds={3: "socket:[701]"})
+                opened = set()
+                actual_open, actual_close = tiny.os.open, tiny.os.close
+                def open_file(path, flags, *args, **kwargs):
+                    if denied and path == "comm":
+                        raise PermissionError(errno.EACCES, "private program path")
+                    descriptor = actual_open(path, flags, *args, **kwargs)
+                    opened.add(descriptor)
+                    return descriptor
+                def close_file(descriptor):
+                    self.assertIn(descriptor, opened)
+                    opened.remove(descriptor)
+                    actual_close(descriptor)
+                with mock.patch.object(tiny.os, "open", side_effect=open_file), \
+                        mock.patch.object(tiny.os, "close", side_effect=close_file):
+                    row = proc.sample()["samples"][0]
+                self.assertEqual(opened, set())
+                self.assertEqual(row["status"], "partial" if denied else "available")
+                if denied:
+                    self.assertEqual(row["coverage"]["names_unavailable"], 1)
+                    self.assertEqual(row["programs"], [])
+                else:
+                    self.assertEqual(row["programs"], [{"program": "node", "processes": 1, "sockets": 1}])
+
+
+class SocketReportEnvelopeControls(unittest.TestCase):
+    def full_observations(self):
+        proc = SocketProcFixture(self)
+        proc.table("udp", [proc.row("udp", 701)])
+        for index in range(tiny.SOCKET_MAX_PROGRAMS):
+            proc.process(101 + index, "λ" * 6 + f"{index:02d}", fds={3: "socket:[701]"})
+        row = proc.sample()["samples"][0]
+        sampler = proc.sampler()
+        sampler.start(10)
+        for index in range(tiny.SOCKET_MAX_SAMPLES):
+            sample = {**row, "started": 10.0 + index, "ended": 10.0 + index}
+            size = len(tiny.message_bytes(sample))
+            if sampler.used_bytes + size > tiny.SOCKET_REPORT_BYTES:
+                break
+            sampler.samples.append(sample)
+            sampler.used_bytes += size
+        sampler.omitted = tiny.SOCKET_MAX_SAMPLES - len(sampler.samples)
+        self.assertLessEqual(sampler.used_bytes, tiny.SOCKET_REPORT_BYTES)
+        self.assertTrue(sampler.samples)
+        observations = sampler.finish(10.0 + tiny.SOCKET_MAX_SAMPLES)
+        observations["lifecycle_failures"] = dict.fromkeys(("start", "poll", "finish"), 0)
+        return observations
+
+    def core(self):
+        return {"head": "1" * 40, "run_id": "123", "run_attempt": "1", "nonce": "2" * 64,
+                "native_outcome": "failure", "cleanup_complete": True,
+                "native_window": {"ip": {"packets_delta": 2}, "dns": {"packets_delta": 3}},
+                "native_start_observation_end": 10.0, "native_end_observation_begin": 410.0,
+                "padding": ""}
+
+    def roundtrip(self, document):
+        with tempfile.TemporaryDirectory() as temporary:
+            box = tiny.Mailbox(Path(temporary), os.geteuid())
+            try:
+                box.write("done.json", document)
+                return box.read("done.json")
+            finally:
+                box.close()
+
+    def test_full_bounded_observations_fit_at_the_exact_existing_mailbox_boundary(self):
+        document = {**self.core(), "native_socket_samples": self.full_observations()}
+        remaining = tiny.MAILBOX_BYTES - len(tiny.message_bytes(document))
+        self.assertGreater(remaining, 0)
+        document["padding"] = "x" * remaining
+        self.assertEqual(len(tiny.message_bytes(document)), tiny.MAILBOX_BYTES)
+        fitted = tiny.bounded_native_socket_report(document)
+        self.assertEqual(fitted, document)
+        self.assertEqual(self.roundtrip(fitted), document)
+
+    def test_existing_report_pressure_discards_only_optional_observations_with_typed_unavailability(self):
+        core = self.core()
+        core["padding"] = "x" * (tiny.MAILBOX_BYTES - 512 - len(tiny.message_bytes(core)))
+        observations = self.full_observations()
+        document = {**core, "native_socket_samples": observations}
+        self.assertGreater(len(tiny.message_bytes(document)), tiny.MAILBOX_BYTES)
+        fitted = tiny.bounded_native_socket_report(document)
+        self.assertLessEqual(len(tiny.message_bytes(fitted)), tiny.MAILBOX_BYTES)
+        self.assertEqual({key: value for key, value in fitted.items() if key != "native_socket_samples"}, core)
+        reduced = fitted["native_socket_samples"]
+        self.assertEqual(reduced["status"], "unavailable")
+        self.assertEqual(reduced["reason"], "mailbox-bound")
+        self.assertEqual(reduced["samples"], [])
+        self.assertEqual(reduced["samples_omitted"], len(observations["samples"]) + observations["samples_omitted"])
+        self.assertEqual(self.roundtrip(fitted), fitted)
+
+    def test_unserializable_observations_do_not_replace_core_native_or_cleanup_evidence(self):
+        core = self.core()
+        document = {**core, "native_socket_samples": {"status": "available", "samples": [object()]}}
+        fitted = tiny.bounded_native_socket_report(document)
+        self.assertEqual({key: value for key, value in fitted.items() if key != "native_socket_samples"}, core)
+        self.assertEqual(fitted["native_socket_samples"]["status"], "unavailable")
+        self.assertEqual(fitted["native_socket_samples"]["reason"], "serialization")
+        self.assertIsNone(fitted["native_socket_samples"]["samples_omitted"])
+        self.assertEqual(self.roundtrip(fitted), fitted)
+
+    def test_core_report_that_already_exceeds_the_cap_still_refuses_instead_of_dropping_core_fields(self):
+        core = self.core()
+        core["padding"] = "x" * tiny.MAILBOX_BYTES
+        fitted = tiny.bounded_native_socket_report({**core, "native_socket_samples": self.full_observations()})
+        self.assertEqual({key: value for key, value in fitted.items() if key != "native_socket_samples"}, core)
+        with self.assertRaisesRegex(tiny.Refusal, "oversized-message"):
+            self.roundtrip(fitted)
 
 
 if __name__ == "__main__":

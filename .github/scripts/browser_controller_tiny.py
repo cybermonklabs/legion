@@ -37,6 +37,18 @@ NATIVE_SECONDS = 360
 HANDOFF_SECONDS = 15
 FINISH_SECONDS = 60
 CLEANUP_SECONDS = 180
+SOCKET_SAMPLE_PERIOD = 1.0
+SOCKET_SAMPLE_SECONDS = 0.1
+SOCKET_MAX_PROCESSES = 2048
+SOCKET_MAX_PROCESS_FDS = 2048
+SOCKET_MAX_FDS = 8192
+SOCKET_TABLE_BYTES = 262144
+SOCKET_MAX_TABLE_ROWS = 2048
+SOCKET_MAX_PROGRAMS = 32
+SOCKET_MAX_SAMPLES = 400
+SOCKET_REPORT_BYTES = 262144
+MAILBOX_BYTES = 1048576
+SOCKET_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
 MESSAGES = {"begin.json", "active.json", "sample.json", "sampled.json", "hosts.json", "hosts-sampled.json",
             "dns.json", "dns-sampled.json", "native-start.json", "native-ready.json", "native.json",
             "finish.json", "stop.json", "done.json"}
@@ -415,6 +427,36 @@ def environment_binding(environment, sources):
     return result
 
 
+def message_bytes(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+
+
+def bounded_native_socket_report(value):
+    if "native_socket_samples" not in value:
+        return value
+    samples = value["native_socket_samples"]
+    core = {key: item for key, item in value.items() if key != "native_socket_samples"}
+    budget = MAILBOX_BYTES - len(message_bytes(core)) - len(b'"native_socket_samples":') - int(bool(core))
+    reason = "mailbox-bound"
+    try:
+        if len(message_bytes(samples)) - 1 <= budget:
+            return value
+    except Exception:
+        reason = "serialization"
+    omitted, failures = None, dict.fromkeys(("start", "poll", "finish"), 0)
+    if isinstance(samples, dict):
+        rows, previous = samples.get("samples"), samples.get("samples_omitted")
+        if isinstance(rows, list) and type(previous) is int and previous >= 0:
+            omitted = len(rows) + previous
+        recorded = samples.get("lifecycle_failures", {})
+        if isinstance(recorded, dict):
+            failures.update({key: recorded[key] for key in failures
+                             if type(recorded.get(key)) is int and recorded[key] >= 0})
+    reduced = unavailable_socket_samples(value.get("native_start_observation_end"),
+                                         value.get("native_end_observation_begin"), failures, reason, omitted)
+    return {**value, "native_socket_samples": reduced}
+
+
 class Mailbox:
     def __init__(self, path, uid):
         self.path, self.uid = Path(path), uid
@@ -448,10 +490,10 @@ class Mailbox:
             if info.st_nlink != 1:
                 return None
             require(stat.S_ISREG(info.st_mode) and info.st_uid == self.uid
-                    and not info.st_mode & 0o077 and 0 < info.st_size <= 1048576, "invalid-message-file")
+                    and not info.st_mode & 0o077 and 0 < info.st_size <= MAILBOX_BYTES, "invalid-message-file")
             with os.fdopen(fd, "rb", closefd=False) as stream:
-                raw = stream.read(1048577)
-            require(len(raw) <= 1048576, "oversized-message")
+                raw = stream.read(MAILBOX_BYTES + 1)
+            require(len(raw) <= MAILBOX_BYTES, "oversized-message")
             return json.loads(raw)
         finally:
             os.close(fd)
@@ -459,8 +501,8 @@ class Mailbox:
     def write(self, name, value):
         require(name in MESSAGES, "invalid-message-name")
         self.current()
-        raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
-        require(len(raw) <= 1048576, "oversized-message")
+        raw = message_bytes(value)
+        require(len(raw) <= MAILBOX_BYTES, "oversized-message")
         temporary = ".message-" + secrets.token_hex(16)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
         try:
@@ -697,9 +739,12 @@ class OwnedRules:
             self.created.remove(family)
 
 
-def process_identity(pid):
-    text = Path("/proc/" + str(pid) + "/stat").read_text()
+def process_stat_identity(pid, text):
     return {"pid": pid, "start_ticks": int(text[text.rindex(")") + 2:].split()[19])}
+
+
+def process_identity(pid):
+    return process_stat_identity(pid, Path("/proc/" + str(pid) + "/stat").read_text())
 
 
 def namespace(pid, kind="net"):
@@ -839,6 +884,323 @@ class JobNetwork:
         descriptor, self.fd = self.fd, None
         if descriptor is not None:
             os.close(descriptor)
+
+
+def unavailable_socket_samples(started, ended, failures, reason, omitted=None):
+    return {"status": "unavailable", "started": started, "ended": ended, "samples": [],
+            "samples_omitted": omitted, "lifecycle_failures": dict(failures), "reason": reason}
+
+
+class SocketSampleRefusal(Exception):
+    pass
+
+
+def nameserver_socket_rows(raw, family, servers):
+    lines = raw.decode("ascii").splitlines()
+    if (not lines or lines[0].split()[:4] not in (["sl", "local_address", "rem_address", "st"],
+                                                ["sl", "local_address", "remote_address", "st"])
+            or "inode" not in lines[0].split()):
+        raise SocketSampleRefusal("invalid")
+    if len(lines) - 1 > SOCKET_MAX_TABLE_ROWS:
+        raise SocketSampleRefusal("bounds")
+    result, zero = {}, 0
+    for line in lines[1:]:
+        fields = line.split()
+        if (len(fields) < 10 or not fields[0].endswith(":") or not fields[0][:-1].isdigit()
+                or not fields[9].isdigit() or re.fullmatch("[0-9A-Fa-f]{2}", fields[3]) is None):
+            raise SocketSampleRefusal("invalid")
+        endpoints = []
+        for value in fields[1:3]:
+            address, port = value.split(":")
+            if not re.fullmatch("[0-9A-Fa-f]{" + str(8 if family == 4 else 32) + "}", address) or not re.fullmatch("[0-9A-Fa-f]{4}", port):
+                raise SocketSampleRefusal("invalid")
+            packed = bytes.fromhex(address)
+            if sys.byteorder == "little":
+                packed = b"".join(packed[index:index + 4][::-1] for index in range(0, len(packed), 4))
+            decoded = ipaddress.ip_address(packed)
+            if family == 6 and decoded.ipv4_mapped is not None:
+                decoded = decoded.ipv4_mapped
+            endpoints.append((str(decoded), int(port, 16)))
+        if endpoints[1][0] not in servers or endpoints[1][1] != 53:
+            continue
+        inode = int(fields[9])
+        if inode == 0:
+            zero += 1
+        elif inode in result and result[inode] != tuple(endpoints):
+            raise SocketSampleRefusal("races")
+        else:
+            result[inode] = tuple(endpoints)
+    return result, len(lines) - 1, zero
+
+
+def socket_cgroups(raw):
+    text = raw.decode("utf-8")
+    groups = {}
+    for line in text.splitlines():
+        hierarchy, controllers, path = line.split(":", 2)
+        key = hierarchy, tuple(sorted(controllers.split(",")))
+        if not hierarchy.isascii() or not hierarchy.isdigit() or not path.startswith("/") or key in groups:
+            raise SocketSampleRefusal("invalid")
+        groups[key] = path.rstrip("/") or "/"
+    if not groups:
+        raise SocketSampleRefusal("scope")
+    return probe.container_identity("", text), groups
+
+
+class NameserverSocketSampler:
+    def __init__(self, network, job_id, servers, *, proc=Path("/proc")):
+        self.network, self.job_id, self.servers, self.proc = network, job_id, set(servers), Path(proc)
+        self.scope = None
+        self.started, self.ended, self.due = None, None, None
+        self.samples, self.used_bytes, self.omitted, self.missed = [], 0, 0, 0
+        self.storage_full = False
+
+    def start(self, now):
+        require(self.started is None, "socket-sampler-replayed")
+        self.started, self.due = now, now
+
+    def _guard(self, deadline):
+        if STOPPED:
+            raise SocketSampleRefusal("interrupted")
+        if time.monotonic() >= deadline:
+            raise SocketSampleRefusal("bounds")
+
+    def _read(self, directory, name, limit, deadline):
+        self._guard(deadline)
+        descriptor = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise SocketSampleRefusal("invalid")
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                raise SocketSampleRefusal("bounds")
+            return raw
+        finally:
+            os.close(descriptor)
+
+    def _metadata(self, directory, pid, deadline):
+        text = self._read(directory, "stat", 4096, deadline).decode("utf-8")
+        identity = process_stat_identity(pid, text)
+        if text.split(" ", 1)[0] != str(pid) or identity["start_ticks"] <= 0 or text[text.rindex(")") + 2:].split()[0] == "Z":
+            raise SocketSampleRefusal("races")
+        spaces = []
+        for kind in ("net", "pid"):
+            self._guard(deadline)
+            current = os.stat("ns/" + kind, dir_fd=directory)
+            spaces.append((current.st_dev, current.st_ino))
+        container, groups = socket_cgroups(self._read(directory, "cgroup", 16384, deadline))
+        return identity, tuple(spaces), container, groups
+
+    def _anchor(self, directory, deadline):
+        current = self._metadata(directory, self.network.pid, deadline)
+        if (current[0] != self.network.process or current[1][0] != tuple(self.network.expected)
+                or current[2] != self.job_id or not HEX64.fullmatch(self.job_id)):
+            raise SocketSampleRefusal("scope")
+        rooted = {key: path for key, path in current[3].items()
+                  if probe.container_identity("", key[0] + ":" + ",".join(key[1]) + ":" + path) == self.job_id}
+        if not rooted or self.scope is not None and (current[1], rooted) != self.scope:
+            raise SocketSampleRefusal("scope")
+        self.scope = current[1], rooted
+        return current
+
+    def _member(self, metadata):
+        spaces, groups = self.scope
+        if metadata[1][0] != spaces[0] or metadata[2] is not None and metadata[2] != self.job_id:
+            return False
+        if metadata[2] is None:
+            raise SocketSampleRefusal("scope")
+        return all(key in metadata[3] and (metadata[3][key] == path or metadata[3][key].startswith(path + "/"))
+                   for key, path in groups.items())
+
+    def _issue(self, row, error):
+        if isinstance(error, SocketSampleRefusal):
+            kind = error.args[0]
+        elif isinstance(error, PermissionError):
+            kind = "permission"
+        elif isinstance(error, (FileNotFoundError, ProcessLookupError)):
+            kind = "races"
+        elif isinstance(error, (ValueError, UnicodeError, IndexError)):
+            kind = "invalid"
+        else:
+            kind = "unavailable"
+        row["issues"][kind] += 1
+
+    def _tables(self, directory, row, deadline):
+        result = {}
+        for table, family in (("tcp", 4), ("udp", 4), ("tcp6", 6), ("udp6", 6)):
+            try:
+                raw = self._read(directory, "net/" + table, SOCKET_TABLE_BYTES, deadline)
+                sockets, count, zero = nameserver_socket_rows(raw, family, self.servers)
+                row["coverage"]["table_reads"] += 1
+                row["coverage"]["table_rows"] += count
+                row["coverage"]["zero_inode_rows"] += zero
+                for inode, endpoints in sockets.items():
+                    value = table, endpoints
+                    if inode in result and result[inode] != value:
+                        raise SocketSampleRefusal("races")
+                    result[inode] = value
+            except Exception as error:
+                self._issue(row, error)
+        return result
+
+    def _holders(self, root, targets, row, deadline):
+        pending = []
+        with os.scandir(root) as entries:
+            count = 0
+            for entry in entries:
+                self._guard(deadline)
+                if not entry.name.isascii() or not entry.name.isdigit():
+                    continue
+                count += 1
+                if count > SOCKET_MAX_PROCESSES:
+                    raise SocketSampleRefusal("bounds")
+                row["coverage"]["processes_scanned"] += 1
+                directory = None
+                try:
+                    directory = os.open(entry.name, SOCKET_DIRECTORY_FLAGS, dir_fd=root)
+                    before = self._metadata(directory, int(entry.name), deadline)
+                    if not self._member(before):
+                        row["coverage"]["processes_excluded"] += 1
+                        continue
+                    row["coverage"]["processes_scoped"] += 1
+                    held = set()
+                    descriptors = os.open("fd", SOCKET_DIRECTORY_FLAGS, dir_fd=directory)
+                    try:
+                        with os.scandir(descriptors) as links:
+                            process_fds = 0
+                            for link in links:
+                                self._guard(deadline)
+                                if process_fds >= SOCKET_MAX_PROCESS_FDS or row["coverage"]["fds_read"] >= SOCKET_MAX_FDS:
+                                    raise SocketSampleRefusal("bounds")
+                                process_fds += 1
+                                row["coverage"]["fds_read"] += 1
+                                try:
+                                    target = os.readlink(link.name, dir_fd=descriptors)
+                                    match = re.fullmatch(r"socket:\[([0-9]+)\]", target)
+                                    if match is not None and int(match[1]) in targets:
+                                        held.add(int(match[1]))
+                                except OSError as error:
+                                    self._issue(row, error)
+                    finally:
+                        os.close(descriptors)
+                    if not held:
+                        continue
+                    try:
+                        raw = self._read(directory, "comm", 16, deadline)
+                        name = raw[:-1].decode("utf-8") if raw.endswith(b"\n") else ""
+                        if not name or not name.isprintable():
+                            raise SocketSampleRefusal("invalid")
+                        if self._read(directory, "comm", 16, deadline) != raw or self._metadata(directory, int(entry.name), deadline) != before:
+                            raise SocketSampleRefusal("races")
+                    except Exception:
+                        row["coverage"]["names_unavailable"] += 1
+                        raise
+                    if len(raw) == 16:
+                        row["coverage"]["names_at_kernel_limit"] += 1
+                    pending.append((name, held))
+                except Exception as error:
+                    self._issue(row, error)
+                    if isinstance(error, SocketSampleRefusal) and error.args[0] in ("bounds", "interrupted"):
+                        break
+                finally:
+                    if directory is not None:
+                        os.close(directory)
+        return pending
+
+    def _sample(self):
+        started = time.monotonic()
+        deadline = started + SOCKET_SAMPLE_SECONDS
+        row = {"started": started, "ended": None, "status": "unavailable", "scope_verified": False, "programs": [],
+               "coverage": dict.fromkeys(("table_reads", "table_rows", "zero_inode_rows", "processes_scanned",
+                                         "processes_excluded", "processes_scoped", "fds_read", "names_unavailable",
+                                         "names_at_kernel_limit", "matching_sockets", "stable_sockets",
+                                         "attributed_sockets", "unattributed_sockets", "programs_omitted"), 0),
+               "issues": dict.fromkeys(("scope", "permission", "races", "invalid", "bounds", "interrupted", "unavailable"), 0)}
+        root, directory = None, None
+        try:
+            self.network.verify()
+            root = os.open(self.proc, SOCKET_DIRECTORY_FLAGS)
+            directory = os.open(str(self.network.pid), SOCKET_DIRECTORY_FLAGS, dir_fd=root)
+            anchor = self._anchor(directory, deadline)
+            targets = self._tables(directory, row, deadline)
+            row["coverage"]["matching_sockets"] = len(targets)
+            pending = self._holders(root, targets, row, deadline) if targets else []
+            final = self._tables(directory, row, deadline)
+            stable = {inode for inode, value in targets.items() if final.get(inode) == value}
+            row["coverage"]["stable_sockets"] = len(stable)
+            if targets != final:
+                row["issues"]["races"] += 1
+            if self._anchor(directory, deadline) != anchor:
+                raise SocketSampleRefusal("scope")
+            self.network.verify()
+            groups, attributed, omitted = {}, set(), set()
+            for name, held in pending:
+                held &= stable
+                if not held:
+                    continue
+                attributed |= held
+                if name not in groups and len(groups) >= SOCKET_MAX_PROGRAMS:
+                    omitted.add(name)
+                    continue
+                group = groups.setdefault(name, [0, set()])
+                group[0] += 1
+                group[1] |= held
+            row["programs"] = [{"program": name, "processes": count, "sockets": len(held)}
+                               for name, (count, held) in sorted(groups.items())]
+            row["coverage"]["programs_omitted"] = len(omitted)
+            row["scope_verified"] = True
+            row["coverage"]["attributed_sockets"] = len(attributed)
+            row["coverage"]["unattributed_sockets"] = len(stable - attributed)
+            partial = (any(row["issues"].values()) or row["coverage"]["table_reads"] != 8
+                       or any(row["coverage"][key] for key in ("zero_inode_rows", "names_at_kernel_limit",
+                                                             "unattributed_sockets", "programs_omitted")))
+            row["status"] = "partial" if partial else "available"
+        except Exception as error:
+            self._issue(row, error)
+        finally:
+            if directory is not None:
+                os.close(directory)
+            if root is not None:
+                os.close(root)
+            row["ended"] = time.monotonic()
+        return row
+
+    def poll(self):
+        now = time.monotonic()
+        if self.started is None or self.ended is not None or now < self.due or STOPPED:
+            return
+        self.missed += max(0, int((now - self.due) // SOCKET_SAMPLE_PERIOD))
+        self.due = now + SOCKET_SAMPLE_PERIOD
+        if self.storage_full or len(self.samples) >= SOCKET_MAX_SAMPLES:
+            self.omitted += 1
+            return
+        row = self._sample()
+        size = len(message_bytes(row))
+        if self.used_bytes + size > SOCKET_REPORT_BYTES:
+            self.storage_full = True
+            self.omitted += 1
+            return
+        self.used_bytes += size
+        self.samples.append(row)
+
+    def finish(self, now):
+        self.ended = now
+        first_gap = self.samples[0]["started"] - self.started if self.samples else None
+        last_gap = now - self.samples[-1]["ended"] if self.samples else None
+        status = "not-started" if self.started is None else "unavailable"
+        if any(row["scope_verified"] and row["coverage"]["table_reads"] for row in self.samples):
+            status = "partial" if (self.omitted or self.missed or first_gap >= SOCKET_SAMPLE_PERIOD
+                                    or last_gap >= SOCKET_SAMPLE_PERIOD
+                                    or any(row["status"] != "available" for row in self.samples)) else "available"
+        return {"status": status, "program_name_source": "proc-comm", "period_seconds": SOCKET_SAMPLE_PERIOD,
+                "started": self.started, "ended": now, "samples_omitted": self.omitted, "missed_intervals": self.missed,
+                "first_sample_delay_seconds": first_gap, "last_sample_to_finish_seconds": last_gap,
+                "maximum_start_gap_seconds": max((right["started"] - left["started"] for left, right in
+                                                  zip(self.samples, self.samples[1:])), default=None),
+                "limitations": ["connected-socket-snapshots-not-packets", "short-lived-and-unconnected-udp-may-be-missed",
+                                "proc-comm-may-be-kernel-truncated", "process-fd-and-table-reads-are-not-atomic"],
+                "samples": self.samples}
 
 
 def firewall_configuration(text):
@@ -1406,6 +1768,7 @@ def collect_done(box, binding, report):
     report["controller_done"] = done
     report.update({key: done.get(key) for key in ("rules_installed", "cleanup_complete", "runner_unchanged")})
     report["cleanup_status"] = "success" if done.get("cleanup_complete") is True else "failure"
+    report["socket_sampler_status"] = done.get("native_socket_samples", {}).get("status", "unavailable")
     report["native_window"] = native_counter_windows(done.get("native_start", {}), done.get("native_end", {}))
     expected_start = report.get("controller_native_ready", {}).get("native_start")
     report["native_start_matches"] = expected_start is not None and expected_start == done.get("native_start")
@@ -1585,7 +1948,7 @@ def restore_job_firewall(diagnostic, facts, network, created_families, verify_id
     facts["job_firewall_restoration_verified"] = all(row["restored"] for row in cleanup.values())
 
 
-def observe_native_interval(diagnostic, facts, box, binding, owned, dns_owned, revalidate, deadline, channel_path):
+def observe_native_interval(diagnostic, facts, box, binding, owned, dns_owned, revalidate, deadline, channel_path, socket_sampler):
     active_deadline = min(deadline - FINISH_SECONDS - CLEANUP_SECONDS, time.monotonic() + OBSERVATION_SECONDS)
     def snapshot(phase):
         return {"ip": public_rules(diagnostic.run(phase + "-ip-counters", "forward-both", owned.snapshot)),
@@ -1595,6 +1958,8 @@ def observe_native_interval(diagnostic, facts, box, binding, owned, dns_owned, r
     diagnostic.run("signal-active", channel_path, box.write, "active.json",
                    {**facts, **binding, "active": True, "rules": facts["active_rules"]})
     sampled, hosts_sampled, dns_sampled = False, False, False
+    socket_failures = dict.fromkeys(("start", "poll", "finish"), 0)
+    sampling_active = False
     try:
         while time.monotonic() < active_deadline and not STOPPED:
             stop = diagnostic.run("signal-stop-read", channel_path, box.read, "stop.json")
@@ -1638,6 +2003,11 @@ def observe_native_interval(diagnostic, facts, box, binding, owned, dns_owned, r
                     require(native_counter_windows(facts["native_start"], facts["native_start"])["available"],
                             "native-start-counters-unavailable")
                     facts["native_budget"] = native_budget(deadline)
+                    try:
+                        socket_sampler.start(facts["native_start_observation_end"])
+                        sampling_active = True
+                    except Exception:
+                        socket_failures["start"] += 1
                     box.write("native-ready.json", {**binding, "native_start": facts["native_start"],
                                                     "budget": facts["native_budget"]})
                     active_deadline = deadline - FINISH_SECONDS - CLEANUP_SECONDS
@@ -1654,9 +2024,30 @@ def observe_native_interval(diagnostic, facts, box, binding, owned, dns_owned, r
                     facts["native_outcome"] = finished["native_outcome"]
                     facts["native_finished"] = facts.get("native_step_admitted") is True
                     return
+                if sampling_active:
+                    try:
+                        socket_sampler.poll()
+                    except Exception:
+                        socket_failures["poll"] += 1
+                        sampling_active = False
             time.sleep(0.05)
         raise Refusal("controller-active-deadline-or-signal")
     finally:
+        ended = time.monotonic()
+        try:
+            observations = socket_sampler.finish(ended)
+            require(isinstance(observations, dict) and observations.get("status") in
+                    ("not-started", "available", "partial", "unavailable")
+                    and isinstance(observations.get("samples"), list), "invalid-socket-observations")
+        except Exception:
+            socket_failures["finish"] += 1
+            observations = unavailable_socket_samples(facts.get("native_start_observation_end"), ended,
+                                                       socket_failures, "observer-failure")
+        else:
+            observations["lifecycle_failures"] = socket_failures
+            if any(socket_failures.values()):
+                observations["status"] = "partial" if observations["samples"] else "unavailable"
+        facts["native_socket_samples"] = observations
         if "native_start" in facts:
             revalidate()
             facts["native_end_observation_begin"] = time.monotonic()
@@ -1850,7 +2241,8 @@ def service(started, sources):
         facts["dns_rule_state"] = rule_state(dns_owned)
         facts.update(rule_state(owned))
         facts["ipv6_enforced_by_job_veth"] = 6 in owned.attached
-        observe_native_interval(diagnostic, facts, box, binding, owned, dns_owned, revalidate, deadline, channel_path)
+        observe_native_interval(diagnostic, facts, box, binding, owned, dns_owned, revalidate, deadline, channel_path,
+                                NameserverSocketSampler(job_network, scope["job_id"], servers))
     except Exception as error:
         facts["failure"] = diagnostic.describe(error)
     finally:
@@ -1911,7 +2303,10 @@ def service(started, sources):
         if box is not None:
             try:
                 if binding is not None:
-                    diagnostic.run("signal-done", channel_path, box.write, "done.json", {**facts, **binding})
+                    document = bounded_native_socket_report({**facts, **binding})
+                    if "native_socket_samples" in document:
+                        facts["native_socket_samples"] = document["native_socket_samples"]
+                    diagnostic.run("signal-done", channel_path, box.write, "done.json", document)
             except Exception as error:
                 facts["report_delivery_failure"] = diagnostic.describe(error)
             finally:
