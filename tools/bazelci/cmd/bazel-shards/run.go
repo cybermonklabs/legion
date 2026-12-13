@@ -179,7 +179,6 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	local := flags.Bool("local", false, "run a local plan with native evidence, never a CI plan")
 	follow := flags.Bool("follow", false, "record native failures while the producer runs")
 	runnerTemp := flags.String("runner-temp", "", "local only: locked, cleared runner.temp directory")
-	runtimeInputs := flags.String("runtime-inputs", "", "local only: staged setup-bazel runner identity executable")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -241,7 +240,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		}
 		calls := []localInvocation{{}}
 		if *local {
-			calls, err = localInvocations(ctx, *selection.root, p, e, *runnerTemp, *runtimeInputs)
+			calls, err = localInvocations(ctx, *selection.root, p, e, *runnerTemp)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				incomplete = true

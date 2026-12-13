@@ -15,7 +15,7 @@
 # PREPUSH_CACHE (else XDG_CACHE_HOME/HOME's legion-prepush cache) holds one batch output base,
 # native disk/repository caches and tools verified against H's pins. Before selected native work,
 # the final launcher binds disk-cache and output-base to its host-runner identity; missing or
-# changed bindings discard both. Hermetic helper preparation precedes that guard. runner.temp
+# changed bindings discard both. Pure helper preparation precedes that guard. runner.temp
 # is the cache's fixed runner-temp path, locked for the whole run and cleared before any Bazel
 # call. It is not exported as RUNNER_TEMP. The shared invocation projection preserves only an
 # earlier admitted CI-restored GOCACHE strictly below it, without changing the action's environment.
@@ -337,6 +337,10 @@ printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$5"
 
 
 def bazel_wrapper(tool_root):
+    # The selected workflow can replace PATH before the disk-cache reset.
+    chmod = shutil.which("chmod")
+    if chmod is None:
+        raise ValueError("chmod is unavailable for the owned disk-cache reset")
     rc = scratch / "cache.bazelrc"
     rc.write_text("".join(f"common --{name}={shlex.quote(str(cache / directory))}\n"
                           for name, directory in (("disk_cache", "disk-cache"), ("repository_cache", "repository-cache"))))
@@ -347,7 +351,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-''' + f"cache = Path({str(cache)!r})\n" + '''
+''' + f"cache = Path({str(cache)!r})\nchmod = {os.path.abspath(chmod)!r}\n" + '''
 args = sys.argv[1:]
 commands = {"query", "cquery", "aquery", "build", "test", "run", "info", "clean", "mod", "version", "shutdown"}
 index = next((i for i, word in enumerate(args) if word in commands), None)
@@ -366,12 +370,16 @@ owned = Path(__file__).resolve().parent.parent
 if (owned / "runtime-cache-ready").exists():
     binding = cache / "runner-inputs"
     try:
+        if cache.is_symlink():
+            raise ValueError("the owned cache root must not be a symlink")
         try:
             previous = binding.read_text()
         except (OSError, UnicodeError):
             previous = None
         # A failed probe or partial reset must not leave prior results authorized.
         binding.unlink(missing_ok=True)
+        if any(path.is_symlink() for path in (cache / "disk-cache", cache / "output-base")):
+            raise ValueError("the owned result stores must not be symlinks")
         done = subprocess.run([owned / "helpers/runtime-inputs", "runner"], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, text=True, check=True)
         values = dict(line.split("=", 1) for line in done.stdout.splitlines())
@@ -380,10 +388,12 @@ if (owned / "runtime-cache-ready").exists():
             raise ValueError("the runner input identity is incomplete")
         identity = values["LEGION_RUNNER_TOOLS"] + "\\n"
         if identity != previous:
-            for name in ("disk-cache", "output-base"):
-                directory = cache / name
-                if directory.exists():
-                    shutil.rmtree(directory)
+            subprocess.run([os.environ["PREPUSH_BAZEL"], *extra, *startup, "clean", "--expunge"],
+                           stdin=subprocess.DEVNULL, check=True)
+            disk_cache = cache / "disk-cache"
+            if disk_cache.exists():
+                subprocess.run([chmod, "-R", "u+w", disk_cache], stdin=subprocess.DEVNULL, check=True)
+                shutil.rmtree(disk_cache)
         binding.write_text(identity)
     except Exception as error:
         print(f"prepush: INCOMPLETE: runner cache identity: {error}", file=sys.stderr, flush=True)
@@ -400,7 +410,8 @@ def stage_helpers(names):
     # Copy real built executables outside anything a later bazel-diff expunge can remove.
     helpers = scratch / "helpers"
     helpers.mkdir(exist_ok=True)
-    if run([env["BAZEL"], "build", "--config=ci", *(f"//tools/bazelci/cmd/{name}" for name in names)]):
+    if run([env["BAZEL"], "build", "--config=ci", "--@rules_go//go/config:pure",
+            *(f"//tools/bazelci/cmd/{name}" for name in names)]):
         raise ValueError("the preparation of H's configured helpers failed: bazel build")
     output = scratch / "helper-path"
     with output.open("wb") as handle:
@@ -409,7 +420,8 @@ def stage_helpers(names):
     execution_root = Path(output.read_text().strip())
     for name in names:
         with output.open("wb") as handle:
-            if run([env["BAZEL"], "cquery", "--config=ci", "--output=files", f"//tools/bazelci/cmd/{name}"], handle):
+            if run([env["BAZEL"], "cquery", "--config=ci", "--@rules_go//go/config:pure",
+                    "--output=files", f"//tools/bazelci/cmd/{name}"], handle):
                 raise ValueError(f"the preparation of H's {name} failed: bazel cquery")
         source = execution_root / output.read_text().strip()
         if not source.is_file() or not os.access(source, os.X_OK):
@@ -422,6 +434,8 @@ def main():
     global cache, marker, evidence, runner_temp_lock
     cache = Path(os.environ.get("PREPUSH_CACHE") or (Path(os.environ.get("XDG_CACHE_HOME") or
                  str(Path.home() / ".cache")) / "legion-prepush")).absolute()
+    if cache.is_symlink():
+        raise ValueError("the owned cache root must not be a symlink")
     marker = Path(os.environ.get("PREPUSH_FAILURE_MARKER") or scratch / "native-failures").absolute()
     evidence = Path(os.environ.get("PREPUSH_EVIDENCE_DIR") or cache / "evidence" / head / scratch.name).absolute()
     cache.mkdir(parents=True, exist_ok=True)
@@ -432,6 +446,9 @@ def main():
     except BlockingIOError:
         say(f"waiting for {runner_temp_lock_path}, which another run of this cache holds")
         fcntl.flock(runner_temp_lock, fcntl.LOCK_EX)
+    if any(path.is_symlink() for path in (cache / "disk-cache", cache / "output-base")):
+        (cache / "runner-inputs").unlink(missing_ok=True)
+        raise ValueError("the owned result stores must not be symlinks")
     runner_temp = cache / "runner-temp"
     if runner_temp.exists():
         shutil.rmtree(runner_temp)
