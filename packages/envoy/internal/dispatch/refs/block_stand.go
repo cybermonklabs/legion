@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,8 +18,9 @@ import (
 // version whose blocks the store states (migration 20261116221539, which no other release names),
 // owed this build's own mark that the document is owed such a pass (store_owed_at), owedRule the
 // marking rule that set that mark (store_owed_rule, BlockIndexMarkingRule), read only where owed,
-// and latest the newest version of document_indexed_versions, nil for a document no release
-// indexed.
+// latest the newest version of document_indexed_versions, nil for a document no release
+// indexed, and latestOther whether that version is not known to be this build's. A pass planned in
+// the same transaction does not know its renderer stamp, so indexedAt leaves latestOther true.
 type blockStand struct {
 	held          bool
 	version       *int
@@ -26,6 +28,7 @@ type blockStand struct {
 	owed          bool
 	owedRule      int
 	latestIndexed *int
+	latestOther   bool
 }
 
 // admits is the revision fence (queueStand's `where`) over the row as it stands, for a pass of
@@ -55,12 +58,14 @@ func (s blockStand) stale() bool {
 // that version on both columns, version among those indexed, and its mark cleared where the mark
 // was of rule or a lower rule. A mark of a higher rule stays, with its rule, for that rule's pass,
 // as the fence's own statement leaves it (queueStand).
+// The plan does not know which renderer wrote the version it indexes, so where that version is
+// now the latest one, the next pass of the transaction compares as after another renderer's
+// version (latestOther).
 func (s blockStand) indexedAt(version, rule int) blockStand {
-	latest := version
-	if s.latestIndexed != nil && *s.latestIndexed > latest {
-		latest = *s.latestIndexed
+	stand := blockStand{held: true, version: &version, storeVersion: &version, latestIndexed: &version, latestOther: true}
+	if s.latestIndexed != nil && *s.latestIndexed > version {
+		stand.latestIndexed, stand.latestOther = s.latestIndexed, s.latestOther
 	}
-	stand := blockStand{held: true, version: &version, storeVersion: &version, latestIndexed: &latest}
 	if s.owed && s.owedRule > rule {
 		stand.owed, stand.owedRule = true, s.owedRule
 	}
@@ -83,15 +88,20 @@ func (s blockStand) indexedAt(version, rule int) blockStand {
 // between stays.
 func readBlockStand(ctx context.Context, q store.Queryer, artifactID string) (blockStand, error) {
 	var stand blockStand
+	var stamp *int
 	if err := q.QueryRow(ctx, `
 		select v.artifact_id is not null, v.version, v.store_version, v.store_owed_at is not null,
-		       coalesce(v.store_owed_rule, 1),
-		       (select max(i.version) from document_indexed_versions i where i.artifact_id = d.id)
+		       coalesce(v.store_owed_rule, 1), latest.version,
+		       (select a.renderer_version from artifact_versions a
+		        where a.artifact_id = d.id and a.number = latest.version)
 		from (select $1::uuid as id) d
 		left join document_block_versions v on v.artifact_id = d.id
-	`, artifactID).Scan(&stand.held, &stand.version, &stand.storeVersion, &stand.owed, &stand.owedRule, &stand.latestIndexed); err != nil {
+		cross join lateral (select max(i.version) as version from document_indexed_versions i where i.artifact_id = d.id) latest
+	`, artifactID).Scan(&stand.held, &stand.version, &stand.storeVersion, &stand.owed, &stand.owedRule,
+		&stand.latestIndexed, &stamp); err != nil {
 		return blockStand{}, fmt.Errorf("read the version the blocks of %s stand at: %w", artifactID, err)
 	}
+	stand.latestOther = pmdoc.OtherRenderer(stamp)
 	return stand, nil
 }
 

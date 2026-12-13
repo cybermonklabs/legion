@@ -568,7 +568,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 			}
 		}
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed}
+	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed, source: index.source}
 	return nil
 }
 
@@ -765,7 +765,7 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 		return OpenedAskTies{}, err
 	}
 	plan.stated = graphstore.Uncaused{Tuples: tuples}
-	plan.held = BlockIndex{blocks: index.blocks, respellable: index.respellable, links: held, stand: index.stand, placed: index.placed}
+	plan.held = BlockIndex{blocks: index.blocks, respellable: index.respellable, links: held, stand: index.stand, placed: index.placed, source: index.source}
 	reached := make(map[Target]struct{}, len(plan.blocks.moved))
 	for _, target := range plan.blocks.moved {
 		reached[target] = struct{}{}

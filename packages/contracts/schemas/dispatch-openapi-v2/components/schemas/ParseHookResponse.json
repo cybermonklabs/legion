@@ -1,0 +1,10 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "doc": {}
+  },
+  "required": [
+    "doc"
+  ],
+  "type": "object"
+}

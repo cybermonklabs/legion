@@ -72,6 +72,11 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- `internal/dispatch/refs` owns the block index's changed-version policy.
+  It compares a block's reading in place through `pmdoc.ReadVersion`, which owns Markdown parsing and source ranges.
+  Equal readings keep the block's changed version, including identical siblings whose candidate count matches the stored rows and whose readings agree.
+  Unknown or ambiguous readings use the byte rule, with the existing `KeepRespelled` check still available when another renderer stored the block's changed version.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
 - Dispatch delivers a comment's role mention to its holder and retries undelivered mentions (`internal/dispatch/api/comment_delivery.go`).

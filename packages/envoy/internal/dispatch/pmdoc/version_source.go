@@ -106,16 +106,21 @@ func typedSpans(root ast.Node) []typedSpan {
 				}
 				continue
 			}
-			span := typedSpan{name: directive.Name, attrs: directive.Attrs, from: directive.opener, to: directive.end}
-			if !directive.Closed && enclosing >= 0 {
-				span.to = enclosing
-			}
+			span := typedSpan{name: directive.Name, attrs: directive.Attrs, from: directive.opener, to: directive.endWithin(enclosing)}
 			spans = append(spans, span)
 			walk(directive, span.to)
 		}
 	}
 	walk(root, -1)
 	return spans
+}
+
+// An enclosing typed block's closing line closes any unclosed typed block it holds.
+func (d *typedDirective) endWithin(enclosing int) int {
+	if !d.Closed && enclosing >= 0 {
+		return enclosing
+	}
+	return d.end
 }
 
 // storedOffsets maps an offset into source, the bytes a parse of normalized read past rest bytes

@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "markdown": {
+      "type": "string"
+    },
+    "soft_breaks": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "markdown",
+    "soft_breaks"
+  ],
+  "type": "object"
+}

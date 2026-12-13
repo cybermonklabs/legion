@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The block index compares changed blocks by how they read in place in the two versions.
+  Equal readings keep their changed version, including identical siblings when their candidate
+  count matches the stored rows and every candidate reads alike. Earlier candidates are grouped
+  once by parent and text sum, rather than scanned for every block.
+  Unknown or ambiguous readings use the byte rule. A block whose changed version another renderer
+  stored can still be checked by KeepRespelled when its in-place reading is unknown.
+  An owed pass indexes another build's stored bytes when they read as this build's rendering.
+time: 2026-12-13T04:00:00Z
+custom:
+  Issue: LINUX-3461

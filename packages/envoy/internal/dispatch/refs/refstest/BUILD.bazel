@@ -7,7 +7,9 @@ go_library(
         "backlink_kinds.go",
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
+        "spellings.go",
     ],
+    data = ["//packages/envoy/internal/dispatch/pmdoc:testdata/engine-spelled-versions.json"],  # keep
     embedsrcs = [
         "main-16d6d3e2-backlink-count/ask-many.sql",
         "main-16d6d3e2-backlink-count/ask-one.sql",

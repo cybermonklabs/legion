@@ -1339,6 +1339,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			"artifact", document.id, "version", version)
 		return false, false, nil
 	}
+	markdown, blocks = refs.StoredVersionBlocks(stored, markdown, blocks)
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)
 		if err != nil || !owes {

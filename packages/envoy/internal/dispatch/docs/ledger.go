@@ -1928,11 +1928,18 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	if l == nil {
 		return nil
 	}
-	read, held := l.readBacks[artifactID]
-	if !held || read.Markdown != markdown {
+	read := l.readBacks[artifactID]
+	if read.Read.ForMarkdown(markdown) == nil {
 		return nil
 	}
 	return read.Tree
+}
+
+func (l *Ledger) versionReadOf(artifactID string) *pmdoc.VersionRead {
+	if l == nil {
+		return nil
+	}
+	return l.readBacks[artifactID].Read
 }
 
 // publish applies the committed transaction's live writes to their rooms and broadcasts them.

@@ -53,7 +53,7 @@ func (places displayPlaces) drawsCode() bool {
 // the byte of markdown it stands for (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
+	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read, false), mode), start, stop, false)
 	if read.noTree {
 		_, begin := text.WithoutLeadingMark(markdown)
 		return displayPlaces{blocks: []textRange{{begin, len(markdown)}}, marks: marks}

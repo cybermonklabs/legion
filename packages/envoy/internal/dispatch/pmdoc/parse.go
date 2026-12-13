@@ -106,7 +106,7 @@ func ParseRendering(markdown string) (*Node, error) {
 // parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
 // under the same mint contract as ParseWithBlockIDs.
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+	return parseRendering(markdown, mint, nil)
 }
 
 // ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
@@ -115,7 +115,22 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // from it without installing it for the whole process. mint must not be nil, and it must keep
 // returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
 func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+	return parseRenderingWithBlockIDs(markdown, mint)
+}
+
+func parseRendering(markdown string, mint func() string, read *VersionRead) (*Node, error) {
+	var placed func(*Node, ast.Node, []byte, int, markdownOffsets)
+	if read != nil {
+		placed = read.placing(markdown)
+	}
+	doc, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), placed)
+	if err != nil {
+		return nil, err
+	}
+	if mint != nil {
+		ensureBlockIDs(doc, mint)
+	}
+	return doc, nil
 }
 
 // ParseWithSourceStarts parses markdown as Parse does, but for a U+FEFF it starts with, and also
@@ -651,14 +666,14 @@ func outlineOf(root ast.Node, source []byte, rest int, offsets markdownOffsets) 
 					addHeading(start, within, -1)
 				}
 			case *typedDirective:
-				closer, end := last, rest+len(source)
-				switch {
-				case block.Closed:
-					closer, end = block.closer, rest+block.end
-				case within >= 0:
-					// The closing line of the typed block holding it closes both.
-					end = outline.TypedBlocks[within].End
+				closer, enclosing := last, len(source)
+				if within >= 0 {
+					enclosing = outline.TypedBlocks[within].End - rest
 				}
+				if block.Closed {
+					closer = block.closer
+				}
+				end := rest + block.endWithin(enclosing)
 				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
 				walk(block, len(outline.TypedBlocks)-1, closer)
 			case *ast.List, *ast.Blockquote, *extensionast.Footnote:
@@ -1514,6 +1529,8 @@ func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[i
 // ended, which the text after parent does not carry either.
 func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
 	trimLineSuffixes(parent, source)
+	// Read once for the textblock rather than at each soft break, which would walk to the root.
+	lines := softBreaksAsLines(parent)
 	active := append([]Mark(nil), initial...)
 	within := func(node ast.Node, marks ...Mark) ([]*Node, error) {
 		next := append([]Mark(nil), active...)
@@ -1559,22 +1576,17 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 					soft = !hard
 				}
 			}
-			children = appendTextPiece(children, parseTextValue(current, raw, active), active)
+			children = appendParsedText(children, current, raw, active, lines)
 			if hard {
-				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+				children = append(children, lineBreak())
 			}
 			if soft {
 				// A soft break is a space, as CommonMark renders it; the browser editor's
-				// white-space: break-spaces would show a literal newline as a line break. An
-				// image's alt text keeps its line feed, which that parser reads as written.
-				if insideImage(current) {
-					children = appendTextPiece(children, "\n", active)
-				} else {
-					children = appendTextPiece(children, " ", active)
-				}
+				// white-space: break-spaces would show a literal newline as a line break.
+				children = appendSoftBreaks(children, current, "\n", active, lines)
 			}
 		case *ast.String:
-			children = appendTextPiece(children, parseTextValue(current, current.Value, active), active)
+			children = appendParsedText(children, current, current.Value, active, lines)
 		case *ast.Emphasis:
 			var marks []Mark
 			if current.Level >= 2 {
@@ -1686,15 +1698,13 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	return joinTexts(children), ended, nil
 }
 
-// parseTextValue is the text value of node, under marks, as the browser editor reads it:
-// code as written, and other text decoded (decodeMarkdownText) with each line feed it holds a
-// space, as that editor's import reads every line feed in text (remarkSoftBreakAsSpace in
-// packages/proof-editor/src/dispatch-soft-breaks.ts), a decoded `&#10;` included. An image's alt
-// text keeps its line feeds: that import reads the alt as an attribute, as written.
-func parseTextValue(node ast.Node, value []byte, marks []Mark) string {
+// Line endings in code belong to its value. Other decoded line feeds are soft breaks too,
+// including a character reference's, so the display read's line option must see them before the
+// default reading turns them into spaces.
+func appendParsedText(nodes []*Node, node ast.Node, value []byte, marks []Mark, lines bool) []*Node {
 	for _, mark := range marks {
 		if mark.Type == "inlineCode" {
-			return string(value)
+			return appendTextPiece(nodes, string(value), marks)
 		}
 	}
 	// A raw text outside code is an autolink put back as the text it showed, inside a
@@ -1702,13 +1712,34 @@ func parseTextValue(node ast.Node, value []byte, marks []Mark) string {
 	// as written, as it showed linked and as the engine shows it; the transform's comes back
 	// decoded, as its label was.
 	if text, ok := node.(*ast.Text); ok && text.IsRaw() {
-		return string(value)
+		return appendTextPiece(nodes, string(value), marks)
 	}
 	decoded := decodeMarkdownText(value)
-	if strings.IndexByte(decoded, '\n') < 0 || insideImage(node) {
-		return decoded
+	if strings.IndexByte(decoded, '\n') < 0 {
+		return appendTextPiece(nodes, decoded, marks)
 	}
-	return strings.ReplaceAll(decoded, "\n", " ")
+	return appendSoftBreaks(nodes, node, decoded, marks, lines)
+}
+
+// appendSoftBreaks appends text, read at node, whose line feeds are soft breaks: kept in an
+// image's alt text, which the browser editor's parser reads as written; line breaks where the
+// display read's line option is set (softBreaksAsLines); spaces otherwise.
+func appendSoftBreaks(nodes []*Node, node ast.Node, text string, marks []Mark, lines bool) []*Node {
+	if insideImage(node) {
+		return appendTextPiece(nodes, text, marks)
+	}
+	if !lines {
+		return appendTextPiece(nodes, strings.ReplaceAll(text, "\n", " "), marks)
+	}
+	for {
+		line, rest, more := strings.Cut(text, "\n")
+		nodes = appendTextPiece(nodes, line, marks)
+		if !more {
+			return nodes
+		}
+		nodes = append(nodes, lineBreak())
+		text = rest
+	}
 }
 
 func appendInline(target *[]*Node, nodes []*Node) {
