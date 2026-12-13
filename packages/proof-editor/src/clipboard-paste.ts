@@ -159,8 +159,10 @@ function copyHtmlSource(view: EditorView, event: ClipboardEvent): boolean {
     data.setData(htmlSourceMime, handle);
     clipboardSource = { handle, owner: view, source: serialized.slice, seeds, html, text };
   }
-  if (cut)
+  if (cut) {
+    // Reveal the caret left by Cut, rather than restoring the reader's page place.
     view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta("uiEvent", "cut"));
+  }
   return true;
 }
 

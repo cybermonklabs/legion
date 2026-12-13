@@ -442,9 +442,10 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/dispatch read by relative path or import, named in their
-# data: the block schema the web app imports, the fixture table, and the display corpus
-# e2e/stored-text-reading.e2e.ts and the span escape table e2e/span-escape.e2e.ts read when the
-# harness lane's Playwright listing loads them.
+# data: the block schema the web app imports, the fixture table, the display corpus from
+# e2e/stored-text-reading.e2e.ts, the span escape table from e2e/span-escape.e2e.ts, and the
+# HTML-flow controls from e2e/html-flow-prefix.e2e.ts.
+# Their imports execute during Playwright discovery, before individual rows are selected.
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -452,6 +453,9 @@ filegroup(
         "schema/**",
         "testdata/corpus-display/**",
     ]) + [
+        "testdata/corpus/hard-break-before-inline-html-then-a-paragraph.md",
+        "testdata/corpus/html.md",
+        "testdata/corpus/lazy-lines-holding-only-an-html-tag.md",
         "testdata/fixtures.json",
         "testdata/span-escape.json",
     ],
