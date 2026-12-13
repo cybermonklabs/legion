@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type {} from "../web/src/features/doc/editor";
 import {
@@ -150,26 +150,97 @@ async function capture(
   return JSON.parse(text) as Capture;
 }
 
-function differences(batch: Batch, original: DocumentJSON, actual: DocumentJSON | undefined) {
-  return batch.members.flatMap((member, index) => {
-    const span = batch.spans[index];
-    const expected = original.content?.slice(span.start, span.start + span.size);
-    const got = actual?.content?.slice(span.start, span.start + span.size);
-    const expectedRoots = original.content?.length ?? 0;
-    const actualRoots = actual?.content?.length ?? 0;
-    return expectedRoots === actualRoots && JSON.stringify(expected) === JSON.stringify(got)
-      ? []
-      : [
-          {
-            member: index,
-            sources: member.sources,
-            expected,
-            actual: got ?? null,
-            expectedRoots,
-            actualRoots,
-          },
-        ];
-  });
+type Stage = "installed" | "persisted" | "retained" | "reloaded";
+type Outcome =
+  | "saved exactly"
+  | "changed tree"
+  | "not saved"
+  | "no version"
+  | "unmeasured"
+  | "error";
+type Surface = "priority" | "document";
+const OUTCOMES: readonly Outcome[] = [
+  "saved exactly",
+  "changed tree",
+  "not saved",
+  "no version",
+  "unmeasured",
+  "error",
+];
+
+const ruleIndexes = (nodes: readonly DocumentJSON[]) =>
+  nodes.flatMap((node, index) => (node.type === "hr" ? [index] : []));
+
+/**
+ * Each member's roots in `actual`. The members are cut at the batch's separating rules, so a member
+ * whose own root count changed still lines up while every rule survives; a batch that gained or
+ * lost a rule gives positions only to the members before its first changed root.
+ */
+function memberSlices(batch: Batch, original: DocumentJSON, actual: DocumentJSON | undefined) {
+  if (actual === undefined) return batch.members.map(() => null);
+  const expected = original.content ?? [];
+  const got = actual.content ?? [];
+  const expectedRules = ruleIndexes(expected);
+  const actualRules = ruleIndexes(got);
+  if (expectedRules.length === actualRules.length)
+    return batch.spans.map(({ start, size }) => {
+      const before = expectedRules.indexOf(start - 1);
+      const after = expectedRules.indexOf(start + size);
+      return got.slice(
+        before < 0 ? 0 : actualRules[before] + 1,
+        after < 0 ? got.length : actualRules[after]
+      );
+    });
+  let same = 0;
+  while (same < expected.length && JSON.stringify(expected[same]) === JSON.stringify(got[same]))
+    same++;
+  return batch.spans.map(({ start, size }) =>
+    start + size <= same ? got.slice(start, start + size) : null
+  );
+}
+
+/** Where two root lists first differ, named by node type and the field that differs. */
+function difference(
+  expected: readonly DocumentJSON[],
+  got: readonly DocumentJSON[],
+  parent: string
+): string {
+  for (let index = 0; index < Math.max(expected.length, got.length); index++) {
+    const a = expected[index];
+    const b = got[index];
+    if (a === undefined) return `${parent} gains ${b.type}`;
+    if (b === undefined) return `${parent} loses ${a.type}`;
+    if (JSON.stringify(a) === JSON.stringify(b)) continue;
+    if (a.type !== b.type) return `${a.type} becomes ${b.type} in ${parent}`;
+    const attrsA: Readonly<Record<string, unknown>> = a.attrs ?? {};
+    const attrsB: Readonly<Record<string, unknown>> = b.attrs ?? {};
+    const keys = [...new Set([...Object.keys(attrsA), ...Object.keys(attrsB)])]
+      .filter((key) => JSON.stringify(attrsA[key]) !== JSON.stringify(attrsB[key]))
+      .sort();
+    if (keys.length > 0) return `${a.type} ${keys.join(",")} in ${parent}`;
+    if (JSON.stringify(a.marks ?? []) !== JSON.stringify(b.marks ?? [])) {
+      const names = (node: DocumentJSON) => node.marks?.map(({ type }) => type).join("+") || "none";
+      return `${a.type} marks ${names(a)} become ${names(b)} in ${parent}`;
+    }
+    if (a.text !== b.text) return `text in ${parent}`;
+    return difference(a.content ?? [], b.content ?? [], a.type);
+  }
+  return `${parent} unchanged`;
+}
+
+/** The member's part of a Markdown text cut at top-level rules, or the whole text when they do not line up. */
+function markdownOf(markdown: unknown, batch: Batch, member: number) {
+  if (typeof markdown !== "string") return null;
+  const parts = markdown.split(/\n\n(?:\*\*\*|---|___)\n\n/);
+  const rules = ruleIndexes(batch.tree.content ?? []);
+  if (parts.length !== rules.length + 1) return { whole: true, text: markdown };
+  const { start, size } = batch.spans[member];
+  const before = rules.indexOf(start - 1);
+  const after = rules.indexOf(start + size);
+  return {
+    whole: false,
+    text: parts.slice(before + 1, after < 0 ? parts.length : after + 1).join("\n\n***\n\n"),
+  };
 }
 
 async function versions(id: string): Promise<unknown> {
@@ -178,6 +249,14 @@ async function versions(id: string): Promise<unknown> {
       `select coalesce(jsonb_agg(jsonb_build_object('number',number,'renderer',renderer_version,'named',named,'markdown',markdown) order by number),'[]'::jsonb)::text from artifact_versions where artifact_id='${id}'`
     )
   );
+}
+
+interface SurfaceResult {
+  readonly outcome?: Outcome;
+  readonly stages?: Partial<Record<Stage, DocumentJSON | undefined>>;
+  readonly pageWrite?: unknown;
+  readonly stored?: unknown;
+  readonly detail?: unknown;
 }
 
 export async function runR9MemberMatrix(
@@ -190,217 +269,276 @@ export async function runR9MemberMatrix(
   );
   expect(fixture.members).toHaveLength(10198);
   expect(fixture.members.reduce((sum, member) => sum + member.sources.length, 0)).toBe(10310);
-  const soft = expect.configure({ soft: true });
   const on = { process: server, headers: { "Dispatch-Trees": "1" } };
   await createProject({ key: "R9M", name: "Original member save matrix" }, on);
   await context.addInitScript(() => {
     window.__dispatchEditorHandles = new WeakMap();
   });
-  const totals = {
-    members: fixture.members.length,
-    visited: 0,
-    priorityAttempted: 0,
-    documentAttempted: 0,
-    prioritySavedExactly: 0,
-    documentSavedExactly: 0,
+  const membersFile = test.info().outputPath("r9-members.jsonl");
+  writeFileSync(membersFile, "");
+  const counts = {
+    priority: Object.fromEntries(OUTCOMES.map((outcome) => [outcome, 0])) as Record<
+      Outcome,
+      number
+    >,
+    document: Object.fromEntries(OUTCOMES.map((outcome) => [outcome, 0])) as Record<
+      Outcome,
+      number
+    >,
   };
-  for (const [index, batch] of batches().entries()) {
-    totals.visited += batch.members.length;
-    const page = await context.newPage();
-    page.on("dialog", (dialog) => dialog.accept());
-    const frames: { direction: string; payload: string }[] = [];
-    page.on("websocket", (socket) => {
-      if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
-      socket.on("framesent", ({ payload }) =>
-        frames.push({
-          direction: "sent",
-          payload: typeof payload === "string" ? payload : payload.toString("base64"),
-        })
-      );
-      socket.on("framereceived", ({ payload }) =>
-        frames.push({
-          direction: "received",
-          payload: typeof payload === "string" ? payload : payload.toString("base64"),
-        })
-      );
-    });
-    const record: Record<string, unknown> = {
-      cell,
-      batch: index,
-      sources: batch.members.map(({ sources }) => sources),
-      input: batch.tree,
-    };
-    const priority = await createPriority(
-      { title: `R9 ${cell} batch ${index}`, owner: "alice", description: "R9 seed." },
-      on
-    );
-    const priorityRecord: Record<string, unknown> = {};
-    const documentRecord: Record<string, unknown> = {};
-    record.priority = priorityRecord;
-    record.document = documentRecord;
-    try {
-      await page.goto(`/priorities/${priority.id}`);
-      const editor = page.getByRole("textbox", { exact: true, name: "Description" });
-      await expect
-        .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
-        .toBe(true);
-      await editor.focus();
-      const response = page
-        .waitForResponse(
-          (answer) =>
-            answer.request().method() === "PATCH" &&
-            new URL(answer.url()).pathname === `/api/v1/priorities/${priority.id}`,
-          { timeout: 10000 }
-        )
-        .then(async (answer) => ({
-          status: answer.status(),
-          request: answer.request().postData(),
-          body: await answer.text(),
-        }))
-        .catch((error: unknown) => ({ error: String(error) }));
-      const before = await capture(editor, batch.tree);
-      priorityRecord.before = before;
-      totals.priorityAttempted += batch.members.length;
-      await editor.blur();
-      const answer = await response;
-      priorityRecord.answer = answer;
-      const persisted = (await listPriorities({}, on)).priorities?.find(
-        ({ id }) => id === priority.id
-      );
-      priorityRecord.persisted = persisted ?? null;
-      const retained = await capture(editor);
-      priorityRecord.retained = retained;
-      const persistedShape =
-        persisted?.description_tree === undefined
-          ? undefined
-          : (await capture(editor, undefined, persisted.description_tree)).shape;
-      await page.reload();
-      await expect
-        .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
-        .toBe(true);
-      const reloaded = await capture(editor);
-      priorityRecord.reloaded = reloaded;
-      const stages = {
-        installed: differences(batch, before.original ?? batch.tree, before.shape),
-        persisted: differences(batch, before.original ?? batch.tree, persistedShape),
-        retained: differences(batch, before.original ?? batch.tree, retained.shape),
-        reloaded: differences(batch, before.original ?? batch.tree, reloaded.shape),
-      };
-      record.priority = {
-        before,
-        answer,
-        persisted,
-        retained,
-        reloaded,
-        stages,
-        history: await sql(
-          `select coalesce(jsonb_agg(to_jsonb(e) order by id),'[]'::jsonb)::text from events e where payload->>'priority_id'='${priority.id}' or payload->>'id'='${priority.id}'`
-        ),
-      };
-      const failures = Object.values(stages).flat();
-      soft(failures, `${cell} batch ${index}: priority keeps every original member`).toEqual([]);
-      soft(
-        "status" in answer ? answer.status : undefined,
-        `${cell} batch ${index}: priority save response`
-      ).toBe(200);
-      if ("status" in answer && answer.status === 200)
-        totals.prioritySavedExactly +=
-          batch.members.length - new Set(failures.map(({ member }) => member)).size;
-    } catch (error) {
-      record.priorityError = String(error);
-      soft(String(error), `${cell} batch ${index}: priority save completes`).toBe("");
+  const classes = new Map<
+    string,
+    {
+      surface: Surface;
+      name: string;
+      count: number;
+      example: { batch: number; member: number; sources: Member["sources"] } & Record<
+        string,
+        unknown
+      >;
     }
-    try {
-      const issue = await createIssue(
-        { project: "R9M", title: `R9 ${cell} batch ${index}`, spec: "R9 seed.", force: true },
+  >();
+  const record = (surface: Surface, batchIndex: number, batch: Batch, result: SurfaceResult) => {
+    const lines: string[] = [];
+    const original = batch.tree;
+    const stages = ["installed", "persisted", "retained", "reloaded"] as const;
+    const slices = new Map(
+      stages.map((stage) => [
+        stage,
+        result.outcome === undefined ? memberSlices(batch, original, result.stages?.[stage]) : null,
+      ])
+    );
+    batch.members.forEach((member, index) => {
+      const expected =
+        original.content?.slice(
+          batch.spans[index].start,
+          batch.spans[index].start + batch.spans[index].size
+        ) ?? [];
+      let outcome: Outcome = result.outcome ?? "saved exactly";
+      let name: string | undefined = result.outcome === undefined ? undefined : `${result.outcome}`;
+      if (result.outcome === undefined)
+        for (const stage of stages) {
+          const got = slices.get(stage)?.[index];
+          if (got === null || got === undefined) {
+            outcome = "unmeasured";
+            name =
+              result.stages?.[stage] === undefined
+                ? `${stage}: no tree to read`
+                : `${stage}: roots no longer line up with the batch's rules`;
+            break;
+          }
+          if (JSON.stringify(got) !== JSON.stringify(expected)) {
+            outcome = "changed tree";
+            name = `${stage}: ${difference(expected, got, "doc")}`;
+            break;
+          }
+        }
+      counts[surface][outcome]++;
+      lines.push(
+        JSON.stringify({
+          batch: batchIndex,
+          member: index,
+          sources: member.sources,
+          surface,
+          outcome,
+          class: name ?? null,
+        })
+      );
+      if (name === undefined) return;
+      const key = `${surface}\0${name}`;
+      const held = classes.get(key);
+      if (held !== undefined) {
+        held.count++;
+        return;
+      }
+      classes.set(key, {
+        surface,
+        name,
+        count: 1,
+        example: {
+          batch: batchIndex,
+          member: index,
+          sources: member.sources,
+          original: expected,
+          pageWrite: markdownOf(result.pageWrite, batch, index),
+          stored: markdownOf(result.stored, batch, index),
+          readBack: Object.fromEntries(
+            stages.map((stage) => [stage, slices.get(stage)?.[index] ?? null])
+          ),
+          detail: result.detail ?? null,
+        },
+      });
+    });
+    appendFileSync(membersFile, `${lines.join("\n")}\n`);
+  };
+  try {
+    for (const [index, batch] of batches().entries()) {
+      const page = await context.newPage();
+      page.on("dialog", (dialog) => dialog.accept());
+      const priority = await createPriority(
+        { title: `R9 ${cell} batch ${index}`, owner: "alice", description: "R9 seed." },
         on
       );
-      const id = issue.primary_artifact_id;
-      record.documentVersionsBefore = await versions(id);
-      await page.goto(`/issues/${issue.key}/spec`);
-      const editor = documentEditor(page);
-      await expect(connectedDot(page)).toHaveText("connected");
-      await expect
-        .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
-        .toBe(true);
-      const before = await capture(editor, batch.tree);
-      documentRecord.before = before;
-      totals.documentAttempted += batch.members.length;
-      await soft
-        .poll(async () => (await getIssueArtifactText(issue.key, "spec", on)).markdown, {
-          timeout: 10000,
-        })
-        .not.toBe("R9 seed.\n");
-      await soft
-        .poll(
-          () =>
-            sql(
-              `select not exists(select 1 from doc_settlements_pending where artifact_id='${id}')`
-            ),
-          { timeout: 10000 }
-        )
-        .toBe("t");
-      const persisted = await getIssueArtifactText(issue.key, "spec", on);
-      documentRecord.persisted = persisted;
-      const retained = await capture(editor);
-      documentRecord.retained = retained;
-      const persistedShape =
-        persisted.markdown_tree === undefined
-          ? undefined
-          : (await capture(editor, undefined, persisted.markdown_tree)).shape;
-      const afterVersions = await versions(id);
-      documentRecord.versions = afterVersions;
-      const answerFrames = [...frames];
-      await page.reload();
-      await expect
-        .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
-        .toBe(true);
-      const reloaded = await capture(editor);
-      documentRecord.reloaded = reloaded;
-      const stages = {
-        installed: differences(batch, before.original ?? batch.tree, before.shape),
-        persisted: differences(batch, before.original ?? batch.tree, persistedShape),
-        retained: differences(batch, before.original ?? batch.tree, retained.shape),
-        reloaded: differences(batch, before.original ?? batch.tree, reloaded.shape),
-      };
-      record.document = {
-        before,
-        responses: answerFrames,
-        persisted,
-        versions: afterVersions,
-        retained,
-        reloaded,
-        stages,
-      };
-      const failures = Object.values(stages).flat();
-      soft(failures, `${cell} batch ${index}: document keeps every original member`).toEqual([]);
-      soft(
-        Array.isArray(afterVersions) ? afterVersions.length : 0,
-        `${cell} batch ${index}: a document version is stored`
-      ).toBeGreaterThan(1);
-      if (Array.isArray(afterVersions) && afterVersions.length > 1)
-        totals.documentSavedExactly +=
-          batch.members.length - new Set(failures.map(({ member }) => member)).size;
-    } catch (error) {
-      record.documentError = String(error);
-      soft(String(error), `${cell} batch ${index}: document save completes`).toBe("");
-    } finally {
-      documentRecord.responses = [...frames];
-      await test.info().attach(`r9-${cell.replace("/", "-")}-${index}`, {
-        body: JSON.stringify(record),
-        contentType: "application/json",
-      });
-      await page.close();
-      await endPriority(priority.id, on);
+      let priorityResult: SurfaceResult;
+      try {
+        await page.goto(`/priorities/${priority.id}`);
+        const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+        await expect
+          .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
+          .toBe(true);
+        await editor.focus();
+        const response = page
+          .waitForResponse(
+            (answer) =>
+              answer.request().method() === "PATCH" &&
+              new URL(answer.url()).pathname === `/api/v1/priorities/${priority.id}`,
+            { timeout: 10000 }
+          )
+          .then(async (answer) => ({
+            status: answer.status(),
+            request: answer.request().postData(),
+            body: await answer.text(),
+          }))
+          .catch((error: unknown) => ({ error: String(error) }));
+        const before = await capture(editor, batch.tree);
+        await editor.blur();
+        const answer = await response;
+        const persisted = (await listPriorities({}, on)).priorities?.find(
+          ({ id }) => id === priority.id
+        );
+        const retained = await capture(editor);
+        const persistedShape =
+          persisted?.description_tree === undefined
+            ? undefined
+            : (await capture(editor, undefined, persisted.description_tree)).shape;
+        await page.reload();
+        await expect
+          .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
+          .toBe(true);
+        const reloaded = await capture(editor);
+        const stored = JSON.parse(
+          await sql(
+            `select coalesce(to_jsonb(attributes->>'description'),'null'::jsonb)::text from priority_nodes where kind='priority' and id='${priority.id}'`
+          )
+        );
+        const sentBody: unknown =
+          "request" in answer && answer.request ? JSON.parse(answer.request) : undefined;
+        const sent =
+          sentBody !== null && typeof sentBody === "object" && "description" in sentBody
+            ? sentBody.description
+            : undefined;
+        priorityResult = {
+          outcome: "status" in answer && answer.status === 200 ? undefined : "not saved",
+          stages: {
+            installed: before.shape,
+            persisted: persistedShape,
+            retained: retained.shape,
+            reloaded: reloaded.shape,
+          },
+          pageWrite: sent ?? before.markdown,
+          stored,
+          detail: {
+            response:
+              "status" in answer
+                ? { status: answer.status, body: answer.body.slice(0, 2000) }
+                : answer,
+            writeError: before.writeError ?? null,
+          },
+        };
+      } catch (error) {
+        priorityResult = { outcome: "error", detail: String(error) };
+      }
+      record("priority", index, batch, priorityResult);
+      let documentResult: SurfaceResult;
+      try {
+        const issue = await createIssue(
+          { project: "R9M", title: `R9 ${cell} batch ${index}`, spec: "R9 seed.", force: true },
+          on
+        );
+        const id = issue.primary_artifact_id;
+        await page.goto(`/issues/${issue.key}/spec`);
+        const editor = documentEditor(page);
+        await expect(connectedDot(page)).toHaveText("connected");
+        await expect
+          .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
+          .toBe(true);
+        const before = await capture(editor, batch.tree);
+        await expect
+          .poll(async () => (await getIssueArtifactText(issue.key, "spec", on)).markdown, {
+            timeout: 10000,
+          })
+          .not.toBe("R9 seed.\n")
+          .catch(() => undefined);
+        await expect
+          .poll(
+            () =>
+              sql(
+                `select not exists(select 1 from doc_settlements_pending where artifact_id='${id}')`
+              ),
+            { timeout: 10000 }
+          )
+          .toBe("t")
+          .catch(() => undefined);
+        const persisted = await getIssueArtifactText(issue.key, "spec", on);
+        const retained = await capture(editor);
+        const persistedShape =
+          persisted.markdown_tree === undefined
+            ? undefined
+            : (await capture(editor, undefined, persisted.markdown_tree)).shape;
+        const afterVersions = await versions(id);
+        await page.reload();
+        await expect
+          .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
+          .toBe(true);
+        const reloaded = await capture(editor);
+        const versionCount = Array.isArray(afterVersions) ? afterVersions.length : 0;
+        documentResult = {
+          outcome:
+            persisted.markdown === "R9 seed.\n"
+              ? "not saved"
+              : versionCount > 1
+                ? undefined
+                : "no version",
+          stages: {
+            installed: before.shape,
+            persisted: persistedShape,
+            retained: retained.shape,
+            reloaded: reloaded.shape,
+          },
+          pageWrite: before.markdown,
+          stored: persisted.markdown,
+          detail: { versions: versionCount, writeError: before.writeError ?? null },
+        };
+      } catch (error) {
+        documentResult = { outcome: "error", detail: String(error) };
+      } finally {
+        await page.close();
+        await endPriority(priority.id, on);
+      }
+      record("document", index, batch, documentResult);
+    }
+  } finally {
+    const ordered = [...classes.values()].sort((a, b) => b.count - a.count);
+    writeFileSync(
+      test.info().outputPath("r9-examples.json"),
+      JSON.stringify({ cell, archive_sha256: fixture.archive_sha256, counts, classes: ordered })
+    );
+    console.log(
+      `R9-CELL ${JSON.stringify({ cell, archive_sha256: fixture.archive_sha256, members: fixture.members.length, counts })}`
+    );
+    for (const { surface, name, count, example } of ordered) {
+      const { batch, member, sources } = example;
+      console.log(
+        `R9-CLASS ${JSON.stringify({ cell, surface, class: name, count, example: { batch, member, sources } })}`
+      );
     }
   }
-  console.log(
-    `R9-CELL ${JSON.stringify({ cell, archive_sha256: fixture.archive_sha256, ...totals })}`
-  );
-  await test.info().attach(`r9-${cell.replace("/", "-")}-counts`, {
-    body: JSON.stringify(totals),
-    contentType: "application/json",
-  });
-  expect(totals.prioritySavedExactly).toBe(fixture.members.length);
-  expect(totals.documentSavedExactly).toBe(fixture.members.length);
+  expect(
+    counts.priority["saved exactly"],
+    `${cell}: priority members saved exactly; classes in r9-examples.json`
+  ).toBe(fixture.members.length);
+  expect(
+    counts.document["saved exactly"],
+    `${cell}: document members saved exactly; classes in r9-examples.json`
+  ).toBe(fixture.members.length);
 }

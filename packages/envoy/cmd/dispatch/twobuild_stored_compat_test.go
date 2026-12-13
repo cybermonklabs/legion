@@ -362,13 +362,13 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 			beforeOpen := compatRead(t, current, doc.id)
 			for record, want := range doc.bodies {
 				parts := strings.SplitN(record, ":", 2)
-				column := "body"
+				query := "select body from " + parts[0] + " where id=$1"
 				if parts[0] == "priorities" {
-					column = "description"
+					query = "select attributes->>'description' from priority_nodes where kind='priority' and id=$1"
 				}
 				var got string
-				if err := builds.database.Pool.QueryRow(context.Background(), "select "+column+" from "+parts[0]+" where id=$1", parts[1]).Scan(&got); err != nil {
-					t.Fatal(err)
+				if err := builds.database.Pool.QueryRow(context.Background(), query, parts[1]).Scan(&got); err != nil {
+					t.Fatalf("read stored %s: %v", record, err)
 				}
 				if got != want {
 					t.Errorf("step (4), stored %s changed without a save: got=%q want=%q", record, got, want)
