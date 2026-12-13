@@ -3,6 +3,7 @@
 The `targets` job of `.github/workflows/ci.yaml` validates the route, selects tests from the Bazel graph and uploads `ci-targets` for the test legs and the verdict.
 It does not choose jobs through outputs: each job reads the event and dispatch inputs directly in its `if:`.
 A refusal fails `targets`, so jobs that need it cannot start and `ci-ok` fails.
+The validator exposes its already-written route as a step output for `targets`' own graph-check condition; no job admission condition reads it.
 
 ## The intermediate job layout
 
@@ -11,6 +12,7 @@ This is an intermediate layout, not the final layout of at most ten jobs.
 The graph-selected test jobs are `test-arm64` (three legs), `test-x86_64` (two) and `test-browser` (two).
 The native callers `envoy-go-legs` and `envoy-go-race-docs` remain temporarily: five unit legs and three document-service race legs, with only race-docs leg 3 admitted on a pull request.
 The other jobs are `targets`, `pr-title`, `private-names` and `ci-ok`.
+`pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
 The two native calls are not evidence that the native-to-Bazel port is complete.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
@@ -45,6 +47,7 @@ An off-main dispatch must name a work job or `two-builds-previous`, unless it is
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
+Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
 
 ## Graph selection and partitioning
 
@@ -100,17 +103,16 @@ The repository-cache fill still fetches it, and no target carries it yet.
 
 ## The graph checks
 
-The last step of `test-arm64` leg 3 runs `.github/scripts/graph-checks.sh`, the one command of the graph checks, on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`.
-This head does not run it on `release` or dispatches naming other jobs.
-Whether those routes must also run the graph checks remains an unanswered retained-prerequisite scope question.
-Their current omission does not settle that question.
-The command runs after that leg's tests, beside the other legs, not before all legs in `targets`.
+Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
+The last step of `test-arm64` leg 3 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`.
+That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
+On `release` and dispatches naming `test-x86_64`, `test-browser`, `envoy-go-legs` or `envoy-go-race-docs`, no arm64 leg is admitted, so `targets` runs the command after selection and the slow-tag check instead.
+The `targets` step reads the validator's route output and `inputs.job`, not another event selector.
+Refused routes invoke no graph check.
 A local caller runs the same command with no list of its own.
-The command reads the `ci-executed` list that `targets` wrote before its selection and keeps in the `ci-targets` artifact.
-It ran in `targets` at first, as the root ruling placed it (dispatch://INFRA-6606/comment/bb55ff7f-0f93-4e89-9d49-f0bcee069db8), and took 11 minutes there before any leg could start; the ruling's fallback moved it unchanged into one leg, adding no job.
-`.github/scripts/ci-route.test.sh` holds that exactly one step runs it, in one leg of a test job `ci-ok` needs.
-The existing route fixtures and workflow-expression evaluator also prove the current admission: `test-arm64` starts and its actual matrix admits the graph-check step only in leg 3 on those routes, with no admission on `release`, other named jobs or refused routes at this head.
-Negative controls remove the job's named-dispatch admission and the step's merge-group admission.
+Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
+`.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
+Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, and duplicate the `targets` gate only on release; each changes the observed invocation list.
 The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
@@ -126,6 +128,8 @@ A ceiling is a bound, not a measured time: a check past it is stopped and fails 
 
 The base is the commit the change merges onto, not an older branch-point commit and not the group ahead's head.
 `targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base under a group, or the dispatch's `migration-base` or merge base with main.
+The quality report's `pr-title` job runs that same writer independently over the same pull-request merge commit and reads its own `base.txt`.
+It needs no selection artifact or job output; the report does not delay selection or the legs.
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
@@ -150,6 +154,7 @@ An off-main dispatch names its verdict `ci-ok (dispatch)`, and every dispatch na
 Both run on the branch head that a pull request also uses, so plain names would let a reader that takes check runs by name confuse the branch-tree result with the pull request's merge-tree result.
 A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
 On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
+On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing.
 The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict.
 
@@ -162,15 +167,16 @@ Its legacy-run reader remains for comparing records made before graph selection.
 
 ## Whole-graph checks and other targets steps
 
-The slow-tag check asks about the whole graph, so it runs in `targets`, which already has a Bazel server; the graph checks run in one leg (the graph checks, above).
+The slow-tag check asks about the whole graph, so it runs in `targets`, which already has a Bazel server; the graph checks use the exclusive placements described above.
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
 The priority-conflicts step fails `targets` on a new conflict with an approved or queued `priority` pull request.
 It does not fail on a conflict already present between that pull request and main.
 The merge-group cancellation step reclaims replaced groups on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
-Changelog-fragment warnings and the [quality report](ci-job-lint.md#the-quality-report) are nonblocking.
-The quality report runs in its own harness pool; its wait is not the graph checks' verdict.
+Changelog-fragment warnings remain a nonblocking step of `targets`.
+The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
+`targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
 `targets` uses `actions: write` for queue cancellation, `pull-requests: read` for priority conflicts and `contents: read` for checkout.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.

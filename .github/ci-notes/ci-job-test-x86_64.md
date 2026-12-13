@@ -19,6 +19,28 @@ The same-build scenario has no release-comparison tag and is not selected by thi
 The two-build work keeps `merge-group-placement`, so it runs on a reached group selection, schedule or applicable dispatch, not a pull request.
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
+## Why the legs restore go-envoy-test after go-daemon
+
+Several x86_64 tests run the host go outside the sandbox (setup-bazel's `export-go-env`, and `.bazelrc`'s `test:ci --test_env=GOCACHE`), so that go reads the leg's restored caches.
+The pi-legion suite builds the Dispatch server of each of controller-start-omp.test.ts's four open-records cases (packages/envoy-client/test/dispatch-stack.ts, `go build ./cmd/dispatch`).
+Its controller-p0-run.test.ts rig batches (rows T36 and T37) build rig.sh's listener, run `go run ./internal/dispatch/store/cmd/connections`, build the Dispatch server of packages/dispatch/e2e/run-server.sh and the loopback host of packages/envoy/scripts/lib/nats-host.sh.
+Its skill scenarios build Dispatch's parser under `-trimpath` ([the go-envoy-test fill](ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath)).
+The two-build wrappers build earlier Dispatch releases with the host go.
+
+Restored with go-daemon alone, each of those compiled the envoy module's packages from nothing.
+In the scheduled run of 2026-12-12 on main 72f8c297 (run 48952209070, job 150566875388), the first open-records case in file order took 232.9 s and the other three 76.6, 58.1 and 56.9 s; T36 took 233.6 s and T37, which runs the same builds after it in the same worker, 23.4 s.
+That the difference is a cold compile of the envoy module is an inference from those times, not a timed breakdown.
+
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`, and with the parser's closure under `-trimpath`.
+The legs set their Go up from packages/envoy/go.mod, and the key carries that Go's version.
+The restore reads an entry that already exists: it adds no fill and no job.
+
+go-envoy-test comes second, after the go-daemon restore.
+Go leaves each module it extracts read-only, and the two entries can hold the same modules, so with nothing between the two restores the second one's tar would log `Cannot open: File exists` for each file of those modules, exit 2 and read as a miss.
+The step between them makes the module cache writable; when the go-daemon restore missed, it does nothing.
+The build cache needs no such step: it is writable, and a build cache output file is named by the hash of its content, so a file both entries hold is the same in each.
+Each run's go-envoy-test restore log shows whether that held: no `Cannot open: File exists` line, and the key it restored.
+
 ## Ask-card placement
 
 `//packages/dispatch:e2e_ask_card` is an x86_64 target with `merge-group-excluded`.

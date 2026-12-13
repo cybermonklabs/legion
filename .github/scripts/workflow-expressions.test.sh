@@ -266,19 +266,27 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             ran, env = base_step_env(CI_DOC, event, **kwargs)
             self.assertTrue(ran, (event, kwargs))
             self.assertEqual(env, {"MIGRATION_BASE": migration_base}, (event, kwargs))
-        # It writes base.txt, which the selection, the changelog warning and the quality report
-        # read after it, and the legs from the selection's artifact; nothing takes the event's base.
+        # Selection, changelog and the legs read targets' base.txt. The report uses the same base
+        # writer in pr-title, so no selection dependency delays it and neither job chooses a base.
         names = [step.get("name") for step in targets_steps(CI_DOC)]
         base_at = names.index(BASE_STEP)
         step = targets_steps(CI_DOC)[base_at]
         self.assertIn('> "$RUNNER_TEMP/ci-targets/base.txt"', step["run"])
-        for reader in ("Select each leg's tests from the graph", "Warn about added changelog fragments",
-                       "Start the quality report on the base and the head"):
+        for reader in ("Select each leg's tests from the graph", "Warn about added changelog fragments"):
             self.assertGreater(names.index(reader), base_at, reader)
             self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
         self.assertLess(names.index("Refuse a run no route admits"), base_at)
         self.assertNotIn("pull_request.base.sha", CI_TEXT)
         self.assertNotIn("merge_group.base_sha", CI_TEXT)
+        report_steps = CI_DOC["jobs"]["pr-title"]["steps"]
+        report_base = next(step for step in report_steps if "edited-migrations-base.sh" in str(step.get("run", "")))
+        report = next(step for step in report_steps if "quality/quality report" in str(step.get("run", "")))
+        self.assertLess(report_steps.index(report_base), report_steps.index(report))
+        self.assertIn('.github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"', report_base["run"])
+        self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', report["run"])
+        for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
+            self.assertEqual(runs(report_base, Evaluator(make_context(CI_DOC, event)), "quality base"),
+                             event == "pull_request")
         # Broken copy: a base step skipped on a dispatch would leave the dispatch's legs no base.
         skipped = mutate_ci((f"      - name: {BASE_STEP}\n", f"      - name: {BASE_STEP}\n        if: github.event_name != 'workflow_dispatch'\n"))
         self.assertFalse(base_step_env(skipped, "workflow_dispatch", ref="refs/heads/main")[0])
@@ -331,8 +339,12 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             subprocess.run(["git", "-C", str(builder), "push", "origin", f"{mg_head}:refs/heads/gh-readonly-queue/main/pr-1"],
                            env=env, check=True, capture_output=True)
 
-            def run_base_script(doc, name, event, ref, sha, *, inputs=None):
-                ran, step_env = base_step_env(doc, event, ref=ref, sha=sha, inputs=inputs)
+            def run_base_script(doc, name, event, ref, sha, *, inputs=None, step=None):
+                if step is None:
+                    ran, step_env = base_step_env(doc, event, ref=ref, sha=sha, inputs=inputs)
+                else:
+                    evaluator = Evaluator(make_context(doc, event, ref=ref, sha=sha, inputs=inputs))
+                    ran, step_env = runs(step, evaluator, name), evaluated_env(step, evaluator)
                 self.assertTrue(ran)
                 clone = root / f"clone-{name}"
                 subprocess.run(["git", "init", str(clone)], env=env, check=True, capture_output=True)
@@ -369,6 +381,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
             pr = run_base_script(CI_DOC, "pr", "pull_request", "refs/pull/1/merge", pr_merge)
             self.assertEqual((pr.returncode, pr.stdout.strip()), (0, c3), pr.stderr)
+            report_pr = run_base_script(CI_DOC, "quality-pr", "pull_request", "refs/pull/1/merge",
+                                        pr_merge, step=report_base)
+            self.assertEqual((report_pr.returncode, report_pr.stdout.strip()), (0, c3), report_pr.stderr)
 
             mg = run_base_script(CI_DOC, "mg", "merge_group", "refs/heads/gh-readonly-queue/main/pr-1", mg_head)
             self.assertEqual((mg.returncode, mg.stdout.strip()), (0, c3), mg.stderr)

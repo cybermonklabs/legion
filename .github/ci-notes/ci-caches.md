@@ -78,13 +78,14 @@ more, and build nothing.
 
 Six Go families, each keyed on the runner's OS and architecture and on the Go version the family's
 own module installs (go-envoy-infra on the hash of its module files too, for the reason its job
-gives), and each read by the restore steps of the jobs named here: go-daemon (the test-arm64 legs of
-.github/workflows/ci.yaml, for the targets that run the host go, and the legion_build job of
-.github/workflows/release.yaml), go-envoy (the embedder job of
+gives), and each read by the restore steps of the jobs named here: go-daemon (the test-arm64 and
+test-x86_64 legs of .github/workflows/ci.yaml, for the targets that run the host go, and the
+legion_build job of .github/workflows/release.yaml), go-envoy (the embedder job of
 .github/workflows/dispatch-browser.yaml and the re-record job of
-.github/workflows/dispatch-browser-nightly.yaml), go-envoy-test (the envoy-go-legs of
-.github/workflows/ci-job-envoy-go.yaml, the go-checks and formal-models jobs of
-.github/workflows/ci-results.yaml, and the multiprocess and visual jobs of dispatch-browser.yaml,
+.github/workflows/dispatch-browser-nightly.yaml), go-envoy-test (the test-x86_64 legs of ci.yaml,
+after their go-daemon restore, the envoy-go-legs of .github/workflows/ci-job-envoy-go.yaml, the
+go-checks and formal-models jobs of .github/workflows/ci-results.yaml, and the multiprocess and
+visual jobs of dispatch-browser.yaml,
 which build the Dispatch server with cgo on, whose packages the go-envoy entry's build of the
 listener, natsd and fixturebuckets alone does not hold), go-browser-binaries (the binaries job of
 dispatch-browser.yaml, whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build:
@@ -438,7 +439,7 @@ Nothing the suite runs reads the paths the flag strips.
 
 So the x86_64 leg builds, under `-trimpath`, the five packages the parser's program imports from the envoy module (internal/dispatch/api, docs, model, pmdoc and routes) and with them their whole closure: 970 packages on main 747715948 with cgo on, as CI builds them, 242 of the standard library, 601 of other modules and 127 of the envoy module (`go list -deps` of the five).
 The parser's overlay adds files to api, docs, pmdoc and routes, so those four and the packages of the closure above them compile again in the suite; the rest come from the entry.
-The pi-legion job, on ubuntu-24.04, is the build's one reader once it restores go-envoy-test after go-daemon (cybermonklabs/legion#9243), so the arm64 leg builds none of it.
+The test-x86_64 legs, on ubuntu-24.04, are the build's readers: the pi-legion suite runs there, and each leg restores go-envoy-test after go-daemon (.github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon), so the arm64 leg builds none of it.
 The step builds without `-overlay`: the overlay's files are the suite's (the glue forms its selector chooses), and they reach only the packages that compile again anyway.
 
 Measured on 2026-12-12 in build pods of 4 CPUs, each on an empty `GOCACHE`, with the suite's own `repositoryParser()` run from a copy of the tree at another path, as the Bazel lane runs it.

@@ -53,11 +53,12 @@ jobs:
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The database the screenshots' Dispatch boots on (the postgres service below), which the
-      # site's target reads through --test_env.
-      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-    # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
-    # truncate. The service starts with crash safety off, and the step before it reads that back.
+      # The Postgres server the screenshots' Dispatch boots on (the postgres service below): the
+      # site's build target inherits it and makes a database of its own there, which it drops at
+      # the end (docs/site/media/harness.ts).
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+    # The screenshots step boots Dispatch on the e2e harness, in a database the run makes on this
+    # service. The service starts with crash safety off, and the step before it reads that back.
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -158,7 +159,7 @@ jobs:
       # failing on a package whose license cannot be determined. All of it in the checkout, where
       # the uploads below read it.
       - name: Typecheck and build the docs site and its screenshots with Bazel
-        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+        run: bazel test --config=ci --test_env=HOME //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the

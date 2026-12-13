@@ -4,7 +4,7 @@ The lint job and its workflow are gone: each of its checks is a Bazel test, whic
 `.github/workflows/ci.yaml` runs wherever a change reaches it, or a step of the `targets` job of
 ci.yaml where it asks Bazel about the whole graph
 ([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
-The quality report now runs in `targets`; the sections here describe checks that outlived the lint job.
+The quality report runs in `pr-title`; the sections here describe checks that outlived the lint job.
 
 ## Why every buildx step skips the builder's teardown
 
@@ -56,14 +56,33 @@ The fix is `bazel run //:gazelle` from the repository root, followed by committi
 
 ## The quality report
 
-On a pull request, `targets` builds tools/quality/cmd/quality and starts `quality report` in a separate harness pool before Bazel setup.
-The report compares the base with a worktree of the head, using the head's tools and the base's configuration.
-The worktree prevents tools that install dependencies or build TypeScript outputs from racing the graph checks in the job's checkout.
-The pool has a 15-minute bound beside the report's 14-minute deadline; its later wait uses `continue-on-error`, so neither report failure nor a new finding fails `targets`.
+On every pull request, including a draft, `pr-title` runs the quality report independently of `targets`.
+The text check still runs first, only on a ready pull request or a merge group, never on a draft, dispatch or schedule.
+Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
+Cancellation still stops the report's wait; non-pull-request runs do no report work.
+
+The job checks out the full pull-request merge tree and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
+The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
+The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
+All eight tools and the base/head original/twin comparisons are unchanged.
+The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `pr-title`.
 The repository variable `QUALITY_REPORT=off` disables the build and report; deleting it enables them.
 
+The job has a provisional 35-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
+The known bounds total 30 minutes: the old title/checkout allowance of 10, the base writer's 3, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
+The other 5 minutes allow for report setup, whose individual steps have no existing bounds.
+This ceiling is unmeasured: it is not a ten-minute-job exception or a measured timing pass.
+Setup that takes longer can still narrow the report's deadline, which the report records; the resulting job and graph still need their required timing measurements.
+
+Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
+Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.
+Base and head roots have separate discoveries, a new plan clears them, and a new report gets a new adapter.
+Failed or canceled planning retains no discovery.
+No type-check result or previous report is reused: both sides still run the strict checks in the original tree and its filesystem twin, with the same builds and cleanup.
+
 The artifact `quality-report` holds report.json, the conclusion, check-summary.md and provenance.json for 30 days.
-Provenance identifies the run, attempt and head.
+Provenance identifies the run, attempt and pull-request head, distinct from the merge head the report compares.
 After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
 A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.

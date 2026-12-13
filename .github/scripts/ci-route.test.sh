@@ -9,10 +9,11 @@
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, and every job
-# of ci.yaml is in ci-ok's needs or exempt by name, with why. At this head the graph-check step is
-# admitted only in test-arm64 leg 3 on pull_request, group, full and named test-arm64 dispatches,
-# not release or other named jobs; whether those routes must also run it remains open.
-# targets does not run it.
+# of ci.yaml is in ci-ok's needs or exempt by name, with why. The same fixtures prove exactly one
+# graph-check invocation per admitted route: test-arm64 leg 3 on pull_request, group, full and
+# named test-arm64, and targets on release and other named jobs. Refused routes invoke none.
+# Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
+# pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -22,13 +23,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import yaml
 
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
-from workflow_expressions import Evaluator, expression_of, resolved_matrix, runs  # noqa: E402
+from workflow_expressions import Evaluator, evaluated_env, expression_of, interpolate, resolved_matrix, runs  # noqa: E402
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -41,6 +43,7 @@ ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB, "full": EVERY_JOB,
               "release": {"targets", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
 LEGS = {"test-arm64": [1, 2, 3], "test-x86_64": [1, 2], "test-browser": [1, 2]}
+GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
 
 
 def load(text):
@@ -84,10 +87,12 @@ class Case:
                            "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None}}},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
+    def environment(self):
+        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
+                "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt}
+
     def run_route(self):
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
-               "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt,
-               "CI_JOB": str(self.inputs.get("job", "") or ""),
+        env = {**self.environment(), "CI_JOB": str(self.inputs.get("job", "") or ""),
                "TWO_BUILDS_PREVIOUS": str(self.inputs.get("two-builds-previous", "") or "")}
         return subprocess.run(["bash", str(ROUTE)], env=env, capture_output=True, text=True)
 
@@ -190,10 +195,8 @@ def mismatches(document, case):
             faults.append(f"a refused route starts work jobs {sorted(begun & WORK_JOBS)}")
         return faults
     want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job})
-    # pr-title keeps its own condition: every event but a draft pull request.
-    want.discard("pr-title")
-    if not case.draft:
-        want.add("pr-title")
+    # pr-title admits drafts for their quality report; its text check has its own step condition.
+    want.add("pr-title")
     # private-names keeps its own condition too: a merge group's first attempt and the scheduled run.
     if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule":
         want.add("private-names")
@@ -221,38 +224,106 @@ class Routes(unittest.TestCase):
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
 
-    def graph_check_legs(self, document, case):
-        results, _ = started(document, case, case.refusal is not None)
-        if results["test-arm64"] != "success":
-            return []
-        job = document["jobs"]["test-arm64"]
-        context = case.context(document)
-        rows, unresolved = resolved_matrix(job["strategy"]["matrix"], Evaluator(context))
-        self.assertEqual(unresolved, {})
-        return [row["leg"] for row in rows for step in job.get("steps") or []
-                if "graph-checks.sh" in str(step.get("run", ""))
-                and runs(step, Evaluator({**context, "matrix": row}), f"test-arm64 leg {row['leg']} graph checks")]
+    def graph_check_invocations(self, document, case):
+        """Evaluate admitted jobs and matrix rows, using the real validator step's outputs.
 
-    def test_graph_checks_run_in_test_arm64_leg_3_on_admitted_routes(self):
+        Other steps succeed; only the validator runs, so the proof invokes no graph check.
+        """
+        results, _ = started(document, case, case.refusal is not None)
+        context = case.context(document)
+        validator = next(step for step in document["jobs"]["targets"]["steps"]
+                         if "ci-route.sh" in str(step.get("run", "")))
+        with tempfile.TemporaryDirectory(prefix="ci-route-graph-") as directory:
+            output = Path(directory) / "outputs"
+            env = {**case.environment(), **evaluated_env(validator, Evaluator(context)),
+                   "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output)}
+            ran = subprocess.run(["bash", "-eo", "pipefail", "-c", validator["run"]],
+                                 cwd=REPO, env=env, capture_output=True, text=True)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
+        steps = {validator["id"]: {"outputs": outputs}}
+        invocations = []
+        for name, job in document["jobs"].items():
+            if results[name] == "skipped":
+                continue
+            rows, unresolved = resolved_matrix((job.get("strategy") or {}).get("matrix", {}), Evaluator(context))
+            self.assertEqual(unresolved, {}, name)
+            for row in rows:
+                evaluator = Evaluator({**context, "matrix": row, "steps": steps if name == "targets" else {}},
+                                      failure=name == "targets" and ran.returncode != 0)
+                for step in job.get("steps") or []:
+                    commands = [line.strip() for line in str(step.get("run", "")).splitlines()
+                                if "graph-checks.sh" in line]
+                    if not commands:
+                        continue
+                    condition = str(step.get("if", ""))
+                    if not evaluator.status["success"] and not STATUS.search(condition):
+                        continue
+                    if runs(step, evaluator, f"{name} {row} graph checks"):
+                        invocations.extend((name, row.get("leg"), command) for command in commands)
+        return invocations
+
+    def test_exactly_one_graph_check_runs_on_every_admitted_route(self):
         document = load(CI_TEXT)
         for case in CASES:
             with self.subTest(case=case.name):
-                expected = [3] if (case.route in {"pull_request", "group", "full"}
-                                   or (case.route, case.job) == ("named", "test-arm64")) else []
-                self.assertEqual(self.graph_check_legs(document, case), expected)
+                if case.refusal:
+                    expected = []
+                elif case.route == "release" or (case.route == "named" and case.job != "test-arm64"):
+                    expected = [("targets", None, GRAPH_COMMAND)]
+                else:
+                    expected = [("test-arm64", 3, GRAPH_COMMAND)]
+                self.assertEqual(self.graph_check_invocations(document, case), expected)
 
-    def test_removed_graph_check_route_admission_is_caught(self):
-        for label, replacements, case_name in (
+    def test_missing_and_duplicate_graph_check_placements_are_caught(self):
+        for job, leg, case_name in (("test-arm64", 3, "pull request"), ("targets", None, "release at a tag")):
+            case = next(case for case in CASES if case.name == case_name)
+            invocation = (job, leg, GRAPH_COMMAND)
+            self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case), [invocation])
+            for mutation, expected in (("remove", []), ("duplicate", [invocation, invocation])):
+                with self.subTest(job=job, mutation=mutation):
+                    document = load(CI_TEXT)
+                    steps = document["jobs"][job]["steps"]
+                    step = next(step for step in steps if "graph-checks.sh" in str(step.get("run", "")))
+                    if mutation == "remove":
+                        steps.remove(step)
+                    else:
+                        steps.insert(steps.index(step) + 1, dict(step))
+                    actual = self.graph_check_invocations(document, case)
+                    self.assertEqual(actual, expected)
+                    self.assertNotEqual(actual, [invocation])
+
+    def test_broken_graph_check_gates_change_observable_invocations(self):
+        arm = ("test-arm64", 3, GRAPH_COMMAND)
+        targets = ("targets", None, GRAPH_COMMAND)
+        for label, replacements, case_name, expected, broken in (
             ("test-arm64 forgets its named dispatch",
-             [("|| inputs.job == 'test-arm64' }}", "}}")], "named test-arm64 on a branch"),
-            ("the graph-check step skips merge groups",
+             [("|| inputs.job == 'test-arm64' }}", "}}")],
+             "named test-arm64 on a branch", [arm], []),
+            ("the leg gate omits only merge groups",
              [("${{ !cancelled() && matrix.leg == 3 }}",
-               "${{ !cancelled() && matrix.leg == 3 && github.event_name != 'merge_group' }}")], "merge group"),
+               "${{ !cancelled() && matrix.leg == 3 && github.event_name != 'merge_group' }}")],
+             "merge group", [arm], []),
+            ("the leg gate is removed",
+             [("${{ !cancelled() && matrix.leg == 3 }}", "${{ !cancelled() }}")],
+             "pull request", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in (1, 2, 3)]),
+            ("the targets gate is removed",
+             [("        if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || "
+               "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
+             "pull request", [arm], [targets, arm]),
+            ("a second targets gate duplicates only release",
+             [('      - name: Check the slow tags agree with the times table\n',
+               '      - name: Duplicate the graph checks on release\n'
+               "        if: ${{ steps.route.outputs.route == 'release' }}\n"
+               f'        run: {GRAPH_COMMAND}\n'
+               '      - name: Check the slow tags agree with the times table\n')],
+             "release at a tag", [targets], [targets, targets]),
         ):
             with self.subTest(label=label):
                 case = next(case for case in CASES if case.name == case_name)
-                self.assertEqual(self.graph_check_legs(load(CI_TEXT), case), [3])
-                self.assertEqual(self.graph_check_legs(mutate(*replacements), case), [])
+                self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case), expected)
+                actual = self.graph_check_invocations(mutate(*replacements), case)
+                self.assertEqual(actual, broken)
+                self.assertNotEqual(actual, expected)
 
     def test_broken_copies_are_caught(self):
         for label, replacements, case_name in (
@@ -284,6 +355,241 @@ class Routes(unittest.TestCase):
                 except Exception as error:  # an unresolved context is caught too
                     faults = [str(error)]
                 self.assertNotEqual(faults, [], label)
+
+
+def quality_kind(job, step):
+    command = str(step.get("run", ""))
+    action = str(step.get("uses", "")).split("@")[0]
+    if "pr-title-check.sh" in command:
+        return "title"
+    if "quality/quality report" in command:
+        return "producer"
+    if "harness-pool/quality" in command and " wait " in command:
+        return "wait"
+    if "provenance.json" in command:
+        return "provenance"
+    if action == "actions/upload-artifact" and (step.get("with") or {}).get("name") == "quality-report":
+        return "upload"
+    # The report's own native Go cache; the test legs restore go-envoy-test for their host-go tests.
+    if job in {"targets", "pr-title"} and action == "actions/cache/restore" and \
+            str((step.get("with") or {}).get("key", "")).startswith("go-envoy-"):
+        return "restore"
+    if job in {"targets", "pr-title"} and "bun install" in command:
+        return "dependencies"
+    if job in {"targets", "pr-title"} and action == "./.github/actions/setup-bun":
+        return "setup-bun"
+    if job == "pr-title":
+        if "edited-migrations-base.sh" in command:
+            return "base"
+        if action == "actions/setup-go":
+            return "setup-go"
+    return None
+
+
+def walked_steps(document, case, name, *, failed=(), cancelled=False):
+    """Evaluate the real step conditions in order; only the named external operations fail."""
+    results, _ = started(document, case, case.refusal is not None)
+    if results[name] == "skipped":
+        return [], False
+    history, active, failure = {}, [], False
+    for index, step in enumerate(document["jobs"][name].get("steps") or []):
+        evaluator = Evaluator({**case.context(document), "steps": history},
+                              failure=failure, cancelled=cancelled)
+        condition = str(step.get("if", ""))
+        admitted = (evaluator.status["success"] or STATUS.search(condition)) and runs(
+            step, evaluator, f"{name} step {index}")
+        kind = quality_kind(name, step)
+        if admitted:
+            active.append((index, kind, step))
+            refused = step.get("name") == "Refuse a re-run attempt of a merge-group run"
+            outcome = "failure" if kind in failed or refused else "success"
+            failure |= outcome == "failure" and step.get("continue-on-error") is not True
+        else:
+            outcome = "skipped"
+        if "id" in step:
+            history[step["id"]] = {"outcome": outcome, "outputs": {}}
+    return active, failure
+
+
+class QualityReport(unittest.TestCase):
+    REPORT = ["base", "setup-go", "restore", "setup-bun", "dependencies",
+              "producer", "wait", "provenance", "upload"]
+
+    def trace(self, document, case, **kwargs):
+        return [kind for _, kind, _ in walked_steps(document, case, "pr-title", **kwargs)[0] if kind]
+
+    def assert_placement(self, document, case):
+        for name, job in document["jobs"].items():
+            if name == "pr-title":
+                continue
+            self.assertEqual([quality_kind(name, step) for step in job.get("steps") or []
+                              if quality_kind(name, step)], [], name)
+        if case.event == "pull_request":
+            expected = self.REPORT if case.draft else ["title", *self.REPORT]
+        elif case.event in {"merge_group", "push"} and case.attempt == "1":
+            expected = ["title"]
+        else:
+            expected = []
+        self.assertEqual(self.trace(document, case), expected, case.name)
+        self.assertEqual(needs_of(document["jobs"]["pr-title"]), [])
+
+    def test_ready_title_precedes_one_report_and_draft_gets_only_one_report(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            with self.subTest(case=case.name):
+                self.assert_placement(document, case)
+
+    def test_failed_title_does_not_suppress_report(self):
+        document = load(CI_TEXT)
+        case = next(case for case in CASES if case.name == "pull request")
+        self.assertEqual(self.trace(document, case, failed={"title"}), ["title", *self.REPORT])
+        self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
+
+    def test_report_and_setup_failures_do_not_fail_a_valid_title(self):
+        document = load(CI_TEXT)
+        case = next(case for case in CASES if case.name == "pull request")
+        for kind in self.REPORT:
+            with self.subTest(failed=kind):
+                active, failure = walked_steps(document, case, "pr-title", failed={kind})
+                self.assertFalse(failure)
+                self.assertEqual([k for _, k, _ in active if k in {"title", "wait", "provenance", "upload"}],
+                                 ["title", "wait", "provenance", "upload"])
+                if kind in {"base", "setup-go", "dependencies"}:
+                    self.assertNotIn("producer", [k for _, k, _ in active])
+
+    def test_cancellation_starts_no_report_step(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            with self.subTest(case=case.name):
+                self.assertEqual(self.trace(document, case, cancelled=True), [])
+
+    def test_moved_skipped_draft_and_duplicate_producers_are_caught(self):
+        for mutation, case_name in (("back to targets", "pull request"),
+                                    ("skip draft", "draft pull request"), ("duplicate producer", "pull request")):
+            with self.subTest(mutation=mutation):
+                document = load(CI_TEXT)
+                job = document["jobs"]["pr-title"]
+                if mutation == "back to targets":
+                    report = [step for step in job["steps"] if quality_kind("pr-title", step) in self.REPORT]
+                    job["steps"] = [step for step in job["steps"] if step not in report]
+                    document["jobs"]["targets"]["steps"].extend(report)
+                elif mutation == "skip draft":
+                    job["if"] = "${{ !github.event.pull_request.draft }}"
+                else:
+                    producer = next(step for step in job["steps"] if quality_kind("pr-title", step) == "producer")
+                    job["steps"].insert(job["steps"].index(producer) + 1, dict(producer))
+                case = next(case for case in CASES if case.name == case_name)
+                with self.assertRaises(AssertionError):
+                    self.assert_placement(document, case)
+
+    def test_implicit_success_and_blocking_report_controls_are_caught(self):
+        case = next(case for case in CASES if case.name == "pull request")
+        document = load(CI_TEXT)
+        producer = next(step for step in document["jobs"]["pr-title"]["steps"]
+                        if quality_kind("pr-title", step) == "producer")
+        producer["if"] = producer["if"].replace("!cancelled() && ", "")
+        self.assertNotIn("producer", self.trace(document, case, failed={"title"}))
+        document = load(CI_TEXT)
+        producer = next(step for step in document["jobs"]["pr-title"]["steps"]
+                        if quality_kind("pr-title", step) == "producer")
+        producer.pop("continue-on-error")
+        self.assertTrue(walked_steps(document, case, "pr-title", failed={"producer"})[1])
+
+    def test_report_artifact_keeps_pr_head_provenance_and_upload_contract(self):
+        steps = load(CI_TEXT)["jobs"]["pr-title"]["steps"]
+        provenance = next(step for step in steps if quality_kind("pr-title", step) == "provenance")
+        self.assertEqual(provenance["env"], {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
+        with tempfile.TemporaryDirectory(prefix="ci-route-quality-") as directory:
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": directory,
+                   "GITHUB_RUN_ID": "41", "GITHUB_RUN_ATTEMPT": "2", "HEAD_SHA": "a" * 40}
+            ran = subprocess.run(["bash", "-eo", "pipefail", "-c", provenance["run"]],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(json.loads((Path(directory) / "quality/provenance.json").read_text()),
+                             {"run_id": "41", "run_attempt": "2", "head_sha": "a" * 40})
+        upload = next(step for step in steps if quality_kind("pr-title", step) == "upload")
+        self.assertEqual(upload["with"], {"name": "quality-report", "path": "${{ runner.temp }}/quality",
+                                        "retention-days": 30, "if-no-files-found": "error", "overwrite": True})
+        checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+        for event, sparse in (("pull_request", ""), ("merge_group", ".github")):
+            case = next(case for case in CASES if case.event == event)
+            self.assertEqual(interpolate(checkout["with"].get("sparse-checkout", ""),
+                                         Evaluator(case.context(load(CI_TEXT)))), sparse)
+        self.assertNotIn("ref", checkout["with"])
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+
+
+class QualityGoCache(unittest.TestCase):
+    def assert_restore_before_quality_go(self, document, case):
+        producers = [(name, job) for name, job in document["jobs"].items()
+                     if any(quality_kind(name, step) == "producer" for step in job.get("steps") or [])]
+        self.assertEqual(len(producers), 1)
+        name, job = producers[0]
+        self.assertEqual(name, "pr-title")
+        steps = job["steps"]
+        active = []
+        for index, _, step in walked_steps(document, case, name)[0]:
+            action = str(step.get("uses", "")).split("@")[0]
+            if action == "actions/cache/restore":
+                active.append(("restore", index, step))
+            elif re.search(r"(?m)^\s*go\s", str(step.get("run", ""))):
+                active.append(("go", index, step))
+        self.assertEqual([kind for kind, _, _ in active],
+                         ["restore", "go"] if case.event == "pull_request" else [], case.name)
+        if case.event == "pull_request":
+            _, restore_index, _ = active[0]
+            _, go_index, build = active[1]
+            setup_index = next(index for index, step in enumerate(steps)
+                               if str(step.get("uses", "")).startswith("actions/setup-go@"))
+            self.assertIn(setup_index, [index for index, _, _ in walked_steps(document, case, name)[0]])
+            self.assertEqual(restore_index, setup_index + 1)
+            self.assertLess(restore_index, go_index)
+            self.assertIn("go -C tools/quality/cmd/quality build .", build["run"])
+
+    def test_only_pull_requests_restore_before_the_first_quality_go_build(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            with self.subTest(case=case.name):
+                self.assert_restore_before_quality_go(document, case)
+
+    def test_quality_go_restore_reads_the_existing_producer(self):
+        steps = load(CI_TEXT)["jobs"]["pr-title"]["steps"]
+        setup = next(step for step in steps if str(step.get("uses", "")).startswith("actions/setup-go@"))
+        self.assertEqual(setup["id"], "setup-go")
+        self.assertIs(setup["with"]["cache"], False)
+        restore = next(step for step in steps if str(step.get("uses", "")).startswith("actions/cache/restore@"))
+        key = "go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}"
+        self.assertEqual(restore["with"], {
+            "path": "~/go/pkg/mod\n~/.cache/go-build\n",
+            "key": key,
+            "restore-keys": key + "-",
+        })
+        producer = load((REPO / ".github/workflows/ci-caches.yaml").read_text())["jobs"]["envoy"]["steps"]
+        saved = next(step for step in producer if str(step.get("uses", "")).startswith("actions/cache/save@"))
+        self.assertEqual(saved["with"]["path"], restore["with"]["path"])
+        self.assertEqual(saved["with"]["key"], key + "-${{ github.sha }}")
+
+    def test_late_disabled_and_widened_quality_go_restores_are_caught(self):
+        for mutation, case_name in (("after build", "pull request"), ("disabled on PR", "pull request"),
+                                    ("also on merge groups", "merge group")):
+            with self.subTest(mutation=mutation):
+                document = load(CI_TEXT)
+                steps = document["jobs"]["pr-title"]["steps"]
+                restore = next(step for step in steps
+                               if str(step.get("uses", "")).startswith("actions/cache/restore@"))
+                if mutation == "after build":
+                    steps.remove(restore)
+                    build_index = next(index for index, step in enumerate(steps)
+                                       if "go -C tools/quality/cmd/quality build ." in str(step.get("run", "")))
+                    steps.insert(build_index + 1, restore)
+                elif mutation == "disabled on PR":
+                    restore["if"] = "github.event_name != 'pull_request'"
+                else:
+                    restore.pop("if")
+                case = next(case for case in CASES if case.name == case_name)
+                with self.assertRaises(AssertionError):
+                    self.assert_restore_before_quality_go(document, case)
+
 
 
 class Shape(unittest.TestCase):
@@ -356,42 +662,11 @@ class Shape(unittest.TestCase):
         added = load(CI_TEXT)
         added["jobs"]["extra"] = {"runs-on": "ubuntu-24.04-arm", "steps": [{"run": "true"}]}
         self.assertEqual(self.verdict_faults(added), ["extra is neither in ci-ok's needs nor exempt"])
-        # A job taken out of ci-ok's needs is named.
-        dropped = mutate(("needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]",
-                          "needs: [targets, pr-title, test-arm64, test-x86_64, envoy-go-legs, envoy-go-race-docs]"))
-        self.assertEqual(self.verdict_faults(dropped), ["test-browser is neither in ci-ok's needs nor exempt"])
-
-    def graph_check_faults(self, document):
-        """The root ruling's fallback: the one graph-check command is a step of one leg of one test
-        job that ci-ok needs, not of targets, which only selects."""
-        steps = [(name, step) for name, job in document["jobs"].items() for step in job.get("steps") or []
-                 if "graph-checks.sh" in str(step.get("run", ""))]
-        if len(steps) != 1:
-            return [f"{len(steps)} steps run graph-checks.sh, not one: {[name for name, _ in steps]}"]
-        job, step = steps[0]
-        faults = []
-        if job not in LEGS:
-            faults.append(f"{job} runs graph-checks.sh, and it is no test job")
-        if job not in (document["jobs"]["ci-ok"].get("needs") or []):
-            faults.append(f"{job} runs graph-checks.sh, and ci-ok does not need it")
-        leg = re.fullmatch(r"\$\{\{ !cancelled\(\) && matrix\.leg == (\d+) \}\}", str(step.get("if")))
-        if not leg or int(leg.group(1)) not in LEGS.get(job, []):
-            faults.append(f"{job}'s graph-checks.sh step runs in no single leg of its matrix: if {step.get('if')!r}")
-        return faults
-
-    def test_one_leg_that_ci_ok_needs_runs_the_graph_checks(self):
-        document = load(CI_TEXT)
-        self.assertEqual(self.graph_check_faults(document), [])
-        job = next(name for name, j in document["jobs"].items() for step in j.get("steps") or []
-                   if "graph-checks.sh" in str(step.get("run", "")))
-        # A ci.yaml whose ci-ok no longer needs that leg's job is named.
-        dropped = load(CI_TEXT)
-        dropped["jobs"]["ci-ok"]["needs"] = [name for name in dropped["jobs"]["ci-ok"]["needs"] if name != job]
-        self.assertEqual(self.graph_check_faults(dropped), [f"{job} runs graph-checks.sh, and ci-ok does not need it"])
-        # The command back in targets, beside the leg's, is named.
-        twice = load(CI_TEXT)
-        twice["jobs"]["targets"]["steps"].append({"run": ".github/scripts/graph-checks.sh"})
-        self.assertIn("2 steps run graph-checks.sh", self.graph_check_faults(twice)[0])
+        for name in ("test-browser", "pr-title"):
+            with self.subTest(dropped=name):
+                dropped = load(CI_TEXT)
+                dropped["jobs"]["ci-ok"]["needs"].remove(name)
+                self.assertEqual(self.verdict_faults(dropped), [f"{name} is neither in ci-ok's needs nor exempt"])
 
 
 class Verdict(unittest.TestCase):
@@ -404,12 +679,13 @@ class Verdict(unittest.TestCase):
     def test_every_job_passed_or_skipped_by_its_own_condition(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
         self.assertEqual(self.verdict(every).returncode, 0)
-        draft = {**every, "pr-title": "skipped"}
-        self.assertEqual(self.verdict(draft).returncode, 0)
+        skipped = {**every, "test-browser": "skipped"}
+        self.assertEqual(self.verdict(skipped).returncode, 0)
 
     def test_a_failure_or_a_skip_after_targets_failed_fails(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
-        for job, result in (("test-x86_64", "failure"), ("test-browser", "cancelled"), ("envoy-go-race-docs", "failure")):
+        for job, result in (("pr-title", "failure"), ("test-x86_64", "failure"),
+                            ("test-browser", "cancelled"), ("envoy-go-race-docs", "failure")):
             ran = self.verdict({**every, job: result})
             self.assertEqual(ran.returncode, 1, job)
             self.assertIn(f"{job} did not succeed", ran.stdout + ran.stderr)
