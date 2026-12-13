@@ -129,7 +129,7 @@ func TestTheListenerRefusesTheWebhookSettingAtItsStart(t *testing.T) {
 	} {
 		t.Run(row.provider, func(t *testing.T) {
 			t.Parallel()
-			listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "webhook-setting-"+row.provider, row.settings...)
+			listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), "webhook-setting-"+row.provider, row.settings...)
 			if !reachedOrExited(t, listener, listenerListening) {
 				t.Fatalf("the listener started at %s and serves: it takes ENVOY_WEBHOOKS rather than refusing its start beside it\n%s",
 					strings.Join(row.settings, " "), listener.Output.String())

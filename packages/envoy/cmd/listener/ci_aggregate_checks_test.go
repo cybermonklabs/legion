@@ -54,7 +54,7 @@ func TestAMalformedAggregateCheckEntryRefusesTheStart(t *testing.T) {
 	}
 	t.Run("control: a well-formed value", func(t *testing.T) {
 		t.Parallel()
-		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "aggregate-checks-control",
+		listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), "aggregate-checks-control",
 			append([]string{"ENVOY_CI_AGGREGATE_CHECKS= cybermonklabs/legion=ci-ok , acme/widgets=build"}, githubRoute...)...)
 		listener.WaitForOutput(t, `"aggregate_checks":"cybermonklabs/legion=ci-ok,acme/widgets=build"`)
 		listener.WaitForOutput(t, listenerListening)
