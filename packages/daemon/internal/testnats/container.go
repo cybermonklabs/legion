@@ -106,6 +106,8 @@ type startOptions struct {
 // accepts connections. A container that Docker created and that never became ready is returned
 // beside the error, and is removed before start returns: no test's end would remove a container
 // that the package shares.
+// The caller owns the create and startup commands through ctx. Once startup succeeds, the
+// container keeps its test or pool lifetime; ending ctx does not remove it.
 //
 // On a Docker daemon of this machine (dockerDaemon.local) the two ports are published on a
 // loopback address of the container's own and ports the kernel chose there
@@ -113,7 +115,10 @@ type startOptions struct {
 // cannot reach this one; a publish Docker refuses because a probed port was taken in between is
 // tried again on a fresh address and ports, up to startTries starts, and the error then names
 // every refusal. On another machine's daemon Docker picks the published ports.
-func start(image string, o startOptions) (*Container, error) {
+func start(ctx context.Context, image string, o startOptions) (*Container, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	label, err := armReaper()
 	if err != nil {
 		return nil, err
@@ -123,7 +128,7 @@ func start(image string, o startOptions) (*Container, error) {
 		return nil, err
 	}
 	if !daemon.local() {
-		return startAt(image, o, label, daemon.dial, clientPort, monitorPort)
+		return startAt(ctx, image, o, label, daemon.dial, clientPort, monitorPort)
 	}
 	var refused []error
 	for range startTries {
@@ -131,7 +136,7 @@ func start(image string, o startOptions) (*Container, error) {
 		if err != nil {
 			return nil, errors.Join(append(refused, fmt.Errorf("choose loopback ports to publish NATS on: %w", err))...)
 		}
-		c, err := startAt(image, o, label, host, publishAt(host, ports[0], clientPort), publishAt(host, ports[1], monitorPort))
+		c, err := startAt(ctx, image, o, label, host, publishAt(host, ports[0], clientPort), publishAt(host, ports[1], monitorPort))
 		if err == nil {
 			return c, nil
 		}
@@ -149,8 +154,7 @@ const startTries = 5
 
 // startAt creates and runs one container of image, with clientPublish and monitorPublish as Docker
 // create's two --publish values, and dials the published ports at dial.
-func startAt(image string, o startOptions, label, dial, clientPublish, monitorPublish string) (*Container, error) {
-	ctx := context.Background()
+func startAt(ctx context.Context, image string, o startOptions, label, dial, clientPublish, monitorPublish string) (*Container, error) {
 	args := []string{"create", "--label", label, "--cpus", "1", "--memory", "512m",
 		"--publish", clientPublish, "--publish", monitorPublish}
 	for name, value := range o.labels {
@@ -196,7 +200,7 @@ func (c *Container) run(ctx context.Context, o startOptions, dial string) error 
 	if ready == "" {
 		ready, within = readyLine, startupTimeout
 	}
-	if err := c.awaitLog(ready, within); err != nil {
+	if err := c.awaitLog(ctx, ready, within); err != nil {
 		return err
 	}
 	client, err := c.port(ctx, clientPort)
@@ -228,11 +232,11 @@ func configArchive(config string) (io.Reader, error) {
 	return &archive, nil
 }
 
-// awaitLog follows the container's log until a line contains want, and fails when within passes
-// first or when the log ends first, which is a container that exited. A failure carries the last
-// lines that the server logged.
-func (c *Container) awaitLog(want string, within time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), within)
+// awaitLog follows the container's log until a line contains want, and fails when the caller ends,
+// within passes first or the log ends first, which is a container that exited. A failure carries
+// the last lines that the server logged.
+func (c *Container) awaitLog(caller context.Context, want string, within time.Duration) error {
+	ctx, cancel := context.WithTimeout(caller, within)
 	defer cancel()
 	follow := exec.CommandContext(ctx, "docker", "logs", "--follow", c.id)
 	read, write, err := os.Pipe()
@@ -260,12 +264,14 @@ func (c *Container) awaitLog(want string, within time.Duration) error {
 			last = last[1:]
 		}
 	}
-	timedOut := ctx.Err() != nil
+	callerErr, timedOut := caller.Err(), ctx.Err() != nil
 	cancel()
 	_ = follow.Wait()
 	switch {
 	case found:
 		return nil
+	case callerErr != nil:
+		return fmt.Errorf("the wait for a server log line containing %q ended with its caller: %w. The server's last lines:\n%s", want, callerErr, strings.Join(last, "\n"))
 	case timedOut:
 		return fmt.Errorf("the server logged no line containing %q within %s; its last lines:\n%s", want, within, strings.Join(last, "\n"))
 	default:

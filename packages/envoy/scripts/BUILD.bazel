@@ -459,7 +459,25 @@ exports_files(
     ],
 )
 
-# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
+<<<<<<< conflict 1 of 1
++++++++ vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
+# Files the Go tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "excerpt-writes.sh",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/processes:__pkg__",
+    ],
+)
+
+# The forced-order runs of daemon-go (its daemon-go-legs job) and envoy-go-race (its last leg):
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
+-# The forced-order runs of daemon-go (its daemon-go-legs job) and envoy-go-race (its last leg):
++# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
+>>>>>>> conflict 1 of 1 ends
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package

@@ -271,9 +271,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+<<<<<<< conflict 1 of 4
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
++        "//packages/envoy/internal/dispatch/modelpace:all_files",
++        "//packages/envoy/internal/dispatch/modeltest:all_files",
++++++++ twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
         "//packages/envoy/internal/dispatch/openapifiles:all_files",
+>>>>>>> conflict 1 of 4 ends
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
@@ -652,9 +659,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:context_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:context_files",
         "//packages/envoy/internal/dispatch/model:context_files",
+<<<<<<< conflict 2 of 4
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
++        "//packages/envoy/internal/dispatch/modelpace:context_files",
++        "//packages/envoy/internal/dispatch/modeltest:context_files",
++++++++ twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
         "//packages/envoy/internal/dispatch/modelpace:context_files",
         "//packages/envoy/internal/dispatch/modeltest:context_files",
         "//packages/envoy/internal/dispatch/openapifiles:context_files",
+>>>>>>> conflict 2 of 4 ends
         "//packages/envoy/internal/dispatch/outbox:context_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:context_files",
         "//packages/envoy/internal/dispatch/pmdoc:context_files",
@@ -1467,9 +1481,16 @@ go_srcs(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+<<<<<<< conflict 3 of 4
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
++        "//packages/envoy/internal/dispatch/modelpace",
++        "//packages/envoy/internal/dispatch/modeltest",
++++++++ twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/openapifiles",
+>>>>>>> conflict 3 of 4 ends
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -1824,9 +1845,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:go_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:go_files",
         "//packages/envoy/internal/dispatch/model:go_files",
+<<<<<<< conflict 4 of 4
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
++        "//packages/envoy/internal/dispatch/modelpace:go_files",
++        "//packages/envoy/internal/dispatch/modeltest:go_files",
++++++++ twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
         "//packages/envoy/internal/dispatch/modelpace:go_files",
         "//packages/envoy/internal/dispatch/modeltest:go_files",
         "//packages/envoy/internal/dispatch/openapifiles:go_files",
+>>>>>>> conflict 4 of 4 ends
         "//packages/envoy/internal/dispatch/outbox:go_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:go_files",
         "//packages/envoy/internal/dispatch/pmdoc:go_files",

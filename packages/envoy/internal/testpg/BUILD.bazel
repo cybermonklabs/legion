@@ -12,6 +12,21 @@ go_library(
         "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
+<<<<<<< conflict 1 of 1
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
++
++go_test(
++    name = "testpg_test",
++    srcs = ["textsearch_test.go"],
++    embed = [":testpg"],
++    deps = [
++        "//packages/envoy/internal/testpg/testdb",
++        "@com_github_jackc_pgx_v5//:pgx",
++        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
++    ],
++)
++++++++ twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
 
 # The Postgres image pin the jobs' pull-test-images steps read (its consts input), for their step
 # targets (//.github/ci/jobs).
@@ -35,3 +50,4 @@ go_test(
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
 )
+>>>>>>> conflict 1 of 1 ends

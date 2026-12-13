@@ -86,9 +86,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+<<<<<<< conflict 1 of 1
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
++        "//packages/envoy/internal/dispatch/modelpace:all_files",
++        "//packages/envoy/internal/dispatch/modeltest:all_files",
++++++++ twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
         "//packages/envoy/internal/dispatch/openapifiles:all_files",
+>>>>>>> conflict 1 of 1 ends
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",

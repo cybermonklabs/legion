@@ -1,3 +1,5 @@
+<<<<<<< conflict 1 of 1
++++++++ vwwxklzm 9445981f "fix(bazel): declare cross-package test runtime files"
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -10,9 +12,32 @@ go_library(
 go_test(
     name = "mergegroupcancel_test",
     srcs = ["table_test.go"],
-    data = ["//:.github/merge-group-cancels.cases.json"],  # keep
+    data = [
+        "//:.github/merge-group-cancels.cases.json",  # keep
+    ],
     deps = [
         ":mergegroupcancel",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest",
     ],
 )
+%%%%%%% diff from: stsqtzpt 605c67fb "build(bazel): add the Go packages build files and a lint check that keeps them current (#7931)"
+\\\\\\\        to: twlzslsl f6e96953 "fix(contracts): split generated Dispatch snapshots by entry (#7684)"
++load("//bazel/go:defs.bzl", "go_library", "go_test")
++
++go_library(
++    name = "mergegroupcancel",
++    srcs = ["decide.go"],
++    importpath = "github.com/sjawhar/envoy/mergegroupcancel",
++    visibility = ["//visibility:public"],
++)
++
++go_test(
++    name = "mergegroupcancel_test",
++    srcs = ["table_test.go"],
++    data = ["//:.github/merge-group-cancels.cases.json"],  # keep
++    deps = [
++        ":mergegroupcancel",
++        "//packages/envoy/mergegroupcancel/mergegroupcanceltest",
++    ],
++)
+>>>>>>> conflict 1 of 1 ends
