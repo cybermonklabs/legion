@@ -48,13 +48,15 @@
 #
 # Usage: .github/scripts/ci-route.sh
 set -euo pipefail
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/staging-ref.sh
+source "$script_dir/staging-ref.sh"
 
 # The jobs of ci.yaml a dispatch may name: the test jobs and the two retained native leg jobs.
 WORK_JOBS=(test-arm64 test-x86_64 test-browser envoy-go-legs envoy-go-race-docs)
 # The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/
-UUID_V7_RE='[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run is of}
@@ -80,7 +82,7 @@ case $event in
   merge_group) route group "a merge group" ;;
   schedule) route full "the daily run" ;;
   push)
-    [[ $ref =~ ^refs/heads/automation/merge-bot/${UUID_V7_RE}/[1-9][0-9]*$ ]] ||
+    [[ $ref =~ $STAGING_REF_RE ]] ||
       refuse "a push of $ref is no staging ref of the merge bot (refs/heads/automation/merge-bot/<UUIDv7>/<n>)"
     route group "a staging push of the merge bot, $ref"
     ;;

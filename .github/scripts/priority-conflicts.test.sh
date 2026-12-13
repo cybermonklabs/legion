@@ -354,6 +354,9 @@ check "it reads no GitHub route" "$(is "$(gh_calls)" "")"
 check "it fetches no repository" "$(is "$(fetched)" no)"
 
 echo "case: a merge bot staging push that edits an approved priority pull request's lines fails"
+route=$(env -u CI_JOB -u TWO_BUILDS_PREVIOUS -u MERGE_BOT_INTENT -u MIGRATION_BASE \
+  GITHUB_EVENT_NAME=push GITHUB_REF="$staging_ref" bash "$script_dir/ci-route.sh" 2> "$work/route.err") || route=refused
+check "ci-route admits the same staging ref to the group route" "$(is "$route" group)"
 run_push "$s21" "$staging_ref"
 check "it fails" "$(is "$status" 1)"
 check "it names the staging, priority pull request #11, file and #21's commit" \

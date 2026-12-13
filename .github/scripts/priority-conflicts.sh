@@ -115,6 +115,8 @@ export LC_ALL=C
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/staging-ref.sh
+source "$script_dir/staging-ref.sh"
 
 # error <text>: one ::error:: line, escaped as a workflow command's data must be, since a title or
 # a path can hold a percent sign.
@@ -132,10 +134,8 @@ fail() {
 }
 
 event_name=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-uuid_v7='[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
-staging_ref="^refs/heads/automation/merge-bot/${uuid_v7}/[1-9][0-9]*$"
 staging=no
-if [ "$event_name" = push ] && [[ ${GITHUB_REF:-} =~ $staging_ref ]]; then
+if [ "$event_name" = push ] && [[ ${GITHUB_REF:-} =~ $STAGING_REF_RE ]]; then
   staging=yes
 elif [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
   echo "A $event_name run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check."

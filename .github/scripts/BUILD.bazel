@@ -441,6 +441,7 @@ harness_test(
         "gh-read.sh",
         "merge-group-entries.sh",
         "pr-title-check.sh",
+        "staging-ref.sh",
         "test-lib.sh",
     ],
 )
@@ -702,6 +703,7 @@ harness_test(
         "find-pr-payload.sh",
         "gh-read.sh",
         "merge-group-entries.sh",
+        "staging-ref.sh",
         "test-lib.sh",
     ],
 )
@@ -713,11 +715,13 @@ harness_test(
     name = "priority_conflicts_test",
     src = "priority-conflicts.test.sh",
     data = [
+        "ci-route.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "gh-read.sh",
         "merge-group-entries.sh",
         "priority-conflicts.sh",
+        "staging-ref.sh",
         "test-lib.sh",
         "testdata/gh-read/graphql-not-found-remaining-zero.stderr",
     ],
@@ -1652,6 +1656,7 @@ harness_test(
     src = "ci-route.test.sh",
     data = [
         "ci-route.sh",
+        "staging-ref.sh",
         "workflow_expressions.py",
         "workflow_paths.py",
         "//:github_workflows",

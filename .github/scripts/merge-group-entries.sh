@@ -49,6 +49,8 @@
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/staging-ref.sh
+source "$script_dir/staging-ref.sh"
 
 if [ $# -ne 1 ] || { [ "$1" != --staging ] && ! [[ $1 =~ ^[0-9]+$ ]]; }; then
   echo "::error::usage: merge-group-entries.sh <number>|--staging" >&2
@@ -56,9 +58,7 @@ if [ $# -ne 1 ] || { [ "$1" != --staging ] && ! [[ $1 =~ ^[0-9]+$ ]]; }; then
 fi
 number=$1
 if [ "$number" = --staging ]; then
-  uuid_v7='[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
-  staging_ref="^refs/heads/automation/merge-bot/${uuid_v7}/[1-9][0-9]*$"
-  if [ "${GITHUB_EVENT_NAME:-}" != push ] || ! [[ ${GITHUB_REF:-} =~ $staging_ref ]]; then
+  if [ "${GITHUB_EVENT_NAME:-}" != push ] || ! [[ ${GITHUB_REF:-} =~ $STAGING_REF_RE ]]; then
     echo "::error::--staging requires a push of a merge bot staging ref" >&2
     exit 1
   fi
