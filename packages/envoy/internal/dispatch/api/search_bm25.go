@@ -691,8 +691,7 @@ const searchIssueAboveItsDocument = 1e-9
 // While the GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it
 // builds after a deploy), the count reads the fused hits alone, by key, rather than scan search_items
 // for every match, so the total is the number of hits the search found. It keeps the filters of
-// the count it replaces (searchBM25Filters: the owner filter, the kinds asked for, the status,
-// author and date narrowing, the query's conditions and the credential's node visibility). A
+// the count it replaces (searchBM25Filters). A
 // fused hit that meets `meets` meets those filters too, so they leave the count as it was: a
 // keyword hit passed them in the read, and a named-key or meaning hit, which bypasses the read,
 // passed its arm's narrowing (searchRowFilters), access test and visibility test. They also name
