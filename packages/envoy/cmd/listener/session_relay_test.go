@@ -3005,9 +3005,13 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	roleRefusal := phase == "role claim refusal" || phase == "role copy refusal"
 	const role = "paused-probe-refusal"
+	instance := ""
+	if phase == "role copy refusal" {
+		instance = "paused-probe-refusal-process"
+	}
 	var first contracts.Envelope
 	if roleRefusal {
-		grantRoleClaim(t, rig.mux, sessionID, role, "", false)
+		grantRoleClaim(t, rig.mux, sessionID, role, instance, false)
 		first = listenerTestEnvelope(agent, "probe-role-"+id.New())
 		first.Role = role
 		if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, first)); err != nil {
@@ -3053,7 +3057,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 			},
 		})
 		if phase == "role copy refusal" {
-			releaseRoleThrough(t, rig.mux, rig.harness.registry, sessionID, role, "")
+			releaseRoleThrough(t, rig.mux, rig.harness.registry, sessionID, role, instance)
 		}
 	}
 	readConsumer := func() *jetstream.ConsumerInfo {
@@ -3095,7 +3099,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	}
 	refuse.Store(false)
 	if phase == "role copy refusal" {
-		grantRoleClaim(t, rig.mux, sessionID, role, "", false)
+		grantRoleClaim(t, rig.mux, sessionID, role, instance, false)
 	}
 	if phase == "registration" {
 		// A same-epoch heartbeat does not bypass a NAK delay; only a new epoch restarts at once.
