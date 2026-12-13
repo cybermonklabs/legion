@@ -3183,9 +3183,9 @@ func memoryProofHeldRecordBounds(t testing.TB) (encoded, materialized uint64) {
 // record's gob encoding, of at most stores.LargestMessage bytes, and gob writes each byte of each
 // string and of the body once beside its length, so a record holds at most that many string and
 // body bytes. A string byte writes at most six JSON bytes (\u003c for <, > and & under
-// json.Marshal's HTML escaping, \u00XX for another control byte, \ufffd for an invalid UTF-8
-// byte), and a body byte 4/3 base64 bytes. What a record writes whatever those bytes are, its
-// field names, quotes and zero values, is the zero record's JSON; each of its two integers and
+// json.Marshal's HTML escaping, or \u00XX for another control byte); invalid UTF-8 writes
+// the three-byte replacement character. A body byte writes 4/3 base64 bytes. The
+// field names, quotes and zero values are the zero record's JSON; each of its two integers and
 // two times can write more than its zero value does, up to the widest int64 and the widest
 // RFC 3339 time with nanoseconds and an offset.
 func memoryProofAdminElementBound(t testing.TB) uint64 {
@@ -3201,16 +3201,21 @@ func memoryProofAdminElementBound(t testing.TB) uint64 {
 	return 6*stores.LargestMessage + length(held.Record{}) + numbers + times
 }
 
-// One serial listing can strand buffers in other Ps' private sync.Pool slots: Get steals
-// shared entries, not another P's private entry. Both the current and victim generations
-// can coexist through a GC. Reserve all 2*P private buffers beside the active Marshal;
-// serial Get cannot need another encoder while any shared entry is available to steal.
-// Each idle buffer retains at most twice the maximum element, rounded by one heap page.
-// This is the listing's ownership, not a bound on concurrent production JSON callers.
-// During active growth, the old buffer is below L, append's escaped-value slice is at
-// most 5/4 L, and bytes.Buffer's replacement is below 2L: 17/4 L together. The
-// subsequent returned copy beside the final buffer is smaller. Two heap pages and
-// 256 bytes cover new-slice rounding and fixed encoder state.
+// One serial listing's json.Marshal ownership at the longest element L. Go 1.27.3 builds
+// encoding/json on encoding/json/v2, so Marshal appends the element into a pooled
+// jsontext.Encoder's Buf, returns bytes.Clone of it and returns the Encoder to the pool.
+// The active call holds the old and grown Buf, or the final Buf beside the returned copy:
+// each listing-grown Buf is at most 5/4 L + 192 bytes and the copy L, before page rounding.
+// Beside them are the 320-byte Encoder and its two 16-byte state stacks, two Record copies,
+// two 48-byte times and, if []byte(s) copies, one string of at most stores.LargestMessage
+// bytes (less than L/6). This fits 29/12 L + 3 pages + 1,120 bytes, inside the active
+// allowance below for L of at least 4,940; the actual largest-element bound exceeds 6 MiB.
+// Each idle encoder the listing created keeps its rounded Buf and 352 bytes of state,
+// inside 2L + page + 256 for L of at least 384. Get takes any shared entry before creating
+// an encoder, so one serial listing creates at most 2P-1, charged as 2P idle beside the
+// active one. The surplus also covers pool bookkeeping. Other JSON callers' encoders,
+// borrowed excess capacity, concurrent listings and GC headroom remain separate terms;
+// this allowance does not establish them.
 func memoryProofAdminMarshalPeak(element uint64) uint64 {
 	const page = 8 << 10
 	active := (17*element+3)/4 + 2*page + 256
@@ -3224,9 +3229,9 @@ func memoryProofAdminListingBound(t testing.TB) uint64 {
 	encoded, materialized := memoryProofHeldRecordBounds(t)
 	reply := 4*((encoded+2)/3) + 4096
 	reply = (reply + page - 1) &^ (page - 1)
-	// Base64 decode allocates for padding before slicing to the true gob length, so
-	// its value can need another heap page. Gob's readMessage also copies the value
-	// before allocating the record's fields. Keep both copies beside the raw reply.
+	// Keep an extra page as conservative allocation slack beside the decoded value;
+	// JSONv2's base64 decoder allocates for its unpadded length. Gob's readMessage also
+	// copies the value before allocating the record's fields. Keep both beside the raw reply.
 	// The fixed reserves cover read/decode bookkeeping and the HTTP writer separately.
 	return held.StoredKeyPageMemoryBound(100000) + reply + (encoded + page) + encoded + materialized +
 		memoryProofAdminMarshalPeak(memoryProofAdminElementBound(t)) + 2*(64<<10)
@@ -3263,7 +3268,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	}
 	terms := []accountingTerm{
 		{"held index at conservative maximum population plus this round's 1,000 changes", "shared layout-derived upper bound; current-round changes, not lifetime writes", index},
-		{"in-place refresh, page/record decode, request children and pending replies", "shared refresh derivation (32 live readers and late replies) at the stored-value maximum plus a page for padded-base64 value allocation, rounded materialized-record bound and an additional gob readMessage copy per reader", refresh},
+		{"in-place refresh, page/record decode, request children and pending replies", "shared refresh derivation (32 live readers and late replies) at the stored-value maximum plus a reserved allocation page, rounded materialized-record bound and an additional gob readMessage copy per reader", refresh},
 		{"one index resize's simultaneously live old/new arrays and allocator rounding", "shared capacity-rule-derived transient bound at maximum population plus this round's changes; arbitrary shard skew", resize},
 		{"simultaneous raw bodies and worst-shape decode/map across all production gates", "sum of isolated no-GC measured stage maxima", decodeTotal},
 		{"envoy_ci_state, 877,000 heads", "specification conservative cache bound, not a new measurement", memoryProofCIState},
