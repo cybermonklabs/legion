@@ -25,9 +25,9 @@ import (
 var issueRecordWrite = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from)\s+(?:only\s+)?(issues|issue_holds|issue_plans|plan_tasks|plan_steps)\b`)
 
 // writerNamingTest is record's test that runs each writer of an issue's record and wants the
-// issues its statement wrote named (IssueRecordsSince). A case's name opens with the name of the
-// writer it runs. A control's name opens with "control: ", and a control holds only that a write
-// that matches no row names nothing.
+// issues its statement wrote named (IssueRecordsSince). A case's writer field names the function
+// of record its write runs, and the write calls that function. A control's name opens with
+// "control: ", and a control holds only that a write that matches no row names nothing.
 const writerNamingTest = "TestEachWriterOfAnIssueRecordNamesTheIssuesItWrote"
 
 // recordFunction is a function of record's non-test source: its site, its name, whether a caller
@@ -44,12 +44,13 @@ type recordFunction struct {
 // Admission reads again, by key, only the issues a fact's writes named (record.IssueRecordsSince,
 // admit's refreshWritten), so a writer of an issue's record that names no issue leaves admission
 // a stale record and raises no error. record's writerNamingTest runs each writer and wants the
-// issues it wrote named; this test fails each writer that is no case of it. It reads record's
-// non-test package with its types, and a writer is each function whose SQL writes a table of an
-// issue's record (issueRecordWrite): the string constants of its body, each literal and each
-// constant expression folded whole, and the initializers of the package's variables it uses. A
-// test runs an exported function, so an unexported writer is held by the case of each exported
-// function of record that reaches it through its callers.
+// issues it wrote named; this test fails each writer that no case names in its writer field and
+// runs, and each case whose write calls no function of the name its writer field holds
+// (writerCases). It reads record's non-test package with its types. A writer is each function whose
+// SQL writes a table of an issue's record (issueRecordWrite): the string constants of its body,
+// each literal and each constant expression folded whole, and the initializers of the package's
+// variables it uses. A test runs an exported function, so an unexported writer is held by the case
+// of each exported function of record that reaches it through its callers.
 func TestEveryWriterOfAnIssueRecordIsACaseOfItsNamingTest(t *testing.T) {
 	t.Parallel()
 	loaded, absoluteRoot, _ := loadDaemonModule(t)
@@ -69,18 +70,18 @@ func TestEveryWriterOfAnIssueRecordIsACaseOfItsNamingTest(t *testing.T) {
 		tables := strings.Join(writer.tables, ", ")
 		entries := exportedEntries(writer)
 		if len(entries) == 0 {
-			t.Errorf("%s's %s writes %s, and no exported function of record reaches it through its callers, so no case of record's %s runs it: delete it, or call it from an exported writer and add a case that runs that writer",
+			t.Errorf("%s's %s writes %s, and no exported function of record reaches it through its callers, so no case of record's %s runs it: delete it, or call it from an exported writer and add a case whose writer field names that writer and whose write runs it",
 				writer.site.file, writer.site.fn, tables, writerNamingTest)
 		}
 		for _, entry := range entries {
 			switch {
 			case cases[entry.name]:
 			case entry == writer:
-				t.Errorf("%s's %s writes %s and is no case of record's %s: add a case that runs it and wants named each issue whose rows its statement wrote",
+				t.Errorf("%s's %s writes %s, and no case of record's %s names it in its writer field and runs it: add a case whose writer field names it, whose write runs it and that wants named each issue whose rows its statement wrote",
 					writer.site.file, writer.site.fn, tables, writerNamingTest)
 			default:
-				t.Errorf("%s's %s writes %s, and %s's %s, which reaches it, is no case of record's %s: add a case that runs %s and wants named each issue whose rows the statement wrote",
-					writer.site.file, writer.site.fn, tables, entry.site.file, entry.site.fn, writerNamingTest, entry.name)
+				t.Errorf("%s's %s writes %s, and no case of record's %s names %s's %s, which reaches it, in its writer field and runs it: add a case whose writer field names %s, whose write runs it and that wants named each issue whose rows the statement wrote",
+					writer.site.file, writer.site.fn, tables, writerNamingTest, entry.site.file, entry.site.fn, entry.name)
 			}
 		}
 	}
@@ -231,7 +232,11 @@ func exportedEntries(writer *recordFunction) []*recordFunction {
 }
 
 // writerCases is the name of each writer a case of writerNamingTest runs, read from the test files
-// of dir, record's directory: the first word of each case's name, controls left out.
+// of dir, record's directory: the string literal of each case's writer field, controls left out. A
+// function is named alone, a method without its receiver. A case that is no control and names no
+// writer fails the test, and so does a case whose write calls no function of the name its writer
+// field holds, itself or through the value of a variable a := statement of the test's body
+// declares; neither names a writer here.
 func writerCases(t *testing.T, dir string) map[string]bool {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
@@ -252,22 +257,36 @@ func writerCases(t *testing.T, dir string) map[string]bool {
 				continue
 			}
 			declared = true
+			values := declaredValues(test.Body)
 			ast.Inspect(test.Body, func(node ast.Node) bool {
-				field, ok := node.(*ast.KeyValueExpr)
+				literal, ok := node.(*ast.CompositeLit)
 				if !ok {
 					return true
 				}
-				key, isIdent := field.Key.(*ast.Ident)
-				value, isLiteral := field.Value.(*ast.BasicLit)
-				if !isIdent || key.Name != "name" || !isLiteral || value.Kind != token.STRING {
+				fields := map[string]ast.Expr{}
+				for _, element := range literal.Elts {
+					field, ok := element.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					if key, ok := field.Key.(*ast.Ident); ok {
+						fields[key.Name] = field.Value
+					}
+				}
+				name, ok := stringLiteral(t, fset, fields["name"])
+				if !ok || strings.HasPrefix(name, "control: ") {
 					return true
 				}
-				name, err := strconv.Unquote(value.Value)
-				if err != nil {
-					t.Fatalf("%s: the case name %s: %v", fset.Position(value.Pos()), value.Value, err)
-				}
-				if !strings.HasPrefix(name, "control: ") {
-					writer, _, _ := strings.Cut(name, " ")
+				at := fset.Position(literal.Pos())
+				writer, ok := stringLiteral(t, fset, fields["writer"])
+				switch {
+				case !ok:
+					t.Errorf("%s: the case %q of %s is no control and names no writer: set its writer field to a string literal that names the function of record its write runs",
+						at, name, writerNamingTest)
+				case !calledNames(fields["write"], values)[writer]:
+					t.Errorf("%s: the case %q of %s names the writer %s, and its write calls no function of that name: set its writer field to the function of record its write runs",
+						at, name, writerNamingTest, writer)
+				default:
 					cases[writer] = true
 				}
 				return true
@@ -278,7 +297,71 @@ func writerCases(t *testing.T, dir string) map[string]bool {
 		t.Fatalf("no test file of %s declares %s", dir, writerNamingTest)
 	}
 	if len(cases) == 0 {
-		t.Fatalf("%s has no case that is no control", writerNamingTest)
+		t.Fatalf("%s has no case that is no control and names the writer its write runs", writerNamingTest)
 	}
 	return cases
+}
+
+func stringLiteral(t *testing.T, fset *token.FileSet, expr ast.Expr) (string, bool) {
+	t.Helper()
+	literal, ok := expr.(*ast.BasicLit)
+	if !ok || literal.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(literal.Value)
+	if err != nil {
+		t.Fatalf("%s: the string %s: %v", fset.Position(literal.Pos()), literal.Value, err)
+	}
+	return value, true
+}
+
+func declaredValues(body *ast.BlockStmt) map[string]ast.Expr {
+	values := map[string]ast.Expr{}
+	for _, statement := range body.List {
+		assign, ok := statement.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != len(assign.Rhs) {
+			continue
+		}
+		for i, name := range assign.Lhs {
+			if ident, ok := name.(*ast.Ident); ok {
+				values[ident.Name] = assign.Rhs[i]
+			}
+		}
+	}
+	return values
+}
+
+// The naming cases share closures and closure factories with their seeds, so a write's callees
+// must be read through those local values.
+func calledNames(expr ast.Expr, values map[string]ast.Expr) map[string]bool {
+	called := map[string]bool{}
+	if expr == nil {
+		return called
+	}
+	read := map[string]bool{}
+	var walk func(node ast.Node)
+	walk = func(node ast.Node) {
+		ast.Inspect(node, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.CallExpr:
+				switch fn := ast.Unparen(node.Fun).(type) {
+				case *ast.Ident:
+					called[fn.Name] = true
+				case *ast.SelectorExpr:
+					called[fn.Sel.Name] = true
+				}
+			case *ast.SelectorExpr:
+				walk(node.X)
+				return false
+			case *ast.Ident:
+				if value := values[node.Name]; value != nil && !read[node.Name] {
+					read[node.Name] = true
+					walk(value)
+				}
+			}
+			return true
+		})
+	}
+	walk(expr)
+	return called
 }
