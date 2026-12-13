@@ -15,9 +15,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // askPartLayout reads an ask's parts as one line: its current parts in order, each as
@@ -341,7 +343,7 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 		// Settling past the run (pastTheRun), so no settlement restores the wording before the
 		// test's own restoration does.
 		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Restored wording", "A spec")
@@ -668,7 +670,7 @@ func TestAPinnedAskPartShowsTheRevisionItNames(t *testing.T) {
 		t.Helper()
 		read := readGraph(t, handler, url.Values{"to": {ref}})
 		want := model.BlockPin{Version: 1, Ref: optionRef + "@v1", Text: text, State: state, RemovedVersion: removedVersion}
-		if read.Node.Pin == nil || *read.Node.Pin != want {
+		if read.Node.Pin == nil || !reflect.DeepEqual(*read.Node.Pin, want) {
 			t.Fatalf("%s: the pin reads %#v, want %#v", step, read.Node.Pin, want)
 		}
 		if read.Node.Text != current {

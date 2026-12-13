@@ -122,7 +122,7 @@
     },
     "options": {
       "items": {
-        "$ref": "#/components/schemas/AskOption"
+        "$ref": "#/components/schemas/AskOptionWithTrees"
       },
       "type": [
         "array",
@@ -153,7 +153,7 @@
     "resolution": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/AskResolution"
+          "$ref": "#/components/schemas/AskResolutionWithTrees"
         },
         {
           "type": "null"
@@ -171,7 +171,7 @@
     },
     "shaped": {
       "items": {
-        "$ref": "#/components/schemas/DecisionLink"
+        "$ref": "#/components/schemas/DecisionLinkRead"
       },
       "type": [
         "array",

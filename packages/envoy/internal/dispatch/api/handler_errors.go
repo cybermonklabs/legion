@@ -2,10 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // How a handler's error becomes a response: one function, writeHandlerError, that every route's
@@ -136,6 +141,13 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	var ownConflict bool
+	if r != nil {
+		if answer, _ := r.Context().Value(answeredWriteErrorKey{}).(*answeredWriteError); answer != nil {
+			ownConflict = store.AttemptFrom(r.Context()).RefusedWith(err)
+			w = errorStatusWriter{ResponseWriter: w, answer: answer, err: err, ownConflict: ownConflict}
+		}
+	}
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
 	closed := accesslog.ClosedByClient(w, err)
@@ -163,8 +175,8 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
-			slog.Error("dispatch: API handler failed", "code", name, "error", err)
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed && !ownConflict {
+			logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
 	}
@@ -190,7 +202,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
-		slog.Warn("dispatch: API document history cannot load", "error", err)
+		logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		// The message is the document's own (docs.NewerContentError), the same on every route.
@@ -367,7 +379,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if docs.IsTooLarge(err) {
 		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
-		slog.Warn("dispatch: API refused a document too large to store", "error", err)
+		logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
 		return
 	}
 	// A tree outside the schema that the document holds answers 409 with its one message, the same
@@ -377,11 +389,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
 			writeError(w, r, apicode.DocSchema, outside.Error())
-			slog.Warn("dispatch: API document outside Proof schema", "error", err)
+			logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}
 		writeError(w, r, apicode.DocSchemaInternal, err.Error())
-		slog.Error("dispatch: API document outside Proof schema", "error", err)
+		if !ownConflict {
+			logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
+		}
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
@@ -405,8 +419,77 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
-	if !closed {
-		slog.Error("dispatch: API handler failed", "error", err)
+	if !closed && !ownConflict {
+		logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
+	}
+}
+
+// logHandlerError records only a fault's classes, Go types, code site and registered route.
+// An error's message can quote document text even when its unwrap chain no longer identifies it.
+func logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
+	args = append(args, "error", docs.LoggedFault(err))
+	if site := handlerSite(); site != "" {
+		args = append(args, "site", site)
+	}
+	if r != nil {
+		if route := accesslog.RouteOf(r.Context()); route != "" {
+			args = append(args, "route", route)
+		}
+	}
+	slog.Log(context.Background(), level, message, args...)
+}
+
+// handlerErrorWriters are forwarding helpers handlerSite reads past to find the handler's call.
+// Method expressions keep this list checked by the compiler; init avoids an initialization cycle.
+var handlerErrorWriters = map[string]bool{}
+
+func init() {
+	for _, writer := range []any{
+		(*server).writeHandlerError,
+		(*server).writeAuthenticationError,
+		(*server).writeClaimError,
+		(*server).writeEnvoyError,
+		(*server).writeIDPrefixError,
+		(*server).writeSessionGroupError,
+		(*server).writeUploadDocumentError,
+		(*server).writeTextRefusal,
+		(*server).writeBrokerLookupError,
+		(*server).writeV2DecodeError,
+		(*server).writeUploadNoTokenError,
+		(*server).writeStatusChangeRefusal,
+		(*server).writeRoundTrip,
+		(*server).refuseStatusChangeKey,
+		(*server).refuseKeyed,
+		(*server).refusePriorityWrite,
+	} {
+		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
+	}
+}
+
+// handlerSite returns the function and line that handed an error to the forwarding helpers.
+// It names this build's code, never anything a request carried.
+func handlerSite() string {
+	var callers [32]uintptr
+	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
+	var previousFunction string
+	writing := false
+	for {
+		frame, more := frames.Next()
+		switch {
+		case handlerErrorWriters[frame.Function]:
+			writing = true
+		case writing &&
+			strings.HasSuffix(previousFunction, ".(*server).refuseStatusChangeKey") &&
+			strings.Contains(frame.Function, ".bindRecoveryRoute["):
+			// bindRecoveryRoute's adapter passes refuseKeyed's refusal to refuseStatusChangeKey.
+		case writing:
+			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
+			return function + ":" + strconv.Itoa(frame.Line)
+		}
+		previousFunction = frame.Function
+		if !more {
+			return ""
+		}
 	}
 }
 

@@ -321,12 +321,14 @@ func (t commentThreadTarget) eventThread(waitingOn string) commentEventThread {
 	return thread
 }
 
-func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
-	s.createCommentFor(w, r, issueOwner(r.PathValue("key")))
+func (s *server) createComment(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.createCommentFor(w, r, issueOwner(r.PathValue("key")), handle)
+	}
 }
 
 // commentRecovery is the recovery point a keyed comment commits with itself
-// (bindRequestKeyRecovery): the comment, whose mentions deliver it.
+// through its route's recovery handle: the comment, whose mentions deliver it.
 type commentRecovery struct {
 	CommentID string `json:"comment_id"`
 }
@@ -758,10 +760,10 @@ func (s *server) resolveCommentDeliveries(
 // comment's mentions whatever the comment's thread or anchor: the issue's claimant is a session
 // (the outbox's addClaimantRoute), the ask the comment replies to by askID has a follower
 // (addFollowerRoutes), or the issue's primary document credits a session
-// (addPrimaryDocumentAuthors, which reads the credits through the outbox's documentCreditsSQL
-// and sessionCreditSQL; the query below reads them the same way). Like the route, these are read
-// before the transaction and not rechecked under the lock: the outbox reads them again when it
-// publishes in any case.
+// (addPrimaryDocumentAuthors, which reads the credits through threadreach.DocumentCreditsSQL and
+// threadreach.SessionCreditSQL; the query below reads them the same way). Like the route, these
+// are read before the transaction and not rechecked under the lock: the outbox reads them again
+// when it publishes in any case.
 func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *string) (commentRoute, bool, error) {
 	if owner.IssueKey == nil {
 		return commentRoute{}, false, nil
@@ -864,13 +866,13 @@ func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, r
 
 // createCommentFor answers a comment create of /api/v1, its body read off the request: the comment
 // writeComment writes on owner.
-func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner) {
+func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner, handle recoveryHandle[commentRecovery]) {
 	var input commentInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, input)
+	s.writeComment(w, r, owner, input, handle)
 }
 
 // writeComment writes the comment input asks on owner, once the route has read its body, and
@@ -878,7 +880,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 // /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
 // createArtifactCommentV2).
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, handle recoveryHandle[commentRecovery]) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.
@@ -919,7 +921,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	// A mention is a reference, so who this comment names is in its body (R4): the parties are
 	// read beside any the request's own array carries. The grammar alone answers them
-	// (text.ExtractAt, the reading text.Mentions itself begins with), so this costs no query:
+	// (text.ExtractAt, the reading mentions.Mentions itself begins with), so this costs no query:
 	// a resolver can only add the issue a bare key names and the ask a `#id` names, and rewrite
 	// an ask, comment, message or block id written short, and none of those is a party. A bare
 	// key and a short id do change what a resolving read answers - a `#id` would not, the
@@ -1065,7 +1067,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// (replayComment), however this request ends; a repeat that took the key over meanwhile
 	// refuses it, and the comment rolls back.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
+		return handle.queue(r.Context(), b, commentRecovery{CommentID: rowID})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1205,17 +1207,6 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 		events = append(events, event)
-	}
-	if comment.AskID != nil || comment.ReplyTo != nil {
-		if login := directPersonLogin(comment.Author); login != "" {
-			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(r.Context(), b, "", login, commentThread(comment), comment.CreatedAt)
-				return nil
-			}); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
 	}
 	event, err := s.queueCommentCreated(
 		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored,

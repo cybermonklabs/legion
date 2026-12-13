@@ -189,6 +189,28 @@ export function identifyBrowserUser(login: string | undefined, signingOut?: stri
   liveTimings.cancelLiveDraws();
 }
 
+const firstScreenHolds = new Set<{ readonly screen: BrowserScreen }>();
+
+/** The page has settled without content to time. Ends the current visit's watch for `screen`
+ *  without a mark, and starts none for a visit of `screen` while the hold stands: a page's layout
+ *  effect can run before the app's effect starts the visit. The page releases the hold with the
+ *  function this returns, when its content changes or it unmounts. */
+export function holdFirstScreenWithoutContent(screen: BrowserScreen): () => void {
+  const hold = { screen };
+  firstScreenHolds.add(hold);
+  if (visit?.screen === screen) cancelFirstScreen?.();
+  return () => {
+    firstScreenHolds.delete(hold);
+  };
+}
+
+function firstScreenHeld(screen: BrowserScreen): boolean {
+  for (const hold of firstScreenHolds) {
+    if (hold.screen === screen) return true;
+  }
+  return false;
+}
+
 /** The time a new visit's first screen is measured from, or undefined when nothing times it. */
 function visitStart(
   path: string,
@@ -234,7 +256,15 @@ export function startBrowserVisit(
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
-  if (screen === undefined || start === undefined || main === null || document.hidden) return;
+  if (
+    screen === undefined ||
+    start === undefined ||
+    main === null ||
+    document.hidden ||
+    firstScreenHeld(screen)
+  ) {
+    return;
+  }
   route.firstScreenStart = start;
   cancelFirstScreen = draws.waitForFirstScreen(
     (visibility) => stillHere(route, visibility),

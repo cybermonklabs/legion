@@ -1,11 +1,11 @@
-import { isLegionRole, type LegionRole } from "@legion/contracts";
+import { isStepRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
 
 export type LegionSessionKind =
   | { kind: "controller" }
   | { kind: "root-architect"; tree: string }
-  | { kind: "phase-worker"; role: LegionRole; tree: string; issue: string }
+  | { kind: "phase-worker"; role: LegionStepRole; tree: string; issue: string }
   | { kind: "not-legion" };
 
 export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
@@ -21,8 +21,8 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
 
   if (env.LEGION_ROLE === undefined) return { kind: "not-legion" };
 
-  if (!isLegionRole(env.LEGION_ROLE)) {
-    throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not a Legion role`);
+  if (!isStepRole(env.LEGION_ROLE)) {
+    throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
   }
   const tree = requiredEnvironment(env, "LEGION_TREE");
   const issue = requiredEnvironment(env, "LEGION_ISSUE");

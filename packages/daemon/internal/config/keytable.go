@@ -118,11 +118,11 @@ func roundCap(value *yaml.Node, key string) (*int, error) { return readPositiveI
 // order `legion config reference --json` prints them in: the project and where the daemon keeps
 // its state and listens, how many issues run at once, the controller, the deployment's
 // instructions and its owners' plan guidance, the agents' Oh My Pi and its credentials, the
-// endpoints and token files, the projects, the repository renames, the hooks, the design gate and
-// the GitHub Apps, the runtime block, the per-role overrides and the capability decisions, the
-// wake pacing and the quiet-worker timers, the workflow limits, and the supervision budgets and
-// timers. It is not the order of `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer
-// keys in an order of its own.
+// endpoints and token files, the projects, the repository renames, the repositories the push step
+// runs for, the hooks, the design gate and the GitHub Apps, the runtime block, the per-role
+// overrides and the capability decisions, the wake pacing and the quiet-worker timers, the
+// workflow limits, and the supervision budgets and timers. It is not the order of
+// `deploy/kubernetes/daemon/legion.yaml.example`, which names fewer keys in an order of its own.
 //
 // A row that names a Positive is finished here rather than written out: its Default is that row's
 // number as an operator reads it, and its Read is that row's own reader, so a positive-integer
@@ -295,6 +295,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRepositoryRenames, func(f *fileConfig, v []ghrepo.Rename) { f.RepositoryRenames = v }),
 		},
 		{
+			Name: prepushRepositoriesKey, Default: "none: no push runs the push step", RequiredBy: "no",
+			Description: "The repositories a push from a Legion pod runs the push step for, each a repository URL: a github.com one matches a push to that owner and name, compared without case, in any spelling git writes it in, and any other matches a push to that exact URL; the daemon writes the list into every role's gh bundle as the read-only `prepush-repositories.txt`, a pod made before the key reads none and so trusts none until its next pod, and with no key, or `prepush_repositories: []`, no repository is trusted.",
+			Read:        reads(readPrepushRepositories, func(f *fileConfig, v []string) { f.PrepushRepositories = v }),
+		},
+		{
 			Name: leakCheckKey, Default: "`LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment; with neither, the deployment runs no shared leak check", RequiredBy: "no",
 			Description: "The deployment's shared public leak check: the repository it is published from by tag, which the daemon reads at the worker image's pin and pushes to every pod, and the check's manifest digest, one sha256 over every file it runs from; with no check named, role pods start without one and no write is refused for its absence.",
 			Read:        reads(readLeakCheck, func(f *fileConfig, v *fileLeakCheck) { f.LeakCheck = v }),
@@ -313,6 +318,16 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
 			Description: "The implement App (the implementer's and merger's identity) and the review App (every other role's), each with its id and its private key, from which the daemon mints every agent's GitHub token, which carries that App's permissions over every repository its installation holds (INFRA-2543).",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
+		},
+		{
+			Name: "git_base_url", Default: "`https://github.com`: every clone and fetch reaches GitHub, and each clone's origin remote names it", RequiredBy: "no",
+			Description: "The https base URL of the git server the deployment's repositories live on, under which `<owner>/<name>` is each repository: every clone, fetch and repository-cache fill reaches it, and each clone's origin remote, which the roles fetch from and push to, names it, an existing clone's included at its next provision. It takes no user information, query or fragment, and no scheme but https. GitHub's REST and GraphQL APIs are not moved by it.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.GitBaseURL = v }),
+		},
+		{
+			Name: "git_ca_file", Default: "git trusts the system's certificate authorities alone", RequiredBy: "no",
+			Description: "A PEM bundle of the certificate authorities git trusts for `git_base_url` and for no other host, which the daemon reads at boot and hands to every launch, pod workspace-init and repository cache; it is refused without `git_base_url`. The bundle reaches each git as `http.<git_base_url>/.sslCAInfo`, a defence of the deployment's processes and not a boundary against a role, which runs as the same user and sets the environment of the git it starts.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.GitCAFile = v }),
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
@@ -373,7 +388,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of reported background work or an activity hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the daemon notifies the architect of a running activity report or a turn/send hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -408,7 +423,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "review_round_cap", Default: "`3`", RequiredBy: "no",
-			Description: "How many counted review rounds an issue's task takes (`recordRound` in `internal/workflow/review.go` counts them, less the conflict rounds) before the daemon posts a message on the issue, sends the architect a `pr-blocked` notice and prompts each agent of the task's implementation, testing and review steps, on its role topic, to agree on one list of the open findings, once for each value the cap holds; the prompt is kept for its agent as a hook's words are, waking a role whose pod was released. The cap moves nothing: the work goes on, and the architect decides what to do.",
+			Description: "How many counted review rounds an issue's task takes (`recordRound` in `internal/workflow/review.go` counts them, less the conflict rounds) before the daemon posts a message on the issue and prompts each agent of the task's planning, implementation, testing and review steps, on its role topic, to revise the plan with the architect's choice of remedy and finish it together on Envoy in place of another review round, once for each value the cap holds, and sends the architect a `pr-blocked` notice at that round and at each counted round after it; the prompt is kept for its agent as a hook's words are, waking a role whose pod was released. The cap moves nothing: the work goes on, and the architect decides what to do.",
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.ReviewRoundCap = v }),
 		},
 		{
@@ -639,8 +654,8 @@ var nestedKeys = []memberGroup{
 			Description: "Who works the production check a merge closing one of this project's issues opens: `tester`, who takes its first look in the live session while the issue's other claims retire, or `off`, which opens none."},
 		{Name: "slack_channels", Default: "no channel's mentions reach the project", RequiredBy: "no",
 			Description: "The Slack channels whose mentions of the Legion app reach this project's controller, which answers in the thread; it needs `controller: daemon` and the secrets broker, and a channel belongs to one project."},
-		{Name: "watched_workflows", Default: "`[]`: the project's controller watches no workflow", RequiredBy: "no",
-			Description: "The workflows whose completed runs on their repository's default branch reach this project's controller, each `<owner>/<repo>/<file>` (a file of `.github/workflows/`, ending in `.yml` or `.yaml`) optionally followed by `@` and the trigger events that count, comma-separated; an entry with no `@` watches `schedule` runs alone. Write the owner and the repository as GitHub spells them (`gh api repos/<owner>/<repo> --jq .full_name`): a topic is case-sensitive, so an entry spelled otherwise hears nothing. A run a pull request names never reaches the controller. Needs no `controller` setting, runtime or secrets broker."},
+		{Name: "watched_workflows", Default: "`[]`: no workflow is watched", RequiredBy: "no",
+			Description: "The workflows whose runs on their repository's default branch are watched, each `<owner>/<repo>/<file>` (a file of `.github/workflows/`, ending in `.yml` or `.yaml`) optionally followed by `@` and the trigger events that count, comma-separated; an entry with no `@` watches `schedule` runs alone. The daemon sends each failed run to its alert route: a run fails when it ends `failure`, `timed_out`, `startup_failure` or `cancelled`, and a cancelled run is quiet when a newer run of the workflow on the same branch, of an event the entry names, started before it ended. A failed run reaches no one while `LEGION_ALERT_TOPIC` names no topic; it never goes to the controller. Write the owner and the repository as GitHub spells them (`gh api repos/<owner>/<repo> --jq .full_name`): a topic is case-sensitive, so an entry spelled otherwise hears nothing. A run a pull request names is never watched. Needs no `controller` setting, runtime or secrets broker."},
 	}},
 	{Path: "projects.<KEY>.memory", Members: []member{
 		{Name: "mode", Default: "`off`", RequiredBy: "no",

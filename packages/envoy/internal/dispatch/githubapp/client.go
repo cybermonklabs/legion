@@ -121,7 +121,7 @@ const LimitRecordTimeout = 5 * time.Second
 // It keeps the caller's values, so a keyed request's commit step (store.WithBeforeCommit, which
 // api's request keys install) still runs in the ledger write: while the request's attempt holds
 // its key, the write marks that key committed, as ratelimit's Record says. An attempt that has
-// lost its key, past api's keyedHandlerLimit, has the mark refused, and the write of the limit
+// lost its key, past contracts.IdempotencyRunLimit, has the mark refused, and the write of the limit
 // with it.
 func (c *Client) limitRecordContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
@@ -402,11 +402,13 @@ func WithLimits(limits Limits) Option {
 // passed. Every installation token the client mints is registered with its installation, so each
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
-// mint knows whose token it is. Every client of one process that calls with installation tokens
-// takes the one Counter, as Dispatch's two do (the API's, which the architecture importer and the
-// delivery intakes and reconcile share, and the CI reconcile's), because GitHub budgets the
-// installation and the reading reports what the process spent of it, whichever client spent it. A
-// nil counter counts nothing, which is a client built without the option.
+// mint knows whose token it is. Every call the client's App JWT signs is marked as that App's
+// in the REST transport (githubrate.WithApp), so it is counted under the App and among the
+// App's calls, and each App JWT the client signs is registered as an App credential
+// (githubrate.Counter.RegisterApp), which the native cost receipts name it by. Every client of one
+// process that calls GitHub takes the one Counter, so each call is counted once and an
+// installation's counts hold the calls every client made with its tokens. A nil counter counts
+// nothing, which is a client built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
@@ -462,6 +464,10 @@ type Client struct {
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
+	// rateApp is the id the REST transport marks each call the client's App JWT signs with for the
+	// counter (githubrate.WithApp): the numeric id where the configuration names one, else the
+	// client ID, the one id the JWT itself names (an end-to-end App has no numeric id).
+	rateApp string
 	// limitClock is the clock a rate-limited answer's wait is read against (limitNow), and the
 	// clock the write of that limit to the shared ledger is bounded on (limitRecordContext):
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
@@ -601,10 +607,14 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		// call's context. A caller can set a shorter bound on the context it passes.
 		http:           &http.Client{},
 		now:            time.Now,
+		rateApp:        app.ClientID,
 		limitClock:     clock.Real(),
 		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
+	}
+	if app.ID > 0 {
+		c.rateApp = strconv.FormatInt(app.ID, 10)
 	}
 	for _, option := range options {
 		option(c)
@@ -624,7 +634,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 // as iss (it is the one identifier LoadAppFromEnv requires; the numeric App ID
 // is optional and zero in e2e).
 func (c *Client) appJWT() (string, error) {
-	return githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+	token, err := githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+	if err == nil {
+		c.rate.RegisterApp(token)
+	}
+	return token, err
 }
 
 // Installation resolves the App installation covering owner/repo and checks
@@ -1009,9 +1023,13 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
 // returning GitHub's complete JSON response body (an `{data, errors}` envelope the caller
-// decodes) when it fits within the response limit. Some GitHub Apps' installation tokens can read
-// a repository's REST endpoints but are refused by the REST `/search/issues` endpoint for a
-// private repository ("cannot be searched... do not have permission") -- GraphQL's `search`
+// decodes) when it fits within the response limit. If reading fails, it retains the received
+// bytes, status and headers beside the error, so native receipts can retain any received price
+// without hiding the transfer failure.
+//
+// Some GitHub Apps' installation tokens can read a repository's REST endpoints but are refused
+// by the REST `/search/issues` endpoint for a private repository ("cannot be searched... do not
+// have permission") -- GraphQL's `search`
 // connection does not share that restriction, which is why delivery/github_prs.go's merged-PR
 // search uses this instead of REST search.
 //
@@ -1064,7 +1082,9 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 		}
 	}
 	target := c.base + "/graphql"
+	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
 	body, status, header, err := c.send(ctx, installation, target, token, payload)
+	retainPrice(body)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1359,14 +1379,25 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 }
 
 // OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset (githubrate.Counter.Own): the calls of every
-// client that counts on this client's Counter, which in Dispatch is the whole process's. Both are
-// empty, never nil, for a client built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql map[string]int) {
+// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls cost by
+// caller kind, all three read at once (githubrate.Counter.OwnWithPoints): the calls of every
+// client that counts on this client's Counter, which in Dispatch is the whole process's. All three
+// are empty, never nil, for a client built without one (WithRateCounter).
+func (c *Client) OwnCalls(installationID int64) (core, graphql, points map[string]int) {
 	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}
+		return map[string]int{}, map[string]int{}, map[string]int{}
 	}
-	return c.rate.Own(strconv.FormatInt(installationID, 10))
+	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10))
+}
+
+// AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
+// caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
+// the whole process's. It is empty, never nil, for a client built without a Counter.
+func (c *Client) AppJWTCalls() map[string]int {
+	if c == nil || c.rate == nil {
+		return map[string]int{}
+	}
+	return c.rate.AppJWT()
 }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation
@@ -1405,7 +1436,8 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 // send sends the GraphQL query and applies the installation's shared limit before starting
-// the per-call timeout. GraphQL reads and records limits in the answer separately.
+// the per-call timeout. It retains received bytes beside a read error so GraphQL can record
+// a received price before returning the error. GraphQL reads and records limits separately.
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte) ([]byte, int, http.Header, error) {
 	if held := c.heldLimit(ctx, scope); held != nil {
 		noteFailure(ctx, held)
@@ -1433,12 +1465,12 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
-		return nil, 0, nil, err
+		return responseBody, response.StatusCode, response.Header, err
 	}
 	if len(responseBody) > responseLimit {
 		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: responseLimit, Endpoint: method + " /graphql"})
 		noteFailure(ctx, err)
-		return nil, 0, nil, err
+		return responseBody, response.StatusCode, response.Header, err
 	}
 	// An outage status (httpoutage.Is: a 408 or a 5xx) and a 401 say GitHub could not answer
 	// or did not take the App's credentials; its 429 is a limit, noted as one. Every other status, a

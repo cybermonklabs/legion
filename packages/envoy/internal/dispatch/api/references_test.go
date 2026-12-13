@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -437,7 +439,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -562,7 +564,7 @@ func newReadHold(t *testing.T) (*readHold, <-chan struct{}, func()) {
 	hold := &readHold{held: make(chan struct{}), release: make(chan struct{})}
 	var once sync.Once
 	release := func() { once.Do(func() { close(hold.release) }) }
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return hold, hold.held, release
 }
 
@@ -638,9 +640,9 @@ func requireReadEndedAtItsBudget(t *testing.T, trace *closureReadTrace, what str
 	case !read.rolledBack:
 		t.Errorf("%s never rolled back its read's transaction on the read's connection", what)
 	}
-	var timeout *pgconn.PgError
-	if !errors.As(read.err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
-		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (57014) that its budget sets, not its context", what, read.err)
+	state := store.ReadSQLState(read.err)
+	if !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (%s) that its budget sets, not its context", what, read.err, pgerrcode.QueryCanceled)
 	}
 	return read.budgets
 }
@@ -699,7 +701,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	// No document settles during the test (pastTheRun), so no write of the server's own waits on
 	// events with a connection of the pool.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -761,6 +763,17 @@ func (r *recordingTx) Query(ctx context.Context, sql string, args ...any) (pgx.R
 func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.Tx.QueryRow(ctx, sql, args...)
+}
+
+// The deployment's own bound is the documented one: the references routes' descriptions promise
+// one 2 s budget for the read, and the literal, not the constant, is the pin. It reads the server
+// register mounts, which is the only one a deployment runs, so a test server's own bound cannot
+// hide a fallback that changed.
+func TestTheDeploymentsReferencesClosureAllowanceIsTheDocumentedBound(t *testing.T) {
+	t.Parallel()
+	if got := register(http.NewServeMux(), t.Context(), Deps{}).referencesClosureAllowance(); got != 2*time.Second {
+		t.Fatalf("the server a deployment runs bounds an issue's references read at %s, want 2s as the route descriptions promise", got)
+	}
 }
 
 // The budget function of the read's statements (setStatementBudget) refuses with the bound's
@@ -1854,7 +1867,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	if err != nil {
 		t.Fatalf("begin the lower event's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	low := mention(open, firstIssue.Key, first)
 	committed, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -2141,7 +2154,8 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 
 // A spec seeded at issue creation that cites an issue in bold, another project's issue in a code
 // span and a third project's issue as an autolink, which the spec stores as a link whose text is
-// its target, mentions all three. The source of each mention is the spec document, not the issue
+// its target, mentions all three: an address names its target wherever it is written, a code
+// span included (text.Indexed). The source of each mention is the spec document, not the issue
 // that owns it: the issue node writes no mention, and each target's backlink names the spec's
 // block holding it.
 func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T) {

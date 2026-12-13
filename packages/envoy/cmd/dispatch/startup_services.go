@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -50,13 +52,21 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+	// The process's one identity cache: the request identity (and the document service, which
+	// shares it) keeps each sign-in's answer there, and the API each personal token's, for at most
+	// identity.IdentityCacheTTL, and every writer that ends a credential drops its entry there.
+	identityCache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	// The document service reads the request identity through the API's timing of a document
+	// socket's upgrade (api.DocumentSocketIdentity): its Login is that upgrade's one resolution of
+	// its caller, and the time it takes is served on /metrics as the API's own resolutions are
+	// (envoy_dispatch_auth_duration_seconds). The API, built below, reads requestIdentity itself.
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
-		Identity:    requestIdentity,
+		Identity:    api.DocumentSocketIdentity(requestIdentity),
 		BuildCommit: buildCommit,
 	})
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
@@ -79,6 +89,7 @@ func (startup *startupState) prepareServices() {
 	startup.signingKey = signingKey
 	startup.sessions = sessions
 	startup.requestIdentity = requestIdentity
+	startup.identityCache = identityCache
 	startup.broker = broker
 	startup.documentService = documentService
 	startup.specForm = specForm
@@ -88,7 +99,7 @@ func (startup *startupState) configureRuntime() {
 	boot, ctx := startup.boot, startup.ctx
 	signingKey, webDistDir := startup.signingKey, startup.webDistDir
 	dashboardBuild, people, sessions := startup.dashboardBuild, startup.people, startup.sessions
-	requestIdentity, signIn := startup.requestIdentity, startup.signIn
+	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
 	specForm, broker, renames := startup.specForm, startup.broker, startup.renames
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
@@ -136,13 +147,17 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which the three GitHub clients of the process that call with an installation token
-	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
-	// importer and the delivery intakes and reconcile share, the CI reconcile's, and the merge-group
-	// cancel App's (mergeGroupCancelClient), whose installation the reading lists no line of. The
-	// webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
-	// installation, so it counts on nothing.
+	// kind, which every GitHub client of the process counts on, the rate reading reports
+	// (runRateReading) and the GitHub series on /metrics record (api.RegisterGitHubCalls, below):
+	// the API's, which the architecture importer and the delivery intakes and reconcile share, the
+	// CI reconcile's, the merge-group cancel App's (mergeGroupCancelClient), whose installation the
+	// reading lists no line of, and the webhook redelivery sweep's, whose calls the App's JWT signs
+	// and the counter counts under the App, since GitHub charges them to no installation.
 	gitHubCalls := githubrate.NewCounter()
+	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	gitHubCalls.SetReceiptStream(receipts)
+	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
@@ -157,6 +172,7 @@ func (startup *startupState) configureRuntime() {
 		People:         people,
 		Sessions:       sessions,
 		Identity:       requestIdentity,
+		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
 		ServerURL:      serverURL,
@@ -180,6 +196,9 @@ func (startup *startupState) configureRuntime() {
 	// this process's evaluator judges by.
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
+	if boot.MergeWindowWorkerURL != "" {
+		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
+	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
@@ -210,6 +229,10 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
+	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
+	// first GitHub client is built and the first loop that calls GitHub starts: a call the
+	// counter sees before its recorder is set is in no series.
+	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -335,13 +358,19 @@ func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) 
 
 // bootTask runs task, a repair the boot makes before it serves, bounded by timeout on clk, and logs
 // what it reports: the counts task returns under done at INFO, or, when task fails or runs out of
-// time, those counts and the error under failed at ERROR. Either way the start goes on.
+// time, those counts and the error under failed at ERROR. Document refusal chains use a safe
+// group that also retains joined operational causes; other errors keep their full diagnostics.
+// Either way the start goes on.
 func bootTask(ctx context.Context, clk bootClock, timeout time.Duration, failed, done string, task func(context.Context) ([]any, error)) {
 	taskCtx, cancel := clk.WithTimeout(ctx, timeout)
 	defer cancel()
 	counts, err := task(taskCtx)
 	if err != nil {
-		slog.Error(failed, append(counts, "error", err)...)
+		logged := slog.AnyValue(err)
+		if docs.RefusalClass(err) != "" {
+			logged = docs.LoggedFault(err)
+		}
+		slog.Error(failed, append(counts, "error", logged)...)
 		return
 	}
 	slog.Info(done, counts...)
@@ -375,10 +404,16 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
+	built.IssueCreateScope = boot.IssueCreateScope
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
+	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
+	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
+	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
+	built.DefineBound = boot.DefineBound
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached

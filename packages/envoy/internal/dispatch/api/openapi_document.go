@@ -66,7 +66,28 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 // each hook's operation x-test-hook so a reader of the document can tell them apart
 // (openAPIHookRoutes).
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
-	routes := openAPIRoutes(version)
+	return openAPIDocumentFor(version, openAPIRoutes(version))
+}
+
+// renderV2OpenAPIDocument is the /api/v2 document of routes, the /api/v2 routes one server mounts,
+// written by the emitter RenderOpenAPI uses, each test hook among them marked x-test-hook. It fails
+// on the emitter's own failures. The checks over both documents of the tables (openAPIDocuments)
+// stay with RenderOpenAPI: they hold the tables, not one server's mounts.
+func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
+	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
+	if err != nil {
+		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
+	}
+	if failures := emitter.failures; len(failures) > 0 {
+		sort.Strings(failures)
+		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", strings.Join(slices.Compact(failures), "\n\t"))
+	}
+	return encodeOpenAPISpec(apiV2, spec)
+}
+
+// openAPIDocumentFor builds the document of version from routes: the table for a committed file
+// or a server's mounts for the served one. It marks the test hooks among them x-test-hook.
+func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)
 	for _, body := range bothDirections {
 		emitter.fail("%s is reflected both as a request body and as a response, and one schema "+
@@ -93,8 +114,9 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks " +
 				"(SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
-				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
-				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
+				"/api/v1 shape, so their write operations list only WRITE_CONFLICT and reads list no " +
+				"x-refusal-codes; a query key they do not declare is not refused, and their PUT and DELETE " +
+				"take no Idempotency-Key. " +
 				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
 				"Go struct answers declares each member it can hold and, unless its type writes its own " +
 				"JSON (such as AskApproval), no other.")

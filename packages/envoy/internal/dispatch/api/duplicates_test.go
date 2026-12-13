@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -124,11 +125,11 @@ func requireAnsweredCreate(t *testing.T, response *httptest.ResponseRecorder) mo
 }
 
 // createdSuggestions is a create's advice.suggestions, as a client reads them.
-func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) model.Suggestions {
+func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) displaymodel.Suggestions {
 	t.Helper()
 	return decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
 }
@@ -455,7 +456,7 @@ func TestCreateIssueDuplicateIgnoresACitedIssueKey(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
-	// The new text shares nothing with the cited issue but its key, which `skill://dispatch-first`
+	// The new text shares nothing with the cited issue but its key, which `skill://using-dispatch`
 	// tells a filer to write down. The key is the rarest lexeme in the project, so a gate that
 	// scored it would refuse this create.
 	second := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{

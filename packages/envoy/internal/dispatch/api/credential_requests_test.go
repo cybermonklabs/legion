@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -66,7 +68,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(t.Context()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(t.Context()) })
 	seedPeople(t, database, "alice", "bob")
 	depsInput := DepsInput{
 		Store:       database,
@@ -85,7 +87,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 
@@ -138,6 +140,92 @@ func TestCredentialRoutesAnswerFeatureOffWithNilClient(t *testing.T) {
 			}](t, response)
 			if answer.Code != "FEATURE_OFF" {
 				t.Fatalf("code = %q, want FEATURE_OFF", answer.Code)
+			}
+		})
+	}
+}
+
+func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
+	// Not parallel: captureLog replaces the default logger.
+	var brokerCalls atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		brokerCalls.Add(1)
+		WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	testcleanup.Add(t, broker.Close)
+	configured := newCredentialTestHandler(t, broker.URL)
+	unconfigured := newCredentialTestHandler(t, "")
+	configuredToken := mintPersonalToken(t, configured, "alice", actingTokenName, nil).Token
+	unconfiguredToken := mintPersonalToken(t, unconfigured, "alice", actingTokenName, nil).Token
+	code := map[string]any{"code": "ABCD-1234"}
+	for _, route := range []struct {
+		method, path     string
+		body             any
+		notesActingAgent bool
+		withoutBroker    string // successful body; empty means FEATURE_OFF
+	}{
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, true, ""},
+		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, false, ""},
+		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/machine-logins", nil, false, ""},
+		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/signins", nil, false, ""},
+		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, false, "null"},
+		{http.MethodGet, "/api/v1/credentials/capabilities", nil, false, `{"machine_code_page":false,"dispatch_sign_in":false}`},
+		{http.MethodGet, "/api/v2/credential-requests", nil, false, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, true, ""},
+		{http.MethodPost, "/api/v2/machine-login-lookups", code, true, ""},
+		{http.MethodGet, "/api/v2/credential-grants", nil, false, ""},
+		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, true, ""},
+		{http.MethodGet, "/api/v2/machine-logins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, true, ""},
+		{http.MethodGet, "/api/v2/me/signins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, true, ""},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			logged := captureLog(t)
+			separator := "?"
+			if strings.Contains(route.path, "?") {
+				separator = "&"
+			}
+			target := route.path + separator + "session=" + actingSession
+			calls := brokerCalls.Load()
+			on := agentRequest(t, configured, route.method, target, route.body, configuredToken)
+			if on.Code != http.StatusOK && on.Code != http.StatusNoContent {
+				t.Fatalf("with broker: status = %d, want success: %s", on.Code, on.Body.String())
+			}
+			if got := brokerCalls.Load() - calls; got != 1 {
+				t.Fatalf("with broker: %d broker calls, want 1", got)
+			}
+
+			off := agentRequest(t, unconfigured, route.method, target, route.body, unconfiguredToken)
+			if route.withoutBroker == "" {
+				want := errorBody{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || decodeBody[errorBody](t, off) != want {
+					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
+				}
+			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {
+				t.Fatalf("without broker: status = %d, body = %s, want 200 %s", off.Code, body, route.withoutBroker)
+			}
+
+			lines := accessLines(t, logged)
+			if len(lines) != 2 {
+				t.Fatalf("access log = %q, want one line per request", lines)
+			}
+			want := []string{"caller_kind=token", "caller=alice"}
+			if route.notesActingAgent {
+				want = []string{"caller_kind=session", "caller=" + actingSession, "credential=token:alice"}
+			}
+			for i, line := range lines {
+				for _, field := range want {
+					if !strings.Contains(line+" ", " "+field+" ") {
+						t.Fatalf("request %d: access line %q does not carry %q", i+1, line, field)
+					}
+				}
 			}
 		})
 	}
@@ -236,7 +324,7 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(responseBody))
 	}))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 	return rig
 }
 
@@ -457,7 +545,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				}
 				WriteJSON(w, http.StatusOK, answer)
 			}))
-			t.Cleanup(broker.Close)
+			testcleanup.Add(t, broker.Close)
 			handler := newCredentialTestHandler(t, broker.URL)
 			for _, row := range machineCredentialRelays(id, "ABCD-2345", "deny") {
 				body := row.body
@@ -743,7 +831,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		delete(signIns, id)
 		_, _ = w.Write([]byte(`{"state":"revoked","tokens_ended":1}`))
 	}))
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 	handler := newCredentialTestHandler(t, broker.URL)
 
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "alice")

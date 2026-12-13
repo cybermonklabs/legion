@@ -6,10 +6,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration and write-only test seams.
+// serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
+// warned of a lone carriage return.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,
@@ -19,9 +21,12 @@ type serverWriteState struct {
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
 	// unguardedReplacements counts the document replacements stored naming no token
-	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
-	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
+	// (noteUnguardedReplacement), documentRepairs the repairs of documents outside the Proof
+	// schema (noteDocumentRepair), and unguardedFileReplacements the file and picture
+	// replacements stored naming no token (noteUnguardedFileReplacement); nil, which counts
+	// nothing, where Deps.Metrics is nil.
 	unguardedReplacements     *metrics.Counter
+	documentRepairs           *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
 	// inboxStatementBound overrides the statement_timeout of the mark-all's and the dismissal's
 	// transactions (boundInboxStatements); zero, which every server the deployment builds leaves
@@ -47,7 +52,7 @@ type serverWriteState struct {
 	claimWalkBound time.Duration
 	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
 	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
-	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
+	// how long a handler runs (IdempotencyRunLimit); zero, which every server the deployment builds
 	// leaves them, keeps those. The renewal and the run bound run on the server's clock
 	// (Deps.Clock), so a test that needs a renewal or the bound moves that clock. Only a test sets
 	// these: one that ages a lease in the database itself sets the renewal past the run, so no
@@ -85,10 +90,22 @@ type serverWriteState struct {
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
 	slowWriteRuns sync.Map
+	// conflictHook holds the private fault cases and attempt traces, only with TestHooksEnabled.
+	conflictHook *writeConflictHook
+	// writeAttemptsRetried counts extra handler runs after a database conflict, by route.
+	writeAttemptsRetried *metrics.Counter
+	// writeConflicts counts requests answered with WRITE_CONFLICT, by route.
+	writeConflicts *metrics.Counter
+	// writeAttemptDelay lets tests choose the wait before another attempt.
+	writeAttemptDelay func() time.Duration
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// TestHooksEnabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
+	// return in a write's identifier, which every route it mounts warns through (routeHandler,
+	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.
+	loneCRCallers auth.CallerLog
 }

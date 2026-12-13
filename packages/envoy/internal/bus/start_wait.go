@@ -260,7 +260,10 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 // the last miss with ctx's cause wrapped beside it, in an error that says the member had not
 // applied what ("the bucket", "the stream") when the wait ended, so its caller wraps one error
 // however the wait ended: between two reads, or during a read that ctx cut. Any other error, a
-// refusal included, is returned at once: only a member that has not caught up is waited out.
+// refusal included, is returned at once: only a member that has not caught up is waited out. The
+// first miss logs waiting to logger, the WARN that says a start waited and for what: named, the
+// caller's attribute naming the bucket or the stream, then the miss and the pause before the next
+// read, as awaitStream logs its first read that is short.
 func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting string, named slog.Attr, missing func(error) bool, read func() (T, error)) (T, error) {
 	var lastMiss error
 	for attempt := 1; ; attempt++ {
@@ -463,19 +466,23 @@ func (r *readLimit) answered(took time.Duration) {
 // limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
 // limit's clock and then abandoned, its answer dropped (Bounded), and it sets limit for the next
 // read of the run from what this one came to: a read the server left unanswered (lost) or one it
-// answered (answered), an error of the server's included, its time read on the same clock. answered
-// is false when the limit or ctx passed first, and wait is the limit the read had, so a caller's
-// error names it. Its callers are the reads a start makes of one request, sent again while
-// unanswered (readAgain), and the reads of a wait on a stream (awaitStream).
+// answered (answered), an error of the server's included, its time read on the same clock. A read
+// lost with its connection or refused while it reconnects leaves the limit as it was: neither says
+// how long the server takes to answer. answered is false when the limit or ctx passed first, and
+// wait is the limit the read had, so a caller's error names it. Its callers are the reads a start
+// makes of one request, sent again while unanswered (readAgain), and the reads of a wait on a
+// stream (awaitStream).
 func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, error)) (value T, wait time.Duration, answered bool, err error) {
 	wait = limit.limit
 	readCtx, cancel := limit.clock.WithTimeout(ctx, wait)
 	defer cancel()
 	sent := limit.clock.Now()
 	value, answered, err = Bounded(readCtx, nil, read)
-	if !answered || unanswered(err) {
+	switch {
+	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
+	case !answered || unanswered(err):
 		limit.lost()
-	} else {
+	default:
 		limit.answered(limit.clock.Now().Sub(sent))
 	}
 	return value, wait, answered, err

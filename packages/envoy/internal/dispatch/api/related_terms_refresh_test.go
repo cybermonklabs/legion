@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -321,7 +322,7 @@ func TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges(t *testing.T) {
 	`, issue.Key); err != nil {
 		t.Fatalf("write a comment: %v", err)
 	}
-	if result := testwait.Receive(t, "the check's refresh of the term statistics to end", srv.ensureSearchTermStats(project)); result.Err != nil {
+	if result := testwait.Receive(t, "the check's refresh of the term statistics to end", srv.ensureSearchTermStats(t.Context(), project)); result.Err != nil {
 		t.Fatalf("the check's refresh failed: %v", result.Err)
 	}
 	if queued := queuedChanges(t, database); queued != 0 {
@@ -554,7 +555,7 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a pool of one connection: %v", err)
 	}
-	t.Cleanup(raw.Close)
+	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
 	// The pass that empties the queue, so that the measured one has nothing to apply.

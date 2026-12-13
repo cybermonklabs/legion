@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -115,6 +116,11 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	moved := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil)))
 	failed := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
 		resultBody("k3", "fail", newHeadCommit, map[string]any{"failed": 1})))
+	// The superseded commit's pull requests have no stored answer yet. It has no compatibility
+	// currency until the background pass reads the owe; afterward the old client prints older.
+	currencyIs(t, readRawResults(t, handler, issue.Key, noCommitNamed), "k1", first.Result.ID,
+		"the superseded commit before its owed read", model.CommitUnknown, false, false, "")
+	readResultsAfterDrain(t, handler, issue.Key)
 	read := readRawResults(t, handler, issue.Key, noCommitNamed)
 	currencyIs(t, read, "k1", first.Result.ID,
 		"a result at the head a push replaced", model.CommitOtherCommit, false, false, "older")
@@ -228,7 +234,7 @@ func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 					words = fmt.Sprint(*row.wordsMoved)
 				}
 				t.Run(fmt.Sprintf("commit=%s/moved=%s/retracted=%t/%s", row.commit, words, retracted, verdict), func(t *testing.T) {
-					result := model.CheckResult{Verdict: verdict, Role: "tester", CheckWordsMoved: row.wordsMoved}
+					result := displaymodel.CheckResult{Verdict: verdict, Role: "tester", CheckWordsMoved: row.wordsMoved}
 					if row.commit != "absent" {
 						result.CommitStands = &model.ResultCommitStands{Answer: row.commit}
 					}
@@ -244,7 +250,7 @@ func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 					if currency != wantCurrency {
 						t.Errorf("currency=%q, want %q", currency, wantCurrency)
 					}
-					gate := passStandsOf(model.CheckBlock{Results: []model.CheckResult{result}}, comparison{})
+					gate := passStandsOf(displaymodel.CheckBlock{Results: []displaymodel.CheckResult{result}}, comparison{})
 					if gate.Answer != wantPass {
 						t.Errorf("pass_stands=%q, want %q", gate.Answer, wantPass)
 					}
@@ -307,6 +313,9 @@ func TestTheClientBeforeTheResultsContractPrintsCurrentAndOlder(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
 	recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil))
 
+	// The first read owes the superseded commit's pull requests, the delivery reconcile reads them
+	// (readResultsAfterDrain), and the read the client prints comes after that read landed.
+	readResultsAfterDrain(t, handler, issue.Key)
 	read := readRawResults(t, handler, issue.Key, noCommitNamed)
 	printed := oldClientResults(t, read)
 	texts := map[string]string{}

@@ -162,6 +162,7 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	for range 8 {
+		settleOwedPasses(r.t, r.pool, r.handlers...)
 		testrank.Drain(r.t, r.pool, r.handlers...)
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {

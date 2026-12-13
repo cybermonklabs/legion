@@ -41,17 +41,21 @@ func (r *seedRun) buildTermStatistics(ctx context.Context) error {
 	return nil
 }
 
-// reportTables are the tables the command prints a row count for, in the order it prints them.
+// reportTables are the tables the command prints a row count for, in the order it prints them:
+// each a table but document_block_history, the view that reads every block text a version
+// recorded, whichever table stores it.
 var reportTables = []string{
 	"projects", "issues", "issue_links", "issue_components",
 	"issue_component_members", "priority_nodes", "priority_tuples",
 	"architecture_snapshots", "components", "component_depends",
-	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
+	"artifacts", "artifact_versions", "document_blocks", "document_block_history",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
 	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
 	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
 	"events", "embeddings", "search_term_stats", "search_term_totals",
+	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
+	"issue_facts", "issue_facts_computed", "issue_filings",
 }
 
 // report prints every row count, every distribution the spec states as one, the measurement
@@ -157,7 +161,7 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 		{"document_blocks", expertPressBlocksCensus},
 		{"graph_nodes", 5_850_000},
 		{"graph_tuples", 28_400_000},
-		{"document_block_texts", 9_980_000},
+		{"document_block_history", 9_980_000},
 		{"artifact_versions", expertPressVersionsCensus},
 	} {
 		actual, estimate := counts[item.table], scaled(item.census, s.Scale)
@@ -214,8 +218,9 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			select artifact_id from artifact_versions group by artifact_id having count(*) = 28) v`},
 		{"versions per document", `select 'min=' || min(versions) || ' max=' || max(versions) || ' mean=' || round(avg(versions), 2)
 			from (select artifact_id, count(*) as versions from artifact_versions group by artifact_id) v`},
+		// The size is the latest version's text's (versions.Form.TextOf), counted in characters.
 		{"latest version size bands", `with latest as (
-			select distinct on (artifact_id) artifact_id, length(markdown) as bytes
+			select distinct on (artifact_id) artifact_id, length(` + r.form.TextOf("") + `) as bytes
 			from artifact_versions order by artifact_id, number desc
 		), banded as (
 			select case when bytes >= 100*1024 then '100-660 KB'
@@ -340,7 +345,8 @@ var wordRanks = []int{1, 5, 20, 100, 400, 1_500, 4_000, 7_000, 10_000, 13_000, 1
 // reportWords measures how many documents each candidate word is in, at their latest version,
 // and prints a rare word (fewer hits than api/search.go's per-arm limit, contracts.SearchKindDepth),
 // a medium one and a common one. The counts are measured rather than assumed: the English
-// stemmer, not the draw, decides what a tsvector finally holds.
+// stemmer, not the draw, decides what a tsvector finally holds. Each version's vector is read
+// through the accessor for the database's form (versions.Form.SearchOf).
 func (r *seedRun) reportWords(ctx context.Context) error {
 	words := make([]string, len(wordRanks))
 	for index, rank := range wordRanks {
@@ -348,7 +354,7 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	}
 	rows, err := r.database.Pool.Query(ctx, `
 		with latest as (
-			select distinct on (artifact_id) artifact_id, search
+			select distinct on (artifact_id) artifact_id, `+r.form.SearchOf("")+` as search
 			from artifact_versions order by artifact_id, number desc
 		)
 		select w.word, (select count(*) from latest where latest.search @@ plainto_tsquery('english', w.word))
@@ -445,6 +451,14 @@ func (r *seedRun) reportSubjects(ctx context.Context) error {
 	fmt.Fprintf(r.out, "  query vector                 the embedding of %s; read it with:\n", r.subject.QueryVectorRow)
 	fmt.Fprintf(r.out, "                               select embedding from embeddings where kind = '%s' and id = '%s'\n",
 		strings.Fields(r.subject.QueryVectorRow)[0], strings.Fields(r.subject.QueryVectorRow)[1])
+	if l := r.legion; len(l.issues) > 0 {
+		page := l.page()
+		large := l.trees[len(l.trees)-r.sizes.legionPageTrees()]
+		fmt.Fprintf(r.out, "  legion admission page        %s: %d open rows over %d trees, %d issues, %d of the project's %d observations, %d runs, %d plan nodes\n",
+			plan.projects[legionProject].Key, len(l.open), r.sizes.legionPageTrees(), page.Issues, page.Observations,
+			r.sizes.legionObservations(), page.Runs, page.PlanNodes)
+		fmt.Fprintf(r.out, "  legion large tree            %s with %d issues\n", plan.issues[l.first+large.root].Key, large.size)
+	}
 	fmt.Fprintf(r.out, "  server URL of every mention  %s\n", serverURL)
 	return nil
 }

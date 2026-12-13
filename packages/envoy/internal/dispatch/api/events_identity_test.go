@@ -17,10 +17,13 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -29,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,31 +46,32 @@ func (i *endableIdentity) Login(*http.Request) (string, error) {
 	return "alice@d.example", nil
 }
 
-// lookupHeartbeat is the heartbeat of the servers whose sockets close once their caller ends. It
-// runs on the server's clock, a fake the row moves one heartbeat at a time (driveHeartbeats), so
-// it is only the fake's step: a heartbeat comes when the row moves there and at no other moment.
-const lookupHeartbeat = time.Second
+// lookupCheck is the credential check of the servers whose sockets close once their caller ends
+// (Deps.CredentialCheck). It runs on the server's clock, a fake the row moves one check at a time
+// (driveHeartbeats), so it is only the fake's step: a check comes when the row moves there and at
+// no other moment. The identities here keep no identity cache, so each check looks its caller up.
+const lookupCheck = time.Second
 
 // serveLiveSockets serves deps on a test server whose live sockets' pings
 // (Deps.LiveSocketPingClock) and read deadlines (Deps.LiveSocketClock) run on fakes no one moves,
-// so no ping goes out and no pong the runner holds back ends a socket: the heartbeats that resolve
-// a socket's caller are the server's clock's alone, which the row moves.
+// so no ping goes out and no pong the runner holds back ends a socket: the checks that resolve a
+// socket's caller are the server's clock's alone, which the row moves.
 func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	t.Helper()
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server
 }
 
 // A person whose session ends (logout, a refresh the sign-in pool refuses, a lost group) stops
 // receiving the event feed they subscribed to while signed in: the live socket resolves them again
-// on each heartbeat (whileCallerResolves) and closes with 1008 at the first of those after they no
-// longer resolve. The heartbeats run on the server's clock, a fake the row moves one heartbeat at a
+// at each credential check (whileCallerResolves) and closes with 1008 at the first of those after
+// they no longer resolve. The checks run on the server's clock, a fake the row moves one check at a
 // time, and the order is read off it and off the lookups the heartbeat makes (countedLogins): the
 // heartbeat the row moves through while the person resolves looks them up and finds them
 // (resolvedThrough); the socket is open once they have ended, with the fake short of the first
@@ -79,14 +84,14 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
-		StreamHeartbeat: lookupHeartbeat, Clock: fake,
+		CredentialCheck: lookupCheck, Clock: fake,
 		// Its horizon warns as every test server's does (newRegisteredTestServer).
 		HorizonStallAfter: horizontest.StallWarning, HorizonWarnEvery: horizontest.StallWarning,
 	})
@@ -95,9 +100,9 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	}
 	server := serveLiveSockets(t, deps)
 
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", nil).servedBy(database).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).servedBy(database).read()
 	subscribeEvents(t, client, "events", nil)
-	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
+	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
 	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
@@ -117,7 +122,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
 	source := agentstream.NewMemory()
@@ -126,19 +131,19 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
-		AgentStream: source, StreamHeartbeat: lookupHeartbeat, Clock: fake,
+		AgentStream: source, CredentialCheck: lookupCheck, Clock: fake,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	server := serveLiveSockets(t, deps)
 
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", nil).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
 	}
-	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
+	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
 	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
@@ -183,18 +188,18 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			opened := fake.Now()
-			rig := newDocumentSocketRig(t, lookupHeartbeat, fake)
+			rig := newDocumentSocketRig(t, lookupCheck, fake)
 			peer := &syncedPeer{
 				wsURL: "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + rig.artifactID, sockets: rig.sockets,
 				headers: http.Header{"Cookie": []string{rig.cookie.Name + "=" + rig.cookie.Value}}, artifactID: rig.artifactID, doc: crdt.New(),
 			}
 			peer.connect(t)
-			t.Cleanup(peer.close)
+			testcleanup.Add(t, peer.close)
 
 			// While they are a member the socket outlives several heartbeats, each resolving them
 			// again (three of its lookups, counted at the Identity they ask), and stays writable:
 			// their edit reaches the room.
-			next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 3, lookupHeartbeat, rig.logins)
+			next := resolvedThrough(t, fake, opened.Add(lookupCheck), 3, lookupCheck, rig.logins)
 			peer.appendParagraph(t, "typed while a member")
 			peer.barrier(t)
 			if refreshes := rig.pool.Refreshes(); refreshes != 0 {
@@ -273,9 +278,10 @@ func documentSocketSigningKey(t *testing.T) *oidctest.Key {
 
 // newDocumentSocketRig signs alice@d.example in through a fake pool as a member of
 // dispatch-members, as the sign-in callback does, and gives her an issue whose spec she can open,
-// on a server whose document socket resolves her every heartbeat on fake, the server's clock
-// (Deps.Clock), which a row moves a heartbeat at a time (driveHeartbeats).
-func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest.Fake) *documentSocketRig {
+// on a server whose document socket resolves her every check on fake, the server's clock
+// (Deps.Clock, Deps.CredentialCheck), which a row moves a check at a time (driveHeartbeats). Her
+// cookie identity keeps no identity cache, so each check reads her session and membership.
+func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake) *documentSocketRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &documentSocketRig{pool: oidctest.New(t), email: "alice@d.example"}
@@ -283,7 +289,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	signing := documentSocketSigningKey(t)
 	rig.pool.Publish(signing)
 	rig.pool.EnableCodeFlow(signing, "dispatch-client", "dispatch-secret", redirect)
-	flow := oidc.NewCodeFlow(rig.pool.URL(), "dispatch-client", "dispatch-secret", "")
+	flow := oidc.NewCodeFlow(rig.pool.URL(), "dispatch-client", "dispatch-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rig.pool.SignInAs(map[string]any{
 		"sub":              "person-subject",
 		"cognito:username": "ExampleIdP_" + rig.email,
@@ -304,7 +310,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	rig.database = database
 	rig.people = store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	rig.sessions = store.NewPgSessionStore(database.Pool)
-	if err := rig.people.SignIn(ctx, rig.email, signIn.RefreshToken); err != nil {
+	if err := rig.people.SignIn(ctx, rig.email, signIn.RefreshToken, signIn.Claims.Name); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}
 	if rig.generation, err = rig.sessions.EnsureSession(ctx, rig.email); err != nil {
@@ -316,25 +322,28 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	person := identity.CookieIdentity{
 		SigningKey: testSigningKey,
 		Sessions:   rig.sessions,
-		Membership: &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"}},
+		Membership: &identity.Membership{
+			People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"},
+			Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		},
 	}
 	broker := events.NewBroker()
 	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
-	t.Cleanup(func() { _ = rig.documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	rig.logins = &countedLogins{Identity: person}
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
-		StreamHeartbeat: heartbeat, Clock: fake,
+		CredentialCheck: check, Clock: fake,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 
 	signedIn := func(method, target string, body any) *httptest.ResponseRecorder {
 		t.Helper()

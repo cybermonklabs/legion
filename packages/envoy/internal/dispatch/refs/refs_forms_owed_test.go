@@ -13,34 +13,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // formsOwed is every row of the forms queue as "kind id", in kind then id order (queuedRows).
-func formsOwed(t *testing.T, q Queryer) []string {
+func formsOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsFormsOwed)
 }
 
 // decisionsFormsOwed is formsOwed of the decisions forms queue.
-func decisionsFormsOwed(t *testing.T, q Queryer) []string {
+func decisionsFormsOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsDecisionsFormsOwed)
 }
 
 // decisionsFormsSeedOwed is formsOwed of the decisions forms queue's bootstrap half.
-func decisionsFormsSeedOwed(t *testing.T, q Queryer) []string {
+func decisionsFormsSeedOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsDecisionsFormsSeedOwed)
 }
 
 // storeFormsOwed is formsOwed of the store forms queue.
-func storeFormsOwed(t *testing.T, q Queryer) []string {
+func storeFormsOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsStoreFormsOwed)
 }
 
+// resultFormsOwed is formsOwed of the result forms queue.
+func resultFormsOwed(t *testing.T, q store.Queryer) []string {
+	t.Helper()
+	return queuedRows(t, q, RefsResultFormsOwed)
+}
+
 // queuedRows is every row of queue as "kind id", in kind then id order.
-func queuedRows(t *testing.T, q Queryer, queue OwedQueue) []string {
+func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` order by kind, id`)
 	if err != nil {
@@ -53,16 +60,18 @@ func queuedRows(t *testing.T, q Queryer, queue OwedQueue) []string {
 	return owed
 }
 
-// requireNoRelayedFormsOwed fails if a queue a settle of the forms queue relays into holds a row,
-// the store forms queue or either half of the decisions forms queue. A settle of the forms queue
-// relays the rows it deletes to the store forms queue and to the decisions queue's live half
-// (migrations 20261206140100 and 20261126040100) at the end of its statement, so a write of this
-// build leaves them empty only by deleting the relayed rows in a statement of its own after that
-// delete, and the bootstrap half goes with them.
-func requireNoRelayedFormsOwed(t *testing.T, q Queryer, when string) {
+// requireNoRelayedFormsOwed fails if the result or store forms queue, or either half of the
+// decisions forms queue, holds a row. A settle of the forms queue relays the rows it deletes to
+// each live queue at the end of its statement, so a write of this build leaves them empty only by
+// deleting the relayed rows in a statement of its own after that delete. The bootstrap half goes
+// with them.
+func requireNoRelayedFormsOwed(t *testing.T, q store.Queryer, when string) {
 	t.Helper()
 	if owed := storeFormsOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the store forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
+	}
+	if owed := resultFormsOwed(t, q); len(owed) != 0 {
+		t.Fatalf("the result forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
 	}
 	if owed := decisionsFormsOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the decisions forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
@@ -113,11 +122,11 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 }
 
 // settleFormsQueue empties the forms queues, as this build's index of every text it holds would:
-// the delete of the first relays what it removes to the store forms queue and the decisions forms
-// queue, which are emptied after it.
+// the delete of the first relays what it removes to the result, store and decisions forms queues,
+// which are emptied after it.
 func settleFormsQueue(t *testing.T, q Execer) {
 	t.Helper()
-	for _, statement := range []string{`delete from refs_forms_owed`, `delete from refs_store_forms_owed`, `delete from refs_decisions_forms_owed`} {
+	for _, statement := range []string{`delete from refs_forms_owed`, `delete from refs_store_forms_owed`, `delete from refs_result_forms_owed`, `delete from refs_decisions_forms_owed`} {
 		if _, err := q.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -125,7 +134,7 @@ func settleFormsQueue(t *testing.T, q Execer) {
 }
 
 // edgesFrom is every refs row of one source as "kind id", sorted.
-func edgesFrom(t *testing.T, q Queryer, fromKind, fromID string) []string {
+func edgesFrom(t *testing.T, q store.Queryer, fromKind, fromID string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select to_kind || ' ' || to_id from refs where from_kind = $1 and from_id = $2 order by 1
@@ -142,7 +151,7 @@ func edgesFrom(t *testing.T, q Queryer, fromKind, fromID string) []string {
 
 // blockEdgesOf is every row of a block table whose owner column holds owner, as "block_id kind
 // id", sorted.
-func blockEdgesOf(t *testing.T, q Queryer, table, column, owner string) []string {
+func blockEdgesOf(t *testing.T, q store.Queryer, table, column, owner string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select block_id || ' ' || to_kind || ' ' || to_id from `+table+` where `+column+` = $1::uuid order by 1
@@ -182,7 +191,7 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 		t.Fatalf("write version %d of %s: %v", number, document, err)
 	}
 	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
-	if _, _, _, err := IndexBlocks(ctx, tx, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
 		t.Fatalf("index the blocks of version %d of %s: %v", number, document, err)
 	}
 	replaceDocumentVersion(t, tx, document, number, versionAt, located, MentionExcerpts(markdown, blocks, located, testOrigins), true)
@@ -191,7 +200,7 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 // replaceDocumentVersion reconciles a document version's references as docs' version write does
 // (replaceVersionRefs): the replacement, then the excerpts it cut, or with none the mark that
 // they are owed. blocksIndexed says the version's blocks were indexed first, which is what lets
-// the replacement settle the forms queue (Replacement.SettlingForms).
+// the replacement settle the drained queues (Replacement.SettlingDrainedQueues).
 func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, versionAt time.Time, located []text.Located, excerpts map[Target]model.GraphExcerpt, blocksIndexed bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -200,7 +209,7 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 		t.Fatalf("plan the references of version %d of %s: %v", number, document, err)
 	}
 	if blocksIndexed {
-		replacement = replacement.SettlingForms()
+		replacement = replacement.SettlingDrainedQueues()
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
@@ -217,10 +226,10 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 
 // writeAskText indexes ask's whole text as this build's writes do, through reader. questionFirst
 // is a write of the ask's question - its creation, an edit - which reconciles the question's
-// references before the parts and settles the forms queue in the statement that ends the parts'
-// index (ItemIndexing.SettlingForms); otherwise it is a write of the parts alone - an answer -
-// which reconciles the question's references after them, dated at, and settles there
-// (Replacement.SettlingForms).
+// references before the parts and settles the drained queues in the statement that ends the
+// parts' index (ItemIndexing.SettlingDrainedQueues); otherwise it is a write of the parts alone
+// - an answer - which reconciles the question's references after them, dated at, and settles
+// there (Replacement.SettlingDrainedQueues).
 func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at time.Time, questionFirst bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -243,11 +252,11 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if questionFirst {
 			question.Queue(b)
-			parts.SettlingForms().Queue(b)
+			parts.SettlingDrainedQueues().Queue(b)
 			return nil
 		}
 		parts.Queue(b)
-		question.SettlingForms().Queue(b)
+		question.SettlingDrainedQueues().Queue(b)
 		return nil
 	}); err != nil {
 		t.Fatalf("index ask %s: %v", ask.ID, err)
@@ -764,10 +773,10 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	`, comment, gone); err != nil {
 		t.Fatalf("write a stale edge and an orphan: %v", err)
 	}
-	// The rows an older build relayed to the store forms queue and the decisions queue before
+	// The rows an older build relayed to the result, store and decisions forms queues before
 	// its sources went, and the seed's for a source removed since, are settled by the sweep too,
 	// and the comment's, whose source stands, are not.
-	for _, queue := range []string{"refs_store_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
+	for _, queue := range []string{"refs_store_forms_owed", "refs_result_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
 		if _, err := database.Pool.Exec(ctx, `
 			insert into `+queue+` (kind, id) values ('comment', $1::uuid), ('comment', $2::uuid)
 		`, comment, gone); err != nil {
@@ -791,6 +800,9 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	}
 	if owed := storeFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
 		t.Fatalf("the store forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)
+	}
+	if owed := resultFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
+		t.Fatalf("the result forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)
 	}
 	if owed := decisionsFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
 		t.Fatalf("the decisions forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)

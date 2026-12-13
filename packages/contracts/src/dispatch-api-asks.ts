@@ -5,6 +5,7 @@ import type {
   AskEditWithTrees,
   AskResolution,
   AskWithTrees,
+  TextRewrite,
 } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import {
@@ -16,7 +17,10 @@ import {
   InboundBySchema,
   InboundWriterSchema,
 } from "./dispatch-api-core";
-import { AskApprovalDocumentSchema } from "./dispatch-api-documents";
+import {
+  AskApprovalDocumentSchema,
+  artifactReviewEventPayloadFields,
+} from "./dispatch-api-documents";
 import { type IssueRouteReach, issueFields } from "./dispatch-api-issues";
 import { referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
 import { ASK_URGENCIES } from "./dispatch-tools";
@@ -151,10 +155,16 @@ export const InboxDocumentSchema = z
 
 export type InboxDocument = z.output<typeof InboxDocumentSchema>;
 
-/** The approval an approval request follows: the version a human approved, when (RFC 3339 UTC,
- *  the review's `created_at`) and who. */
+/** The approval an approval request follows: the version holding it, the version it carries
+ *  (null for an approval that is no carry), when (RFC 3339 UTC, the review's `created_at`) and who.
+ *  Older builds and events may omit `carries_version`; readers take its absence as null. */
 export const AskApprovalApprovedSchema = z
-  .strictObject({ version: z.number().int(), at: z.string(), by: ActorSchema })
+  .strictObject({
+    version: z.number().int(),
+    carries_version: artifactReviewEventPayloadFields.carries_version,
+    at: z.string(),
+    by: ActorSchema,
+  })
   .readonly();
 
 /** What an approval ask names: `documents`, one entry per document the request covers, each at
@@ -223,13 +233,10 @@ export const askFields = {
    *  ask's thread, or null when nobody has replied. Who spoke last; whose turn it is comes from
    *  `waiting_on`. Absent on every other ask read. */
   last_reply: AskLastReplySchema.nullable().optional(),
-  /** The three stored fields of a hand-on, carried by every ask read and by every ask payload as
-   *  the row carries them: whom the ask waits on, who handed it there and when. `asked_of` is
-   *  null until somebody hands the ask on, and a null one waits on the assignee of its issue,
-   *  else, while the issue holds nobody or the ask stands on a project document, on the default
-   *  assignee of its project, which every project names; a hand-on back to the issue's assignee
-   *  nulls it again and still writes `asked_of_by` and `asked_of_at`, so an ask card can say who
-   *  gave it back.
+  /** The stored recipient and last hand-on attribution, carried by every ask read and payload.
+   *  `asked_of` can be set at creation or by a hand-on. When null, the ask follows its issue's
+   *  assignee or its project's default assignee. A hand-on to the issue's assignee nulls it and
+   *  still writes `asked_of_by` and `asked_of_at`, so an ask card can say who gave it back.
    *
    *  `waiting_on_person` - the person the server resolved the ask to, `asked_of`, else the
    *  issue's assignee, else the project's default assignee - is deliberately absent: it is
@@ -265,10 +272,14 @@ export const AskSchema = z.strictObject(askFields).readonly();
  *  (`AskWithTrees`) with each shaped field back to the shape the bus payload carries. One family,
  *  so an `Ask` is an `AskWithTrees` wherever one is wanted and the zod schemas above stay the
  *  reading of a frame rather than a second spelling of the row. */
-export type Ask = Omit<AskWithTrees, "question_tree" | "options" | "answer" | "resolution"> & {
+export type Ask = Omit<
+  AskWithTrees,
+  "question_tree" | "options" | "answer" | "resolution" | "rewrite"
+> & {
   readonly options: AskOption[] | null;
   readonly answer: AskAnswer | null;
   readonly resolution?: AskResolution;
+  readonly rewrite?: TextRewrite;
 };
 
 /** Whom besides the followers a person's answer and replies on an ask reach, as every ask read

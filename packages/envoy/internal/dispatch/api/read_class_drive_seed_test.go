@@ -25,12 +25,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -78,6 +82,9 @@ type driveWorld struct {
 	// personal token holding read and person, and personalWriter P's holding person.
 	readOnly, writer, personalReadOnly, personalWriter string
 	values                                             map[string]string
+	// entries is the clock of the server's identity cache, which each personal pair moves past
+	// the entries the requests before it kept (startPersonalPair).
+	entries *clocktest.Fake
 }
 
 // fill is target with every $name it names replaced by the world's value, failing for a name
@@ -110,28 +117,36 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	// server runs the counts loop: the fill runs once here, before the drive's windows, and the
 	// triggers of every write after it keep the counts.
 	fillCoverageCounts(t, world.raw)
+	// The rig's server runs as one whose process runs the search items worker
+	// (searchItemsWorkerRuns), so a search writes nothing before it reads: search_items_queue is
+	// drained once here instead, as the worker would have, so a search reads the seed.
+	drainSearchItems(t, t.Context(), world.raw)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
 	return world
 }
 
 // newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
-// a merge window and the test hooks, and mints the four tokens; it seeds nothing else.
+// a merge window and the test hooks, and mints the four tokens; it seeds nothing else. Its server
+// is one whose process runs the search items worker (searchItemsWorkerRuns), as production's is,
+// so a search on it makes no write of search_items_queue or search_items, which no read may make.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
-	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
+	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate the GitHub App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:         raw,
-		tracer:        world.tracer,
-		testHooks:     true,
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: world.github.serve(t),
+		store:                 raw,
+		tracer:                world.tracer,
+		testHooks:             true,
+		searchItemsWorkerRuns: true,
+		identityCache:         identity.NewCache(world.entries),
+		app:                   &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase:         world.github.serve(t),
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
@@ -139,7 +154,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
 		dashboardAssets:      holdingSourceMap(driveSourceMap),
 	})
-	world.rig.served.readWorkers = &backgroundWork{}
+	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
 	seedPeople(t, raw, drivePerson)
@@ -165,7 +180,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	if err := driveWaitForWork(ctx, s.readWorkers); err != nil {
+	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
 	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
@@ -193,26 +208,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return driveWaitForWork(ctx, &s.detached)
-}
-
-func driveWaitForWork(ctx context.Context, work *backgroundWork) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		work.mu.Lock()
-		running, idle := work.running, work.idle
-		work.mu.Unlock()
-		if running == 0 {
-			return nil
-		}
-		select {
-		case <-idle:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return s.detached.WaitContext(ctx)
 }
 
 // mintTokens says the two broker tokens to the stub broker, for the caller's key, and mints P's
@@ -265,7 +261,9 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 // the writer's request makes none however late in the run it comes and no row of the drive checks
 // agentTokenUse's minute. Both answers then read one state: the read-only request's own write is
 // under each, and the writer's request writes nothing a token list (GET /api/v1/me/agent-tokens)
-// shows. It writes through the untraced store, before the window opens.
+// shows. It writes through the untraced store, before the window opens, and moves the server's
+// identity cache past every entry it holds (identity.IdentityCacheTTL), so each request of the
+// pair looks its token up and reads the last use written here.
 func (w *driveWorld) startPersonalPair(t *testing.T) {
 	t.Helper()
 	for _, statement := range []struct {
@@ -279,6 +277,7 @@ func (w *driveWorld) startPersonalPair(t *testing.T) {
 			t.Fatalf("set the last use of %s's personal tokens (%s): %v", drivePerson, statement.text, err)
 		}
 	}
+	w.entries.Advance(identity.IdentityCacheTTL)
 }
 
 // as is one write of the seed, as login through the header identity, which must answer want.
@@ -344,7 +343,7 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The Legion daemon setting, naming a daemon nothing samples here.
 	daemon := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
 	// The drive issue, routed to S, with a child, and a finished issue with its plan and steps.
@@ -533,6 +532,13 @@ func (w *driveWorld) seed(t *testing.T) {
 		}
 		return "diverged"
 	})
+	// driveRepo's default branch, main, which the App can read, stored as the delivery reconcile
+	// stores GitHub's answer (storeDefaultBranch): the default_branch check's read walks main and
+	// reads the stored answer to whether main carries its result's commit. It is stamped at the
+	// end of the run (runLeft), since the results read holds a default branch read more than
+	// delivery.BranchCommitStaleAfter ago as stale, so it stands fresh however late in the run the
+	// drive reads it.
+	storeDefaultBranch(t, w.raw, driveRepo, "main", time.Now().Add(runLeft(t)))
 
 	// The delivery and going state the GETs that write read (seedWrites), and the session answers
 	// row's window, which starts at a moment fixed here, an hour back on the database's clock, the
@@ -553,13 +559,14 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The merge window's facts of the repository it serves, as its reconcile records them, which
 	// the tail row plans from: a complete read of the repository and a read of its queue, one entry
-	// being built and two behind it, which the plan removes. Both reads are stamped at the end of
-	// the run (runLeft), since the window holds a read older than 15 minutes as not read, and the
-	// plan then lists however late in the run the drive reads it.
+	// being built and two behind it, which the plan removes. The recorded base-branch required checks
+	// include the exact name merge-window, so the configured cap applies. Both reads are stamped at
+	// the end of the run (runLeft), since the window holds a read older than 15 minutes as not read,
+	// and the plan then lists however late in the run the drive reads it.
 	if _, err := w.raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now() + make_interval(secs => $2));
-		`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
+		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
+		`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
 		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
 	}
 	if _, err := w.raw.Pool.Exec(context.Background(), `

@@ -359,7 +359,7 @@ type itemBlockLink struct {
 // block mention - the index writes them in the transaction that marks the state indexed, and a
 // state row goes only with its item - and so does one whose row q does not hold yet, the item
 // whose insert the calling transaction has queued.
-func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
+func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return ItemIndex{}, err
@@ -429,9 +429,9 @@ type ItemIndexing struct {
 	// index is what the item's block index held when this one was planned against it, which Held
 	// carries forward into what it leaves.
 	index ItemIndex
-	// settleForms says the statement that records the item indexed settles what the forms queue
-	// holds for the item too (SettlingForms).
-	settleForms bool
+	// settleDrained says the statement that records the item indexed settles what each drained
+	// queue holds for the item too (SettlingDrainedQueues, DrainedQueues).
+	settleDrained bool
 }
 
 // PlanItemIndex plans the index of body, written at `at`, of comment or message itemID against
@@ -695,17 +695,19 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 	return "", false
 }
 
-// SettlingForms is the index settling what the forms queues hold for the item (RefsFormsOwed, and
-// RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays into) in the
-// statement that records it indexed (queueRecordIndexed) and the one after it, so the settle costs
-// the write one statement beyond its own. A writer asks for it where this index is the last of the
-// writes that index the item's whole text, queued after the reconciliation of the item's own
-// references: an ask's parts after its question's (Replacement.SettlingForms is the other order).
-// That statement is the index's last, so the settle follows every delete of its block edges and
-// the references' delete before it, each of which owes the first queue the item (migrations
-// 20261117025906-20261117025910).
-func (i ItemIndexing) SettlingForms() ItemIndexing {
-	i.settleForms = true
+// SettlingDrainedQueues is the index settling what each drained queue holds for the item
+// (DrainedQueues, RefsFormsOwed, RefsOneSourceOwed) in the statement that records it indexed
+// (queueRecordIndexed), and what the queues a delete from RefsFormsOwed relays into
+// (RefsResultFormsOwed, RefsStoreFormsOwed, RefsDecisionsFormsOwed) and the Decisions page's
+// bootstrap queue hold for it in the statement after it, so the settle costs the write one statement beyond its own. A writer
+// asks for it where this index is the last of the writes that index the item's whole text, queued
+// after the reconciliation of the item's own references: an ask's parts after its question's
+// (Replacement.SettlingDrainedQueues is the other order). That statement is the index's last, so
+// the settle follows every write of its block edges and the references' own before it, each of
+// which owes one of those queues the item (migrations 20261117025906-20261117025910 and
+// 20261203001001-20261203001009).
+func (i ItemIndexing) SettlingDrainedQueues() ItemIndexing {
+	i.settleDrained = true
 	return i
 }
 
@@ -725,12 +727,13 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // queueRecordIndexed queues the statement that records the item indexed from the text whose sum
 // is bodySHA256, at the revision with nextBlock as the next block number for a kind that counts
 // revisions, clears the block index's marker and leaves the window arm's standing. With
-// settleForms it also deletes the item's row of refs_forms_owed, in the same statement
-// (SettlingForms): the statement is the index's last, so the delete follows every delete of its
-// block edges. The item's rows of refs_store_forms_owed and refs_decisions_forms_owed, which that
-// delete relays (migrations 20261206140100 and 20261126040100) at the end of its statement, and
-// its row of the Decisions page's bootstrap queue are deleted by a statement after it
-// (settleRelayedFormsStatement), never by the one that relays them.
+// settleDrained it also deletes the item's row of each drained queue, in the same statement
+// (SettlingDrainedQueues, settleQueues): the statement is the index's last, so the
+// delete follows every write of its block edges. The item's rows of refs_result_forms_owed,
+// refs_store_forms_owed and refs_decisions_forms_owed, which the delete from refs_forms_owed
+// relays (migrations 20261211023100, 20261206140100 and 20261126040100) at the end of its
+// statement, and its row of the Decisions page's bootstrap queue are deleted by a statement after
+// it (settleRelayedFormsStatement), never by the one that relays them.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -779,14 +782,15 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		`
 		args = []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
 	}
-	if i.settleForms {
+	if i.settleDrained {
 		args = append(args, string(i.kind))
-		statement = fmt.Sprintf(`with settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid) `, len(args)) + statement
+		statement = settleQueues(DrainedQueues, fmt.Sprintf("kind = $%d and id = $1::uuid", len(args))) + statement
 	}
 	b.Queue(what, statement, args...)
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
-	if i.settleForms {
+	// kept for one release: result-forms-ref-repair
+	if i.settleDrained {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
 			settleRelayedFormsStatement, string(i.kind), i.itemID)
 	}
@@ -846,7 +850,7 @@ type itemState struct {
 // reconciliation included, excludes every other writer of the item until then (IndexItem). An
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed.
-func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
+func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
 	state := itemState{nextBlock: 1}
 	var sum *string
 	var err error
@@ -884,7 +888,7 @@ func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTab
 // HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
-func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
 	query, args := `
 		select block_id, kind, to_kind, to_id from `+tables.refs+` where `+tables.item+` = $1::uuid
 	`, []any{itemID}
@@ -936,7 +940,7 @@ func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 // storedItemBlocks is every block the item ever held, current ones first in body order, then
 // removed ones, the most recently removed first, so Align's first untaken match prefers the block
 // in place and, among removed blocks of equal text, the last removed.
-func storedItemBlocks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
+func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, type, text_sha256, coalesce(position, -1), excerpt from `+tables.blocks+`
 		where `+tables.item+` = $1::uuid
@@ -1145,7 +1149,7 @@ type OwedItemBlock struct {
 
 // OwedItemBlocks lists at most limit comments, messages and asks owed a block index, oldest
 // owed_at first, and locks nothing. Each table's read goes through its partial index on owed_at.
-func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock, error) {
+func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItemBlock, error) {
 	rows, err := q.Query(ctx, `
 		select kind, id from (
 			(select 'comment' as kind, comment_id::text as id, owed_at from comment_block_state
@@ -1483,7 +1487,7 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 // no block-aware build and holding no block yet - is not this arm's: windows under no block
 // are not its to write, the block arm indexes it whole, windows included, and that index marks
 // it here again.
-func ItemsOwedWindows(ctx context.Context, q Queryer, kind ItemKind, after string, limit int) ([]string, error) {
+func ItemsOwedWindows(ctx context.Context, q store.Queryer, kind ItemKind, after string, limit int) ([]string, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err

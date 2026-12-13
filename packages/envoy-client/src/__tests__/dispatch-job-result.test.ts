@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  IDEMPOTENCY_KEY_IN_FLIGHT,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -15,12 +16,16 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Socket } from "bun";
-import { keyedLayer } from "../../test/keyed-layer";
+import { keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { type StubProxy, startStubProxy } from "../../test/stub-proxy";
 import { runDispatchCli } from "../dispatch-cli";
-import { DISPATCH_TOKEN_CHECK_WAIT_MS, type ResultBound } from "../dispatch-commands/job-result";
+import {
+  DISPATCH_PROOF_SPEND_WAIT_MS,
+  DISPATCH_TOKEN_CHECK_WAIT_MS,
+  type ResultBound,
+} from "../dispatch-commands/job-result";
 import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
 
 const makeDirectory = temporaryDirectories("dispatch-job-result");
@@ -883,7 +888,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }, 30_000);
   }
 
-  // Dispatch's keyed layer names the key back on every answer of every POST and PATCH route, so a
+  // Dispatch's keyed layer names the key back on every answer it gives a keyed write, so a
   // 201 that names no key back is no answer of Dispatch's to this write, whatever result it holds:
   // this call's own, another run's of the same check, verdict and commit (the hardening note H1 of the
   // deep audit of 7735fa52b4), or another call's of another project, check, verdict or commit (a
@@ -1004,9 +1009,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   /** The results writes Dispatch got so far, the one it answers now included. */
   const posts = (): number => written.filter((seen) => seen.method === "POST").length;
-  /** Dispatch's two answers of its check of a broker token that judged nothing, before any
-   *  handler ran (`brokerTokenActor`): a spent bucket of checks, and a broker that answered
-   *  nothing. */
+  /** Dispatch's answers of its check of a broker token that judged nothing, before any handler
+   *  ran (`brokerTokenActor`): a spent bucket of checks, a broker that answered nothing, and its
+   *  own DPoP proof store that did not record the proof. */
   const tokenNotChecked = {
     limited: () =>
       Response.json(
@@ -1024,10 +1029,19 @@ describe("dispatch result --project, as a CI job writes it", () => {
         },
         { status: 503 }
       ),
+    proofStore: () =>
+      Response.json(
+        {
+          code: "PROOF_STORE_UNAVAILABLE",
+          error:
+            "Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second",
+        },
+        { status: 503, headers: { "Retry-After": "1" } }
+      ),
   };
   /** The ways a call is turned away before anything is stored: Dispatch's check of the token, its
-   *  429 and its 503 for a broker that answered nothing. Each sets the stand-in up to turn away
-   *  `times` calls, then to answer as usual. */
+   *  429, its 503 for a broker that answered nothing and its 503 for a proof store that recorded
+   *  nothing. Each sets the stand-in up to turn away `times` calls, then to answer as usual. */
   const turnedAway: readonly (readonly [name: string, setUp: (times: number) => void])[] = [
     [
       "Dispatch's 429 of its token check",
@@ -1039,6 +1053,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
       "Dispatch's 503 for a broker that answered nothing",
       (times) => {
         dispatchAnswer = () => (posts() <= times ? tokenNotChecked.unavailable() : storedAnswer());
+      },
+    ],
+    [
+      "Dispatch's 503 for a proof store that recorded nothing",
+      (times) => {
+        dispatchAnswer = () => (posts() <= times ? tokenNotChecked.proofStore() : storedAnswer());
       },
     ],
   ];
@@ -1076,6 +1096,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   const turnedAwayLines = (seconds: number): Record<string, string> => ({
     "Dispatch's 429 of its token check": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_TOKEN_RATE_LIMITED: too many access tokens checked from this address; try again in 200ms`,
     "Dispatch's 503 for a broker that answered nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_UNAVAILABLE: the secrets broker cannot be reached; try again in a minute`,
+    "Dispatch's 503 for a proof store that recorded nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: PROOF_STORE_UNAVAILABLE: Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second`,
   });
 
   // Turned away for ever, the call ends at its one bound with one line that says which turned it
@@ -1120,6 +1141,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // have stored.
   for (const [name, answer, code] of [
     ["503 BROKER_UNAVAILABLE", tokenNotChecked.unavailable, "BROKER_UNAVAILABLE"],
+    ["503 PROOF_STORE_UNAVAILABLE", tokenNotChecked.proofStore, "PROOF_STORE_UNAVAILABLE"],
     ["429 BROKER_TOKEN_RATE_LIMITED", tokenNotChecked.limited, "BROKER_TOKEN_RATE_LIMITED"],
   ] as const) {
     test(`Dispatch's token check turning every write away with ${name}, against the keyed layer, ends at the one bound naming ${code}`, async () => {
@@ -1180,6 +1202,37 @@ describe("dispatch result --project, as a CI job writes it", () => {
       atTheBound: true,
     });
   }, 90_000);
+
+  test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
+    const bound = shortBound(10_000, 3_000);
+    const lastAsk = bound.totalMs - bound.reserveMs;
+    const askedAt: number[] = [];
+    let elapsed = (): number => Number.NaN;
+    dispatchAnswer = () => {
+      askedAt.push(elapsed());
+      return keyInFlight();
+    };
+    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
+      elapsed = clock.elapsed;
+      return eachWait(clock);
+    });
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      askedAgain: askedAt.length > 1,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+      endedBeforeReserve: ran.ms !== undefined && ran.ms <= lastAsk,
+    }).toEqual({
+      code: 1,
+      stdout: `${JSON.stringify({ write_outcome_unknown: IDEMPOTENCY_KEY_IN_FLIGHT })}\n`,
+      stderr: "",
+      askedAgain: true,
+      askedInReserve: [],
+      endedBeforeReserve: true,
+    });
+  });
 
   /** Dispatch's public host as the job's write names it behind the airlock. No resolver here
    *  answers it, so the write reaches nothing but the proxy. */
@@ -1512,18 +1565,26 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  // The reserve of the one bound is set from the wait of Dispatch's check of a token on the broker,
-  // which the command copies: the copy is held to Go's own constant, so a change of that wait
-  // changes the reserve with it.
-  test("the reserve's copy of Dispatch's token-check wait is Go's introspectTimeout", () => {
-    const go = readFileSync(
-      join(import.meta.dir, "..", "..", "..", "envoy", "internal", "ciphertoken", "introspect.go"),
-      "utf8"
-    );
-    const seconds = /^const introspectTimeout = (\d+) \* time\.Second$/m.exec(go)?.[1];
-    expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(
-      DISPATCH_TOKEN_CHECK_WAIT_MS
-    );
+  // The reserve of the one bound is set from the waits Dispatch's check of a token takes before any
+  // handler runs, on the broker and then on its proof store, which the command copies: each copy is
+  // held to Go's own constant, so a change of either wait changes the reserve with it.
+  test.each([
+    {
+      name: "token-check wait is Go's introspectTimeout",
+      path: ["envoy", "internal", "ciphertoken", "introspect.go"],
+      pattern: /^const introspectTimeout = (\d+) \* time\.Second$/m,
+      want: DISPATCH_TOKEN_CHECK_WAIT_MS,
+    },
+    {
+      name: "proof-spend wait is Go's proofSpendTimeout",
+      path: ["envoy", "internal", "dispatch", "store", "dpop_proofs.go"],
+      pattern: /^const proofSpendTimeout = (\d+) \* time\.Second$/m,
+      want: DISPATCH_PROOF_SPEND_WAIT_MS,
+    },
+  ])("the reserve's copy of Dispatch's $name", ({ path, pattern, want }) => {
+    const go = readFileSync(join(import.meta.dir, "..", "..", "..", ...path), "utf8");
+    const seconds = pattern.exec(go)?.[1];
+    expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(want);
   });
 
   // A job's log is read by its runner, which ends a line at \n and at \r, and reads a workflow
@@ -1873,7 +1934,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
     // first SPEC_CHECK_OBSERVED_START of them, the note that says the middle was cut, and the last
     // SPEC_CHECK_OBSERVED_END. A text of the bound goes whole, and a character outside the basic
     // plane, two UTF-16 units, is one character of the count. A NUL, which Dispatch cannot store,
-    // and each byte that is not UTF-8 are sent as U+FFFD, so the result is still written.
+    // is sent as U+FFFD, so the result is still written. The last row's 0xFF reaches the command
+    // as U+FFFD only because this file's `runJob` hands it a lenient reader
+    // (`readFileSync(path, "utf-8")`). The `dispatch` entry hands it a strict one (`readFileText`),
+    // and with that reader the command refuses this file before it sends anything.
     const start = SPEC_CHECK_OBSERVED_START;
     const end = SPEC_CHECK_OBSERVED_END;
     const note = SPEC_CHECK_OBSERVED_CUT_NOTE;

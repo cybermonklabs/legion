@@ -11,13 +11,13 @@ package legion
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // callRead is the read a message that project's cursor finishes unapplied as a message of a store
@@ -210,9 +210,9 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 // integrity constraint violation. nil for every other error, a lost connection, a lock timeout
 // or a statement a trigger raised among them, which a retry may write.
 func refusedForGood(err error) *pgconn.PgError {
-	var refusal *pgconn.PgError
-	if errors.As(err, &refusal) && (strings.HasPrefix(refusal.Code, "22") || strings.HasPrefix(refusal.Code, "23")) {
-		return refusal
+	s := store.ReadSQLState(err)
+	if s.DataException() || s.IntegrityConstraintViolation() {
+		return s.PgError()
 	}
 	return nil
 }
@@ -372,6 +372,8 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	result, reason := judge(current, held, stateURL, message, attempt.readMade, attempt.readGood)
 	attempt.cursor, attempt.reason = current, reason
 	if finishes, _ := current.finishesUnapplied(message, stateURL, attempt.seq); finishes {
+		// Release the transaction before handing a whole-state HTTP read to the project runner.
+		_ = tx.Rollback(ctx)
 		in.callRead(project, current)
 		return result, nil, nil
 	}

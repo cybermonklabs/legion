@@ -4,10 +4,13 @@
       "type": "string"
     },
     "rewrite": {
-      "$ref": "#/components/schemas/TextRewrite"
+      "$ref": "#/components/schemas/TextRewriteWithTrees"
     },
     "started": {
       "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

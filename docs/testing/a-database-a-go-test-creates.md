@@ -4,7 +4,7 @@ A Go test that creates a Postgres database writes `create database … strategy 
 Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
 A file copy writes a few hundred bytes.
-`storetest`'s own test fails when a clone writes more than a hundredth of its template's size, and each module's `internal/textcheck` test `TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a database's creation in a string without `strategy file_copy` on the same line.
+`storetest`'s own test fails when a clone writes more than a hundredth of its template's size.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:
@@ -75,7 +75,7 @@ The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself 
 On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key, the time a search items fill batch answers it held the shared lock (`fillSearchItemsBatch`) and the `issue_sessions` fill's retry pause after a batch's nowait lock failed (`fillIssueSessionsBatch`).
 No test waits out the key's pauses on the real clock.
 Where several runners wait for the key at once, the test moves the fake past their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the restore of a concurrent build's settings runs on the same clock, and a move past it ends the restore and fails the boot.
-The store's runner and its census run under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
+The store's runner runs under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
 A time the database judges, such as an expiry or a stamp of `now()`, is read off the database's clock (`select clock_timestamp()`), never off the test process's.
 A window the database judges in a statement, such as a DPoP proof's record or a claim's retry window, is checked at an instant the test reads once off that clock and names to the store (`judgeAt` of `DPoPProofs` and `MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its cutoff; and beside those rows, with `judgeAt` nil, against that clock as it read around the call (`judgedAroundTheCall`): each try stages the cutoff a span past the clock, reads the clock just before and just after the call, and asserts the inside verdict where that bracket ends before the cutoff, the outside verdict where it begins at or past it, and nothing where it straddles it, until both are asserted.
 The outside tries stage a span of zero, which the bracket begins past on any machine; the inside tries start at 10 ms and double after each try that does not reach the inside verdict, up to a minute.
@@ -125,12 +125,33 @@ On such a server, drop that template by hand when no run is going: `drop databas
 The next run then makes it again with the new runner.
 Drop the `dispatch_template_…` and `dispatch_test_…` databases that a killed run left in the same way, when no run is going.
 
-Every other template stays the test binary's own: each `OpenFrom` caller's and each `Filled`'s, which `storetest` drops at the binary's end, and the store package's per-version templates (above).
-A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, as the store package's per-version templates are copies of the nearest one below them, into which `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
+`OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
+`storetest.Run` drops them when the run ends.
+The store package's per-version templates belong to its binary too (above).
+A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, or of another `Filled`'s where its `From` names one, as the store package's per-version templates are copies of the nearest one below them, into which `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
 Under `storetest.Main`, the first test that asks for a template of the binary's own makes it.
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
+A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
+A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
+Two `Built` templates that share one `From` copy one template of it, made once.
+A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
+
+Each store that `storetest` makes gives three bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
+These bounds are the one second in which a concurrent build or drop gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
+A store that a test gets ends them at the moment that test's waits give up (`testwait.GiveUpAt`).
+A store of a template's build has no test, so it ends them at the moment a wait in `TestMain` gives up (`testwait.MainGiveUpAt`), no later than any test's: the `-timeout` flag's deadline, counted from the process's start, less testwait's margin.
+Such a build that `TestMain` makes runs before testing arms its alarm, so a restore in it that never answers ends at that moment, rather than holding the binary until cmd/go's kill, and the build fails with an error that names the migration; each test that asks for that template then fails naming its key.
+Under `-timeout 0`, where the binary has no deadline, the runner arms none of the three.
+A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
+No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
+Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
+A store that another package opens itself keeps a deployment's bounds: a store on the URL that `Empty` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
+
+`cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
+Callers must treat the migrations and their `Replaces` slices as read-only.
+The cache stores no database state, so tests still execute backfills and upgrades on their own database copies.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
 pgx sizes a pool with no size of its own at the greater of 4 and the machine's CPU count, so on a large machine one test could ask for more connections than PostgreSQL's default 100 allow, and pass only on a small one.

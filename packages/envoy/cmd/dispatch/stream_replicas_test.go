@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -196,7 +197,7 @@ func startDispatchNATS(t *testing.T, urls []string, overrides map[string]string)
 	app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 	// The store only carries the GitHub rate limits a send reads; nothing here sends, and the
 	// bucket this opens reads none, so an empty one is every database this needs.
-	sweeper, err := webhookSweeper(client, &store.Store{}, app, "", resolveWith(t, overrides).NATSReplicas)
+	sweeper, err := webhookSweeper(client, &store.Store{}, app, "", resolveWith(t, overrides).NATSReplicas, nil)
 	if err != nil {
 		return err
 	}
@@ -328,7 +329,8 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	// every member's (testnats.Cluster.AwaitStatistics), whichever of them leads.
 	cluster.AwaitStatistics(t)
 
-	var stdout, stderr bytes.Buffer
+	var stdout logtest.Buffer
+	var stderr bytes.Buffer
 	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
 		"NATS_URLS":                cluster.URL(),
 		"DATABASE_URL":             database.Pool.Config().ConnString(),

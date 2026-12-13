@@ -36,7 +36,8 @@ import (
 // /api/v2/issues/{key} (include=legion): the issue, the project its row names, whether that
 // project names a Legion daemon, the issue's state as that daemon recorded it, the newest read of
 // the daemon, and the revision of the issue's runs.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionIssueResponse exactly.
+// The contracts package generates LegionIssueResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type legionIssueResponse struct {
 	Issue string `json:"issue"`
 	// Project is the issue row's project_key: the project whose daemon the state and the read are
@@ -150,8 +151,8 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 // readLegionIssue is GET /api/v1/issues/{key}/legion's body for key, and the legion member GET
 // /api/v2/issues/{key} answers with include=legion (getIssueV2), computed from the key alone, so
 // the routes and the live view of one issue answer one body through one function. Every read it
-// makes is one read-only, repeatable-read transaction, as the board's readSampled is, so
-// `configured`, the state and the read answer one moment:
+// makes is in one read-only, repeatable-read transaction (store.Pool.Snapshot), as the board's
+// readSampled is, so `configured`, the state and the read answer one moment:
 //
 //   - the issue's row, for its project. A key Dispatch holds no issue of is 404 NOT_FOUND in the
 //     code and the words writeHandlerError answers pgx.ErrNoRows with, which is GET
@@ -166,7 +167,7 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //     rows and the project's admission row and no other issue's);
 //   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
 func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return legionIssueResponse{}, err
 	}

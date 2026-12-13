@@ -276,6 +276,28 @@ test("says how many matches a query has when the page holds fewer", async () => 
   }
 });
 
+test("says a count that stopped at its cap is the cap and more", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: 300,
+    total: 1000,
+    total_capped: true,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByText("Showing the best 3 of 1000+ matches")).toBeDefined();
+    expect(screen.queryByText("Showing the best 3 of 1000 matches")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A comment or a message hit prints the post, so one its author edited says so beside its kind,
 // as its byline does; one nobody edited carries no mark.
 test("an edited post's hit carries the edited mark, and a post nobody edited does not", async () => {
@@ -709,6 +731,25 @@ test("arrow keys move aria-activedescendant and Enter navigates to the active hr
     expect(screen.getByTestId("current-route").textContent).toBe(
       "/issues/LEGION-2/spec?q=astrolabe"
     );
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The list of hits scrolls once they run past 60% of the screen, its options are out of the tab
+// order, and Firefox makes a box that scrolls a Tab stop of its own: the list is a listbox with a
+// name, and the one the search box says it controls.
+test("the list of hits is a listbox named for what it lists, the one the search box controls", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const list = screen.getByRole("listbox", { name: "Search results" });
+    expect(input).toHaveAttribute("aria-controls", list.id);
   } finally {
     search.mockRestore();
     view.unmount();
@@ -1619,7 +1660,7 @@ function searchTimedOut(): Promise<SearchResponse> {
     new ApiError(503, {
       code: "SEARCH_TIMEOUT",
       error:
-        "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     })
   );
 }

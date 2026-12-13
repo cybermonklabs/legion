@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/omplaunch",
@@ -44,5 +45,6 @@ go_test(
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
     ],
 )

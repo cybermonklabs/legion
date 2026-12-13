@@ -34,6 +34,7 @@ import type {
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
   DocumentRetiredEventPayload,
+  ReferencesPublishedEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
@@ -44,6 +45,7 @@ import type {
   IssueClaimEventPayload,
   IssueDeployedEventPayload,
   IssueEventPayload,
+  IssueGitHubReadLandedEventPayload,
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
@@ -230,6 +232,10 @@ export type DispatchEvent =
       readonly payload: ArtifactVersionEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "references.published";
+      readonly payload: ReferencesPublishedEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.human_edited";
       readonly payload: ArtifactHumanEditedEventPayload;
     })
@@ -310,6 +316,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
       readonly payload: IssuePullRequestAttributionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.github_read_landed";
+      readonly payload: IssueGitHubReadLandedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_closed";

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -25,11 +26,10 @@ type recordedStatement struct {
 	args []any
 }
 
-// statementRecorder is a Queryer that passes every statement on to the Queryer it wraps and
-// records it, in the order it was sent, so a test can run a function's own statement again for
-// its rows or its plan.
+// statementRecorder forwards each statement and records it in order, so a test can run the
+// function's own statement again for its rows or its plan.
 type statementRecorder struct {
-	Queryer
+	store.Queryer
 	statements []recordedStatement
 }
 
@@ -65,7 +65,7 @@ func copyText(t testing.TB, tx pgx.Tx, table string, columns []string, rows [][]
 		}
 		data.WriteByte('\n')
 	}
-	tag, err := tx.Conn().PgConn().CopyFrom(context.Background(), strings.NewReader(data.String()),
+	tag, err := storetest.CopyFromText(context.Background(), tx, strings.NewReader(data.String()),
 		"copy "+table+" ("+strings.Join(columns, ", ")+") from stdin")
 	if err != nil {
 		t.Fatalf("copy %d rows into %s: %v", len(rows), table, err)

@@ -28,21 +28,21 @@ import (
 // why: the message that tells role to stop writing the workspace while another role merges.
 func heldIn(role claim.Role, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: record.MergeForwardHold, Head: conflictHead, Base: "main", Phase: at,
-		PullRequest: 42, Why: why}
+		Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // withdrawnIn is the implementer's withdrawal of the merge forward of conflictHead onto main, told
 // while the issue stands at at, for why: the message that the merge is no longer its work.
 func withdrawnIn(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardWithdrawn, Head: conflictHead, Base: "main",
-		Phase: at, PullRequest: 42, Why: why}
+		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // mergerAsked is the merger's ask of the merge forward of conflictHead onto main in merging, where
 // the merge comes next.
 func mergerAsked() record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-		Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext}
+		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext}
 }
 
 // approvesConflictHead is the reviewer's approval of conflictHead, a minute before the first read

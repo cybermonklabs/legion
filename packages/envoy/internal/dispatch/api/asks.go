@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -144,6 +145,7 @@ type createAskInput struct {
 	Multiple *bool              `json:"multiple"`
 	Urgency  string             `json:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
+	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
 	Actor    *model.Actor       `json:"actor"`
 }
 
@@ -182,17 +184,13 @@ func (readBack askReadBack) read(ctx context.Context, q queryer, id string) erro
 	return readBack(ctx, q, id)
 }
 
-// commit commits the transaction ledger joined, running readBack where there is one between its
-// write phase and its commit (docs.Ledger.CommitReading): the writes such a route answers are
-// queued on the ledger, so the rows readBack reads are there only once the write phase has run
-// them, and a read that fails still rolls them back.
-func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
+// forCommit reads the answer on the ledger's transaction after the write phase. An absent
+// read-back leaves the ledger's commit with no read to run.
+func (readBack askReadBack) forCommit(id string) func(context.Context, pgx.Tx) error {
 	if readBack == nil {
-		return ledger.Commit(ctx)
+		return nil
 	}
-	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return readBack(ctx, tx, id)
-	})
+	return func(ctx context.Context, tx pgx.Tx) error { return readBack(ctx, tx, id) }
 }
 
 // openAsk opens the question ask input asks on owner, once the route has read its body: the ask's
@@ -204,7 +202,12 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 // theirs on the write's transaction (readBack). It writes a refusal itself and answers false.
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
-) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
+	input.Question = pmdoc.LineFeeds(input.Question)
+	for index := range input.Options {
+		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
+		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
+	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false
@@ -238,6 +241,15 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	var askedOf *string
+	if input.AskedOf != nil {
+		canonical, err := s.allowedLogin(r.Context(), *input.AskedOf)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		askedOf = &canonical
+	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -266,15 +278,10 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	rowID := ask.ID
-	// The person this question reaches, read here in the read phase, under the owner's lock
-	// requireOpenOwnerStatus took, through the rule every read of that person shares, so a
-	// /api/v1 caller is told whose Inbox it just landed in rather than having to read the ask
-	// again; a /api/v2 route reads its whole answer on this transaction (readBack) and needs none
-	// of it. A new ask is handed to nobody, so the rule is read over its owner alone
-	// (askWaitingOnPerson): the row itself is only queued below.
+	// Resolve the recipient under the owner's lock, including an explicitly named person.
 	var waitingOnPerson string
 	if readBack == nil {
-		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, nil)
+		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, askedOf)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -349,9 +356,9 @@ func (s *server) openAsk(
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -381,6 +388,7 @@ func (s *server) openAsk(
 	ask.Anchor = anchor
 	ask.State = "open"
 	ask.Kind = kind
+	ask.AskedOf = askedOf
 	if anchor != nil {
 		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
 		if err != nil {
@@ -430,23 +438,9 @@ func (s *server) openAsk(
 	// (model.Ask's own comment, and AskEventPayloadSchema in packages/contracts, which strips it).
 	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
-	// The review the issue's specification already carries, reported beside the advice above.
-	// It is read here, in the read phase after every write of this ask is queued, so it answers
-	// for the specification as this write leaves it: a version the anchor's snapshot queued of
-	// that document, and a review that version's carry queued, come off the ledger, and the rest
-	// from the table. It is about the document rather than about this session, so it is read for
-	// a person's question as for an agent's, and it rides the advice the write already answers
-	// rather than a read of its own. A question on a project document has no issue and so no
-	// specification, and a write whose advice read failed carries nothing to hang it on; both
-	// report no review.
-	if advice != nil && owner.IssueKey != nil {
-		advice.StandingReview = s.standingReviewAdvice(
-			r.Context(), tx, ledger, routeName(r.Context()), *owner.IssueKey,
-		)
-	}
 	// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
 	// and the commit (askReadBack).
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -457,14 +451,15 @@ func (s *server) openAsk(
 	// result on the issue's own advice; one on an unlinked project document searches the
 	// document's and has no issue state to report, so its advice carries the result alone, as does
 	// an issue ask whose write-advice read failed. The check resolves the project itself under its
-	// own deadline, so that lookup cannot hold this response past relatedAllowance.
+	// own deadline, so that lookup cannot hold this response past relatedAllowance, and offers only
+	// items of the projects the caller may read (relatedCheckOf).
 	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
 	if owner.IssueKey != nil {
 		source.issueKey = *owner.IssueKey
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	suggestions := s.relatedCheck(r.Context(), relatedInput{
+	suggestions := s.relatedCheckOf(r, relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
 	})
 	return ask, advice, suggestions, true
@@ -649,7 +644,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -760,7 +755,13 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	// The ask's own references are read from the text its refs rows hold, before the edit and
+	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
+	// nothing for one a block holds, whose text this edit wrote into the document itself
+	// (docs.SetAskBlockText above) and whose index is the document's.
+	indexed := refs.AskIndexedText(ask)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID,
+		indexed.Before(previous.Question), indexed.Question)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
@@ -860,15 +861,19 @@ type openAskOwner struct {
 	Document *inboxDocument `json:"document,omitempty"`
 }
 
+// openAsk is one open ask of GET /api/v1/asks/open. QuestionTree is the ProseMirror tree
+// Question is shown as, present only for a caller that sent `Dispatch-Trees: 1`: the row stands
+// on no event payload, so the tree stands on it rather than on a read shape of its own.
 type openAsk struct {
-	ID         string    `json:"id"`
-	Ref        string    `json:"ref"`
-	Question   string    `json:"question"`
-	Kind       string    `json:"kind"`
-	Urgency    string    `json:"urgency"`
-	CreatedAt  time.Time `json:"created_at"`
-	AgeSeconds int64     `json:"age_seconds"`
-	Priority   *int      `json:"priority"`
+	ID           string                   `json:"id"`
+	Ref          string                   `json:"ref"`
+	Question     string                   `json:"question"`
+	QuestionTree displaymodel.DisplayTree `json:"question_tree,omitempty"`
+	Kind         string                   `json:"kind"`
+	Urgency      string                   `json:"urgency"`
+	CreatedAt    time.Time                `json:"created_at"`
+	AgeSeconds   int64                    `json:"age_seconds"`
+	Priority     *int                     `json:"priority"`
 	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
 	// document's ask, which has no issue.
 	ResolvedPriority *int                `json:"resolved_priority"`
@@ -877,8 +882,8 @@ type openAsk struct {
 	HumanReplied     bool                `json:"human_replied"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
 	WaitingOn        string              `json:"waiting_on"`
-	// WaitingOnPerson is the person the ask waits on (askedOfPersonExpression): the person it
-	// was handed to, else its issue's assignee, else its project's default assignee.
+	// WaitingOnPerson is the explicit recipient, else the issue's assignee, else the project's
+	// default assignee (askedOfPersonExpression).
 	WaitingOnPerson string `json:"waiting_on_person"`
 }
 
@@ -970,10 +975,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				i.priority,
 				`+refs.IssuePriorityResolved+` as resolved_priority,
 				`+refs.IssuePrioritySource+` as priority_from,
-				-- The issue's own assignee beside its key and title, which is not the person the
-				-- question reaches: a question on an issue nobody holds carries a null assignee
-				-- here and the project's default in waiting_on_person below. The Inbox's rows
-				-- carry the pair the same way (inboxIssue, api/inbox.go).
+				-- The issue's assignee is not necessarily the person the question reaches.
+				-- An unassigned issue carries null here; waiting_on_person resolves the explicit
+				-- recipient or project default. Inbox rows carry the pair the same way.
 				case
 					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
 					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
@@ -1026,6 +1030,13 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	response.Count = len(response.Asks)
 	openAsksAtTheCut(r.Context(), asks)
+	// Every ask here is open at the cut, where the record gives its wording, so the cut leaves
+	// out no question (openAsksAtTheCut) and each question is registered, tree and text alike.
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range asks {
+		reader.text(&asks[index].QuestionTree, asks[index].Question)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 

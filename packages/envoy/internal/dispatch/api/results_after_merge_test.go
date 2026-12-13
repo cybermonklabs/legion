@@ -3,9 +3,10 @@
 // in the issue's own repository and in each repository where the issue links a merged pull
 // request. The merge on the branch a pull request merged into is its own merge commit, and on the
 // default branch, where it merged into another branch, the merge commit of the pull request that
-// landed that branch there. A merge Dispatch does not hold is read from GitHub once, and one it
-// cannot learn leaves the answer not known. The tests read the route's answer as JSON into the
-// types of results_after_merge_rig_test.go.
+// landed that branch there. A merge Dispatch does not hold is owed by the read and read from
+// GitHub once by the delivery reconcile, and one it cannot learn leaves the answer not known. The
+// tests read the route's answer as JSON into the types of results_after_merge_rig_test.go, once
+// the delivery reconcile has read what the reads before it owed.
 package api
 
 import (
@@ -73,14 +74,15 @@ func branchBasis(branch, merge string) afterMergeBasis {
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
 // `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
 // newest that counts decides; a `default_branch` check of an issue with no merged pull request
-// counts any commit of the default branch. It is serial: its live case raises the block schema's
-// manifest, which parallel tests read.
+// counts any commit of the default branch. Case 1 records at C1 a fail and then a later pass, and
+// at C2, another commit of main that holds the merge, a pass and then a later fail: in either
+// order, a pass and a fail at one commit read as not known.
 func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	rig := newAfterMergeRig(t)
 	issue := rig.issue(t, "A merged change", afterMergeChecks)
-	rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1)
-	rig.github.hold(afterMergeM, afterMergeC1)
+	rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1, afterMergeC2)
+	rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)
 	mergedSeventy(t, rig, issue, "main", afterMergeM)
 	k5 := func() afterMergeCheck { t.Helper(); return rig.read(t, issue)["k5"] }
 
@@ -106,11 +108,13 @@ func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	wantStands(t, "a pass at C1 after that fail", k5().PassStands, "unknown", "pass_and_fail", []string{passAtC1, failAtC1}, afterMergeC1)
 	secondAtC1 := rig.record(t, issue, "k5", "reviewer", "pass", afterMergeC1)
 	wantStands(t, "a second pass at C1", k5().PassStands, "unknown", "pass_and_fail", []string{secondAtC1, failAtC1}, afterMergeC1)
+	passAtC2 := rig.record(t, issue, "k5", "tester", "pass", afterMergeC2)
+	wantStands(t, "a pass at C2, another commit of main that holds the merge", k5().PassStands, "yes", "", []string{passAtC2}, afterMergeC2)
+	failAtC2 := rig.record(t, issue, "k5", "tester", "fail", afterMergeC2)
+	wantStands(t, "a later fail at C2 after that pass", k5().PassStands, "unknown", "pass_and_fail", []string{passAtC2, failAtC2}, afterMergeC2)
 
 	// Case 2: a late observation names an old commit, not the program's current deploy.
-	restore := useTheNextReleasesManifest(t)
 	liveIssue := rig.issue(t, "A live observation after its deploy", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
-	restore()
 	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 71, afterMergeH1, liveIssue, "main", afterMergeM)
 	current := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
 	latePass := rig.record(t, liveIssue, "live", "tester", "pass", afterMergeC0)
@@ -214,7 +218,7 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	toolsMain := bases[1]
 	k4 := func() afterMergeCheck {
 		t.Helper()
-		check := readAfterMerge(t, handler, onlyLinked)["k4"]
+		check := readAfterMergeLanded(t, handler, onlyLinked)["k4"]
 		wantBases(t, "k4", check, bases...)
 		return check
 	}
@@ -237,7 +241,7 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	}
 
 	unmerged := issueOfProject(t, handler, afterMergeProject, "Work merged nowhere", afterMergeAndDefaultChecks)
-	if check := readAfterMerge(t, handler, unmerged)["k4"]; len(check.ComparedWith) != 0 || check.ComparedNothing != "not_merged" ||
+	if check := readAfterMergeLanded(t, handler, unmerged)["k4"]; len(check.ComparedWith) != 0 || check.ComparedNothing != "not_merged" ||
 		check.PassStands.Answer != "no" {
 		t.Fatalf("the after_merge check of an issue with no merge anywhere compares with %+v for %q and answers %+v, want nothing for not_merged, and no",
 			check.ComparedWith, check.ComparedNothing, check.PassStands)
@@ -260,7 +264,7 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	atOwnMerge := recordAfterMerge(t, handler, both, "k4", "tester", "pass", widgetsMerge)
 	beforeOwnMerge := recordAfterMerge(t, handler, both, "k4", "tester", "pass", widgetsEarly)
 	toolsBefore := linked.compareReads("acme/tools")
-	check := readAfterMerge(t, handler, both)["k4"]
+	check := readAfterMergeLanded(t, handler, both)["k4"]
 	wantBases(t, "the issue merged in both repositories", check, branchBasis("main", widgetsMerge), toolsMain)
 	if stands := check.result(t, atOwnMerge).CommitStands; stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != branchBasis("main", widgetsMerge) {
 		t.Fatalf("the pass at widgetsMerge stands %+v, want at_basis on the issue's own main at widgetsMerge", stands)
@@ -274,16 +278,22 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 }
 
 // TestAMergeCommitDispatchHasNotStoredIsReadOnce: #70's row holds no merge commit. The first read
-// refreshes the row from GitHub once, which stores the merge commit and the time GitHub gives,
-// and names the merge; a second read asks GitHub nothing.
+// answers the row as it stands, main with no merge, asks GitHub nothing and owes #70's read. The
+// delivery reconcile reads #70 from GitHub once, which stores the merge commit and the time GitHub
+// gives, and the next read names the merge. A read after that owes nothing of #70, so the next
+// pass asks GitHub nothing of it.
 func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
 	issue := rig.issue(t, "A merge with no stored commit", afterMergeChecks)
 	mergedSeventy(t, rig, issue, "main", afterMergeM)
-	wantBases(t, "the first read", rig.read(t, issue)["k5"], branchBasis("main", afterMergeM))
+	wantBases(t, "the first read", rig.readNow(t, issue)["k5"], branchBasis("main", ""))
+	if reads := rig.github.pullReadsOf(70); reads != 0 {
+		t.Fatalf("the first read asked GitHub for #70 %d times, want none: it owes the read", reads)
+	}
+	drainResultsComparisonPass(t, rig.served)
 	if reads := rig.github.pullReadsOf(70); reads != 1 {
-		t.Fatalf("the first read asked GitHub for #70 %d times, want once", reads)
+		t.Fatalf("the delivery reconcile asked GitHub for #70 %d times, want once", reads)
 	}
 	var mergeCommit string
 	var mergedAt *time.Time
@@ -294,9 +304,11 @@ func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	if want, _ := time.Parse(time.RFC3339, afterMergeT); mergeCommit != afterMergeM || mergedAt == nil || !mergedAt.Equal(want) {
 		t.Fatalf("#70's row holds the merge commit %q merged at %v, want %s merged at %s", mergeCommit, mergedAt, afterMergeM, afterMergeT)
 	}
-	wantBases(t, "the second read", rig.read(t, issue)["k5"], branchBasis("main", afterMergeM))
+	wantBases(t, "the read after the pass", rig.readNow(t, issue)["k5"], branchBasis("main", afterMergeM))
+	drainResultsComparisonPass(t, rig.served)
+	wantBases(t, "the read after a second pass", rig.readNow(t, issue)["k5"], branchBasis("main", afterMergeM))
 	if reads := rig.github.pullReadsOf(70); reads != 1 {
-		t.Fatalf("after a second read GitHub was asked for #70 %d times, want once", reads)
+		t.Fatalf("after a second read and pass GitHub was asked for #70 %d times, want once", reads)
 	}
 }
 

@@ -12,7 +12,7 @@ func TestADefaultBranchResultOfUnmergedWorkCountsAnyTrunkCommit(t *testing.T) {
 	issue := rig.issue(t, "An unmerged default-branch check", afterMergeAndDefaultChecks)
 	rig.github.carry("main", afterMergeC0)
 	result := rig.record(t, issue, "k5", "tester", "pass", afterMergeC0)
-	check := readAfterMerge(t, rig.handler, issue)["k5"]
+	check := rig.read(t, issue)["k5"]
 	wantBases(t, "an unmerged default-branch check", check, branchBasis("main", ""))
 	placed := check.result(t, result).CommitStands
 	if placed == nil || placed.Answer != "at_basis" || placed.Basis == nil || placed.Basis.Branch != "main" ||

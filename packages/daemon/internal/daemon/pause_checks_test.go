@@ -42,7 +42,7 @@ import (
 // clock thirty minutes.
 //
 // The negative control is the pause's check taken out of the admission pass
-// (admit.Admission.promoteHolds): Z is then admitted while P is paused, and the test fails at that
+// (admit.operation.promoteHolds): Z is then admitted while P is paused, and the test fails at that
 // admission.
 func TestPauseHoldsEveryStart(t *testing.T) {
 	t.Parallel()

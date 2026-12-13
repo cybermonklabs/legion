@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -9,8 +16,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // next block drives lib/loopback-dsn.sh's run_database_url, which the proofs call and lib/rig.sh
 // sources, and pins the connection string it answers with. A host with no python3 fails them,
 // naming it; a host with no libpq skips them naming it, and fails them so under GITHUB_ACTIONS.
-// The last block runs lib/loopback-dsn.sh's helpers under `set -x` over stand-ins for python3
-// and psql, and reads where the trace holds the DSN.
+// The helper trace block runs lib/loopback-dsn.sh's helpers under `set -x` over stand-ins for
+// python3 and psql, and reads where the trace holds the DSN.
 
 const root = join(import.meta.dir, "..", "..", "..");
 const helper = join(import.meta.dir, "loopback-dsn.py");
@@ -470,6 +477,286 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
       // The case's call runs through eval, which traces it one `+` deeper than eval's own line.
       expect(holding[0]).toMatch(new RegExp(`^\\++ ${name} `));
       expect(run.code).toBe(0);
+    });
+  }
+});
+
+// empty_public_schema on a real server: a proof that runs twice on one database (architecture-
+// kinds.sh, typed-block-parity.sh, verification-results.sh, dispatch-claimant-delivery.sh,
+// lib/two-builds.sh) gives the server a public schema the reset emptied, and the server migrates
+// it from nothing. A migration that makes a sequence of its own
+// (20261129073743_pull_request_window_facts.up.sql's merge_window_queue_requests) fails on the
+// second run when the reset left that sequence. The case makes a database of its own on the server
+// LEGION_TEST_PG_DSN names, and skips, naming what is missing, where this run has no psql or no
+// server, as e2e/__tests__/psql-session.test.ts does.
+const pgServer = process.env.LEGION_TEST_PG_DSN ?? "";
+const pgMissing = [
+  ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
+  ...(pgServer === ""
+    ? ["LEGION_TEST_PG_DSN, naming a server this run may create a database on"]
+    : []),
+];
+if (pgMissing.length > 0) {
+  console.warn(
+    `Skipped the empty_public_schema case in ${import.meta.path}. This run does not have: ` +
+      `${pgMissing.join("; ")}. Supply what is missing and run the tests again.`
+  );
+}
+
+/** psql's answer to sql on the database dsn names: its exit status, its rows and its errors. */
+function psqlRun(dsn: string, sql: string): { code: number; rows: string; errors: string } {
+  const run = Bun.spawnSync(["psql", dsn, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-c", sql], {
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  return {
+    code: run.exitCode,
+    rows: run.stdout.toString().trim(),
+    errors: run.stderr.toString().trim(),
+  };
+}
+
+describe.skipIf(pgMissing.length > 0)("lib/loopback-dsn.sh's empty_public_schema", () => {
+  test("leaves no relation in the public schema, so a migration that makes a sequence runs again", () => {
+    const database = `loopback_empty_${process.pid}_${Date.now()}`;
+    const url = new URL(pgServer);
+    url.pathname = `/${database}`;
+    expect(psqlRun(pgServer, `create database ${database}`)).toMatchObject({ code: 0, errors: "" });
+    try {
+      // What a migration makes: a table with the sequence it owns, a view over it, and a sequence
+      // of its own, as merge_window_queue_requests is.
+      const made = psqlRun(
+        url.href,
+        "create table kept (id bigint generated always as identity primary key); " +
+          "create view kept_ids as select id from kept; create sequence queue_requests"
+      );
+      expect(made).toMatchObject({ code: 0, errors: "" });
+
+      const reset = Bun.spawnSync(
+        [
+          "bash",
+          "-c",
+          '. "$1/scripts/e2e/lib/loopback-dsn.sh" && empty_public_schema "$2"',
+          "reset",
+          root,
+          url.href,
+        ],
+        { stderr: "pipe", stdout: "pipe" }
+      );
+      expect(reset.exitCode).toBe(0);
+
+      const left = psqlRun(
+        url.href,
+        "select c.relkind::text || ' ' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace " +
+          "where n.nspname = 'public' and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e') " +
+          "order by 1"
+      );
+      expect(left).toEqual({ code: 0, rows: "", errors: "" });
+      expect(psqlRun(url.href, "create sequence queue_requests")).toMatchObject({
+        code: 0,
+        errors: "",
+      });
+    } finally {
+      psqlRun(pgServer, `drop database if exists ${database} with (force)`);
+    }
+  });
+});
+
+// These cases execute the entrypoints themselves and the real libpq guard. Go, psql, the optional
+// bun install and service binaries are stand-ins. The env recorder delegates to the real env.
+// The child environment is built from scratch, so no live credential or service is reachable.
+const proofTools = [
+  "bash",
+  "sh",
+  "python3",
+  "env",
+  "dirname",
+  "mktemp",
+  "mkdir",
+  "tee",
+  "awk",
+  "sed",
+  "paste",
+  "grep",
+  "rm",
+];
+const proofPrograms = new Map(proofTools.map((name) => [name, hostTool(name)] as const));
+const proofHost = hostGate({ programs: proofTools });
+const canary = "synthetic_dsn_password_7c314b";
+const proofDsn = (hostname: string) =>
+  `postgres://legion_test:${canary}@${hostname}/postgres?sslmode=disable`;
+
+const proofs = [
+  {
+    script: "dispatch-broker.sh",
+    databaseVariable: "BROKER_TEST_DATABASE_URL",
+  },
+  {
+    script: "dispatch-served-addresses.sh",
+    databaseVariable: "DISPATCH_TEST_DATABASE_URL",
+  },
+];
+
+type ProofChild = { argv: string[]; dsn: string | null; tmpdir: string };
+
+function tracedProof(
+  proof: (typeof proofs)[number],
+  dsn: string,
+  options: { xtrace?: boolean; childStatus?: number } = {}
+) {
+  const directory = scratch();
+  const bin = join(directory, "bin");
+  mkdirSync(bin);
+  for (const [name, path] of proofPrograms) {
+    if (path !== null && name !== "env") symlinkSync(path, join(bin, name));
+  }
+  const recorder = join(directory, "record.py");
+  writeFileSync(
+    recorder,
+    `import json
+import os
+import re
+from pathlib import Path
+import sys
+
+tool = Path(sys.argv[1]).name
+args = sys.argv[2:]
+record = {"argv": sys.argv[1:]}
+if tool == "go":
+    record["dsn"] = os.environ.get(os.environ["PROOF_DATABASE_VARIABLE"])
+    record["tmpdir"] = os.environ["TMPDIR"]
+Path(os.environ["PROOF_RECORD_DIR"], tool + ".json").write_text(json.dumps(record))
+if tool == "env":
+    binary = os.environ["PROOF_REAL_ENV"]
+    os.execv(binary, [binary, *args])
+if "test" not in args or "-run" not in args:
+    sys.exit("unexpected Go build or invocation")
+pattern = args[args.index("-run") + 1]
+names = re.findall(r'Test\\w+', pattern)
+if not names:
+    sys.exit("Go test pattern contains no literal Test name")
+for name in names:
+    print("    --- PASS: " + name + "/synthetic (0.00s)")
+    print("--- PASS: " + name + " (0.00s)")
+sys.exit(int(os.environ["PROOF_CHILD_STATUS"]))
+`
+  );
+  const standIns: [string, string][] = [
+    ["go", `exec python3 "$PROOF_RECORDER" "$0" "$@"`],
+    ["env", `exec python3 "$PROOF_RECORDER" "$0" "$@"`],
+    ["bun", `[ "$#" -eq 1 ] && [ "$1" = install ]`],
+    ["psql", `echo "unexpected psql invocation" >&2; exit 91`],
+    ["service", `echo "unexpected service invocation" >&2; exit 92`],
+  ];
+  for (const [name, body] of standIns) {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  const service = join(bin, "service");
+  const flagsFile = join(directory, "flags");
+  // Keep the entrypoint as $0 so sourcing preserves its root resolution. Record the caller's
+  // xtrace bit before EXIT cleanup runs, without depending on any particular traced command.
+  const run = Bun.spawnSync(
+    [
+      join(bin, "bash"),
+      ...(options.xtrace === false ? [] : ["-x"]),
+      "-c",
+      `source "$0"
+printf '%s' "$-" > "$PROOF_FLAGS_FILE"`,
+      join(root, "scripts/e2e", proof.script),
+    ],
+    {
+      cwd: root,
+      env: {
+        HOME: directory,
+        PATH: bin,
+        TMPDIR: directory,
+        XDG_CACHE_HOME: join(directory, "cache"),
+        LC_ALL: "C",
+        LEGION_TEST_PG_DSN: dsn,
+        DISPATCH_BIN: service,
+        BASE_BIN: service,
+        ISSUER_BIN: service,
+        PROOF_RECORDER: recorder,
+        PROOF_RECORD_DIR: directory,
+        PROOF_DATABASE_VARIABLE: proof.databaseVariable,
+        PROOF_REAL_ENV: proofPrograms.get("env") ?? undefined,
+        PROOF_CHILD_STATUS: String(options.childStatus ?? 0),
+        PROOF_FLAGS_FILE: flagsFile,
+      },
+      stderr: "pipe",
+      stdout: "pipe",
+    }
+  );
+  const childFile = join(directory, "go.json");
+  const envFile = join(directory, "env.json");
+  const child: ProofChild | undefined = existsSync(childFile)
+    ? JSON.parse(readFileSync(childFile, "utf8"))
+    : undefined;
+  const envArgv: string[] = existsSync(envFile)
+    ? JSON.parse(readFileSync(envFile, "utf8")).argv
+    : [];
+  return {
+    code: run.exitCode,
+    trace: run.stderr.toString(),
+    stdout: run.stdout.toString(),
+    child,
+    envArgv,
+    flags: existsSync(flagsFile) ? readFileSync(flagsFile, "utf8") : undefined,
+  };
+}
+
+function expectNoCanary(run: ReturnType<typeof tracedProof>) {
+  expect(run.trace).not.toContain(canary);
+  expect(run.stdout).not.toContain(canary);
+  expect(run.envArgv.join("\n")).not.toContain(canary);
+  if (run.child !== undefined) {
+    expect(run.child.argv.join("\n")).not.toContain(canary);
+  }
+}
+
+host.describe("proof entrypoints keep DSNs out of traces and argv", () => {
+  for (const proof of proofs) {
+    proofHost.test(`${proof.script} refuses a remote DSN without tracing credentials`, () => {
+      const run = tracedProof(proof, proofDsn("db.example.test"));
+      expect(run.code).not.toBe(0);
+      expectNoCanary(run);
+      expect(run.child).toBeUndefined();
+    });
+
+    proofHost.test(`${proof.script} passes the DSN through the test child's environment`, () => {
+      const dsn = proofDsn("127.0.0.1");
+      const run = tracedProof(proof, dsn);
+      expectNoCanary(run);
+      expect(run.code).toBe(0);
+      expect(run.child?.dsn).toBe(dsn);
+      expect(run.flags).toBeDefined();
+      expect(run.flags).toContain("x");
+      if (proof.script === "dispatch-served-addresses.sh") {
+        expect(run.stdout).toMatch(/^\++ go -C /m);
+        expect(run.child?.tmpdir).toBeDefined();
+        expect(existsSync(run.child?.tmpdir ?? "")).toBe(false);
+      }
+    });
+
+    proofHost.test(`${proof.script} keeps tracing off when its caller left it off`, () => {
+      const dsn = proofDsn("127.0.0.1");
+      const run = tracedProof(proof, dsn, { xtrace: false });
+      expect(run.code).toBe(0);
+      expect(run.child?.dsn).toBe(dsn);
+      expect(run.flags).toBeDefined();
+      expect(run.flags).not.toContain("x");
+      expectNoCanary(run);
+      if (proof.script === "dispatch-served-addresses.sh") {
+        expect(run.stdout).not.toMatch(/^\++ go -C /m);
+      }
+    });
+
+    proofHost.test(`${proof.script} keeps credentials private when the test child fails`, () => {
+      const dsn = proofDsn("127.0.0.1");
+      const run = tracedProof(proof, dsn, { childStatus: 7 });
+      expect(run.child?.dsn).toBe(dsn);
+      expectNoCanary(run);
     });
   }
 });

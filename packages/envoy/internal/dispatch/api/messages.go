@@ -54,6 +54,9 @@ type createMessageInput struct {
 type messageRead struct {
 	Message shapedMessage   `json:"message"`
 	Replies []shapedMessage `json:"replies"`
+	// ReplacedSession is set only when the listener confirmed this reader replaced the root
+	// message's original recipient. Its deliveries still name that original session.
+	ReplacedSession string `json:"replaced_session,omitempty"`
 }
 
 // agentConversationMessage is a stored message with its optional correlation for its author.
@@ -71,18 +74,20 @@ type agentConversationRead struct {
 	Unread bool `json:"unread,omitempty"`
 }
 
-func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
+func (s *server) createMessage(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		var input createMessageInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.postIssueMessage(w, r, actor, human, input, handle)
 	}
-	var input createMessageInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.postIssueMessage(w, r, actor, human, input)
 }
 
 // postIssueMessage writes the message input asks on the issue the path's {key} names, as the
@@ -90,7 +95,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 // has read its body: the work of POST /api/v1/issues/{key}/messages and POST
 // /api/v2/issues/{key}/messages. It answers 201 the message with the write's advice, or the
 // refusal.
-func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
+func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput, handle recoveryHandle[messageRecovery]) {
 	var err error
 	if !human {
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
@@ -104,7 +109,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
-	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
+	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &handle)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -139,17 +144,19 @@ type createAgentMessageInput struct {
 // createAgentMessage is POST /api/v1/agents/{session_id}/messages: a person's send to one session.
 // A send under an Idempotency-Key commits its message as the key's recovery point, and a repeat is
 // answered from it (replayAgentMessage).
-func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createAgentMessage(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		var input createAgentMessageInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.sendAgentMessage(w, r, actor, input, handle)
 	}
-	var input createAgentMessageInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.sendAgentMessage(w, r, actor, input)
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
@@ -160,7 +167,7 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 // the person actor, once the route has read its body: the work of POST
 // /api/v1/agents/{session_id}/messages and POST /api/v2/agents/{session_id}/messages. It answers
 // 201 the message once its first attempt has settled, or the refusal.
-func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
+func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput, handle recoveryHandle[messageRecovery]) {
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
@@ -178,7 +185,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
 		messageInput.sendRequestKey = &claim.key
 	}
-	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
+	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &handle)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -201,9 +208,8 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 	accesslog.NoteDirectSend(ctx, message.ID, "")
 }
 
-// messageRecovery is the recovery point a keyed message write commits with its message
-// (bindRequestKeyRecovery): the message, its delivery mode and whether the original send
-// carried the live-view marker.
+// messageRecovery records the committed message, its delivery mode (empty for an untargeted
+// message) and whether the original send carried the live-view marker.
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
 	Delivery  string `json:"delivery"`
@@ -432,13 +438,11 @@ func planMessageNode(
 	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, project, parties, author, at))}, nil), nil
 }
 
-// createStoredMessage writes one message in a single transaction, with it the keyed request's
-// recovery point (bindRequestKeyRecovery), so a repeat under the key is answered with this message
-// however this request ends, then sends a targeted message's first attempt. connectedOnly is the
-// request's connected_only, which only the agents route takes
-// (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
-// for every request, whose message takes a fresh id, and the id a caller inside this process
-// chose for a post it may make again (postSystemMessage).
+// createStoredMessage writes a message and, when a route supplies its handle, the keyed
+// request's recovery point in the same transaction. A repeat can then answer from that
+// message however the first request ends. After commit, it sends a targeted message's first
+// attempt. Only the agents route takes connectedOnly. An empty chosenID generates a new ID;
+// postSystemMessage supplies the stable ID of a post it may make again.
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -447,6 +451,7 @@ func (s *server) createStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
+	handle *recoveryHandle[messageRecovery],
 ) (model.Message, *writeAdvice, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -586,45 +591,39 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	const (
-		noDismissal = iota
-		dismissReply
-		dismissAgent
-	)
-	dismissal := noDismissal
+	// A person's own reply under their Agent row marks the session's unread replies there read,
+	// and takes no thread out of the Inbox (own_dismiss.go). A system post supplies its own id and
+	// is not the person's own write.
+	var marksAgentRead bool
 	var login string
-	// A system post supplies its own id and is not the person's own write.
-	if chosenID == "" && input.InReplyTo != nil {
+	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
 		login = directPersonLogin(actor)
-	}
-	if login != "" {
-		if issueKey != nil {
-			dismissal = dismissReply
-		} else if slices.Contains(directLogins, login) {
-			dismissal = dismissAgent
+		marksAgentRead = login != "" && slices.Contains(directLogins, login)
+		if marksAgentRead {
 			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
 				return model.Message{}, nil, err
 			}
 		}
 	}
 	// The parent's lock, the index its blocks owe, the message's node, the insert, a direct Send's
-	// request key, the recovery point, the writer's own dismissal, this message's own index, the
-	// event, its stamp, what the node write stated and a targeted message's first delivery attempt
-	// go in one batch (store.WriteBatch): the message is known before the insert runs, and the
-	// stamp and the node's cause name the event's id as the id sequence left it. The insert stores
-	// the words of the block the reply quotes from the block it carries (replyQuote).
-	// For an Agent dismissal that names a block, take a distinct parent before the root,
+	// request key, the recovery point, the read marks of the writer's own Agent reply, this
+	// message's own index, the event, its stamp, what the node write stated and a targeted
+	// message's first delivery attempt go in one batch (store.WriteBatch): the message is known
+	// before the insert runs, and the stamp and the node's cause name the event's id as the id
+	// sequence left it. The insert stores the words of the block the reply quotes from the block it
+	// carries (replyQuote).
+	// For an own Agent reply that names a block, take a distinct parent before the root,
 	// as a session's reply takes its parent before the insert trigger locks the root.
 	// When the parent is the root, FOR UPDATE already covers the parent's lock. The
-	// dismissal statement after the insert sees session replies that held the root first.
+	// read-mark statement after the insert sees session replies that held the root first.
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if block != nil && (dismissal != dismissAgent || parent.ID != root) {
+		if block != nil && (!marksAgentRead || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
 		}
-		if dismissal == dismissAgent {
-			b.Queue("lock the Agent thread root", ownAgentDismissalLockRoot, root)
+		if marksAgentRead {
+			b.Queue("lock the Agent thread root", ownAgentReplyLockRoot, root)
 		}
 		if block != nil {
 			parentRepair.Queue(b)
@@ -643,16 +642,15 @@ func (s *server) createStoredMessage(
 		}
 		// The recovery point right after its message and before the event append: a repeat that
 		// took the key over meanwhile refuses it, and this transaction rolls back.
-		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{
-			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
-		}); err != nil {
-			return err
+		if handle != nil {
+			if err := handle.queue(ctx, b, messageRecovery{
+				MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
+			}); err != nil {
+				return err
+			}
 		}
-		switch dismissal {
-		case dismissAgent:
-			queueOwnAgentDismissal(ctx, b, login, actor.ID, root, createdAt)
-		case dismissReply:
-			queueOwnReplyDismissal(ctx, b, "dismiss the writer's Reply thread", login, root, createdAt)
+		if marksAgentRead {
+			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
 		}
 		if err := indexWrite(b); err != nil {
 			return err
@@ -1071,14 +1069,10 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 // getMessageThread reads the conversation a message belongs to by the id of any message in it:
 // the thread root with its deliveries, and every reply, oldest first. It takes no issue, so it
 // is how a session reads back a human's direct message and its own replies to it, which belong
-// to no issue. A thread on an issue follows the issue's rule, as GET /issues/{key}/messages/{id}
-// does. An issue-less thread is a direct conversation between a human and one session: a human
-// reads any of them, and a bearer names its session in ?session= and reads only one that session
-// is in (the root targets it, or it authored a reply). The session is the caller's own claim,
-// like `actor`, so this keeps a session from reading another session's direct conversation by
-// mistake; it is not an authorization boundary. Direct-conversation text also reaches every
-// authenticated caller through that caller's events view on GET /ws/live; nothing in Dispatch
-// restricts it by session.
+// to no issue. Issue threads follow the issue's rule. A caller with person scope can read a
+// direct thread. Other callers name their session. The root must target that session, it must
+// have replied in the thread, or the listener must confirm that it replaced the recipient.
+// Direct-conversation text also reaches authenticated callers through GET /ws/live.
 func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	read, ok := s.readableMessageThread(w, r)
 	if !ok {
@@ -1105,11 +1099,8 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")))
 }
 
-// readableThreadAs is readableMessageThread's rule once the route has read the session the caller
-// names (session, "" for none) and held id to a message: the conversation message id belongs to,
-// read whole for a person's own credential and for an issue thread, and a direct conversation for
-// every other credential only where session is in it. GET /api/v2/messages/{id} passes the
-// session its decoded query names (requestSession). ok is false once it has written the refusal.
+// readableThreadAs checks access to a thread for the named session. Both API versions use it.
+// It returns false after writing a refusal.
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
 	var rootID string
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
@@ -1133,12 +1124,42 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 		if !read.hasSession(session) {
-			writeError(w, r, apicode.ThreadForbidden,
-				"session "+session+" is not in this direct conversation: its root targets another session and it has not replied in it")
-			return messageRead{}, false
+			replaced, err := s.threadReplacedSession(r, read, session)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return messageRead{}, false
+			}
+			if replaced == "" {
+				writeError(w, r, apicode.ThreadForbidden,
+					"session "+session+" is not in this direct conversation and did not replace its original recipient")
+				return messageRead{}, false
+			}
+			read.ReplacedSession = replaced
 		}
 	}
 	return read, true
+}
+
+// threadReplacedSession applies the same listener and principal check as a reply.
+func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
+	route := messageTarget(read.Message.Target)
+	target, err := model.ParseRoute(route)
+	if err != nil || target.Kind != "session" {
+		return "", nil
+	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return "", err
+	}
+	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
+		return "", nil
+	}
+	actor.Kind, actor.ID = "session", session
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, s.callerPrincipal(r))
+	if err != nil || !resolution.allows(route) {
+		return "", err
+	}
+	return target.ID, nil
 }
 
 // hasSession reports whether session is in this conversation: the root targets it, or it

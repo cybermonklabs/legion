@@ -9,35 +9,33 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. An integer 0..3 → its
 // value. Anything else → 400 INVALID_PRIORITY.
 func parseIssuePriority(raw json.RawMessage) (priority *int, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var value int
-	if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
-		return nil, true, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
-	}
-	return &value, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*int, error) {
+		var value int
+		if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
+			return nil, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
+		}
+		return &value, nil
+	})
 }
 
 // issueDuplicateError is the 409 POSSIBLE_DUPLICATE body POST /api/v1/issues and POST
@@ -68,6 +66,7 @@ type createIssueInput struct {
 	Labels     []string        `json:"labels"`
 	Priority   json.RawMessage `json:"priority"`
 	Assignee   json.RawMessage `json:"assignee"`
+	Unassigned bool            `json:"unassigned" description:"Create the issue without an assignee; cannot be combined with a non-null assignee."`
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
 	DueDate    json.RawMessage `json:"due_date"`
@@ -96,6 +95,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	actor := caller.actor
 	blockers, err := normalizeIssueBlockers(input.BlockedBy)
 	if err != nil {
@@ -107,8 +110,24 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var assignee *string
+	if input.Unassigned {
+		// Validate before an existing external reference can return its issue.
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if assignee != nil {
+			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
+			return
+		}
+	}
 	input.Project = strings.TrimSpace(input.Project)
-	input.Title = strings.TrimSpace(input.Title)
+	// The title is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
+	// is, read so before it is trimmed, so the duplicate check and the near-copy row read the title
+	// the issue stores.
+	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	parentKey := ""
 	if input.Parent != nil {
 		parentKey = strings.TrimSpace(*input.Parent)
@@ -146,7 +165,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
-	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
+	if callerProject != "" && dispatchwire.IsProjectKey(input.Project) {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -204,7 +223,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			input.Title = input.External
 		}
 	}
-	if !projectKeyPattern.MatchString(input.Project) {
+	if !dispatchwire.IsProjectKey(input.Project) {
 		writeError(w, r, apicode.InvalidIssue, projectKeyProblem("project", input.Project))
 		return
 	}
@@ -213,10 +232,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
+	warnOfALoneCR(r, "labels", input.Labels...)
 	labels, err := normalizeIssueLabels(input.Labels)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -244,13 +264,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A create names a person or nobody: no assignee key and a JSON null both leave assignee nil,
-	// and defaultAssignee below fills it in, so a new issue always has somebody on it. Only the
-	// PATCH clears an issue's assignee.
-	assignee, _, err := s.parseIssueAssignee(r.Context(), input.Assignee)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// A create that did not request unassignment retains the existing assignee parsing order,
+	// including an already-imported external issue's early return.
+	if !input.Unassigned {
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	components, componentsProvided, err := parseIssueComponents(input.Components)
 	if err != nil {
@@ -465,12 +486,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
+	stored, err := s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
+	markdown = stored.Markdown
+	// The spec's first version records the schema version that reads the tree the seed rendered
+	// it from (docs.Ledger.SchemaVersionOf).
+	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil, ledger.SchemaVersionOf(artifactID, markdown))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -479,11 +503,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// (docs.Ledger.storeVersionTrees); this route queues the version row itself.
 	ledger.WroteVersionText(artifactID, markdown)
 	// documentReadBack is the rendering the seed stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
+	// Ledger.ReadBackOf), which the advice's blocks read in place of parsing the same markdown
+	// again (documentBlocksFor).
 	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
-	// The count is queued after the version's insert, so it names that version (LEGION-542).
-	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown); err != nil {
+	// The count is queued after the version's insert, so it names that version, and it is taken
+	// from the tree the seed rendered its markdown from (docs.Stored), so this stage reads no
+	// markdown of its own.
+	if err := docs.RecordTaskProgress(documentCtx, tx, artifactID, stored.Tree); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -525,7 +551,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The project's stored default is the chain's last step, and this update already holds the
 	// project row: the decision moves below it so the create takes no round trip and no lock of
 	// its own for it.
-	if assignee == nil {
+	if assignee == nil && !input.Unassigned {
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
 	if err := lockProjectRankAllocation(r.Context(), tx, input.Project); err != nil {
@@ -700,8 +726,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
-	// The check runs after the write commits. Its result rides the advice even if the advice read fails.
-	suggestions := s.relatedCheck(r.Context(), relatedInput{
+	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
+	// result rides the advice even if the advice read fails.
+	suggestions := s.relatedCheckOf(r, relatedInput{
 		project: input.Project,
 		text:    input.Title + "\n" + markdown,
 		title:   input.Title,
@@ -893,6 +920,5 @@ func (s *server) respondWithExistingExternalIssue(
 }
 
 func isUniqueViolation(err error) bool {
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "23505"
+	return store.ReadSQLState(err).Is(pgerrcode.UniqueViolation)
 }

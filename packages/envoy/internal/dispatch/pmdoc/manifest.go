@@ -52,6 +52,16 @@ func (e Element) String() string {
 	}
 }
 
+// unknownName names an unknown enum value by its block and attribute, never by its text.
+// These names reach logs, whereas a refusal returned to the writer still quotes the value.
+// Other elements retain their names so an operator can identify what a newer build added.
+func (e Element) unknownName() string {
+	if e.Kind == ChoiceElement {
+		return e.Block + " " + e.Attribute + " " + string(ChoiceElement)
+	}
+	return e.Name
+}
+
 // Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
 // says none, and false when the manifest does not declare e.
 func (e Element) Versions() (BlockElementVersions, bool) {
@@ -543,6 +553,20 @@ func SchemaVersion() int {
 	return active.Load().schema.Version
 }
 
+// AdmitDeclared admits a stored document version by the schema version it declares, before any
+// parse of its text: nil for a declaration of 0, which a version written before the record makes
+// and which leaves the version to its parse, and for one this build reads, at most SchemaVersion.
+// A declaration above it is a version a newer build wrote while two builds serve one database, and
+// its error is a schema refusal of an element this build does not know (ErrSchema and
+// ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
+func AdmitDeclared(declared int) error {
+	if reads := SchemaVersion(); declared > reads {
+		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
+			ErrSchema, ErrUnknownElement, declared, reads)
+	}
+	return nil
+}
+
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build
 // whose SchemaVersion is R or more reads everything this build writes.
 func SchemaCreatable() int {
@@ -629,7 +653,7 @@ func unknownBeside(doc *Node, err error) error {
 	}) {
 		return err
 	}
-	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.Name)
+	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.unknownName())
 }
 
 // refuseUncreatable is the refusal of a write that makes nodes holding an element this build reads

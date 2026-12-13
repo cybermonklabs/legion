@@ -7,10 +7,10 @@ package api
 // The catalogue is the dispatch tools that write, all but the ones goingToolsLeftOut names: the
 // specs in packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all
 // day, each carried whole through contracts.DispatchTools — its own curated description, which is
-// what a model chooses on, and its own argument schema. That many actions is under the count
-// where a model's choice measurably falls apart, so the list is read whole: nothing searches it,
-// and no second schema is authored per route. goingToolsLeftOut holds each tool it leaves out on
-// purpose with its reason, and both versions' descriptions build their sentence from it.
+// what a model chooses on, and its own argument schema. The list is read whole: nothing searches
+// it, and no second schema is authored per route. How a model's choice among the actions holds up
+// as the list grows is unmeasured. goingToolsLeftOut holds each tool it leaves out on purpose with
+// its reason, and both versions' descriptions build their sentence from it.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -38,6 +38,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sort"
@@ -45,6 +46,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -594,10 +596,12 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
 	}},
-	// The reasoning writes await their /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so
-	// they hold no /api/v2 row yet, and the /api/v2 catalogue serves no action for them
-	// (buildGoingCatalogue).
-	"dispatch_lens":       nil,
+	"dispatch_lens": {{
+		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+	}},
+	// The remaining reasoning writes await their /api/v2 routes.
 	"dispatch_finding":    nil,
 	"dispatch_risk":       nil,
 	"dispatch_constraint": nil,
@@ -895,7 +899,8 @@ type GoingDoer interface {
 // GoingCaller performs an action an agent already chose. It holds the catalogue to the proposal
 // before it builds anything: an action the catalogue does not hold, a call the action's schema
 // refuses, and a call no row of the action takes, each answer an error of their own with no
-// request made.
+// request made. A call that names an argument only the dispatch command performs is answered
+// 400 GOING_INPUT, also with no request made (Do).
 type GoingCaller struct {
 	Catalogue GoingCatalogue
 	// BaseURL is the Dispatch server the action is performed against, without a trailing slash.
@@ -957,10 +962,19 @@ func (e GoingArgumentError) Error() string {
 // to none of them: the row it picked, its method and its fixed body, already says what the
 // argument said. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
+//
+// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
+// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
+	}
+	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+		response := httptest.NewRecorder()
+		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
+			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
+		return response.Result(), nil
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -119,6 +120,10 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
@@ -426,7 +431,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[page[model.IssueSummary]](t, ofProject).Items {
+			for _, issue := range decodeAnswer[page[displaymodel.IssueSummary]](t, ofProject).Items {
 				listed[issue.Key] = true
 			}
 			if listed[elsewhere.Key] {
@@ -502,7 +507,7 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[model.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -558,7 +563,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[model.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -577,7 +582,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
 	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {
@@ -666,7 +671,7 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 // record by.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
-	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
+	handler, database, served, _ := readThroughGitHub(t, "acme/widgets")
 	inRepository := issueInRepository(t, handler, "CMPR", "acme/widgets", "In a repository, no pull request")
 	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)
 	inNone := createInteractionIssue(t, handler, "CMPN", "In no repository", "A spec\n")
@@ -690,6 +695,12 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 		t.Fatalf("the /api/v2 checks of %s hold no %s: %s", key, blockID, response.Body.String())
 		return ""
 	}
+	if got := v2Reason(t, inRepository.Key, "k1"); got != model.ReasonReadFailed {
+		t.Fatalf("before the default branch is stored, /api/v2 names compared_nothing %q, want read_failed", got)
+	}
+	requireOwed(t, "the first checks read", database, inRepository.Key,
+		owedRead{kind: "default_branch", repo: "acme/widgets"})
+	drainResultsComparisonPass(t, served)
 	for _, row := range []struct {
 		name, key, blockID, v2 string
 	}{

@@ -101,11 +101,12 @@ func moduleNote(id string, dependsOn []string, claims ...string) (string, string
 	return tables.ArchitectureDir + "/dispatch-" + id + ".md", noteText("dispatch-server", dependsOn, claims...)
 }
 
-// noteText is a note's file with its parent, depends_on and claims.
+// noteText is a note's file with its parent, depends_on and claims, each depends_on edge a build
+// edge.
 func noteText(parent string, dependsOn []string, claims ...string) string {
 	text := "---\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
-		text += "depends_on: [" + strings.Join(dependsOn, ", ") + "]\n"
+		text += "depends_on: {" + strings.Join(dependsOn, ": build, ") + ": build}\n"
 	}
 	text += "paths:\n"
 	for _, name := range claims {

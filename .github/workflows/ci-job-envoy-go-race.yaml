@@ -6,21 +6,24 @@ name: CI job envoy-go-race
 # own `if:` reads only its unit's presence in `bazel_units`, which skips a unit the tool reached no
 # target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
-# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
-# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The race units run in legs, all at the same time: envoy-go-race-legs (cmd/listener),
 # envoy-go-race-packages and envoy-go-race-store each run once per leg of their unit. Each leg
-# runs its share of the unit's reached targets under --config=race; bazel/bazel-select.sh splits
-# the targets across the legs in contiguous runs and drops none.
-# The forced-order steps run in a sub-job of their own, which runs no leg's
-# packages. ci-ok reads the legs through the caller's result, which GitHub makes out of every job
-# of this file: a leg that failed or was cancelled fails it, so no job here waits for the legs
-# only to pass their result on.
+# runs its share of the configured group's targets under --config=race; bazel-shards splits
+# the targets across the legs in contiguous runs and drops none. The store unit installs
+# PostgreSQL 18's client and fetches the apply-order comparison base, which its step passes to
+# the tests through the --test_env flags of the envoy-go-race-store configuration
+# (.github/ci/configurations.json); its first leg times a cold migration before its tests use the
+# server. The forced-order steps run in a sub-job of their own, which runs no leg's packages.
+# ci-ok reads the legs through the caller's result, which GitHub makes out of every job of this
+# file: a leg that failed or was cancelled fails it, so no job here waits for the legs only to
+# pass their result on.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -29,6 +32,14 @@ name: CI job envoy-go-race
 # `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -36,6 +47,16 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push the run tests
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the base the
+          store's apply-order test compares the run's tree with. A dispatch on main must name it;
+          a dispatch on another branch that names none compares with the branch's merge base
+          with main.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -60,12 +81,12 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -78,11 +99,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race/listener[2]
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/listener:listener_group1_test
-        //packages/envoy/cmd/listener:listener_test
-        //.github/ci/jobs:envoy-go-race_steps
+      CONFIGURED_GROUP: envoy-go-race/listener
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,20 +132,23 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       - name: Race-test cmd/listener
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -167,12 +187,12 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -184,22 +204,9 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race/packages[2]
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/bus:bus_test
-        //packages/envoy/internal/store:store_test
-        //packages/envoy/internal/session:session_test
-        //packages/envoy/internal/kvwatch/...
-        //packages/envoy/natscred:natscred_test
-        //packages/envoy/internal/testnats:testnats_test
-        //packages/envoy/internal/cipher/natscallout:natscallout_test
-        //packages/envoy/internal/oidc:oidc_test
-        //packages/envoy/internal/dispatch/delivery/...
-        //packages/envoy/internal/dispatch/store/...
-        -//packages/envoy/internal/dispatch/store:all
-        -//packages/envoy/internal/dispatch/delivery:delivery_alone_test
-        -//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
+      CONFIGURED_GROUP: envoy-go-race/packages
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,24 +235,26 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # storetest's restore test streams a dump into pg_restore (storetest.Restore), which runs
+      # the service container's own clients through these wrappers, whose major is the server's.
+      - name: Wrap the service's Postgres clients for restore tests
+        run: .github/scripts/pg-client-from-service.sh "${{ job.services.postgres.id }}" "$DISPATCH_TEST_PG_BIN"
       - name: Sample the service's connections while the race tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go-race
-          export-go-env: 'true'
+      - *setup_bazel
+      # The unit's catalog entry in .github/ci/configurations.json passes
+      # --test_env=DISPATCH_TEST_PG_BIN, the wrappers' directory, to storetest's restore test:
+      # a line of .bazelrc would reach every test target (//:bazel_pins).
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: packages
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -267,9 +276,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs). A leg needs the same 37 minutes as a packages
-  # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
-  # 44 s, the race step 519 and 803 s.
+  # The Dispatch store's race test groups (2 legs). The job ceiling is 45 minutes.
+  # Leg 1 also builds and times the cold migration before the store tests run, and the leg that
+  # runs store_group1_test installs its PostgreSQL client first, in at most 5 minutes.
   envoy-go-race-store:
     name: envoy-go-race (store share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
@@ -282,12 +291,12 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -300,10 +309,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race/store[2]
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/dispatch/store:store_group1_test
-        //packages/envoy/internal/dispatch/store:store_test
+      CONFIGURED_GROUP: envoy-go-race/store
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -332,6 +338,90 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # The store's down-file and apply-order comparisons dump each schema with pg_dump on PATH
+      # (`packages/envoy/internal/dispatch/store/migration_compare_test.go#schemaDump`) and fail
+      # on GitHub Actions where there is none. Both legs install the client so a regeneration of
+      # the test groups can move a comparison between them without changing setup.
+      # The service's own pg_dump is inside its container, not on the runner. A client older than
+      # the server refuses to dump it, so install postgresql-client-18 from apt.postgresql.org.
+      # Hold its signing key to the SHA-256 the worker image pins, read from
+      # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index that key
+      # signs, as the daemon's install of PostgreSQL 18 does (.github/workflows/ci-job-daemon-go.yaml,
+      # "Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)"). /usr/bin/pg_dump is
+      # Debian's pg_wrapper, which runs the major of a cluster it finds configured on the machine,
+      # the runner image's 16, before the newest installed one, so the step links 18's own pg_dump
+      # into /usr/local/bin, which the runner's PATH holds ahead of /usr/bin, and ends by calling
+      # `pg_dump --version` as the tests call pg_dump, with no host, port or cluster named and in
+      # the same environment, and fails unless that prints 18. It writes neither $GITHUB_ENV nor
+      # $GITHUB_PATH, which would move what the race step compiles. Its 2-minute bound holds the
+      # key's fetch, the update and the install.
+      - name: Install the PostgreSQL 18 client (the store's schema dumps)
+        timeout-minutes: 2
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          sudo ln -sf /usr/lib/postgresql/18/bin/pg_dump /usr/local/bin/pg_dump
+          version=$(pg_dump --version)
+          echo "$version"
+          if [[ $version != "pg_dump (PostgreSQL) 18."* ]]; then
+            echo "::error::pg_dump on PATH ($(command -v pg_dump)) prints '$version', and the store's schema dumps need PostgreSQL 18's" >&2
+            exit 1
+          fi
+      # Both store legs fetch the base for the store's apply-order test
+      # (`packages/envoy/internal/dispatch/store/apply_order_test.go#TestTheAddedAndMergedMigrationsAgreeInBothOrders`),
+      # which applies the migrations this run's tree adds and the base's migrations above them in
+      # both orders a database can meet them. The base is the commit the run's tree lands onto, as
+      # envoy-go-build's edited-migrations step and ci.yaml's changes job take it:
+      # .github/scripts/edited-migrations-base.sh picks it (its header says which commit that is),
+      # fetches it into this checkout, which is one commit deep, and prints it. The test reads the
+      # base's migrations from that commit with git. The race step passes its output as
+      # DISPATCH_MIGRATION_BASE and the checked-out run commit as DISPATCH_MIGRATION_HEAD.
+      # Both legs fetch the base, since a change to the test groups can move a test between them.
+      # A separate assignment keeps the script's exit,
+      # 2 included, as the step's exit under bash -e.
+      - name: Fetch the base the apply-order test compares with
+        id: migration-base
+        timeout-minutes: 3
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      # Store leg 1 times one cold migration of Dispatch's whole set on an empty database,
+      # Store.Migrate alone, against the delivery target of 12 s and failure bound of 20 s, through
+      # internal/dispatch/store/cmd/coldmigration. It runs here because the store's tests build their
+      # templates from one such migration in the legs that run them, on this runner and under -race:
+      # so the command is built with -race and runs on the leg's own Postgres before the tests use
+      # that server, and before the sampler below starts, so nothing else uses the server while it is
+      # timed. It prints the count of migrations, the time and the bound, and exits 0 at or under the
+      # bound, 1 above it, and 2 when it could not take the measurement (a flag, the connect, the
+      # migration) or could not drop the database it made. It is built and then run, not run through
+      # `go run`, which turns its exit 2 into an exit 1. Before the timed run it prints
+      # `go version -m` of the binary, whose `build -race=true` line shows in this log that the time
+      # is a -race build's: only such a time, read in this leg, counts against the bound. It sets no
+      # environment variable, since a write of $GITHUB_ENV or $GITHUB_PATH would move what the race
+      # step after it compiles.
+      - name: Time a cold migration of Dispatch's whole set on an empty database (bound 20 s)
+        if: matrix.leg == 1
+        run: |
+          echo "Cold migration delivery target: <=12 s."
+          go build -race -o "$RUNNER_TEMP/coldmigration" ./internal/dispatch/store/cmd/coldmigration
+          go version -m "$RUNNER_TEMP/coldmigration"
+          "$RUNNER_TEMP/coldmigration" --database-url "$DISPATCH_TEST_DATABASE_URL" --bound 20s
+        working-directory: packages/envoy
       - name: Sample the service's connections while the race tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
@@ -340,15 +430,35 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race
-      - name: Race-test internal/dispatch/store
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      - name: List the leg's targets
+        id: leg
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: store
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
+          list-only: 'true'
+      # why: .github/ci-notes/ci-job-envoy-go-race.md#native-postgresql-clients-for-file-restores
+      - name: Install the PostgreSQL 18 client (the store's restore test)
+        if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/internal/dispatch/store:store_group1_test')
+        timeout-minutes: 5
+        run: .github/scripts/install-pg18-client.sh
+      - name: Race-test internal/dispatch/store
+        env:
+          DISPATCH_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
+          DISPATCH_MIGRATION_HEAD: ${{ github.sha }}
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-race
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: store
+          leg: ${{ matrix.leg }}
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -373,25 +483,27 @@ jobs:
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
   # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
   # stream.signal regressions against Postgres. Each target's 900 s includes the host Go
-  # compilation and the package runs, each with GO_TEST_TIMEOUT=10m. The three non-exclusive
-  # targets can overlap; forced_order_v2_10_29_test runs alone after them. Keep the 45-minute job
-  # ceiling for those actions, service startup, setup and Bazel analysis, without extending any
-  # test's deadline.
+  # compilation and the package runs. The linked and v2.15.3 runs, which also hold the session
+  # consumers' and the naming protocol's rows, give forced-order.sh -timeout 12m. That leaves
+  # three minutes of the 900-second target bound for compilation and listing. The other targets
+  # use GO_TEST_TIMEOUT=10m. The three non-exclusive targets can overlap; the exclusive
+  # forced_order_v2_10_29_test runs alone after them. The 45-minute job ceiling also covers
+  # service startup, setup and Bazel analysis.
   # why: .github/ci-notes/ci-job-envoy-go-race.md#the-forced-order-execution-and-time-budget
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order share)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -403,12 +515,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go-race/forced-order
-      BAZEL_TARGETS: >-
-        //packages/envoy/scripts:forced_order_test
-        //packages/envoy/scripts:forced_order_linked_test
-        //packages/envoy/scripts:forced_order_v2_15_3_test
-        //packages/envoy/scripts:forced_order_v2_10_29_test
+      CONFIGURED_GROUP: envoy-go-race/forced-order
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -439,18 +546,14 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Ensure patch and jq are installed
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-go-race
-          export-go-env: 'true'
+      - *setup_bazel
       - name: Run the forced-order tests on the hooked nats-server
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

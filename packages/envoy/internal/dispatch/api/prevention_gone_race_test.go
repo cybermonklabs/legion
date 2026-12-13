@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding holds open, in a transaction,
@@ -49,7 +50,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("take the owner lock of the check's document: %v", err)
 	}
 	const kept = "A paragraph the next version keeps."
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, rig.otherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, rig.otherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
 		[]model.ArtifactBlock{{ID: "kept", Type: "paragraph", From: 0, To: len(kept)}}, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version 2 of the check's document: %v", err)
@@ -60,7 +61,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 	if err := graphstore.Caused(ctx, tx, stated, graphstore.NoEvent); err != nil {
 		t.Fatalf("append what version 2 stated: %v", err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, tx, refs.BlockNodeKind, rig.otherIssueCheckNode); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, refs.BlockNodeKind, rig.otherIssueCheckNode); err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("inside the pass the check %s reads %+v (held %t, %v), want it gone", rig.otherIssueCheckNode, node, held, err)
 	}
 
@@ -104,7 +105,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		}
 	}
 
-	if node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, refs.BlockNodeKind, rig.otherIssueCheckNode); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, refs.BlockNodeKind, rig.otherIssueCheckNode); err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("after the pass committed the check %s reads %+v (held %t, %v), want it gone", rig.otherIssueCheckNode, node, held, err)
 	}
 	if held := rig.current(graphstore.KindRisk, risk.ID, graphstore.TuplePreventedBy); len(held) != 0 {

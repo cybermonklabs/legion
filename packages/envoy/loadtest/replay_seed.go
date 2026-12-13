@@ -160,6 +160,9 @@ type replaySeeder struct {
 	// pause waits out write's backoff before it tries a transient answer again: time.Sleep, which
 	// runReplaySeed sets.
 	pause func(time.Duration)
+	// versionRead is versionSize's statement, which run writes once for the form the database
+	// stores a document version in (versionForm).
+	versionRead string
 
 	mu      sync.Mutex
 	ops     *csv.Writer
@@ -192,6 +195,12 @@ func (s *replaySeeder) run(ctx context.Context, plans []seedIssuePlan) error {
 		return err
 	}
 	s.ids = ids
+	form, err := versionForm(ctx, s.pool)
+	if err != nil {
+		return err
+	}
+	s.versionRead = `select ` + form.SizeOf("") + `, coalesce(` + form.TextOf("") + `, '')
+		from public.artifact_versions where artifact_id = $1 and number = $2`
 	seeded := 0
 	for _, p := range plans {
 		if !p.placeholder() {
@@ -909,13 +918,12 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 	return nil
 }
 
-// versionSize is a version's size as Dispatch serves it (coalesce(size, octet_length(markdown)))
-// and its markdown.
+// versionSize is a version's size as Dispatch serves it (versions.Form.SizeOf) and its text
+// (versions.Form.TextOf), read in the database's form (replaySeeder.versionRead).
 func (s *replaySeeder) versionSize(ctx context.Context, artifactID string, n int) (int, string, error) {
 	var size int
 	var markdown string
-	err := s.pool.QueryRow(ctx, `select coalesce(size, octet_length(markdown)), coalesce(markdown, '')
-		from public.artifact_versions where artifact_id = $1 and number = $2`, artifactID, n).Scan(&size, &markdown)
+	err := s.pool.QueryRow(ctx, s.versionRead, artifactID, n).Scan(&size, &markdown)
 	return size, markdown, err
 }
 

@@ -26,7 +26,7 @@ before them the script refuses a host with no `bun` or no `node_modules`, and ex
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh) |
-| `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
+| `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
 | `driver` | a test binary of `TestOwnerStepsLive` (`internal/daemon/owner_steps_live_test.go`, `-tags e2e`) |
 | `proof` | the checks below, each printing what it drove and what it read back between its own `== <name>` and one line `ok <name>` or `FAIL <name>` |
 

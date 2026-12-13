@@ -164,7 +164,9 @@ export function useFollowLatest({
   // composer is a card the reader cannot see - so the observer is built with that band taken off
   // its root (`composerBand`), and built again when the band moves (the composer growing with a
   // hint or a reply chip, or a resize that docks it elsewhere) or when another card becomes the
-  // newest, which a change of the list's children says.
+  // newest, which a change of the list's children says. Only a resize reads the band again: it is
+  // the composer's, which no change of the list moves, and reading it forces a layout of the
+  // whole page, which a list drawn a few cards at a time would pay at every step.
   useEffect(() => {
     // Nothing is watched while the caller is not live: a hidden tab draws no pill.
     if (turnList === null || !enabled) {
@@ -172,10 +174,9 @@ export function useFollowLatest({
       return;
     }
     let observer: IntersectionObserver | null = null;
-    let band = "";
+    let band = composerBand();
     let card: Element | null = null;
-    const watch = () => {
-      const nextBand = composerBand();
+    const watch = (nextBand: string) => {
       const nextCard = turnList.querySelector(NEWEST_TURN_SELECTOR);
       if (observer !== null && nextBand === band && nextCard === card) return;
       band = nextBand;
@@ -195,15 +196,16 @@ export function useFollowLatest({
       );
       observer.observe(card);
     };
-    watch();
-    const cards = new MutationObserver(watch);
+    const resized = () => watch(composerBand());
+    watch(band);
+    const cards = new MutationObserver(() => watch(band));
     cards.observe(turnList, { childList: true });
     const composer = document.querySelector<HTMLElement>(COMPOSER_SELECTOR);
-    const sizes = composer === null ? null : new ResizeObserver(watch);
+    const sizes = composer === null ? null : new ResizeObserver(resized);
     if (composer !== null) sizes?.observe(composer);
-    window.addEventListener("resize", watch);
+    window.addEventListener("resize", resized);
     return () => {
-      window.removeEventListener("resize", watch);
+      window.removeEventListener("resize", resized);
       sizes?.disconnect();
       cards.disconnect();
       observer?.disconnect();

@@ -77,7 +77,11 @@ type roleForReader struct {
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
 var roleForReaders = map[readerSite]roleForReader{
-	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                       {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
+	{file: "cmd/legion/main.go", fn: "entriesBehind"}: {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
+	// The role a refusal under an accepted ancestor asks to move it back: the role of the retro or
+	// merging it stands in, or is held from (record.StandsAt). An accepted ancestor (record.Accepted)
+	// is never at admitted.
+	{file: "internal/api/architect.go", fn: "childUnderAcceptedParent"}:     {calls: 2, tests: []string{"TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken", "TestTheDoorsRefuseAChildUnderARootHeldFromAnAcceptedPhase"}},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:            {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:           {calls: 1, tests: []string{"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}:                            {calls: 1, tests: []string{"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
@@ -140,7 +144,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
-	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, tests: []string{"TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
 	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
 	// CI settlement wakes the owning architect for; never admitted.

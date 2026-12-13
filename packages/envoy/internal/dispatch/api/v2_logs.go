@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,8 +50,8 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // The position fields of this file's logs (R5; a post's corrections read correctionPosition,
-// v2_threads.go): an owner's events by seq, the global log by id, the references by the source_seq
-// of the event that introduced each mention, and the caller's dismissed threads by when each was
+// v2_threads.go): an owner's events by seq, the global log by id, the references by source_seq,
+// each mention's publication position, and the caller's dismissed threads by when each was
 // dismissed, ties broken by the thread's id.
 var (
 	seqPosition       = positionField{Field: "seq", Type: positionInteger}
@@ -106,6 +107,9 @@ type referencesV2Query struct {
 	From string `query:"from"`
 	// Kind keeps only these edge kinds.
 	Kind []string `query:"kind,comma"`
+	// DependencyKind keeps the depends_on edges of this kind alone, build or runtime, and no
+	// edge of another kind.
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
 	// After keeps the mentions above this source_seq, up to the event log's safe horizon, and
 	// Before those below it.
 	After  *string `query:"after"`
@@ -143,7 +147,7 @@ type myThreadsV2Query struct {
 // myThreadsV2 is the body GET /api/v2/me/threads answers: the envelope, its total null under
 // state=dismissed (logPage), with the snapshot every row was read in beside it.
 type myThreadsV2 struct {
-	logPage[model.MyReplyRow]
+	logPage[displaymodel.MyReplyRow]
 	AsOf time.Time `json:"as_of"`
 }
 
@@ -233,7 +237,9 @@ func sqlDirection(sort querySort) string {
 }
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
-// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total. It carries the
+// display tree of every stored text its events hold in each envelope's `trees` map, for a caller
+// that sent the header and for no other (attachEventTrees), as the owner logs beside it do.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -267,6 +273,9 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	attachEventTrees(events, reader)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
@@ -473,7 +482,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since = positions.after
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
 	answer, ok := s.readReferences(w, r, actor.Recorded(), edgeQuery, ref, unknownKinds, human)
 	if !ok {
 		return
@@ -579,7 +588,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	// The dismissed threads are every thread the caller has ever dismissed, read a page at a time
 	// from a position, so their total is not counted (null), as the global event log's is not;
 	// every other state's is the exact count readMyReplies read.
-	answer := myThreadsV2{logPage: logPage[model.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
+	answer := myThreadsV2{logPage: logPage[displaymodel.MyReplyRow]{Items: response.Rows, Limit: query.Limit, Offset: query.Offset}, AsOf: response.AsOf}
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}

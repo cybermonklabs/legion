@@ -70,13 +70,14 @@ func TestExtractTrimsParenthesizedDispatchReference(t *testing.T) {
 
 // Offsets are byte positions of the reference's first character, unmoved by the punctuation and
 // closing delimiters the grammar trims, so a caller can map a mention to the block around it.
+// Every reference a span carries is one the text writes as an address (Located.Address).
 func TestExtractAtReportsByteOffsets(t *testing.T) {
 	body := "# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and https://example.com/docs."
 	got := ExtractAt(body, NewOrigins("https://dispatch.example"))
 	want := []Located{
-		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee (")},
-		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](")},
-		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and ")},
+		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee ("), Address: true},
+		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask]("), Address: true},
+		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and "), Address: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractAt() = %#v; want %#v", got, want)
@@ -111,7 +112,8 @@ func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 
 // At each reference that ExtractAt finds in a body of the shared text table, ReferenceAt is the
 // reference Extract read: a URL's own words, and for any other a text that ExtractAt reads as that
-// one reference alone.
+// one reference alone, at its first byte, outside code and written as an address, which is every
+// reference a span carries (Located.Address).
 func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
@@ -139,7 +141,7 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 				}
 				continue
 			}
-			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref}) {
+			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref, Address: true}) {
 				t.Errorf("ReferenceAt(%q, %d) = %q, which reads as %#v, want %#v", row.Body, located.Offset, reference, again, located.Ref)
 			}
 		}
@@ -150,7 +152,7 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 }
 
 // A `dispatch://` address's span runs from its first byte to the end of the reference as
-// spanReference leaves it, whether or not it names anything - a link's address to the link's own
+// SpanReference leaves it, whether or not it names anything - a link's address to the link's own
 // `)`, so an email typed straight after the link is outside it; a `dispatch://` inside a URL is
 // part of that URL's span, never an address of its own, and a text holding no address has no span.
 func TestDispatchSpansAreTheTrimmedAddresses(t *testing.T) {
@@ -216,7 +218,7 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 
 	for _, row := range rows {
 		if row.Grammar {
-			// Only text.Mentions, which reads a bare key, a `#id` and an id prefix, cites these.
+			// Only mentions.Mentions, which reads a bare key, a `#id` and an id prefix, cites these.
 			continue
 		}
 		t.Run(row.Body, func(t *testing.T) {
@@ -260,82 +262,6 @@ func blockFragment(ref Ref) string {
 		fragment += "@v" + strconv.Itoa(ref.Pin)
 	}
 	return fragment
-}
-
-// Mentions' half of the shared text table: every row, the grammar rows included, cites what its
-// row lists, read with a resolver built from the row's `issues`, `questions` and `items` - the
-// issue keys that exist, the question map of the row's document, and the items and blocks a short
-// id can name. A row that writes no bare key, no `#id` and no short id cites what Extract cites,
-// so the two readers agree on every row. A key and a `#id` carry the code fact as an address
-// does, so the `inCode` column holds for this reader too.
-func TestMentionsMatchesTheSharedTextTable(t *testing.T) {
-	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
-	if err != nil {
-		t.Fatalf("read table: %v", err)
-	}
-	var rows []struct {
-		Body      string            `json:"body"`
-		Origin    string            `json:"origin"`
-		Refs      []string          `json:"refs"`
-		InCode    []string          `json:"inCode"`
-		Grammar   bool              `json:"grammar"`
-		Issues    []string          `json:"issues"`
-		Questions map[string]string `json:"questions"`
-		Items     map[string]string `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatalf("parse table: %v", err)
-	}
-	if len(rows) == 0 {
-		t.Fatal("the shared text table is empty")
-	}
-
-	for _, row := range rows {
-		t.Run(row.Body, func(t *testing.T) {
-			server := row.Origin
-			if server == "" {
-				server = "https://dispatch.test"
-			}
-			resolver := mapResolver{issues: map[string]bool{}, questions: map[string]Ref{}}
-			for _, key := range row.Issues {
-				resolver.issues[key] = true
-			}
-			for id, written := range row.Questions {
-				ref, ok := ParseRef(written, NewOrigins(server))
-				if !ok {
-					t.Fatalf("question %s names %s, which is no reference", id, written)
-				}
-				resolver.questions[id] = ref
-			}
-			for id := range row.Items {
-				resolver.items = append(resolver.items, id)
-			}
-			want := []Ref{}
-			for _, ref := range row.Refs {
-				parsed := Extract(ref, NewOrigins(server))
-				if len(parsed) != 1 || parsed[0].Kind == "url" {
-					t.Fatalf("%s is not a reference: %#v", ref, parsed)
-				}
-				want = append(want, parsed[0])
-			}
-			located, err := Mentions(row.Body, NewOrigins(server), resolver)
-			if err != nil {
-				t.Fatalf("Mentions() error: %v", err)
-			}
-			got := []Ref{}
-			for _, ref := range Refs(located) {
-				if ref.Kind != "url" && !slices.Contains(got, ref) {
-					got = append(got, ref)
-				}
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("Mentions() cites %#v; want %#v", got, want)
-			}
-			if code, wantCode := inCodeRefs(located), tableRefs(t, row.InCode, server); !reflect.DeepEqual(code, wantCode) {
-				t.Errorf("Mentions() reads %#v in code; want %#v", code, wantCode)
-			}
-		})
-	}
 }
 
 // tableRefs is each reference a row of the shared table writes, parsed as Extract reads that

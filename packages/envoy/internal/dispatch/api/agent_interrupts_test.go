@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -240,6 +241,34 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 	}
 }
 
+// A stop reaches the session through the agent stream as a frame with no event, and a write's
+// recipients are read from its events alone, so each answer the session gives calls the audience
+// unknown: a stop that withdrew nothing, one that withdrew a message, whose withdrawal event names
+// only some of what the stop reached, and a stop the session could not make.
+func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		stop := func(answer string) {
+			t.Helper()
+			response := dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: the stop the session answered %s = %d %s, want 200", prefix, answer, response.Code, response.Body)
+			}
+			if recipients := decodeBody[writeRecipientFields](t, response).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("%s: the stop the session answered %s named the recipients %+v, want an unknown audience", prefix, answer, recipients)
+			}
+		}
+		setStopped(t, stream, interruptTestSession)
+		stop("stopped, with nothing withdrawn")
+		setStopped(t, stream, interruptTestSession, sendWithdrawalMessage(t, handler, "", interruptTestSession).ID)
+		stop("stopped, with a message withdrawn")
+		stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"This session cannot stop its turns."}`))
+		stop("cannot_stop")
+	}
+}
+
 type interruptSource struct {
 	agentstream.Source
 	answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
@@ -271,7 +300,7 @@ func awaitStopWork(t *testing.T, s *server) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.detached.wait()
+		s.detached.Wait()
 	}()
 	testwait.Receive(t, "the Stop background work to finish", done)
 }
@@ -302,7 +331,7 @@ func stopControlSubscription(t *testing.T, uri, seed string) *natsgo.Subscriptio
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(session.Close)
+	testcleanup.Add(t, session.Close)
 	control, err := session.SubscribeSync(contracts.AgentStreamControlSubject(interruptTestSession))
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +364,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Close)
+	testcleanup.Add(t, conn.Close)
 	relay := agentstream.NewNATS(conn)
 	type lockResult struct {
 		release func()
@@ -621,6 +650,89 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			})
 		})
 	}
+}
+
+// A late answer's withdrawals can commit while the keyed Stop's handler still waits for its
+// deadline. They are no write of the request, so they leave its Idempotency-Key unmarked: a
+// repeat after a settlement that never kept the answer runs the Stop again, as before the key's
+// mark read the transaction's attempt. Marked, the key would answer that repeat KEY_COMMITTED,
+// and no Stop would go out.
+func TestALateWithdrawalWhileTheStopRunsMarksNoKey(t *testing.T) {
+	t.Parallel()
+	const turn = "late-mark-turn"
+	uri, conn, seeds := agentstreamtest.Hub(t, interruptTestSession)
+	control := stopControlSubscription(t, uri, seeds[interruptTestSession])
+	fake := clocktest.New(time.Now())
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+		agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
+	})
+	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	key := uuid.NewString()
+	send := func() (*httptest.ResponseRecorder, chan struct{}) {
+		request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			handler.ServeHTTP(response, request)
+		}()
+		return response, returned
+	}
+	deadline := fake.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+	defer fake.Set(deadline.Add(2 * lateStopAnswerWindow))
+
+	first, returned := send()
+	msg, err := control.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("the session did not receive its Stop request: %v", err)
+	}
+	// Late by Now, with no timer fired: the coordinator records the answer as a late one while
+	// the handler still waits for its deadline.
+	fake.StepWall(deadline.Sub(fake.Now()) + time.Second)
+	if err := msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the late withdrawal to commit", func() bool {
+		return len(withdrawalEvents(t, database)) == 1
+	})
+	select {
+	case <-returned:
+		t.Fatalf("the Stop answered %d %s before its deadline", first.Code, first.Body)
+	default:
+	}
+	if committedAt(t, database, key) {
+		t.Fatal("the late withdrawal marked the running Stop's Idempotency-Key")
+	}
+	fake.Set(deadline)
+	testwait.Receive(t, "the keyed Stop's refusal at its deadline", returned)
+	expectStopRefusal(t, first, apicode.AgentNoAnswer, "The turn may still stop.")
+
+	// A settlement that never kept the answer leaves the row in flight. Past its lease, a repeat
+	// runs the request again unless the request committed a write.
+	if _, err := database.Pool.Exec(context.Background(), `
+		update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour'
+		where idempotency_key = $1
+	`, key); err != nil {
+		t.Fatalf("leave the Stop's key in flight: %v", err)
+	}
+	repeat, repeated := send()
+	next := make(chan *natsgo.Msg, 1)
+	go func() {
+		if again, err := control.NextMsgWithContext(testwait.Context(t)); err == nil {
+			next <- again
+		}
+	}()
+	select {
+	case again := <-next:
+		if err := again.Respond([]byte(`{"v":1,"outcome":"nothing_to_stop"}`)); err != nil {
+			t.Fatal(err)
+		}
+	case <-repeated:
+		t.Fatalf("the repeat answered %d %s without sending the Stop again", repeat.Code, repeat.Body)
+	}
+	testwait.Receive(t, "the repeated Stop's answer", repeated)
+	expectInterrupt(t, repeat, turn, agentstream.NothingToStop, nil, "")
 }
 
 func expectStopLog(t *testing.T, line string, fields map[string]any) {
@@ -1145,7 +1257,7 @@ func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T)
 	if got := readWithdrawnMessage(t, handler, other.ID).Deliveries[0].WithdrawnAt; got != nil {
 		t.Fatalf("attempt to another session was withdrawn at %v", got)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 1 || !strings.Contains(lines[0], "withdrawn_recorded=0 withdrawn_skipped=3") {
 		t.Fatalf("stop logs = %v, want zero recorded and three skipped", lines)
@@ -1383,16 +1495,16 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	testwait.Receive(t, "the Stop handler to return while the registry GET is held", returned)
 	expectInterrupt(t, personResponse, "person-turn", agentstream.Stopped, []string{message.ID}, "")
 	release()
-	served.detached.wait()
+	served.detached.Wait()
 	request := brokerRequest(t, http.MethodPost, "/api/v2"+interruptTestPath+"?session=acting-session", agentInterruptInput{TurnID: "agent-turn"}, "Bearer "+token, "")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	expectInterrupt(t, response, "agent-turn", agentstream.Stopped, []string{message.ID}, "")
-	served.detached.wait()
+	served.detached.Wait()
 	registryDown.Store(true)
 	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":2,"outcome":"stopped"}`))
 	expectStopRefusal(t, postInterrupt(t, handler, "bad-answer"), apicode.AgentNoAnswer, "invalid stop answer")
-	served.detached.wait()
+	served.detached.Wait()
 	registryDown.Store(false)
 	seedExec(t, database, "an attempt that refuses its withdrawal update", `
 		alter table message_deliveries add constraint test_withdrawal_refused
@@ -1405,7 +1517,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "refused-turn"}, ""); response.Code < 400 {
 		t.Fatalf("unauthenticated stop reached the relay: %d %s", response.Code, response.Body)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 4 || strings.Contains(logs.String(), message.Body) || strings.Contains(logs.String(), "private registry diagnostic") {
 		t.Fatalf("expected four stop lines without message or registry bodies: %v", lines)

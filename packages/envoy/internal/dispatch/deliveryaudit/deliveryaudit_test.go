@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,14 +37,17 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
+	os.Exit(storetest.MainEager(m))
+}
 
 // commentColumns is comments.sql's output contract, in order.
 var commentColumns = []string{
 	"comment_id", "event_id", "owner", "created_at", "published_at", "author", "shape", "reopened",
 	"target", "owed_reasons", "addressed", "mention_session_id", "mention_envelope_ids",
 	"mention_btw_reply_id", "mention_modes", "mention_state", "mention_error",
-	"route_used", "claim_used", "route_source",
+	"route_used", "claim_used", "route_source", "mention_attempt_session_id",
 }
 
 // recorder is the outbox's NATS boundary: it accepts every envelope, a role forward's included, and
@@ -493,6 +495,8 @@ type history struct {
 	roleMention string
 	// (j) The comment that mentions its issue's claimant.
 	claimantMention string
+	// (k) The role mention whose newest attempt is kept for the role's first holder.
+	keptMention string
 }
 
 // seedHistory writes the delivery history both scripts are read over, through the real API
@@ -583,6 +587,13 @@ func seedHistory(t *testing.T) (*rig, history) {
 		"body": "You again.", "mentions": []map[string]any{{"target": "session:s-heard"}},
 	})
 
+	// (k) A mention of a role, which resolves to its holder s-heard and the listener accepts; after
+	// the publish, a second attempt is kept for the role's first holder and names no session.
+	keptIssue, _ := createIssue(t, r, "ACME", "Kept", "A note kept for the lead.\n")
+	h.keptMention = r.comment(t, "/api/v1/issues/"+keptIssue+"/comments", "alice", "", map[string]any{
+		"body": "Lead, when you are back.", "mentions": []map[string]any{{"target": "role:lead"}},
+	})
+
 	// (b) again: the person retries the refused mention by BTW, which the listener refuses too.
 	r.call(t, http.MethodPost, "/api/v1/comments/"+h.mention+"/deliveries", "alice", "", map[string]any{"delivery": "btw"}, http.StatusCreated)
 
@@ -596,6 +607,15 @@ func seedHistory(t *testing.T) (*rig, history) {
 	r.call(t, http.MethodPost, "/api/v1/comments/"+h.heardReply+"/reply", "", "s-heard", map[string]any{
 		"attempt": 1, "body": "Zone b.",
 	}, http.StatusCreated)
+
+	// (k) again: Dispatch keeps the mention's second attempt for the role's first holder, so it
+	// names no session.
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
+		values ($1, 'role:lead', 2, 'steer', null, 'envelope-kept-2', 'queued')
+	`, h.keptMention); err != nil {
+		t.Fatalf("record the kept mention's second attempt: %v", err)
+	}
 
 	// (g) A comment the outbox has not published.
 	h.unpublished = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "alice", "", map[string]any{"body": "Still waiting."})
@@ -628,6 +648,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 			"owed_reasons": "claimant", "route_used": "", "claim_used": "session:s-claimant",
 			"route_source": threadClaim, "mention_state": "", "mention_error": "",
 			"mention_session_id": "", "mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "",
+			"mention_attempt_session_id": "",
 		})
 		if row["event_id"] == "" || row["published_at"] == "" {
 			t.Errorf("the reply's row names no published event: %v", row)
@@ -648,7 +669,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"shape": "conversation", "owed_reasons": "mention", "mention_session_id": "s-mention",
 			"mention_state": "failed", "mention_modes": "steer,btw", "mention_envelope_ids": ",",
-			"mention_btw_reply_id": "", "claim_used": "", "route_used": "",
+			"mention_btw_reply_id": "", "claim_used": "", "route_used": "", "mention_attempt_session_id": "s-mention",
 		})
 		if row["mention_error"] == "" {
 			t.Errorf("the failed mention's row carries no error: %v", row)
@@ -661,7 +682,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"shape": "ask_thread", "owed_reasons": "mention", "mention_session_id": "s-heard",
 			"mention_state": "sent", "mention_error": "", "mention_modes": "btw",
-			"mention_envelope_ids": heardEnvelope,
+			"mention_envelope_ids": heardEnvelope, "mention_attempt_session_id": "s-heard",
 		})
 		_, recorded := r.query(t, `
 			select envelope_id, delivery, reply_id::text as reply_id from comment_deliveries
@@ -673,7 +694,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		asker := targetRow(t, rows, h.heardReply, agent("s-heard-asker"))
 		expect(t, asker, map[string]string{
 			"owed_reasons": "asker;follower", "mention_state": "", "mention_session_id": "",
-			"mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "",
+			"mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "", "mention_attempt_session_id": "",
 		})
 	})
 
@@ -686,6 +707,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
 			"mention_envelope_ids": heardEnvelope, "mention_modes": "steer", "mention_btw_reply_id": "",
+			"mention_attempt_session_id": "s-heard",
 		})
 		r.expectAddressedAsRecorded(t, row)
 	})
@@ -699,8 +721,17 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"owed_reasons": "claimant;mention", "claim_used": "session:s-heard", "mention_session_id": "s-heard",
 			"mention_state": "sent", "mention_envelope_ids": heardEnvelope, "mention_modes": "steer",
+			"mention_attempt_session_id": "s-heard",
 		})
 		r.expectAddressedAsRecorded(t, row)
+	})
+
+	t.Run("a role mention whose newest attempt is kept for the role names no attempt session, though it resolved to one", func(t *testing.T) {
+		row := targetRow(t, rows, h.keptMention, "role:lead")
+		expect(t, row, map[string]string{
+			"mention_session_id": "s-heard", "mention_attempt_session_id": "", "mention_state": "queued",
+			"mention_modes": "steer,steer",
+		})
 	})
 
 	t.Run("an ask-thread reply is owed to the asker and the followers as they stood when it was published", func(t *testing.T) {
@@ -921,9 +952,8 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	var out bytes.Buffer
 	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
 		"select 'kept' as earlier;\ncreate table delivery_audit_wrote (id int);\n", nil, &out)
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != "25006" {
-		t.Fatalf("a script that writes: err = %v, want a refusal with SQLSTATE 25006 (read_only_sql_transaction)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+		t.Fatalf("a script that writes: err = %v, want a refusal with SQLSTATE %s (read_only_sql_transaction)", err, pgerrcode.ReadOnlySQLTransaction)
 	}
 	if out.String() != "earlier\nkept\n" {
 		t.Errorf("the runner wrote %q, want the result of the statement before the write", out.String())
@@ -944,9 +974,8 @@ func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
 	var out bytes.Buffer
 	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
 		"select 1 as a;\nselect 1/(x-2) as b from generate_series(1,3) as g(x);\n", nil, &out)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
-		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE 22012", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE %s", err, pgerrcode.DivisionByZero)
 	}
 	if out.String() != "a\n1\n" {
 		t.Errorf("the runner wrote %q, want %q (only the first statement's result)", out.String(), "a\n1\n")

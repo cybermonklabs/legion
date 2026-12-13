@@ -12,11 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // duplicateTitleWordsSQL is the lateral, words, that reads a candidate's title as the issues
@@ -95,13 +97,14 @@ const (
 	duplicateMinTerms = 3
 )
 
-// duplicateIssueKeyLexeme matches a lexeme shaped like a Dispatch issue key, lower-cased as a
-// vector holds it.
-var duplicateIssueKeyLexeme = regexp.MustCompile(`^[a-z][a-z0-9_]*-[0-9]+$`)
+// duplicateIssueKeyLexeme matches a lexeme that is a Dispatch issue key lower-cased, as a vector
+// holds it: the whole key of dispatchwire.IssueKeyPattern, read in any case.
+var duplicateIssueKeyLexeme = regexp.MustCompile(`(?i)` + dispatchwire.IssueKeyPattern)
 
 // duplicateTitleKeyPattern is an issue key as a title writes it, `ACME-431`, in Postgres's
-// regular expression syntax: the server's issue key shape (issueKeyShape) between word bounds.
-const duplicateTitleKeyPattern = `\m` + issueKeyShape + `\M`
+// regular expression syntax: dispatchwire.IssueKeyFragment between word bounds, which Postgres
+// writes `\m` and `\M` where Go writes dispatchwire.IssueKeyWordPattern's `\b`.
+const duplicateTitleKeyPattern = `\m` + dispatchwire.IssueKeyFragment + `\M`
 
 // duplicateNamesAnotherIssue is the condition, on a candidate issue `i`, that the new title
 // (the statement's parameter newTitle) names other issues than the candidate is about: both
@@ -155,7 +158,7 @@ const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_ts
 // Every such lexeme is dropped from the picked terms before the gate scores anything, so neither
 // the score nor its denominator counts one, and neither does duplicateMinTerms. `issues.search`
 // holds the issue's own key, so `infra-431` is a lexeme with the rarest weight in the project,
-// and `skill://dispatch-first` tells a filer to cite the nearest issue it ruled out, so a new
+// and `skill://using-dispatch` tells a filer to cite the nearest issue it ruled out, so a new
 // spec routinely holds the key of the issue most like it: left in, that one citation would hand
 // the cited issue the heaviest term of the query and the gate would refuse the create for citing
 // its neighbour. Postgres parses `infra-431` into the compound and its two parts, so the
@@ -425,19 +428,18 @@ func (s *server) duplicateGate(
 	defer cancel()
 	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
-	switch {
-	case err == nil:
+	reason := nearCopyNotMadeReason(err)
+	switch reason {
+	case "":
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
-	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
-		// The read ran out of its bound, or the create's own request went away under it, which
-		// answers nobody anything.
+	case nearCopyNotMadeBound:
 		slog.Warn("dispatch: the near-copy check did not answer within its bound",
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
-		return duplicateGateResult{NotMade: nearCopyNotMadeBound, ReadMS: readMS, ReadStage: stage}
+	default:
+		slog.Error("dispatch: the near-copy check failed",
+			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	}
-	slog.Error("dispatch: the near-copy check failed",
-		"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
-	return duplicateGateResult{NotMade: nearCopyNotMadeFailed, ReadMS: readMS, ReadStage: stage}
+	return duplicateGateResult{NotMade: reason, ReadMS: readMS, ReadStage: stage}
 }
 
 // nearCopyReadError is an error of the gate's read with the step the read was in when it ended,
@@ -663,11 +665,23 @@ func nearCopyBoundHit(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "57014" // query_canceled
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
-// nearCopyNotMadeNote is model.Suggestions.NearCopyCheck for a gate read that did not answer, from
+// nearCopyNotMadeReason reports why the check did not answer, or returns empty if it answered.
+// A read cut short by its bound or by a caller that left is not a failure of the read itself.
+func nearCopyNotMadeReason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
+		return nearCopyNotMadeBound
+	default:
+		return nearCopyNotMadeFailed
+	}
+}
+
+// nearCopyNotMadeNote is displaymodel.Suggestions.NearCopyCheck for a gate read that did not answer, from
 // the reason near_copy_checks records (duplicateGateResult.NotMade), so the note and the row cannot
 // name two causes.
 func (s *server) nearCopyNotMadeNote(reason string) string {
@@ -677,7 +691,7 @@ func (s *server) nearCopyNotMadeNote(reason string) string {
 	return nearCopyCheckFailed
 }
 
-// nearCopyCheckNotMade is model.Suggestions.NearCopyCheck when the gate's read ran out of its
+// nearCopyCheckNotMade is displaymodel.Suggestions.NearCopyCheck when the gate's read ran out of its
 // bound: the create went in without the near-copy check an unforced create otherwise meets. The
 // time is the bound the read was given (duplicateGateBound), never a literal, so the note cannot
 // name a bound the server does not run under.
@@ -686,7 +700,7 @@ func nearCopyCheckNotMade(bound time.Duration) string {
 		"create was not checked against the project's open issues", bound)
 }
 
-// nearCopyCheckFailed is model.Suggestions.NearCopyCheck when the gate's read failed outright: a
+// nearCopyCheckFailed is displaymodel.Suggestions.NearCopyCheck when the gate's read failed outright: a
 // SQL error, a connection lost, anything that is not the bound. It is worded apart from a slow
 // read because it is deterministic - every create of every project meets it until it is fixed -
 // and a filer told its create "did not answer in 2s" would wait for a bound that was never
@@ -694,7 +708,7 @@ func nearCopyCheckNotMade(bound time.Duration) string {
 const nearCopyCheckFailed = "the near-copy check before this create failed, so the create was " +
 	"not checked against the project's open issues"
 
-// nearCopyCheckUnrecorded is model.Suggestions.NearCopyCheck when the gate found a near copy but
+// nearCopyCheckUnrecorded is displaymodel.Suggestions.NearCopyCheck when the gate found a near copy but
 // the record of its refusal could not be written (nearCopyOutcome.unrecorded): the create went in
 // as a check not made, which its row records, and the note names the open issue the refusal would
 // have named, so the filer can still read it. Every released client prints the note after "No

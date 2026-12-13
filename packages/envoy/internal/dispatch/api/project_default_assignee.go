@@ -34,8 +34,8 @@ type projectDefaultAssignee struct {
 // projectDefaultAssigneeUpdated is the payload of settings.project_default_assignee.updated:
 // the stored row, plus the people whose lists the move changed. A project's default is the last
 // step of the chain that decides who a question reaches (askedOfPersonExpression), so moving it
-// takes every question on an issue nobody holds out of one person's Inbox and puts it into the
-// other's, exactly as handing one question on moves a single row (api/ask_asked_of.go, which
+// takes questions with no explicit recipient on an unassigned issue out of one person's Inbox
+// and puts them into the other's, as a hand-on moves one row (api/ask_asked_of.go, which
 // names its pair through movedLogins). ThreadLogins is the previous default and the new one,
 // sorted and named once, and never null: a write that moved nothing between two people - a PUT
 // naming the person the project already defaults to - names that one person once, since

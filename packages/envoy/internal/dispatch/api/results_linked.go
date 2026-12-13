@@ -11,9 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -22,7 +24,7 @@ import (
 // whose work spans two repositories links the pull request it has in the second one, and a
 // result at that pull request's head names a commit of a repository the issue does not resolve
 // to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
-// the row (model.CheckResult.CommitRepo); the results read says whose a result's commit is from
+// the row (displaymodel.CheckResult.CommitRepo); the results read says whose a result's commit is from
 // that row (commitRepositoryOf) and walks a branch check's result in a linked repository
 // (linkedBranchBases), where results_comparison.go walks every other result in the repository
 // the check's issue resolves to.
@@ -59,12 +61,12 @@ const linkedPullRequestReads = 10
 //
 // A non-nil answer is the other repository's canonical name, stored in CheckResult.CommitRepo
 // by recordResultUnderOwnerLocks. A nil answer leaves the result in the issue's repository.
-// The results read and its read-through use that stored choice (commitRepositoryOf).
-func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueKey string, repo *string, sha string) (*string, error) {
+// The results read and the background read it owes use that stored choice (commitRepositoryOf).
+func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (*string, error) {
 	if repo == nil {
 		return nil, nil
 	}
-	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{})
+	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey)
 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return headRepositoryOther(heads[at], *repo), nil
 	}
@@ -341,7 +343,7 @@ type linkedRepository struct {
 // `before_merge` check with, so the route and the read take one list, under the rename pairs
 // the boot read. A link to a pull request of the issue's own repository names nothing here:
 // that repository is asked about the commit before any link is read.
-func (s *server) linkedRepositories(ctx context.Context, q refs.Queryer, issueKey string) ([]linkedRepository, error) {
+func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]linkedRepository, error) {
 	pulls, err := s.deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
 	if err != nil {
 		return nil, err
@@ -429,17 +431,15 @@ type commitRepository struct {
 	// where the commit is of the repository the check's issue resolves to, which no answer about
 	// it names.
 	linked string
-	// readable says the App answered the default branch of linked (defaultBranchIn): the one
-	// answer to whether Dispatch can read a linked repository, which commitStands decides a
-	// `before_merge` result by and readThroughRepository decides its read-through by. It is false
-	// where linked is "", since no linked repository is read then.
-	readable bool
+	// repository is the linked repository's stored default branch, which keeps its three states
+	// apart: readable, unreadable and missing (defaultBranchAnswer.known). A missing row leaves a
+	// before-merge result unknown for read_failed. It is the zero answer where linked is "".
+	repository defaultBranchAnswer
 }
 
 // commitRepositoryOf is whose the commit of a result of the check of issueKey is taken to be,
-// commitRepo being the linked repository the result's row names (model.CheckResult.CommitRepo).
-// It is the one place the results read decides it, and commitStands, onNamedBranch and
-// readThroughRepository each read it, so no two of them can answer the question apart.
+// commitRepo being the linked repository the result's row names (displaymodel.CheckResult.CommitRepo).
+// It is the one place the results read decides it, for both commitStands and onNamedBranch.
 //
 // A row that names no repository, which is every result at a commit of the issue's own
 // repository and every row recorded before the column existed, is the issue's own repository's,
@@ -456,13 +456,12 @@ type commitRepository struct {
 // and once the issue has come to resolve to it, the result is read as every other result of the
 // issue is, and no answer about it names a repository.
 //
-// For a linked repository, it also reads whether the App can read that repository (readable),
-// from defaultBranchIn's memo. Every reader of such a repository reads that memo for it next
-// anyway, so the answer costs no GitHub call they would not make.
+// For a linked repository it also reads the stored default branch's readability and whether
+// that answer exists (defaultBranchIn). Missing is not unreadable.
 func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
 	owner := commitRepository{linked: c.commitRepositoryName(ctx, issueKey, commitRepo)}
 	if owner.linked != "" {
-		_, owner.readable = c.defaultBranchIn(ctx, owner.linked)
+		owner.repository = c.defaultBranchIn(ctx, owner.linked)
 	}
 	return owner
 }
@@ -484,7 +483,7 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
 // and the merge a result there must hold. The memo is per issue, when and repository.
-func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.CheckBlock, repo string) comparison {
+func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
 		return compared
@@ -500,7 +499,11 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.Ch
 	}
 	compared := c.branchesIn(ctx, check, repo, true, len(own.pulls) > 0 || len(linked.repos) > 0)
 	if len(compared.bases) == 0 && compared.reason == "" {
-		compared = noBases(model.ReasonRepositoryUnreadable)
+		reason := model.ReasonReadFailed
+		if c.defaultBranchIn(ctx, repo).unreadable() {
+			reason = model.ReasonRepositoryUnreadable
+		}
+		compared = noBases(reason)
 	}
 	c.linkedBases[key] = compared
 	return compared

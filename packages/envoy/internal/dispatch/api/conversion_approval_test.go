@@ -79,7 +79,8 @@ func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	written, err := service.SeedText(joined, id, markdown, session)
+	stored, err := service.SeedText(joined, id, markdown, session)
+	written := stored.Markdown
 	if err != nil {
 		t.Fatalf("seed the decisions document: %v", err)
 	}

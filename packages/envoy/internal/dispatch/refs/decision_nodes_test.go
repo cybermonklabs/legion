@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // typedVersion is one version of a document as the typed-node pass and the block index read it:
@@ -94,7 +95,7 @@ type typedRow struct {
 }
 
 // typedRows is every block_refs row of the document of a kind the typed-node pass states.
-func typedRows(t *testing.T, q Queryer, artifactID string) []typedRow {
+func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select block_id, kind, to_kind, to_id, coalesce(node_kind, '') || ':' || coalesce(node_address, ''), xmin::text
@@ -120,7 +121,7 @@ func typedRows(t *testing.T, q Queryer, artifactID string) []typedRow {
 }
 
 // mentionRows counts the document's block_refs rows of kind mentions.
-func mentionRows(t *testing.T, q Queryer, artifactID string) int {
+func mentionRows(t *testing.T, q store.Queryer, artifactID string) int {
 	t.Helper()
 	var count int
 	if err := q.QueryRow(context.Background(), `select count(*) from block_refs where artifact_id = $1 and kind = 'mentions'`, artifactID).Scan(&count); err != nil {
@@ -231,7 +232,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, _, write, err := IndexBlocks(ctx, tx, document.artifact, 1, firstRecord.at, first.markdown, first.blocks, first.located, first.pointers, text.Origins{}, facts)
+		_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, firstRecord.at, first.markdown, first.blocks, first.located, first.pointers, text.Origins{}, facts)
 		return write, err
 	}, firstRecord.event)
 	if got := mentionRows(t, database.Pool, document.artifact); got != 1 {
@@ -312,7 +313,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		}
 		// The block index plans the typed-node pass's own facts of the version into its one
 		// write (TypedFacts.indexedFacts), as the reconciler indexes it.
-		_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 2, secondRecord.at, second.markdown, second.blocks, second.located, second.pointers, text.Origins{}, facts)
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 2, secondRecord.at, second.markdown, second.blocks, second.located, second.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("the reconciler lost the revision fence over version 2")
 		}
@@ -360,7 +361,7 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 			// The typed-node pass's own nodes, as the block index plans them beside its own, and
 			// every node the one write of the index writes.
 			own, _ := facts.indexedFacts(record.at, nil)
-			_, won, write, err := IndexBlocks(ctx, tx, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+			_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 			if err == nil && !won {
 				err = fmt.Errorf("version %d lost the revision fence", number)
 			}
@@ -443,7 +444,7 @@ func indexWhole(t *testing.T, database *store.Store, document parentDocument, nu
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, won, write, err := IndexBlocks(ctx, tx, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("version %d lost the revision fence", number)
 		}
@@ -453,7 +454,7 @@ func indexWhole(t *testing.T, database *store.Store, document parentDocument, nu
 
 // typedRowsOf is the document's block_refs rows of the typed kinds as the tests compare them:
 // block, kind, far end and the node the row names.
-func typedRowsOf(t *testing.T, q Queryer, artifactID string) []string {
+func typedRowsOf(t *testing.T, q store.Queryer, artifactID string) []string {
 	t.Helper()
 	var rows []string
 	for _, row := range typedRows(t, q, artifactID) {
@@ -463,7 +464,7 @@ func typedRowsOf(t *testing.T, q Queryer, artifactID string) []string {
 }
 
 // currentTies is each tie of kinds node kind/id states now, as its kind and its far end.
-func currentTies(t *testing.T, q Queryer, kind, id string, kinds ...string) []string {
+func currentTies(t *testing.T, q store.Queryer, kind, id string, kinds ...string) []string {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), q, kind, id, kinds)
 	if err != nil {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -429,7 +429,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			}
 			request := brokerTokenRequest(t, signer, http.MethodPost, "/v1/messages/publish", tc.token, `{}`)
 			recorder := httptest.NewRecorder()
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			// A presentation apiAuth answers itself never reaches the routes behind it, so the
 			// handler of a row that wants anything but 200 fails the test if it runs.
 			handler := next
@@ -506,7 +506,7 @@ func TestAPIAuthRefusesAReplayedProof(t *testing.T) {
 	}
 
 	second := httptest.NewRecorder()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(second, replay)
 	if second.Code != http.StatusUnauthorized {
 		t.Fatalf("the replayed proof: status = %d, want 401; body = %s", second.Code, second.Body.String())
@@ -525,7 +525,7 @@ func TestAPIAuthAnswers503WhenTheBrokerCannotBeReached(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	recorder := httptest.NewRecorder()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).
 		ServeHTTP(recorder, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`))
 
@@ -560,7 +560,7 @@ func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.
 			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 			recorder := httptest.NewRecorder()
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), logger: logging.NewWithWriter("test-machine", &logged)}, next).
 				ServeHTTP(recorder, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", presented, `{}`))
 
@@ -576,8 +576,9 @@ func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.
 // A spent-proof store that did not answer is not a refusal of the caller's token either: the
 // listener could not run its own half of the check, so nothing was decided about the token. It
 // is the same 503 with the same Retry-After the broker's silence gets, and for the same reason
-// Dispatch answers that failure 503 BROKER_UNAVAILABLE: a client does not retry a 401, so a
-// NATS fault of a few seconds answered as one would fail every send a live token makes.
+// Dispatch answers the same failure of its own proof store 503 PROOF_STORE_UNAVAILABLE: a client
+// does not retry a 401, so a NATS fault of a few seconds answered as one would fail every send a
+// live token makes.
 func TestAPIAuthAnswers503WhenTheSpentProofStoreCannotAnswer(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -588,7 +589,7 @@ func TestAPIAuthAnswers503WhenTheSpentProofStoreCannotAnswer(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	recorder := httptest.NewRecorder()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
 	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
 
@@ -849,7 +850,7 @@ func TestAPIAuthWithNoBrokerSettingIsTheListenerItAlwaysWas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bound = false
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			handler := apiAuth(listenerAPIAuth{token: tc.shared, verifier: tc.verifier, logger: logging.NewWithWriter("test-machine", &logged)}, next)
 			request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
 

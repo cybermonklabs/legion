@@ -119,6 +119,67 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 }
 
+// Conditional page reads keep the body and ETag GitHub supplied through the raw API.
+// The typed listings below remain unconditional and follow Link rather than page fullness.
+func TestConditionalPollReadsKeepThePageAndItsETag(t *testing.T) {
+	for _, row := range []struct {
+		name, path, previous, etag, body string
+	}{
+		{
+			name:     "check runs",
+			path:     "/repos/acme/web/commits/c0ffee/check-runs?filter=all&per_page=100&page=2",
+			previous: `"runs-0"`, etag: `"runs-1"`,
+			body: checkObjects("check_runs", []map[string]any{
+				{"id": 11, "name": "unit", "conclusion": "success"},
+				{"id": 12, "name": "lint", "conclusion": "failure"},
+			}),
+		},
+		{
+			name: "check suites",
+			path: "/repos/acme/web/commits/c0ffee/check-suites?per_page=100&page=1",
+			etag: `"suites-1"`,
+			body: checkObjects("check_suites", []map[string]any{
+				{"id": 21, "conclusion": "success", "app": map[string]any{"slug": "github-actions"}},
+			}),
+		},
+		{
+			name:     "commit statuses",
+			path:     "/repos/acme/web/commits/c0ffee/status?per_page=100&page=2",
+			previous: `"statuses-0"`, etag: `"statuses-1"`,
+			body: `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[` +
+				`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},` +
+				`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", row.etag)
+				if r.Header.Get("If-None-Match") == row.etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				_, _ = fmt.Fprint(w, row.body)
+			})
+			body, status, header, err := client.ReadConditionalWithin(t.Context(), "installation-token", row.path, row.previous, PollResponseLimit)
+			if err != nil || status != http.StatusOK || string(body) != row.body || header.Get("ETag") != row.etag || header.Get("Link") != "" {
+				t.Fatalf("page: status %d, body %q, header %v, error %v", status, body, header, err)
+			}
+			path, query, _ := strings.Cut(row.path, "?")
+			if sent := fake.last(t); sent.path != path || sent.query != query ||
+				sent.ifNoneMatch != row.previous || sent.sent != (row.previous != "") {
+				t.Fatalf("page request = %+v, want %s with If-None-Match %q", sent, row.path, row.previous)
+			}
+			body, status, header, err = client.ReadConditionalWithin(t.Context(), "installation-token", row.path, row.etag, PollResponseLimit)
+			if err != nil || status != http.StatusNotModified || len(body) != 0 || header.Get("ETag") != row.etag {
+				t.Fatalf("unchanged page: status %d, body %q, header %v, error %v", status, body, header, err)
+			}
+			if sent := fake.last(t); !sent.sent || sent.ifNoneMatch != row.etag {
+				t.Fatalf("unchanged page request = %+v, want If-None-Match %q", sent, row.etag)
+			}
+		})
+	}
+}
+
 // The listing asks for all attempts (not just GitHub's default latest) and
 // reads typed runs unconditionally. The raw read above still supports ETags.
 func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {

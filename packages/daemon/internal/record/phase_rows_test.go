@@ -276,7 +276,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 // lists the issue at another task's commit, or not at all (its control: handedOffSQL as the one
 // lateral read of every issue's implementer's row now, `order by phaseRowNowOrder limit 1`, with
 // its filter `phase = implementing`: its join
-// `" join lateral (" + handedOffNowSQL + ") handed (handed_commit, handed_task)" +`
+// `" join lateral (" + handedOffNowSQL + ") handed (handed_commit, handed_task, handed_branch)" +`
 // and handedOffNowSQL's line
 // `" where issues.phase = '" + string(phase.Implementing) + "'" +`
 // in place of the join of handedOffNowSQL `union all` handedOffTasksSQL and of that line's count

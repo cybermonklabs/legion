@@ -278,6 +278,7 @@ async function approveThenChange(
   expect(edited.advice?.superseded_approval).toEqual({
     approved_by: "alice",
     approved_version: 1,
+    carries_version: null,
     version: 2,
   });
   expect((await getArtifact(id, { login: "alice" })).approval).toMatchObject({
@@ -933,7 +934,7 @@ test("an approval request for an unassigned issue's non-primary document remains
   browser,
 }, testInfo) => {
   await createProject({ key: "GATE", name: "Gate" });
-  // A create always lands on a person, so the issue nobody holds is created and then cleared.
+  // Create an issue and clear its assignee.
   const created = await createIssue(
     { project: "GATE", spec: "Primary review target.", title: "Two approval targets" },
     session

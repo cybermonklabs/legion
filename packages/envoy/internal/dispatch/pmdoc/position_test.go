@@ -9,9 +9,9 @@ import (
 
 // splitsPair reports whether position at, an index between UTF-16 units, falls inside a surrogate
 // pair: the unit before it is a high surrogate and the unit after it a low one. A cut there leaves
-// two halves that no Go string holds, and each reads back as U+FFFD. byteAt16 answers the same
-// question of a text it is already reading, which is how slice16 and context16 ask it, so this
-// form is read only by the tests below and by the frozen context16 of frozen_test.go.
+// two halves that no Go string holds, and each reads back as U+FFFD. text.DisplayByte16 answers
+// the same question of a text it is already reading, which is how slice16 and context16 ask it,
+// so this form is read only by the tests below and by the frozen context16 of frozen_test.go.
 func splitsPair(units []uint16, at int) bool {
 	return at > 0 && at < len(units) && units[at-1]&0xFC00 == 0xD800 && units[at]&0xFC00 == 0xDC00
 }
@@ -149,6 +149,7 @@ func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 
 // len16Cases are strings whose UTF-16 length is easy to get wrong: characters of every UTF-8 width,
 // the edges of the Basic Multilingual Plane and of Unicode, and bytes that are not UTF-8 at all.
+// FuzzContext16MatchesFrozen cuts each of them; text's FuzzUnits16 counts the same strings.
 var len16Cases = []string{
 	"",
 	"abc",
@@ -177,29 +178,4 @@ var len16Cases = []string{
 // referenceLen16 is the UTF-16 length by definition: the units utf16.Encode writes.
 func referenceLen16(value string) int {
 	return len(utf16.Encode([]rune(value)))
-}
-
-// len16 agrees with utf16.Encode on any string, valid UTF-8 or not, invalid bytes (one U+FFFD
-// each) included. Plain go test runs the seeds, every one of len16Cases.
-func FuzzLen16(f *testing.F) {
-	for _, value := range len16Cases {
-		f.Add(value)
-	}
-	f.Fuzz(func(t *testing.T, value string) {
-		if got, want := len16(value), referenceLen16(value); got != want {
-			t.Errorf("len16(%q) = %d, want %d", value, got, want)
-		}
-	})
-}
-
-// len16Sink keeps len16's result alive so the compiler cannot drop the call being measured.
-var len16Sink int
-
-// len16 runs on every text a walk passes, so it must count without building a slice to count.
-func TestLen16DoesNotAllocate(t *testing.T) {
-	for _, value := range []string{"plain ascii text", "a\u00e9\u26A1" + pairA, "a\xff\xed\xa0\x80b"} {
-		if allocs := testing.AllocsPerRun(100, func() { len16Sink = len16(value) }); allocs != 0 {
-			t.Errorf("len16(%q) allocates %v times per call, want 0", value, allocs)
-		}
-	}
 }

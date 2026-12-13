@@ -52,6 +52,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueArtifact: (client) => client.getIssueArtifact("DSP-1", "notes", AT),
   search: (client) => client.search("notes", {}, AT),
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
+  deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
   getIssue: (client) => client.getIssue("DSP-1", AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   changeIssueStatus: (client) =>
@@ -158,6 +159,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unfollowAsk: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   followCommentThread: (client) => client.followCommentThread("comment-1", "session-1", actor),
   unfollowCommentThread: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
+  listCommentThreadFollowers: (client) => client.listCommentThreadFollowers("comment-1"),
   getComment: (client) => client.getComment("comment-1", AT),
   commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
@@ -205,6 +207,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       actor,
     }),
   listSteps: (client) => client.listSteps("DSP-1"),
+  listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listProjectPlans: (client) =>
     client.listProjectPlans("DSP", {
       since: "2026-11-01T00:00:00Z",

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -106,7 +107,8 @@ type documentPlan struct {
 // or to the block document itself if it has no issue. Options is how many options it offers.
 // Each is a part beside its question (refs.AskParts). An ask with none takes a free-text answer alone.
 // Withdrawn marks a resolved ask as one its issue's close withdrew (api's planWithdrawal), whose
-// resolution is of kind withdrawn rather than resolved (drawAsk).
+// resolution is of kind withdrawn rather than resolved (drawAsk). Mentions is how many distinct
+// targets its question cites (planAskMentions).
 type askPlan struct {
 	ID        string
 	Issue     int
@@ -120,6 +122,7 @@ type askPlan struct {
 	Withdrawn bool
 	CreatedAt time.Time
 	Follower  string
+	Mentions  int
 }
 
 // commentPlan is one comment. Exactly one of Issue and Document owns it; the rest of the fields
@@ -160,12 +163,12 @@ type messagePlan struct {
 }
 
 // componentPlan is one component of a project's architecture snapshot, with its parent and the
-// component it depends on.
+// edge to the component it depends on, with the edge's kind; an edge with no ID is none.
 type componentPlan struct {
 	Project int
 	ID      string
 	Parent  string
-	Depends string
+	Depends notes.Dependency
 }
 
 // chainLength is how many documents one mention chain holds. main's closure statement
@@ -182,12 +185,15 @@ const parentChainCap = 5
 // issue takes HubLinks instead.
 const childCap = 30
 
-// newPlan settles every key, uuid and time of the run.
-func newPlan(s sizes) *seedPlan {
+// newPlan settles every key, uuid and time of the run. The Legion history (legion) settles the
+// status of each issue it works right after planIssues, before any plan that reads an issue's
+// status, as planAsks reads whether its issue is closed.
+func newPlan(s sizes, legion *legionPlan) *seedPlan {
 	p := &seedPlan{sizes: s, vocabulary: newVocabulary(), random: newRandom(), hub: -1}
 	p.planProjects()
 	p.planSessions()
 	p.planIssues()
+	legion.settleStatuses(p.issues)
 	p.planDocuments()
 	p.planComponents()
 	p.planAsks()
@@ -375,6 +381,7 @@ func (p *seedPlan) planComponents() {
 	// three arms of graph_edges; a scale that rounded the components down would empty them.
 	perProject := max(3, p.sizes.Components/len(p.projects))
 	p.components = make([]componentPlan, 0, perProject*len(p.projects))
+	edges := 0
 	for projectIndex := range p.projects {
 		for number := range perProject {
 			component := componentPlan{Project: projectIndex, ID: fmt.Sprintf("component-%d", number+1)}
@@ -382,7 +389,13 @@ func (p *seedPlan) planComponents() {
 				component.Parent = fmt.Sprintf("component-%d", number/3+1)
 			}
 			if number > 1 {
-				component.Depends = fmt.Sprintf("component-%d", number)
+				// Every other edge of the plan is runtime, so a scale that gives each project one
+				// edge still stores both kinds.
+				component.Depends = notes.Dependency{ID: fmt.Sprintf("component-%d", number), Kind: notes.Build}
+				if edges%2 == 1 {
+					component.Depends.Kind = notes.Runtime
+				}
+				edges++
 			}
 			p.components = append(p.components, component)
 		}
@@ -413,7 +426,8 @@ func (p *seedPlan) planComponents() {
 // So an ask the cycle leaves open on a closed issue is resolved and withdrawn, as its issue's
 // close leaves it (api's planWithdrawal). An ask of an open issue or of a document keeps the state
 // the cycle gives it, so no open issue holds a withdrawn ask, which RepairIssueAsks would restore.
-// planIssues has settled every issue's status by now, so this reads the plan alone.
+// planIssues and the Legion history (legionPlan.settleStatuses) have settled every issue's status
+// by now, so this reads the plan alone.
 func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)
@@ -480,6 +494,35 @@ func (p *seedPlan) planAsks() {
 			ask.State, ask.Withdrawn = "resolved", true
 		}
 		p.asks[index] = ask
+	}
+	p.planAskMentions()
+}
+
+// planAskMentions gives each ask the number of distinct targets its question cites. An
+// expert-press question its own ask indexes takes its whole share of AskMentions, so the
+// profile's count of ask references is exact at every scale: a share of two is two references.
+// A question a document block holds belongs to its document (refs.AskIndexedText), so it shares
+// in no ask budget and keeps the one citation the plain allocation gives it, which the one-source
+// reading is read against. Every other profile gives an ask at most one citation.
+func (p *seedPlan) planAskMentions() {
+	s := p.sizes
+	standalone := 0
+	if s.expertPress {
+		for index := range p.asks {
+			if p.asks[index].BlockDoc < 0 {
+				standalone++
+			}
+		}
+	}
+	position := 0
+	for index := range p.asks {
+		ask := &p.asks[index]
+		if !s.expertPress || ask.BlockDoc >= 0 {
+			ask.Mentions = min(1, share(index, len(p.asks), s.AskMentions))
+			continue
+		}
+		ask.Mentions = share(position, standalone, s.AskMentions)
+		position++
 	}
 }
 

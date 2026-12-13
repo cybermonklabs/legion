@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The Decisions read's entries: one entry for each node that holds a
@@ -70,7 +71,7 @@ func shapedTargets(entry decisionEntry) []string {
 }
 
 // shapedLink is entry's link to the spec node target.
-func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
+func shapedLink(t *testing.T, entry decisionEntry, target string) decisionLinkRead {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -78,12 +79,12 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) model.Decision
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", entryKey(entry), target, shapedTargets(entry))
-	return model.DecisionLink{}
+	return decisionLinkRead{}
 }
 
 // decisionMemberLink is the link to the spec node target of the decision at ref in the read's old
 // decisions member.
-func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) decisionLinkRead {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -97,7 +98,7 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, asJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, asJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return decisionLinkRead{}
 }
 
 // agentUploadAs uploads content as the issue's document name through the agent's session,
@@ -308,7 +309,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if err != nil || !stated {
 		t.Fatalf("read the answered ask's answer off its node: stated %t, %v", stated, err)
 	}
-	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, wantOptions) ||
+	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, askOptionReads(wantOptions)) ||
 		ask.Answer == nil || *ask.Answer != storedAnswer || storedAnswer != viewAnswer {
 		t.Errorf("the answered ask's entry = %s, want the question %q as the store holds it, the options %+v the fixture wrote and the answer %q",
 			asJSON(t, ask), question, wantOptions, storedAnswer)
@@ -968,7 +969,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Fatalf("encode the insert: %v", err)
 	}
 	served := httptest.NewServer(handler)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	edited := runDispatchCLI(t, served.URL, "doc-edit", "--issue", approvedIssue.Key, "--ops-json", string(insert))
 	storeAskRef := "dispatch://" + approvedIssue.Key + "/ask/" + storeAsk
 	if written := fmt.Sprintf("Applied 1 ops (version %d)", approval.Version+1); edited.code != 0 || !strings.Contains(edited.stdout, written) {
@@ -1387,7 +1388,7 @@ func TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns(t *testin
 	requireEntry(t, entries, "the second decision", d2)
 	requireState := func(what, address, want string) {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, address)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, address)
 		if err != nil || !held || node.State != want {
 			t.Errorf("%s: the node %s is held %t in the state %q (%v), want %s", what, address, held, node.State, err, want)
 		}

@@ -184,10 +184,12 @@ func afterMergePull(issue string, number int, head, headRef, base, merge, merged
 }
 
 // afterMergeRig is a Dispatch holding an App key whose GitHub is github: every repository is
-// installed and answers main as its default branch, and holds every commit asked about.
+// installed and answers main as its default branch, and holds every commit asked about. served is
+// the server its handler mounts, whose delivery reconcile reads what a results read owes.
 type afterMergeRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 	github   *afterMergeGitHub
 	issues   int
 }
@@ -227,11 +229,11 @@ func newAfterMergeRig(t *testing.T) *afterMergeRig {
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
 	})
-	return &afterMergeRig{handler: handler, database: database, github: github}
+	return &afterMergeRig{handler: comparisonTestHandler{Handler: handler, server: served}, database: database, served: served, github: github}
 }
 
 // issue is a new issue of acme/widgets holding verification as its Verification document, and
@@ -253,8 +255,18 @@ func (r *afterMergeRig) record(t *testing.T, issue, check, role, verdict, commit
 	return recordAfterMerge(t, r.handler, issue, check, role, verdict, commit)
 }
 
-// read is each check of one results read of issue, by its block id.
+// read is each check of a results read of issue, by its block id, once the delivery reconcile has
+// read from GitHub what the reads before it owed (readOnceOwedReadsLand): a results read answers
+// from stored rows alone, and these tests hold what GitHub answers.
 func (r *afterMergeRig) read(t *testing.T, issue string) map[string]afterMergeCheck {
+	t.Helper()
+	var checks map[string]afterMergeCheck
+	readOnceOwedReadsLand(t, r.served, func() { checks = readAfterMerge(t, r.handler, issue) })
+	return checks
+}
+
+// readNow is each check of one results read of issue, by its block id, from the rows stored now.
+func (r *afterMergeRig) readNow(t *testing.T, issue string) map[string]afterMergeCheck {
 	t.Helper()
 	return readAfterMerge(t, r.handler, issue)
 }
@@ -353,5 +365,19 @@ func readAfterMerge(t *testing.T, handler http.Handler, issue string) map[string
 	for _, check := range read.Checks {
 		checks[check.BlockID] = check.afterMergeCheck
 	}
+	return checks
+}
+
+// readAfterMergeLanded is readAfterMerge once the delivery reconcile of handler's server
+// (comparisonTestHandler) has read from GitHub what the reads before it owed
+// (readOnceOwedReadsLand).
+func readAfterMergeLanded(t *testing.T, handler http.Handler, issue string) map[string]afterMergeCheck {
+	t.Helper()
+	fixture, ok := handler.(comparisonTestHandler)
+	if !ok {
+		t.Fatal("readAfterMergeLanded needs the fixture's comparison server")
+	}
+	var checks map[string]afterMergeCheck
+	readOnceOwedReadsLand(t, fixture.server, func() { checks = readAfterMerge(t, handler, issue) })
 	return checks
 }

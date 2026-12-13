@@ -292,7 +292,7 @@ page of another origin is refused, as it is for a session cookie, since a browse
 cookie with it.
 
 A page's live connections, its live socket and each open document's socket, are the one place an
-assertion ages: they re-check the assertion they opened with every 15 seconds, and IAP gives an
+assertion ages: they re-check the assertion they opened with every second, and IAP gives an
 assertion about ten minutes. When it expires, Dispatch closes the socket with a code on which the
 page reopens it at once (`4001` for the live socket, `4412` for a document's), and the reopened
 socket carries IAP's next assertion, which is checked again. So each of an IAP user's sockets
@@ -354,13 +354,14 @@ with Docker, Bun, and Go installed:
    packages/envoy/scripts/dev-postgres.sh
    ```
 
-   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on
-   PostgreSQL 18 (Dispatch's migrations need its `vector` extension, and 18 is the version
-   Dispatch's tests and dev databases run), and starts or reuses that container when it is already
-   there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
-   migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+   PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+   It starts or reuses that container when it is already there.
+   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+   A migration creates each of the three extensions.
+   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
 
 2. Build the web app:
 
@@ -404,9 +405,10 @@ Sign in, then open **Settings**:
 
 - **Projects**: create your first project, with a key such as `CORE` and a name.
 - **Projects → Default assignee**: name the person each project's unowned work lands on, in the
-  projects table's own column. An issue created with no assignee, by an agent on the shared token
-  and under no parent that names one, goes to that person, and so does every question on an issue
-  nobody holds. Every project names one, so the page moves a default from one person to another
+  projects table's own column. An issue created without `unassigned: true` or an assignee, by an
+  agent on the shared token and under no parent that names one, goes to that person. A question
+  without an explicit recipient on an unassigned issue also reaches that person. Every project
+  names one, so the page moves a default from one person to another
   and clears none. A person moves it here, and an agent names a project's first one in the call
   that creates the project.
 - **Projects → Default repository**: name the repository each project's work is done in, in the
@@ -507,8 +509,11 @@ period. `github` holds one entry for each loop, in this order:
   failed, every 2 minutes.
 - `architecture_import`: the import of every enabled architecture source, every 5 minutes.
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
-  [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
-  are compared with, every 5 minutes.
+  [Delivery](/legion/dispatch/delivery/) page shows, of the pull request heads that results are
+  compared with, and of the GitHub answers that a read of results owes because it found them
+  missing or out of date (the owed reads: a repository's default branch, a commit's place on a
+  branch, whether a commit holds a merge, a commit's pull requests and a merged pull request), at
+  most 100 owed reads a pass, every 5 minutes.
 - `ci_reconcile`: the read of each open pull request's checks, and of its head's commit statuses
   where the App's token for the repository holds Commit statuses, every 5 minutes.
 
@@ -543,8 +548,9 @@ An attempt is one pass of a loop, on the server that holds the loop's lease. It 
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
 repository to read, an architecture import with no enabled source, or a delivery reconcile with no
-delivery settings and no pull request to read again. A pass that the server's shutdown cut short
-records nothing either. The same reads made by a route or a command record nothing.
+delivery settings, no pull request to read again and no owed read. A pass that the server's
+shutdown cut short records nothing either. The same reads made by a route or a command record
+nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends:
@@ -570,11 +576,12 @@ The second kind is a part of its read that a loop gives up:
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
 - The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails (merged pull requests, partial pull requests, pull request heads, the deploy
-  and PR-checks workflow runs, or the attribution inputs of stored pull requests); or the pass
-  gives up one row of such a step: a pull request head it cannot read again, a head it attributes
-  without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read.
+  reads GitHub fails (merged pull requests, partial pull requests, pull request heads, the owed
+  reads, the deploy and PR-checks workflow runs, or the attribution inputs of stored pull
+  requests), as the owed reads do when a rate limit ends them; or the pass gives up one row of
+  such a step: a pull request head it cannot read again, a head it attributes without its commit
+  messages, a partial pull request it cannot complete, a stored pull request whose attribution
+  inputs it cannot read, or an owed read that fails other than with one of the answers below.
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read. The cause is the loop's own error, which
@@ -588,6 +595,14 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
   reconcile marks it as read);
+- an owed read of a repository the App cannot read (the delivery reconcile stores the repository
+  as unreadable for a read of its default branch, stores the branch's refusal for a read of a
+  commit's place on a branch other than the repository's default branch, and drops any other
+  read);
+- an owed read of a compare that GitHub refuses with `404 Not Found` or answers with `422` and
+  the message `No commit found` (the delivery reconcile stores the branch's refusal for a read of
+  a commit's place on a branch other than the repository's default branch, and drops any other
+  read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
 - a repository that only an issue names, which the App is not installed on (the CI reconcile
@@ -631,9 +646,13 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
 threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that a session may
-take first has been published, so the session takes them in order. The wait has no limit, so it
-shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
+A copy of a comment's mention waits until every earlier event of its issue that its recipient may
+take first has been published, so the recipient takes them in order. The recipient is the
+mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
+role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
+session, or the role itself, and, where the listener keeps the copy, the first session that holds
+the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
+it shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
 `envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
 `envoy_dispatch_outbox_fallback_copies_held` and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox
@@ -642,6 +661,39 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+`envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
+`header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
+each request and each socket upgrade spends resolving its credential and in the limited-token and
+scope gates, summed over every place it does so without counting handler work between them, with
+buckets `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
+
+Four more counters count events worth watching.
+`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
+replaced a document without naming the version they replace, which Dispatch takes unchecked until
+every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
+files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
+not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+stored; each of those searches still answered.
+
+The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
+signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
+call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
+installation whose token the call carried, `app-<id>` for a call the App's own credential signed
+(the App's id, else its client ID), or `none`. `resource` is the budget GitHub named for the call
+(`core`, `graphql`, `search` or another), or `none` where the answer named none or there was no
+answer. `caller` is the part of Dispatch that made the call, one of the kinds the
+[rate reading](#github-rate-reading) lists. `status_class` is `2xx`, `3xx`, `4xx`, `5xx`, or
+`error` for a call that got no answer. `envoy_dispatch_github_request_seconds` is a histogram of the
+seconds each call took to its answer's headers or to its error, labelled `resource` and `caller`,
+in buckets up to 20 seconds, the client's own limit on a call.
+`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
+installation's token cost, labelled `installation` and `caller`: how far each answer raised
+GitHub's used count over the largest this server had read in that hour, none for the first answer
+of an hour. GitHub's used count covers the whole installation, so a rise can include points another
+server or program spent. An answer of `304 Not Modified` and a call to `GET /rate_limit` cost
+nothing and are in none of the three. No label holds a repository, a path or a token.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -681,10 +733,13 @@ before. It holds:
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
-  (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
-  else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
+  counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
+  merge window's reconcile and its evaluator), `webhook_intake` (the delivery intakes), `results`
+  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
+  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
+  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
+  installation's token; today it calls with the App's own credential alone.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -716,9 +771,54 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
-call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
-does not charge. A read of a repository that is named `rate_limit` is counted.
+the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
+calls instead, every one GitHub answered since the server started, by the part of Dispatch that
+made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
+`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+`304 Not Modified`, which GitHub does not charge. A read of a repository that is named
+`rate_limit` is counted.
+
+### Native cost receipts
+
+Dispatch also emits `github-native-cost-receipt/v1` JSON records to stderr from its one shared
+GitHub counter. The stream starts before its installation-sending clients, keeps one immutable
+execution ID across the interval, checkpoints every minute even without requests, and closes at
+orderly shutdown. Keep each participant's full stream from its opening receipt through its close
+or its first checkpoint after the approved interval, including requests that span a boundary. A
+restart is a new participant, even on the same host.
+
+The legacy own-call fields above remain counts. Native receipts keep HTTP-attempt counts,
+answered REST request units and received GraphQL primary points separate, by caller and
+installation. REST request units include answered 304 and `/rate_limit` requests; they do not
+claim charged REST points. A GraphQL price, including zero, is retained before pacing or an
+early error return and is not discarded by a reset change.
+
+Use the shared reader, built from its pinned checkout root, with an approved
+`github-native-cost-manifest/v1` manifest:
+
+```sh
+BIN=/absolute/owned/scratch/github-native-cost
+MANIFEST=/absolute/path/manifest.json
+go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+"$BIN" --manifest "$MANIFEST"
+```
+
+Run the binary directly, not with `go run`, to preserve `PASS`/exit 0, `FAIL`/exit 3 and
+`UNKNOWN`/exit 4. The manifest fixes the prospective half-open interval, deployed revision, App,
+caller, repositories, sending installations and separate native budgets before outcomes. Supply
+independent deployment/process membership for every eligible execution, including quiet senders,
+joins and leaves; do not derive that population from cost logs. The reader checks the supplied
+population against stream sequences, attempt pairing and start/closing coverage, but cannot
+authenticate the census or its approval. Missing membership or receipts, unknown installations,
+unfinished or unpriced judged-caller attempts and unbounded timeout penalties leave the result
+`UNKNOWN`, without a passing budget verdict. Boundary uncertainty is reported as lower/upper
+amounts: PASS requires every upper amount within budget; FAIL requires a lower amount above
+budget with complete evidence. Sampled installation usage is never a caller charge or budget,
+and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
+publishes the complete schemas, membership rules, JSON result fields and reusable
+PASS/FAIL/UNKNOWN fixtures.
 
 ## Behind a proxy
 
@@ -769,12 +869,13 @@ one. Three things have to be true first; Dispatch checks the first for you.
   servers that are running in the database, with a fingerprint of each key that reveals nothing of
   it, and a server whose keys a running server does not share refuses to start: it logs why,
   naming the other server and the steps of [changing the session key](#changing-the-session-key),
-  and exits before it serves anything. Before it exits it waits up to 15 seconds and one more
-  report (5 seconds) for the other server to stop reporting in, so a server started right after
-  another was killed, which never removed itself from the database, starts once the killed
-  server's record lapses; a server that is running keeps reporting in and keeps it refused. A
-  rolling update to a changed key stalls the same way on the first new server while the old ones
-  keep serving. A server that stopped reporting in for longer than 15 seconds (frozen, or cut off
+  and exits before it serves anything.
+  Before it exits it waits up to the [registry's live window](/legion/dispatch/reference/limits/) and one more
+  [heartbeat interval](/legion/dispatch/reference/limits/) for the other server to stop reporting in,
+  so a server started right after another was killed, which never removed itself from the database, starts once the killed server's record lapses.
+  A server that is running keeps reporting in and keeps it refused.
+  A rolling update to a changed key stalls the same way on the first new server while the old ones keep serving.
+  A server that stopped reporting in for longer than the [registry's live window](/legion/dispatch/reference/limits/) (frozen, or cut off
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
@@ -787,25 +888,22 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 33 for the work it runs once across the servers, the
-intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
-up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 124
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
+A second server also costs connections, and Postgres counts them per server.
+Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
+for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for saving what people type in documents, for loading documents, for compacting documents,
+for the background fill of documents' display trees, for the health check, for publishing notifications,
+for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
 What a reader sees while two servers are serving:
@@ -889,9 +987,10 @@ earlier version again.
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
+Dispatch applies its database migrations every time it starts, before it serves anything.
+Servers starting together take turns, so a migration runs once.
+Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
@@ -925,21 +1024,18 @@ ran, as the auto-deployer does, which goes back to the image that was running. A
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run, as you run its census. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), both run in a one-off pod of that image under the
+out, where the server would run. On the Kubernetes component
+(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
-Before you roll a new version out, you can see what its migrations will touch:
-
-```sh
-DATABASE_URL='<your database URL>' envoy-dispatch census
-```
-
-It reads the database without changing it, and reports each pending migration's tables, their
-sizes, and any long-running transactions in the way. Run before a deploy, it is a gate: a census
-that refuses, such as one counting rows a migration would rewrite, should fail the deploy before
-any server moves. Dispatch repairs rows it already holds in code, at start, for that reason.
+Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
+lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
+Dispatch applies each migration at start under a lock timeout, with retries.
+Each transactional migration also runs under a five-minute statement timeout, which it can change
+with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
+timeout. A migration that exceeds its timeout fails that start.
+Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
@@ -955,7 +1051,7 @@ never happening: the one that adds each issue's repository (migration `0113`) ho
 until you clear the parent of an ancestor that still loads. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
-The release that moves live updates onto one WebSocket per tab and keys every write (INFRA-258)
+The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
@@ -977,23 +1073,24 @@ writes that table, so every broadcast send fails while the rest of that version 
 before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
-From that release on, every page write that could otherwise happen twice carries an
-`Idempotency-Key`, and Dispatch keeps each key's answer for 24 hours, so a change tried again after
-a lost answer, a timeout or an outage is made once. `PUT`, `DELETE`, and the sign-out
-(`POST /auth/logout`) carry no key; the first two are already idempotent and sign-out cannot create
-content twice. The `dispatch` command keys every `POST` and `PATCH` it makes. A page that has not
-heard back keeps trying and says so, and a script that calls the API itself can send a key of its
-own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
+From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
+Dispatch keeps each key's answer for 24 hours, so a change tried again after a lost answer, a timeout or an outage is made once.
+`PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
+The first two are already idempotent and sign-out cannot create content twice.
+The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
+Its delivery-rank read uses an unkeyed `POST`.
+A page that has not heard back keeps trying and says so.
+A script that calls the API itself can send a key of its own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
 
 The release that lets a project import its components from several repositories (migration
 `0117`) is deployed the same way: stop every server of the earlier version, or scale it to zero,
 before the new version starts, and never start a version older than it again. An older server
 cannot work with the new database: saving an architecture source fails with a server error, an
 import that changes a project's components fails, and an import of an empty architecture folder
-deletes the components of every source of the project. Its census refuses while any component
-belongs to a project with no architecture source, which only a change made directly in the
-database leaves behind; delete those rows on the version still running, then take the census
-again:
+deletes the components of every source of the project. That release's migration refuses while
+any component belongs to a project with no architecture source, which only a change made
+directly in the database leaves behind; delete those rows on the version still running, then
+start the new version again:
 
 ```sql
 delete from components c
@@ -1013,10 +1110,15 @@ release that carries pull request #4274, is the one to call: every list answers
 declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`,
 `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
-`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
+`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server
+lists no refusal codes for their reads and only `WRITE_CONFLICT: 503` for their writes,
+a query key they do not declare is not refused, and their `PUT`
+and `DELETE` take no `Idempotency-Key`.
+The observation-history route validates its own windows and paging at both versions.
+Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
+The test hooks under `/api/v2/_test/`, which a server
 serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is

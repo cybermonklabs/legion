@@ -44,9 +44,8 @@ import (
 // roster: GET /v1/roles/{role} does report a lapsed holder's last_seen, and takes nothing from
 // that holder to do it (its claim_released is always false), but it answers for one role per
 // call, which is the lookup per issue this file's whole design refuses, and the last-seen memory
-// behind it is the answering listener's own process cache, not the shared registry. The owner
-// audit (skills/legion-controller/references/backlog-stewardship.md) and
-// `dispatch issues --help` (route_status) ask for two reads ten minutes apart instead.
+// behind it is the answering listener's own process cache, not the shared registry.
+// `dispatch issues --help` (route_status) asks for two reads ten minutes apart instead.
 
 // routeRoster is one listener answer about who is running. answered is false when the listener
 // is unconfigured or gave no list; every route then reads unknown, and reason says why:
@@ -120,8 +119,9 @@ var errListenerRefill = fmt.Errorf("%w: the listener was refilling its sessions 
 const routeRosterTimeout = 2 * time.Second
 
 // routeRosterTTL is how long one listener answer serves every process's issue reads and agents
-// lists. A route that reads no_holder already means only "nobody right now" (above), and the
-// owner audit reads ten minutes apart, so five seconds of age changes no decision, nor does it
+// lists. A route that reads no_holder already means only "nobody right now" (above), and
+// `dispatch issues` counts an issue unowned only when a read ten minutes later agrees, so five
+// seconds of age changes no decision, nor does it
 // for an agents list a human or a session reads to pick a target; it takes the listener call off
 // every read but one in five seconds, and the decode of the whole fleet's list off every read but
 // one per process. A test process may set another (Deps.RouteRosterTTL).
@@ -241,7 +241,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		// transaction-tracking mark among them) belong to that request alone; the fetch bound
 		// still limits it, and a shutdown ends it. now, the database's clock on the read that
 		// found the row stale, is when its call counts as sent.
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+		s.goReadWorker(ctx, func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
 	}
 	cache.waiting.Add(1)
 	cache.mu.Unlock()

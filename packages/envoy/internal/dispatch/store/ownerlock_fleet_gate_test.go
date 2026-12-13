@@ -2,15 +2,14 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,7 +59,7 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			if mode := lock.mode(); mode != ownerLockAdvisory {
 				t.Fatalf("the writer answered the %s mode in its own fleet read with no earlier build in the fleet, want %s", mode, ownerLockAdvisory)
 			}
-			if gate, granted := gateLock(t, s, writer.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
+			if gate, granted := gateLock(t, s, InnerConnForTest(writer).PgConn().PID()); gate != "ShareLock" || !granted {
 				t.Fatalf("the writer holds the gate as %q (granted %t), want it held shared", gate, granted)
 			}
 			var seq int
@@ -114,7 +113,7 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			if !ownerRowHeld(t, s, owners.issueA) {
 				t.Errorf("the writer after %s holds no row of %s, want it held beside the advisory lock", arrival.name, owners.issueA.LockKey())
 			}
-			if gate, _ := gateLock(t, s, next.Conn().PgConn().PID()); gate != "" {
+			if gate, _ := gateLock(t, s, InnerConnForTest(next).PgConn().PID()); gate != "" {
 				t.Errorf("the writer after %s holds the gate as %q, want no gate in the mode beside an earlier build", arrival.name, gate)
 			}
 			againConn, err := s.Pool.Acquire(ctx)
@@ -188,8 +187,7 @@ func pauseFleetReadsAt(t *testing.T, s *Store, instance string) (role string, pa
 	ctx := context.Background()
 	role = "fleet_read_pause_" + randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+role+" nologin"); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test server's login cannot create the role the fleet read's pause runs as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the fleet read's pause role: %v", err)
@@ -226,17 +224,16 @@ func pauseFleetReadsAt(t *testing.T, s *Store, instance string) (role string, pa
 
 // dropRoleAfterTestDatabase is the cleanup of a role a test creates in s, a database of the
 // test's own (openMigratedTestStore or openEmptyTestStore), and is registered as soon as the role
-// exists (pauseFleetReadsAt, and the census's roles in census_test.go). It drops that database and
-// then the role, each a statement of its own on a connection of its own to the server's postgres
-// database, and runs the role's drop whatever the database's did. A role spans the cluster, and
-// what a test grants it or lets it own is in the test database, so once that database is gone
-// nothing depends on the role and its drop takes it, whatever the test left there: a table the
-// role owns that a view of the login depends on refuses `drop owned by` of the role (2BP01) and a
-// drop of the role, and not the database's drop. The test database's own drop (openDatabaseCopy's
-// or testdb.DatabaseOn's) was registered before the role existed, so it runs after this cleanup
-// and finds the database gone. A database whose drop fails is still there, and so are the role's
-// grants in it, which refuse the role's drop: the cleanup then drops them first (`drop owned by`,
-// in that database).
+// exists (pauseFleetReadsAt). It drops that database and then the role, each a statement of its
+// own on a connection of its own to the server's postgres database, and runs the role's drop
+// whatever the database's did. A role spans the cluster, and what a test grants it or lets it own
+// is in the test database, so once that database is gone nothing depends on the role and its drop
+// takes it, whatever the test left there: a table the role owns that a view of the login depends
+// on refuses `drop owned by` of the role (2BP01) and a drop of the role, and not the database's
+// drop. The test database's own drop (openDatabaseCopy's or testdb.DatabaseOn's) was registered
+// before the role existed, so it runs after this cleanup and finds the database gone. A database
+// whose drop fails is still there, and so are the role's grants in it, which refuse the role's
+// drop: the cleanup then drops them first (`drop owned by`, in that database).
 func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {
 	t.Helper()
 	ctx := context.Background()
@@ -341,7 +338,7 @@ func TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead(t *test
 				_ = writer.Rollback(ctx)
 				t.Fatal(err)
 			}
-			writerPID := writer.Conn().PgConn().PID()
+			writerPID := InnerConnForTest(writer).PgConn().PID()
 			lock := recordModes(writer)
 			locked := make(chan error, 1)
 			done := make(chan struct{})
@@ -457,7 +454,7 @@ func TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce(t *
 			if err := LockOwner(ctx, holder, owners.project); err != nil {
 				t.Fatal(err)
 			}
-			if gate, granted := gateLock(t, s, holder.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
+			if gate, granted := gateLock(t, s, InnerConnForTest(holder).PgConn().PID()); gate != "ShareLock" || !granted {
 				t.Fatalf("the transaction in flight holds the gate as %q (granted %t), want it held shared", gate, granted)
 			}
 			conn, err := s.Pool.Acquire(ctx)

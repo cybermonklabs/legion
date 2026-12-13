@@ -17,6 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specform",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/specform/ste",
         "//packages/envoy/internal/dispatch/text",
@@ -34,6 +35,7 @@ go_test(
         "counted_work_test.go",
         "extract_test.go",
         "findings_test.go",
+        "key_cases_test.go",
         "listing_test.go",
         "path_class_red_test.go",
         "procedure_test.go",
@@ -47,7 +49,9 @@ go_test(
         "visible_test.go",
         "work_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
+    ],
     embed = [":specform"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

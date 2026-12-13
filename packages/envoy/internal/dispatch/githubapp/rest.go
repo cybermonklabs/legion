@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -92,21 +93,13 @@ func (c *Client) buildREST() error {
 	}
 	c.apiOrigin = origin
 
-	// Requests without a REST call (GraphQL and artifact storage) still use the same
-	// connection pool and counter. Their own readers decide how to handle the answer.
-	var counted http.RoundTripper = restTransport(func(req *http.Request) (*http.Response, error) {
-		response, err := base.RoundTrip(req)
-		if call, _ := req.Context().Value(restCallKey{}).(*restCall); call != nil && err == nil {
-			c.readRESTAnswer(req, response, call)
-		}
-		return response, err
-	})
+	// Observe and count actual attempts, before REST response handling reads a body or
+	// replaces a response with an error. GraphQL and artifact storage share this boundary.
+	counted := base
+	counted = requestObserverTransport{client: c, base: counted, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	if c.rate != nil {
 		counted = c.rate.Transport(counted)
 	}
-	// Observe actual round trips after the shared hold and before REST handling
-	// can replace GitHub's response with a body or status error.
-	counted = requestObserverTransport{client: c, base: counted, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		if call == nil {
@@ -125,7 +118,17 @@ func (c *Client) buildREST() error {
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil // A redirect starts another round trip of the same call.
-		response, err := counted.RoundTrip(req.WithContext(call.bounded))
+		bounded := call.bounded
+		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
+			// Mark each authenticated hop, not the whole call: a redirect outside the
+			// API origin must not inherit App attribution after its credential is removed.
+			bounded = githubrate.WithApp(bounded, c.rateApp)
+		}
+		request := req.WithContext(bounded)
+		response, err := counted.RoundTrip(request)
+		if err == nil {
+			c.readRESTAnswer(request, response, call)
+		}
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))

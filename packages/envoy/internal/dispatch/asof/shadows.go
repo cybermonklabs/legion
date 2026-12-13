@@ -337,12 +337,17 @@ func equalFoldASCII(word, name string) bool {
 var MachineryTables = map[string]string{
 	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
 		"That progress selects the statement of a meaning search, at the present and at a cut " +
-		"(api/search.go, meaningStatementFor and meaningStatementAtACut). " +
+		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
+		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
 		"It holds no Dispatch content.",
 	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
 		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
+	"session_projects_filled": "It records that the fill of session_projects finished, which decides whether the session rule " +
+		"(access.SessionClause) reads a session's project pairs. A search's owner rule for a comment or an ask of no project " +
+		"binds that rule, at the present and at a cut (api/search.go, searchOwnedReadable), and reads who may see what as " +
+		"it stands now. It holds no Dispatch content.",
 }
 
 // CutReadTables are the tables that a past-time read reads with no shadow, under a predicate of
@@ -350,6 +355,9 @@ var MachineryTables = map[string]string{
 // test of the shadows admits these tables with no shadow; each read of one of them at a cut
 // must apply its predicate.
 var CutReadTables = map[string]string{
+	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
+		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
+		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
@@ -367,6 +375,8 @@ var CutReadTables = map[string]string{
 		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
+	"document_block_spans": "Only the rows of the document's version at the cut, " +
+		"for a version that document_indexed_versions holds.",
 	"document_block_texts": "Only the rows of the document's version at the cut, " +
 		"for a version that document_indexed_versions holds.",
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",

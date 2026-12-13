@@ -35,7 +35,7 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/sh:defs.bzl", "step_test", "test_tags")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -76,11 +76,12 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], **kwargs):
+def go_test(name, data = [], tags = [], **kwargs):
     all_files()
     _go_test(
         name = name,
         data = data + [":all_files", "//:bazel_pins"],
+        tags = test_tags(tags),
         **kwargs
     )
 
@@ -110,6 +111,7 @@ def go_test_part(name, of, args, data = None, **kwargs):
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+    kwargs["tags"] = test_tags(kwargs.get("tags", []))
     common = dict(
         name = name,
         srcs = base["srcs"],
@@ -130,9 +132,12 @@ def go_vet_darwin(name, data = [], tags = []):
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
     off the module's own build constraints, run in the checkout by the host go (step_test), so its
-    data are what that go reads: the module's tree, go_build_tags.py, //:go_work (the root go.work
-    and the module files it binds, which choose the toolchain and each module's version) and the
-    trees of the other modules this one imports through go.work.
+    data are what that go reads: the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
+    (the root go.work and the module files it binds, which choose the toolchain and each module's
+    version) and the trees of the other modules this one imports through go.work. Each vet runs
+    cmd/vet through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet
+    caches each package's vet under, so a package that two sets build alike is vetted once (that
+    script says why).
 
     Args:
       name: the target's name.
@@ -149,12 +154,15 @@ def go_vet_darwin(name, data = [], tags = []):
             "-eo",
             "pipefail",
             "-c",
+            "tool=$$(go env GOTOOLDIR)/vet; " +
             "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
             "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-            "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
+            "GOOS=darwin GOARCH=arm64 GO_VET_TOOL=\"$$tool\" go vet -vettool=" + root +
+            ".github/scripts/go-vet-tool.sh \"$$flag\" ./...; done <<< \"$$flags\"",
         ],
         data = [
             ":tree",
+            "//.github/scripts:go-vet-tool.sh",
             "//.github/scripts:go_build_tags.py",
             "//:go_work",
         ] + data,

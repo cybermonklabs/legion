@@ -52,7 +52,7 @@ const bmBranch = "legion/" + bmY
 // request recorded merged. The notice moves nothing: X, Z and W keep the phase, the hold and the
 // admission slot they were seeded with. Y's own outcome is what merged gives it in each case: it
 // waits in verifying with no pr-merged notice where the merge takes the awaitsMerge path, or it
-// stays in reviewing with its pr-merged notice.
+// stays in reviewing with its pr-merged notice, which names its pull request.
 //
 // The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
 // base-merged notice starts at the issue itself, not at its parent
@@ -164,9 +164,8 @@ func TestBaseMergedNotice(t *testing.T) {
 				if got := issueAt(t, pool, bmY); got != phase.Reviewing {
 					t.Fatalf("Y stands in %s after its merge, want reviewing", got)
 				}
-				reason := "pull request #12 merged while " + bmY + " was in reviewing, not merging"
-				if len(merged) != 1 || merged[0].Reason != reason {
-					t.Fatalf("Y's pr-merged notices = %+v, want one reading %q", merged, reason)
+				if len(merged) != 1 || !strings.Contains(merged[0].Reason, "sjawhar/legion#12") {
+					t.Fatalf("Y's pr-merged notices = %+v, want one naming sjawhar/legion#12", merged)
 				}
 			default:
 				if got := issueAt(t, pool, bmY); got != phase.Verifying {

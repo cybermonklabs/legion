@@ -235,7 +235,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 // TestTheResultsReadOfEachLiveState holds the fixtures of each state of a live check as
 // TestTheResultsReadOfEachCodeState holds those of a check of code.
 func TestTheResultsReadOfEachLiveState(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	liveCheck := func(program string) string {
 		named := ""
 		if program != "" {
@@ -246,9 +246,7 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	// live is a live check's issue, merged as #101 into main as afterMergeM, with a result at C1.
 	live := func(t *testing.T, rig *afterMergeRig, program string) string {
 		t.Helper()
-		restore := useTheNextReleasesManifest(t)
 		issue := rig.issue(t, "A running program", liveCheck(program))
-		restore()
 		writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", afterMergeM)
 		rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1, afterMergeC2)
 		rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)
@@ -287,10 +285,14 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	}
 }
 
-// wantResultsAnswer reads issue's results through handler (with query) and fails t unless check
-// answers answer for reason, and answers the body.
+// wantResultsAnswer reads issue's results once the background passes have stored its missing
+// comparison answers. Named-commit reads need no comparison read and run directly. It fails unless
+// check answers answer for reason, and returns the body without changing the committed fixture.
 func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, answer, reason string) []byte {
 	t.Helper()
+	if query == "" {
+		readResultsAfterDrain(t, handler, issue)
+	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s%s: status=%d body=%s", issue, query, response.Code, response.Body.String())

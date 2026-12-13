@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -34,7 +35,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -158,7 +161,8 @@ var (
 // (graphstoretest.WriteFunctions), the one list graphstore's register of the store's write sites
 // reads too (TestEveryStoreWriteCallSiteIsListed). Among them are the node writes a projection row
 // follows (Write, QueueWrite, QueueNodes) and the append of what a write stated under its event
-// (Caused, QueueCaused), which gives a link's tuple its legacy_source_seq.
+// (Caused, QueueCaused), which records a link's legacy_source_seq independently of its cause
+// when a late index's refs.QueueStamp publishes it at that transaction's own event.
 var storeWriters = func() []string {
 	var calls []string
 	for _, name := range graphstoretest.WriteFunctions() {
@@ -547,11 +551,15 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/refs.go#refs.queueStamp: update tables.refs": {},
 	// The settle of one source an owed-index queue held: block_grammar_owed or refs_grammar_owed.
 	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.OwedQueue.settleOwedStatement: delete from queue.table": {},
+	// The settle of the queues a build that reads the whole rule drains (refs.DrainedQueues), which
+	// a write's own statement carries, and rebuild-refs' sweep of their rows whose source is gone:
+	// refs_forms_owed or refs_one_source_owed, neither of them projected.
+	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.settleQueues: delete from queue.table": {},
+	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.sweepOrphans: delete from queue.table": {},
 	// The daemon's kept decisions and approvals, parked_decisions and readmitted_approvals, in a
 	// database of its own.
-	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":      {},
-	"packages/daemon/internal/store/kept_decisions.go#store.tellKeptDecisions: delete from table": {},
-	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
+	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":    {},
+	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table": {},
 	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
 	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
 	// architecture source, CI reconcile and CI-results read tables, and deletes the rows the new
@@ -560,9 +568,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
-	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
-	// projected, for the fills cursorFillTables declares alone (requireEveryCursorFillDeclared,
-	// which requireEveryWriteIsOnTheStorePath calls).
+	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
+	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone
+	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
@@ -575,6 +583,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
+	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
+	// store of Dispatch's and the daemons' families): intake_consumers
+	// (consumernames.IntakeConsumersTable), which is not projected.
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: insert into table": {},
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: update table":      {},
 	// The writer hold's tables in cipher's own database (natshold.Store, created by
 	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at runtime
 	// (Store.table): nats_hold and its log, the hold records and their deletes, and the cutover
@@ -1065,7 +1078,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The run's pool reports every statement to connectionWatch, so a watched write's statements
 	// are read on the connection each of them ran on, the ones a helper ran outside the
 	// transaction it was handed among them.
@@ -1259,9 +1272,8 @@ func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Con
 		insert into comments (issue_key, author, body, node_kind, node_address)
 		values ($1, '{"kind":"user","id":"alice"}', 'A row whose node was never written.', $2, gen_random_uuid()::text)
 	`, run.issue, graphstore.KindComment)
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "23503" {
-		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's 23503", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Fatalf("the insert of a row naming no node answered %v, want the foreign key's %s", err, pgerrcode.ForeignKeyViolation)
 	}
 	if _, err := tx.Exec(ctx, `select 1`); err == nil {
 		t.Error("the transaction read on after the refusal, so the check did not run inside the statement")
@@ -1539,7 +1551,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		write: func(ctx context.Context, tx pgx.Tx) error {
 			markdown := "# Watched\n\nA watched passage.\n"
 			blocks := []model.ArtifactBlock{{ID: "watched", Type: "paragraph", From: 11, To: len(markdown) - 1}}
-			_, won, written, err := refs.IndexBlocks(ctx, tx, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+			_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 			if err != nil {
 				return err
 			}
@@ -1651,7 +1663,7 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: tx.Conn().PgConn().PID()}
+		traced: &watchedWrite{}, backend: storetest.InnerConn(tx).PgConn().PID()}
 	// The write runs on a context carrying its record, so the tracer on the run's pool records
 	// every statement it issues, on whichever connection it ran.
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
@@ -1759,7 +1771,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 		t.Logf("%s: %d rows, each with its node and the facts its own transaction stated", table, written)
 	}
 	for _, comment := range run.comments {
-		node, found, err := graphstore.ReadNode(ctx, run.database.Pool, graphstore.KindComment, comment)
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, run.database.Pool, graphstore.KindComment, comment)
 		if err != nil || !found {
 			t.Fatalf("read the node of comment %s: found %v, %v", comment, found, err)
 		}
@@ -2066,7 +2078,7 @@ func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 
 // --- small readers ------------------------------------------------------------------------
 
-func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...any) ([]string, error) {
+func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err

@@ -380,7 +380,9 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
 	"POST /api/v1/me/agent-tokens":                                         noObject,
 	"POST /api/v1/me/inbox/read":                                           noObject,
+	"POST /api/v1/me/inbox/read-by-type":                                   noObject,
 	"POST /api/v1/me/inbox/dismiss":                                        noObject,
+	"POST /api/v1/me/inbox/dismiss-by-type":                                noObject,
 	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,
@@ -397,6 +399,8 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
+	"POST /api/v1/writes/_test/conflicts":                                  noObject,
+	"POST /api/v1/artifacts/_test/recovery-holds":                          noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
 }

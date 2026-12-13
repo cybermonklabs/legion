@@ -56,6 +56,9 @@
     "x-oauth-scopes": [
       "person"
     ],
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-write-scope": "session"
   },
   "delete": {
@@ -90,6 +93,16 @@
           }
         }
       },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WriteEmptyResponse"
+            }
+          }
+        }
+      },
       "204": {
         "description": "No Content"
       }
@@ -98,6 +111,9 @@
     "x-oauth-scopes": [
       "person"
     ],
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-write-scope": "session"
   }
 }

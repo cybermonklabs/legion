@@ -23,16 +23,6 @@ func renderedState(t *testing.T, state []byte) string {
 	return markdown
 }
 
-// replicaFor is the replica the room's update observer keeps for live.
-func replicaFor(t *testing.T, service *Service, live *crdt.Doc) *renderedReplica {
-	t.Helper()
-	replica := service.replicaOf(live)
-	if replica == nil {
-		t.Fatal("the room lists no replica, or its replica is gone")
-	}
-	return replica
-}
-
 // Bob's update is in the room and its append is held before the store. A joined transaction reads
 // the room at an exact point and flushes through it: Bob's update is stored in that transaction,
 // with his credit, and his held append, once released, stores nothing. The update is stored once,
@@ -89,58 +79,5 @@ func TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit(t *testing.T) {
 	if stored := storedUpdateCount(t, service.store, artifactID); stored != before+1 {
 		t.Fatalf("Bob's held append left %d stored updates, want %d: the flush stored it already", stored, before+1)
 	}
-	assertStoredOrder(t, service, artifactID)
-}
-
-// A replica that could not follow the room holds no state until the room's next commit records a
-// fresh base (renderedReplica.recover). A read point taken then is still exact: with no commit
-// since, it is the room as it stands, at the position the replica stopped at; with a commit whose
-// observer has not run yet, it starts the replica from that commit's base and takes the commit in,
-// classifying it, at the next position.
-func TestAReadPointOfARecoveringReplicaIsExact(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	editAsPeer(t, service, artifactID, replaceRun("First.", "First, alice."))
-	waitForLandedAppends(t, service, artifactID)
-	live := service.srv.GetDoc(artifactID)
-	replica := replicaFor(t, service, live)
-	replica.lockForUpdate()
-	replica.recover(artifactID, nil, func(crdt.LoggedUpdate, bool, func() map[string]struct{}) {})
-	stopped := replica.seq
-	replica.mu.Unlock()
-
-	state, point, _, err := service.readPoint(artifactID, live)
-	if err != nil {
-		t.Fatalf("read the recovering room: %v", err)
-	}
-	if point.seq != stopped {
-		t.Fatalf("the recovering room's read point is at %d, want %d, where its replica stopped", point.seq, stopped)
-	}
-	if markdown := renderedState(t, state); !strings.Contains(markdown, "First, alice.") {
-		t.Fatalf("the recovering room's read state renders %q, want the room as it stands", markdown)
-	}
-
-	releaseBob := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
-	state, point, _, err = service.readPoint(artifactID, live)
-	if err != nil {
-		t.Fatalf("read the room past Bob's commit: %v", err)
-	}
-	if point.seq != stopped+1 {
-		t.Fatalf("the read point past Bob's commit is at %d, want %d", point.seq, stopped+1)
-	}
-	if markdown := renderedState(t, state); !strings.Contains(markdown, "Second, bob.") {
-		t.Fatalf("the read state past Bob's commit renders %q, want his edit in it", markdown)
-	}
-	state0 := service.room(artifactID)
-	state0.mu.Lock()
-	queued := slices.ContainsFunc(state0.updateClasses, func(class *queuedClass) bool {
-		return class.seq == point.seq && class.durable && class.contentChanged
-	})
-	state0.mu.Unlock()
-	if !queued {
-		t.Fatal("the read point took Bob's commit in without queueing its class at its position")
-	}
-	releaseBob()
-	waitForLandedAppends(t, service, artifactID)
 	assertStoredOrder(t, service, artifactID)
 }

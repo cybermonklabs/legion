@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,7 +75,7 @@ func holdRelayReads(t *testing.T, relay *eventStreamRelay) *relayReads {
 			reads.mu.Unlock()
 		}
 	}
-	t.Cleanup(reads.release)
+	testcleanup.Add(t, reads.release)
 	return reads
 }
 
@@ -107,12 +108,12 @@ func (reads *relayReads) release() {
 // (awaitHeartbeat) is one the test moved the clock to. A socket's writer arms its first heartbeat
 // one heartbeat past the moment pings stood at as it opened, and each next one once it has written
 // the one before (clock.Ticker), so every socket a test opens while pings stands on a heartbeat
-// arms the next one with the rest. The heartbeat is production's, the server's StreamHeartbeat:
+// arms the next one with the rest. The heartbeat is production's, defaultStreamHeartbeat:
 // the sockets' read deadlines run on a held fake (liveSocketClock: clocktest.Held()), so no pong a
 // loaded machine holds back ends a socket, and no test shortens the heartbeat to see one.
-func beatPings(t *testing.T, rig *liveSocketRig, pings *clocktest.Fake, sockets int, what string) {
+func beatPings(t *testing.T, pings *clocktest.Fake, sockets int, what string) {
 	t.Helper()
-	next := pings.Now().Add(rig.served.deps.StreamHeartbeat)
+	next := pings.Now().Add(defaultStreamHeartbeat)
 	pings.AwaitArmedCountAt(t, what, next, sockets)
 	pings.Set(next)
 }
@@ -284,11 +285,11 @@ func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	release := holdEventWrite(t, rig.database)
 	first := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, first, "events", &since)
-	beatPings(t, rig, pings, 1, "the first socket's heartbeat")
+	beatPings(t, pings, 1, "the first socket's heartbeat")
 	awaitHeartbeat(t, first, "while the horizon is held")
 	second := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, second, "events", &since)
-	beatPings(t, rig, pings, 2, "the next heartbeat of both sockets")
+	beatPings(t, pings, 2, "the next heartbeat of both sockets")
 	awaitHeartbeat(t, second, "while the first subscription waits on the held horizon")
 
 	renameIssue(t, rig.handler, issue, "Renamed while the horizon is held")
@@ -410,7 +411,7 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 		subscribers := relaySubscribers(rig.served.eventRelay)
 		return subscribers, subscribers == 2
 	})
-	beatPings(t, rig, pings, 2, "the heartbeat of the first socket and of the subscription's")
+	beatPings(t, pings, 2, "the heartbeat of the first socket and of the subscription's")
 	awaitHeartbeat(t, second, "while the relay still stood on the replaced log")
 	reads.release()
 	release()
@@ -543,7 +544,7 @@ func countEventsRead(t *testing.T, database *store.Store, project string) func()
 	if err != nil {
 		t.Fatalf("open the connection that counts the reads of events: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	testwait.Until(t, fmt.Sprintf("the %s project's search term statistics to be refreshed (its search_term_totals row)", project), func() (bool, bool) {
 		var refreshed bool
 		if err := conn.QueryRow(t.Context(), `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
@@ -829,7 +830,7 @@ func TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon(t *testing.T) {
 	holdEventWrite(t, rig.database)
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", &since)
-	beatPings(t, rig, pings, 1, "the socket's heartbeat")
+	beatPings(t, pings, 1, "the socket's heartbeat")
 	awaitHeartbeat(t, client, "while the horizon is held")
 
 	rig.stop()
@@ -868,7 +869,7 @@ func holdEventInsert(t *testing.T, database *store.Store) (id int64, release fun
 			}
 		})
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return id, release
 }
 
@@ -906,7 +907,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	readSince := countEventsRead(t, database, "TEST")
 	handler, relay := secondProcess(t, database)
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(database).read()
 	sendEventsSubscribe(t, client, "events", nil)
 	awaitRelayStart(t, relay)
@@ -918,7 +919,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	expectEventsInOrder(t, client, "events", open, committed)
 	_ = client.conn.Close()
 	server.Close()
-	waitReturned(t, "every goroutine of the second process's relay to return after the socket closed", &relay.running)
+	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", relay.running.Wait)
 	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start read %d rows of events on a log of %d events while an event insert from before boot was open, want at most %d: it read the whole log, not above the persisted horizon", read, logSize, logSize/10)
 	}

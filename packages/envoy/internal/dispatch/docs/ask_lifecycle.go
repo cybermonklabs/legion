@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // BlockRef names one block of one document: the document's artifact id and the block's id.
@@ -244,7 +245,7 @@ func (s *Service) writeDocumentAskStates(
 		// same history: the close, reopen or repair writing it goes on without it. The rebuild
 		// that makes it load again writes its closed issue's states itself (RebuildDocument).
 		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are",
-			"issue", *owner.IssueKey, "artifact", artifactID, "error", err)
+			"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err))
 		return nil, nil
 	default:
 		return nil, err
@@ -356,11 +357,13 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 
 // ClosedIssueVersion is the latest version of one document of an issue that the issue's reopen
 // follows (ClosedIssueVersions): the version that the open approval request naming the document
-// moves to, and the version that an approval is carried to, in mover's name.
+// moves to, and the version that an approval is carried to, in mover's name, with the row it
+// stores (stored: its markdown and the schema version it declares, which admits that markdown
+// before any parse of it).
 type ClosedIssueVersion struct {
 	artifactID string
 	version    model.Version
-	markdown   string
+	stored     versions.Stored
 	mover      model.Actor
 }
 
@@ -477,7 +480,7 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]C
 			return nil, fmt.Errorf("read the updates of document %s after its latest version: %w", document.artifactID, err)
 		}
 		if !owed {
-			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, markdown: latest.markdown, mover: mover})
+			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, stored: latest.stored(), mover: mover})
 		}
 	}
 	return versions, nil
@@ -551,7 +554,10 @@ const dropSettledClosedEditSources = `
 	where a.id = kept.artifact_id and a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
-// followVersion is FollowClosedIssueVersions for one document's version.
+// followVersion is FollowClosedIssueVersions for one document's version. Each parse of the
+// version's stored markdown, the keep-turn rule's (changesAskAttributesAlone) and the carry's,
+// admits it first by the schema version it declares, so one that declares a version this build
+// does not read is refused as newer content (skipUnreadableVersion) before it is parsed.
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
 	// A latest version the request does not name yet was written while the issue was closed,
 	// since every version written while it was open moved the request: by a settlement, or by a
@@ -559,7 +565,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	// a closed issue's version. No stored version says which wrote it, so the move reads it as a
 	// settlement's and keeps the person's turn where that settlement's own version write would
 	// have kept it.
-	if err := MoveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.markdown, latest.mover, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -571,11 +577,11 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	}
 	// The answer carry reads the version's blocks from its tree, as the version's own write reads
 	// the live tree it rendered: the stored text's read-back is that tree.
-	tree, err := pmdoc.ParseRendering(latest.markdown)
+	tree, err := latest.stored.Tree()
 	if err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.markdown}, *newest, decisionStepCases{}, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
 // issueAskStateWrites is what WriteIssueAskStates writes into one document of an issue, read off
@@ -921,15 +927,10 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
 				break
 			}
-			pause := s.clock.NewTimer(min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
-			select {
-			case <-ctx.Done():
-				pause.Stop()
-			case <-pause.C():
-			}
+			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
 		if err != nil {
-			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", err)
+			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
 	}
@@ -944,7 +945,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 // the debt to the pending-settlement row - that the row still stands. Its caller decides whether to
 // run it again (SettleIssueDocuments). It waits for the room's durable appends to land first, but
 // not past deadline, so no attempt hangs past its caller's budget waiting for them; the settlement
-// itself runs under ctx alone. It takes the settleWG count of the timer it runs in place of, or one
+// itself runs under ctx alone. It takes the settles count of the timer it runs in place of, or one
 // of its own, so Shutdown joins it as it would the timer's settlement, and holds the room's state
 // across it, so the state the settlement looks up is the one whose generation it runs at.
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
@@ -959,7 +960,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	state := s.lockState(room)
-	if !s.takeSettleTimer(state.settle) && !s.addUnlessStopping(&s.settleWG) {
+	if !s.takeSettleTimer(state.settle) && !s.admit(&s.settles) {
 		s.unlockState(room, state)
 		return ErrServiceUnavailable
 	}
@@ -971,7 +972,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	state.settling--
 	s.unlockState(room, state)
 	s.retireSettlementRoom(room)
-	s.settleWG.Done()
+	s.settles.Done()
 	if outcome.err != nil {
 		return outcome.err
 	}

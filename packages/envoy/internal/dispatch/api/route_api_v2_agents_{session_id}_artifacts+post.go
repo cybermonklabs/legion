@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			" No event is appended. A caller whose credential proves a session of its own uploads only into that " +
 			"session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 " +
 			"INVALID_SESSION_ID.",
-		Handler:  s.uploadAgentArtifactV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadAgentArtifactV2, s.replayUpload(s.uploadBodyV2), nil),
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		Shape: routeShape{
@@ -23,7 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
 		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
 	}
 })

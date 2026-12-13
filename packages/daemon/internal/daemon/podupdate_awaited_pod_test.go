@@ -828,7 +828,8 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 		"a read that found work": {work: runtime.WorkspaceWork{Head: "abc123", Commits: []string{"def456"}, Count: 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner}, tc.work, tc.failed, false, repositoryMove{})
+			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner},
+				recordedRead{work: tc.work, err: tc.failed}, false, repositoryMove{})
 			if want := toldTakenRoles + "planner (suspended)."; !strings.Contains(notice, want) {
 				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
 			}

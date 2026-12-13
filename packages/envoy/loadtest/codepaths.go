@@ -86,7 +86,8 @@ var entryRules = []entryRule{
 	})},
 	{entryGCMark, anyFrame(isFunc("runtime.gcBgMarkWorker", "runtime._GC"))},
 	{entryGCSweep, anyFrame(isFunc("runtime.bgsweep", "runtime.bgscavenge"))},
-	{entryObserver, anyFrame(hasPrefix(docsPkg + "(*renderedReplica)."))},
+	// Profiles may come from a different Dispatch build than this reader.
+	{entryObserver, anyFrame(hasPrefix(docsPkg+"(*roomRendering).", docsPkg+"(*renderedReplica)."))},
 	{entrySettlement, anyFrame(hasPrefix(docsPkg+"(*Service).settleRoom", docsPkg+"(*Service).settleLastPeer",
 		docsPkg+"(*Service).scheduleSettle", docsPkg+"(*Service).RunSettlementResumption"))},
 	{entryCompaction, anyFrame(hasPrefix(docsPkg+"(*PgVersioned).Compact", docsPkg+"(*servicePersistenceAdapter).Compact",
@@ -232,10 +233,14 @@ type subsystemRule struct {
 }
 
 // subsystemRules are §2b's subsystems, then INFRA-512's write-path functions (matched by function
-// name suffix; len16 is pmdoc's, not the API package's own len16, and loadRoom is ygo's
-// (*Server).loadRoom), which overlap the subsystems and each other.
+// name suffix; len16 is the UTF-16 length of a text, pmdoc.len16 in a profile of the replay seed's
+// build at 35efd326 and of the builds before dispatch/text took it, text.Units16 in a build since,
+// and loadRoom is ygo's (*Server).loadRoom), which overlap the subsystems and each other.
 var subsystemRules = []subsystemRule{
 	{"dispatch/docs (fold, read cache, rooms)", false, hasPrefix(docsPkg)},
+	// A build since dispatch/text took the UTF-16 length counts it there (text.Units16), outside this
+	// row: its samples count here only through the pmdoc caller on their stack, as the len16 row
+	// below counts them under either name.
 	{"pmdoc (document tree, render, block tokens)", false, hasPrefix(dispatchPkg + "pmdoc.")},
 	{"API handlers (dispatch/api)", false, hasPrefix(apiPkg)},
 	{"GC mark (background workers and assists)", false, isFunc("runtime.gcBgMarkWorker", "runtime.gcAssistAlloc", "runtime._GC")},
@@ -250,7 +255,7 @@ var subsystemRules = []subsystemRule{
 	{"NATS client", false, hasPrefix("github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego")},
 	{"refreshAnchors", true, hasSuffix(".refreshAnchors")},
 	{"pmdoc.walkNode", true, hasSuffix("/pmdoc.walkNode")},
-	{"len16", true, hasSuffix("/pmdoc.len16")},
+	{"len16", true, hasSuffix("/pmdoc.len16", "/text.Units16")},
 	{"MarkQuote/MarkSpans", true, hasSuffix(".MarkQuote", ".MarkSpans")},
 	{"ProjectMark", true, hasSuffix(".ProjectMark")},
 	{"publishLiveWrite", true, hasSuffix(".publishLiveWrite")},
@@ -1128,7 +1133,7 @@ func cpuEntryMD(md *markdown, c *cpCPU) {
 		md.line("No CPU profile (see Inputs), so this table and the subsystem table have no rows.")
 		return
 	}
-	md.line("Every sample of `%s` (%s CPU s over a %s s profile) is assigned to exactly one row by its stack, in this precedence (the production profile's §2a rule): the HTTP handler named by the stack's handler frame (walking from the root, the first named function of Dispatch's API package below Go's HTTP server; the document websocket's handler is the docs service's ServeHTTP); the docs cold-read fold goroutine (`coldRead`'s singleflight closure, `foldDocument`); GC background mark workers (`runtime.gcBgMarkWorker`); GC sweep and scavenge (`runtime.bgsweep`, `runtime.bgscavenge`); the room observer (`docs.(*renderedReplica)`), settlement (`settleRoom`, `settleLastPeer`, the settle timer, `RunSettlementResumption`) and compaction (`Compact`, `CompactAll`); the rest of the document room server (ygo's websocket provider, the persistence adapter, room sync and the rooms' catch-up); the outbox (package `outbox`); SSE `/api/v1/events` streams (`streamEvents`, the event stream relay); profiling (`net/http/pprof`, `runtime/pprof`: the CPU profile, heap profiles and memory statistics the harness reads from Dispatch during the window); Go's HTTP server outside a handler (middleware, the access log, reading requests); scheduler and netpoll (a runtime scheduling frame, or a stack of runtime frames only); other. %q, %q and %q are not rows of §2a; they keep those goroutines out of `other`. The rows sum to the profile's total.\n",
+	md.line("Every sample of `%s` (%s CPU s over a %s s profile) is assigned to exactly one row by its stack, in this precedence (the production profile's §2a rule): the HTTP handler named by the stack's handler frame (walking from the root, the first named function of Dispatch's API package below Go's HTTP server; the document websocket's handler is the docs service's ServeHTTP); the docs cold-read fold goroutine (`coldRead`'s singleflight closure, `foldDocument`); GC background mark workers (`runtime.gcBgMarkWorker`); GC sweep and scavenge (`runtime.bgsweep`, `runtime.bgscavenge`); the room observer (`docs.(*roomRendering)` or `docs.(*renderedReplica)`: the classification of a room's commits and the delivery of their classes), settlement (`settleRoom`, `settleLastPeer`, the settle timer, `RunSettlementResumption`) and compaction (`Compact`, `CompactAll`); the rest of the document room server (ygo's websocket provider, the persistence adapter, room sync and the rooms' catch-up); the outbox (package `outbox`); SSE `/api/v1/events` streams (`streamEvents`, the event stream relay); profiling (`net/http/pprof`, `runtime/pprof`: the CPU profile, heap profiles and memory statistics the harness reads from Dispatch during the window); Go's HTTP server outside a handler (middleware, the access log, reading requests); scheduler and netpoll (a runtime scheduling frame, or a stack of runtime frames only); other. %q, %q and %q are not rows of §2a; they keep those goroutines out of `other`. The rows sum to the profile's total.\n",
 		c.Profile, num(c.CPUS, 2), num(c.DurationS, 0), entryRoomsOther, entryProfiling, entryHTTPServer)
 	if c.CgroupCoresMean != nil {
 		md.line("Cores = the row's share × the Dispatch container's cgroup cores_mean over the window, %s.\n", num(*c.CgroupCoresMean, 2))
@@ -1159,7 +1164,7 @@ func subsystemMD(md *markdown, c *cpCPU, subs []cpSubsystem) {
 		return
 	}
 	md.line("\n## CPU by subsystem (inclusive)\n")
-	md.line("A sample counts toward every subsystem on its stack, so the shares add up to more than 100%%. The subsystems are the production profile's §2b; the rows marked *(write path, overlapping)* are INFRA-512's write-path functions, matched by function name suffix (`len16` is `pmdoc.len16`; `loadRoom` is ygo's `(*Server).loadRoom`, `fold` is `docs.fold`), which overlap the subsystems and each other. `(not in profile)`: no function of the profile has that name.\n")
+	md.line("A sample counts toward every subsystem on its stack, so the shares add up to more than 100%%. The subsystems are the production profile's §2b; the rows marked *(write path, overlapping)* are INFRA-512's write-path functions, matched by function name suffix (`len16` is `pmdoc.len16`, or `text.Units16` in a build since `dispatch/text` took the UTF-16 length; `loadRoom` is ygo's `(*Server).loadRoom`, `fold` is `docs.fold`), which overlap the subsystems and each other. `(not in profile)`: no function of the profile has that name.\n")
 	md.header("subsystem", "samples", "share", "CPU s (profile)", "cores")
 	for _, s := range subs {
 		r := s.cpCPURow

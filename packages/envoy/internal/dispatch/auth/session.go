@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,9 +17,11 @@ import (
 	"time"
 )
 
+// SessionMaxAgeSeconds is the lifetime in seconds of a newly issued session cookie.
+const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
+
 const (
-	sessionMaxAgeSeconds = 30 * 24 * 60 * 60
-	sessionCookieName    = "dsession"
+	sessionCookieName = "dsession"
 	// sessionFormat leads every signed payload. The person's email is base64url-encoded so its
 	// dots cannot be read as the payload's separators; a cookie of the earlier shape, a bare
 	// GitHub login with three fields after it, has a part count of its own and never verifies.
@@ -108,10 +109,7 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return SigningKeys{}, err
 	}
-	key, err := NewSigningKey()
-	if err != nil {
-		return SigningKeys{}, err
-	}
+	key := NewSigningKey()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return SigningKeys{}, fmt.Errorf("create signing key dir: %w", err)
 	}
@@ -121,14 +119,12 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	return SingleSigningKey(key), nil
 }
 
-// NewSigningKey returns a fresh 32-byte base64url key: the key of a process that must not share
-// cookies with any other (cmd/dispatch's dev sign-in).
-func NewSigningKey() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("random: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+// NewSigningKey returns a fresh 32-byte key as base64url text. LoadOrCreateSigningKey calls it to
+// make the key it keeps in the data directory, and cmd/dispatch's dev sign-in calls it for a key
+// of its own process.
+func NewSigningKey() string {
+	// Draw 256 bits for HMAC-SHA256, which uses the base64url text as the key.
+	return RandomToken("", 32)
 }
 
 func mac(payload, key string) []byte {
@@ -180,7 +176,7 @@ func purposeMAC(purpose, payload, key string) []byte {
 // by email, signed with keys' current key, Secure when secure is true (cmd/dispatch:
 // DISPATCH_INSECURE_COOKIE unset). keys must not be empty.
 func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
-	expiry := time.Now().Add(time.Duration(sessionMaxAgeSeconds) * time.Second).UnixMilli()
+	expiry := time.Now().Add(time.Duration(SessionMaxAgeSeconds) * time.Second).UnixMilli()
 	payload := sessionPayload(base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10))
 	value := fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
 	attrs := []string{
@@ -188,7 +184,7 @@ func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure
 		"HttpOnly",
 		"Path=/",
 		"SameSite=Strict",
-		fmt.Sprintf("Max-Age=%d", sessionMaxAgeSeconds),
+		fmt.Sprintf("Max-Age=%d", SessionMaxAgeSeconds),
 	}
 	if secure {
 		attrs = append(attrs, "Secure")

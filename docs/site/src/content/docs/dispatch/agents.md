@@ -123,11 +123,12 @@ If your sign-in lapses, nothing is lost: the page stops trying, keeps every mess
 the sign-in page, and sends them on once you sign in again. Signing out asks first — **Sign out and
 discard 2 unsent changes?**, each one listed, your other Dispatch tabs' among them — and drops them
 in every tab only once you confirm and Dispatch has signed you out; nothing is sent meanwhile, and a
-sign-out that fails leaves every message where it was. And a tab reopened more than five
-minutes later does not send it behind your back — it comes back as **Not sent: this page was closed
-before Dispatch confirmed it. Retry asks again under the same key, so it is delivered at most once
-if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry
-is a new write and may be delivered twice.**, with **Retry** and **Discard**.
+sign-out that fails leaves every message where it was. And a tab reopened more than five minutes
+later does not send it behind your back. One whose request went out comes back as **Dispatch has
+not confirmed your message: it may have been delivered.**, and one that never went out as **Not
+sent: this page was closed before your message went out.** Each is followed by **Retry sends it
+again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a
+Retry is a new write, and it can be delivered twice.**, and comes with **Retry** and **Discard**.
 
 ### Send, Aside, and BTW
 
@@ -237,10 +238,13 @@ offers **Retry**, which tries the same request again under the same key, and **R
 a refused one does. Broadcasts go out in the order you sent them: one still being tried holds back
 the ones you send after it, and one refused or stopped does not. A kept broadcast follows the same
 two rules a message to one agent does: it comes back for the person who pressed it and for nobody
-else, and one reopened more than five minutes later comes back as `Not sent: this page was closed
-before Dispatch confirmed it.` with the same note on a Retry within 24 hours, rather than going out on its
-own. A recipient Dispatch had not reached when it restarted or was deployed is reached by
-Dispatch itself within a few minutes, so every agent gets it exactly once.
+else, and one reopened more than five minutes later does not go out on its own. If its request went
+out, its row reads `Stopped sending to N agents: Dispatch has not confirmed your message: it may
+have been delivered.`; if nothing of it went out, `Not sent: this page was closed before your
+message went out.` Each is followed by the same Retry sentence a message to one agent gets, and the
+row offers **Retry**, **Restore draft** and **Discard**. A recipient Dispatch had not reached when
+it restarted or was deployed is reached by Dispatch itself within a few minutes, so every agent
+gets it exactly once.
 
 ![A broadcast page listing each recipient, its delivery state, and its reply](/legion/media/dispatch/broadcast.png)
 
@@ -461,7 +465,10 @@ If a different row holds focus, it keeps focus.
 - **Stop**, beside Send, ends the running turn without closing the session. It appears only when
   the session reports that the turn is running and can be stopped. Send still works while Stop
   waits for the session. The result stays visible until your next send or Stop press, even if a
-  queued message starts another turn in the meantime.
+  queued message starts another turn in the meantime. If you select **Stop trying** for the stop
+  itself in **Pending changes**, the result says `Dispatch has not confirmed the stop of this
+  turn: it may have been made. Pressing Stop again sends a new stop.` A second stop of the same
+  turn has nothing more to do, so pressing **Stop** again is safe.
 
   When no session listened for the stop, the result says "The stop reached no session. Nothing
   stopped."

@@ -127,7 +127,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 			result.Fault, result.Detail = FaultTime, fmt.Sprintf("the run went past %s", req.Bounds.Time)
 		case stream.Err() != nil:
+			// The status is the transport's record of the call's final attempt, not the SDK's
+			// error: the Anthropic provider gives an error event in a stream the endpoint
+			// answered 200 a status of its own (a rate_limit_error reads 429).
 			result.Fault, result.Detail = FaultProviderError, shownFailure(req.Model.Endpoint.BaseURL, stream.Err()).Error()
+			result.Status = int(transport.refused.Load())
 		case len(result.Steps) == r.before:
 			result.Fault, result.Detail = FaultProviderError, "the model made no reply"
 		default:
@@ -414,9 +418,10 @@ type rawCall struct {
 // protocol reads its reply back out of are kept as they go by, because the stream is the only
 // place they are said.
 func (r *run) drain(stream *aisdk.StreamTextResult) {
-	partials := make(chan struct{})
+	var partials sync.WaitGroup
+	partials.Add(1)
 	go func() {
-		defer close(partials)
+		defer partials.Done()
 		for snapshot := range stream.PartialOutputStream() {
 			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
@@ -441,7 +446,7 @@ func (r *run) drain(stream *aisdk.StreamTextResult) {
 			}
 		}
 	}
-	<-partials
+	partials.Wait()
 }
 
 // readRaw reads one raw provider chunk of the model call the stream is in into that call's own

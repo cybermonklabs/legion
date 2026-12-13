@@ -129,7 +129,7 @@ func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown stri
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	canonical, err := service.SeedText(joined, artifactID, markdown, writeCorpusUploader)
+	stored, err := service.SeedText(joined, artifactID, markdown, writeCorpusUploader)
 	if err != nil {
 		t.Fatalf("seed the document: %v", err)
 	}
@@ -137,10 +137,10 @@ func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown stri
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, $3)
-	`, artifactID, canonical, authors); err != nil {
+	`, artifactID, stored.Markdown, authors); err != nil {
 		t.Fatalf("write the document's first version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: 1, Authors: authors}, canonical)
+	ledger.WroteVersion(artifactID, model.Version{Number: 1, Authors: authors}, stored.Markdown)
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}

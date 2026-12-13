@@ -14,10 +14,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheStoreHoldsNodesAndAppendedTuples is this half of the check
@@ -69,7 +71,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	written := decodeBody[model.Comment](t, response)
 
 	// The node the write stored, and the event that same transaction appended.
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, "comment", written.ID)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, "comment", written.ID)
 	if err != nil || !held {
 		t.Fatalf("read the comment's node: held=%t err=%v", held, err)
 	}
@@ -325,7 +327,21 @@ func writtenNodes(t *testing.T, database *store.Store) []graphstore.Node {
 		t.Fatalf("read the kinds the store holds: %v", err)
 	}
 	for _, kind := range kinds {
-		held, err := graphstore.NodesOfKind(context.Background(), database.Pool, kind)
+		ctx := context.Background()
+		var held []graphstore.Node
+		var err error
+		switch kind {
+		case schemanodes.KindSupertag:
+			held, err = graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, database.Pool, kind)
+		case schemanodes.KindAttribute:
+			held, err = graphstore.NodesOfKind[schemanodes.AttributeAttributes](ctx, database.Pool, kind)
+		default:
+			var rows pgx.Rows
+			rows, err = database.Pool.Query(ctx, `select `+graphstore.NodeColumnsOf(`n`)+` from graph_nodes n where n.kind = $1`, kind)
+			if err == nil {
+				held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) { return graphstore.ScanAnyNode(row) })
+			}
+		}
 		if err != nil {
 			t.Fatalf("read the %s nodes: %v", kind, err)
 		}
@@ -395,7 +411,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, won, written, err := refs.IndexBlocks(ctx, tx, artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}
@@ -427,7 +443,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	}
 
 	dropped := refKey + "#dropped"
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, "block", dropped)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, "block", dropped)
 	if err != nil {
 		t.Fatalf("read the dropped block's node: %v", err)
 	}
@@ -467,6 +483,11 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 // source_seq is the tuple's legacy_source_seq.
 var tupleUnderTheView = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "legacy_source_seq"}
 
+// viewColumnsOverNoTuple are graph_edges' columns after tupleUnderTheView's, in order, which no
+// column of graph_tuples is under, so the tuple arm renders each null: dependency_kind, the kind
+// of a component's depends_on edge.
+var viewColumnsOverNoTuple = []string{"dependency_kind"}
+
 // requireViewColumnsOverTuples reads graph_edges' own column list and holds every column of it
 // against the column of graph_tuples under it, by position and not word for word.
 //
@@ -482,9 +503,9 @@ func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment s
 	ctx := context.Background()
 	view := relationColumns(t, database, "graph_edges")
 	tuple := relationColumns(t, database, "graph_tuples")
-	if len(view) != len(tupleUnderTheView) {
-		t.Fatalf("graph_edges declares %v, and %v are the tuple columns under it: a column of the view has no column of the tuple under it",
-			view, tupleUnderTheView)
+	if len(view) != len(tupleUnderTheView)+len(viewColumnsOverNoTuple) || !slices.Equal(view[len(tupleUnderTheView):], viewColumnsOverNoTuple) {
+		t.Fatalf("graph_edges declares %v, and %v are the tuple columns under it, then %v, which the tuple arm renders null: a column of the view has no column of the tuple under it",
+			view, tupleUnderTheView, viewColumnsOverNoTuple)
 	}
 	for position, column := range tupleUnderTheView {
 		if !slices.Contains(tuple, column) {
@@ -515,10 +536,16 @@ func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment s
 		t.Fatalf("a row of graph_edges names its columns %v, and the view declares %v", names, view)
 	}
 	stated, _ := oneRow(t, tx, `select `+strings.Join(tupleUnderTheView, ", ")+` from graph_tuples where seq = $1`, seq)
-	for position, column := range view {
+	for position, column := range tupleUnderTheView {
 		if !sameColumnValue(rendered[position], stated[position]) {
 			t.Errorf("graph_edges' %s (column %d) renders %v, and the tuple's %s under it holds %v",
-				column, position+1, rendered[position], tupleUnderTheView[position], stated[position])
+				view[position], position+1, rendered[position], column, stated[position])
+		}
+	}
+	for offset, column := range viewColumnsOverNoTuple {
+		if position := len(tupleUnderTheView) + offset; rendered[position] != nil {
+			t.Errorf("graph_edges' %s (column %d) renders %v on the tuple arm, want null: no column of the tuple is under it",
+				column, position+1, rendered[position])
 		}
 	}
 }

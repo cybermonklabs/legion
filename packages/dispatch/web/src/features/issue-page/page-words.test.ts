@@ -27,6 +27,7 @@ import {
   BLOCKED_BY_REFUSALS,
   blockAttributeLabel,
   CHECK_WHEN_WORDS,
+  COMPOSER_ANSWER_WORDS,
   CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
   DECISIONS_WORDS,
@@ -405,6 +406,20 @@ test("every answer to the reader's own act is one sentence with no schema token"
   expect(
     ANSWERS.flatMap(phrasesOf).filter((phrase) => phrase.length > 3 && unasked.has(phrase))
   ).toEqual([]);
+});
+
+// What the box says of a send a reload interrupted before any request of it went out is the
+// sentence every write surface says of one (the agreed words' S4): it was not sent, named as what
+// it is - a comment or a message - in one sentence, as each of the box's answers is. The box draws
+// it from its list, so the list holds each whole.
+test("nothing went out: the box says a comment or a message a reload interrupted was not sent", () => {
+  const { interrupted } = COMPOSER_ANSWER_WORDS.stopped;
+  expect(interrupted).toEqual({
+    comment: "Not sent: this page was closed before your comment went out.",
+    message: "Not sent: this page was closed before your message went out.",
+  });
+  expect(ANSWER_PHRASES).toContain(interrupted.comment);
+  expect(ANSWER_PHRASES).toContain(interrupted.message);
 });
 
 test("the controls are named in the order the row draws them, and none is called Tree", () => {

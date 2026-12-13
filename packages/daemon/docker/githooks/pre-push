@@ -12,5 +12,9 @@
 # other push. The command's statuses are the shared public leak check's — 0 clean, 3 refused, 2
 # the check could not be made to run or GitHub answers 404 for the destination — and 128 plus the
 # signal for a SIGINT, SIGTERM or SIGHUP that stopped it, and git stops the push on any of them
-# but the first.
+# but the first. When the leak check clears a push that is not local and whose destination is on
+# the deployment's trusted list, the command then execs /opt/legion/githooks/prepush-check, the
+# push step (packages/daemon/docker/githooks/prepush-check), so the status is then that script's:
+# 0 when no pushed commit is a FAIL of its own bazel/prepush.sh, 1 for a FAIL, and 128 plus the
+# signal for a SIGINT, SIGTERM or SIGHUP that stopped it.
 exec '/opt/legion/bin/legion' leak-check pre-push "$@"

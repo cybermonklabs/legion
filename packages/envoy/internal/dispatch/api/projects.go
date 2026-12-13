@@ -7,11 +7,12 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -137,7 +138,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	input.Key = strings.TrimSpace(input.Key)
 	input.Name = strings.TrimSpace(input.Name)
-	if !projectKeyPattern.MatchString(input.Key) {
+	if !dispatchwire.IsProjectKey(input.Key) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", input.Key))
 		return createdProject{}, false
 	}
@@ -147,7 +148,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	// Any bearer writes a name into the project list every dashboard reads, and no route renames a
 	// project, so a name is capped as an issue title is and shows a reader what it says.
-	if length := itemblocks.Units16(input.Name); length > contracts.ProjectNameMax {
+	if length := text.Units16(input.Name); length > contracts.ProjectNameMax {
 		capExceeded(w, r, "name", length, contracts.ProjectNameMax)
 		return createdProject{}, false
 	}
@@ -166,23 +167,27 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// scope (server.go), and this route is scopeDeployment (its route file) — the deployment's
 	// own token creates projects, and that token holds no scope at all. Such a caller acts for
 	// nobody, so it must name the person itself, which is the refusal below. Whichever step
-	// answers, the login is held to somebody who has signed in (allowedLogin), as PUT
+	// answers, the login is held to somebody who has signed in, as PUT
 	// /api/v1/projects/{key}/default-assignee holds one: a typo never becomes a stored default,
 	// and neither does the owner a broker-issued token names, which the broker decides rather
-	// than the people table.
-	projectDefault := strings.TrimSpace(input.DefaultAssignee)
-	if projectDefault == "" {
-		if login, acts := actorPerson(actor); acts {
-			projectDefault = login
-		}
-	}
-	if projectDefault == "" {
+	// than the people table. A login the call names is quoted back in its refusal
+	// (allowedLogin); the person the credential acts for is not (allowedActingPerson), since that
+	// is the request's own identity rather than anything the caller typed.
+	named := strings.TrimSpace(input.DefaultAssignee)
+	person, acts := actorPerson(actor)
+	var projectDefault string
+	var err error
+	switch {
+	case named != "":
+		projectDefault, err = s.allowedLogin(r.Context(), named)
+	case acts && person != "":
+		projectDefault, err = s.allowedActingPerson(r.Context(), person)
+	default:
 		writeError(w, r, apicode.InvalidProject,
 			"default_assignee is required: this credential acts for no person, so the call must name "+
 				"the person a project's unowned work lands on")
 		return createdProject{}, false
 	}
-	projectDefault, err := s.allowedLogin(r.Context(), projectDefault)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false

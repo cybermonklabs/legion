@@ -86,7 +86,7 @@ export interface BlockAttributeSchema {
    * Default is the value a block of this type carries when its markdown writes none. An attribute
    * without one is left out of a block that does not hold it.
    */
-  readonly default?: string | boolean | readonly string[];
+  readonly default?: string | boolean | number | readonly string[];
   /**
    * Server marks an attribute the server owns: a client never writes it, and an agent's markdown
    * never carries it.
@@ -181,7 +181,12 @@ export type BlockContentRule = "paragraph+" | "block+" | "paragraph+ bullet_list
  * BlockAttributeKind is the kind of value a typed block attribute holds. A `block[]` attribute
  * points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
  * dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
- * ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one.
+ * ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
+ * attribute holds a non-negative whole number of minutes, at most 9007199254740991. Its written
+ * form is ASCII digits followed by `h`, `m`, or both in that order (45m, 2h, 1h30m), with no
+ * spaces, signs, fractions or days; writers normalize it to total minutes followed by `m`. Leading
+ * zeros and minute components above 59 are accepted. JSON and Yjs store numeric minute counts, not
+ * unit-bearing strings.
  */
 export type BlockAttributeKind =
   | "string"
@@ -191,4 +196,5 @@ export type BlockAttributeKind =
   | "block[]"
   | "actor"
   | "timestamp"
-  | "ask";
+  | "ask"
+  | "minutes";

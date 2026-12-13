@@ -2,14 +2,17 @@ package pmdoc
 
 // frozenFindAllUnits, frozenFindAllRunes, frozenImageAlt, frozenUpdateYText and frozenContext16
 // are findAllUnits, findAllRunes, imageAlt, updateYText and context16 as the package held them
-// before the work that makes each one cheaper: copied verbatim but for their names, and kept in
-// the tree beside the live functions, as find_marks_bench_test.go keeps frozenFindMark beside
-// FindMarks. They are what the fuzz targets below hold each live function to, so that a faster
-// implementation is held to the result the base gave, and what the benchmarks below measure
-// beside it, so that benchstat of the two commits compares like with like.
+// before the work that makes each one cheaper, kept in the tree beside the live functions, as
+// find_marks_bench_test.go keeps frozenFindMark beside FindMarks. Each is copied verbatim but for
+// its name, and frozenImageAlt but for one thing more: it writes a carriage return as `&#13;` in
+// both of its forms, as imageAlt does, since that spelling is what the writer must write rather
+// than part of the work that makes it cheaper. They are what the fuzz targets below hold each live
+// function to, so that a faster implementation is held to the result the base gave, and what the
+// benchmarks below measure beside it, so that benchstat of the two commits compares like with
+// like.
 //
 // Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
-// yTextDeltaInTransaction, formatAttributes, len16 - are the package's own, and each frozen copy
+// yTextDeltaInTransaction, formatAttributes and text.Units16 - are live code, and each frozen copy
 // calls them directly. frozenImageAlt calls altReadsBack rather than the altReadsBackFn seam, so
 // a test that swaps the seam measures the live function alone. textRangeMarks is the exception:
 // updateYText walks the delta itself now, so the frozen copy is its only caller and it lives
@@ -25,6 +28,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func frozenFindAllUnits(haystack, needle []uint16) []int {
@@ -69,7 +74,7 @@ func frozenFindAllRunes(haystack, needle []rune) []int {
 }
 
 func frozenImageAlt(alt string, context inlineContext) string {
-	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
+	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
 	writtenDepth := altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
@@ -79,6 +84,8 @@ func frozenImageAlt(alt string, context inlineContext) string {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
+		case alt[index] == '\r':
+			out.WriteString("&#13;")
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
@@ -93,8 +100,8 @@ func frozenImageAlt(alt string, context inlineContext) string {
 	return written
 }
 
-func frozenUpdateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(text)
+func frozenUpdateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
+	operations, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
@@ -116,25 +123,25 @@ func frozenUpdateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node)
 	}
 	index, remove, insert := simpleDiff(current, desired)
 	if remove > 0 {
-		text.Delete(txn, index, remove)
+		ytext.Delete(txn, index, remove)
 	}
 	if insert != "" {
-		text.Insert(txn, index, insert, nil)
+		ytext.Insert(txn, index, insert, nil)
 	}
 
-	actual, err := yTextDeltaInTransaction(text)
+	actual, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
 	offset := 0
 	for _, node := range want {
-		length := len16(node.Text)
+		length := text.Units16(node.Text)
 		attributes, matches, err := textRangeMarks(actual, offset, length, node.Marks)
 		if err != nil {
 			return err
 		}
 		if !matches {
-			text.Format(txn, offset, length, formatAttributes(attributes, node.Marks))
+			ytext.Format(txn, offset, length, formatAttributes(attributes, node.Marks))
 		}
 		offset += length
 	}
@@ -155,7 +162,7 @@ func textRangeMarks(operations []crdt.Delta, from, length int, marks []Mark) (cr
 		if !ok {
 			return nil, false, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
 		}
-		end := offset + len16(value)
+		end := offset + text.Units16(value)
 		if from < end && offset < to {
 			if !equalYMarks(operation.Attributes, marks) {
 				matches = false
@@ -366,7 +373,7 @@ func context16Corpus() string {
 func BenchmarkContext16(b *testing.B) {
 	value := context16Corpus()
 	const window = 80
-	middle := len16(value) / 2
+	middle := text.Units16(value) / 2
 	from, to := middle-window/2, middle+window/2
 	b.Run("live", func(b *testing.B) {
 		b.ReportAllocs()
@@ -451,12 +458,14 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 
 // imageAltSeeds are alt texts the writer must write alike: the ones escape_test.go's
 // TestRenderKeepsImageAltText holds, a cell's pipe from render_table_test.go, alts that hold no
-// punctuation at all, and line endings, which end a heading and a table row.
+// punctuation at all, line endings, which end a heading and a table row, and the character
+// references of a carriage return and a line feed, one of them behind a backslash.
 var imageAltSeeds = []string{
 	"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)",
 	"a\n- b", "a\nb", "a\r\nb", "one|two", "one\\|two",
 	"", "a plain alt", "plain words and spaces", "naïve café 𝔸lpha 😀",
 	"![nested](u)", "a ~b~~ c", "a <span data-proof=\"comment\">b</span> c", "#", "a # b",
+	"a&#13;b", "a\\&#13;b", "a&#10;b",
 }
 
 // imageAlt writes what the base implementation wrote, whatever alt text and wherever it is
@@ -578,7 +587,7 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 	// The pairs and the hard strings position_test.go's own tables hold, each cut whole and in
 	// halves, a cut inside a surrogate pair among them.
 	for _, value := range append([]string{"a" + pairA + "b"}, len16Cases...) {
-		units := len16(value)
+		units := text.Units16(value)
 		f.Add(value, 0, units)
 		f.Add(value, units/2, units)
 		f.Add(value, 1, units/2)
@@ -588,7 +597,7 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 			return
 		}
 		// context16's callers cut a window inside the text: 0 <= from <= to <= its UTF-16 length.
-		units := len16(value)
+		units := text.Units16(value)
 		from, to = int(uint(from)%uint(units+1)), int(uint(to)%uint(units+1))
 		if from > to {
 			from, to = to, from

@@ -21,11 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
+// write core, shows under the test hooks. This includes a PATCH, a status change's step
+// (status_change.go) and the parent status fix's write (parent_status_fix.go). The connection's own
+// name returns when the transaction ends.
+const IssuePatchApplicationName = "dispatch-issue-patch"
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
 // the statement's own moment, clock_timestamp(), and never below what the row already holds. A
@@ -92,6 +99,17 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	if call.fields.Labels != nil {
+		warnOfALoneCR(r, "labels", (*call.fields.Labels)...)
+	}
+	if call.fields.LabelsAdd != nil {
+		warnOfALoneCR(r, "labels_add", (*call.fields.LabelsAdd)...)
+	}
+	if call.fields.ExternalLinks != nil {
+		for _, link := range *call.fields.ExternalLinks {
+			warnOfALoneCR(r, "external_links.url", link.URL)
+		}
+	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
 	written, err := s.writeIssue(r.Context(), call)
@@ -150,7 +168,8 @@ type issueWriteCallStep struct {
 	// claim is the request key's claim of a keyed status change, nil for a call with no key and
 	// for a step of R25's fix: a step that writes adds its entry to the call's recovery point
 	// under it (queueStatusChangeStep).
-	claim *requestKeyClaim
+	claim    *requestKeyClaim
+	recovery recoveryHandle[statusChangeRecovery]
 	// leaves reports, from the issue as the step reads it under its owner lock, that the step
 	// leaves the issue as it stands: the step writes no row, no event and no comment, and rolls
 	// its transaction back. It is nil for a step that always writes: the named issue's own.
@@ -259,11 +278,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(*input.Title)
+		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is, and as
+		// a create stores the title.
+		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
-		if length := itemblocks.Units16(*input.Title); length > contracts.IssueTitleMax {
+		if length := text.Units16(*input.Title); length > contracts.IssueTitleMax {
 			return issueWriteResult{}, capExceededError("title", length, contracts.IssueTitleMax)
 		}
 	}
@@ -336,12 +357,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	// Each link URL is stored under its repository's new name where a rename pair renames it
-	// away (refs.Renames.CanonicalURL), as every write of a stored URL is. It is rewritten here,
-	// before the closed-issue gate compares the links with the stored ones, so a link resent
-	// under the old name is the link the issue already has.
+	// away (refs.Renames.CanonicalURL), as every write of a stored URL is, and each kind, free
+	// text, with line feeds alone (pmdoc.LineFeeds), as every free text a write stores is. Both
+	// are rewritten here, before the closed-issue gate compares the links with the stored ones,
+	// so a link resent under the old name is the link the issue already has.
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
-			(*input.ExternalLinks)[i].URL = s.deps.Renames.CanonicalURL((*input.ExternalLinks)[i].URL)
+			link := &(*input.ExternalLinks)[i]
+			link.URL = s.deps.Renames.CanonicalURL(link.URL)
+			link.Kind = pmdoc.LineFeeds(link.Kind)
 		}
 	}
 
@@ -406,6 +430,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if s.deps.TestHooksEnabled {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
+		}
+	}
 	// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
 	// into the issue's documents, which reach their rooms through the ledger's commit. That
 	// document work runs before the patch's first write, holding no transaction id; its
@@ -662,8 +691,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	// The default assignee of the issue's project, for an assignee move that leaves one side
-	// holding nobody: a question on an issue nobody holds reaches its project's default, the
-	// chain's last step (askedOfPersonExpression), so that side of the move names the default
+	// holding nobody: a question with no explicit recipient on an unassigned issue reaches its
+	// project's default, the chain's last step (askedOfPersonExpression), so that side names the default
 	// rather than nobody (movedAssignees below). Without it, an issue nobody held gaining an
 	// assignee would name only the new one, and the default's open Inbox would keep a row the
 	// server no longer gives them. It is read here, under the issue's owner lock and before the
@@ -961,8 +990,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// unions in the people the assignee move moved (events.IssueLoginsOf). Any other move names
 	// only those people, which this transaction already knows. The Replies list leaves out an
 	// open ask on an open issue that waits on the reader (api/replies.go, myRepliesOwner), so
-	// moving the assignee takes the asks nobody has handed on out of one person's list and puts
-	// them into the other's; an ask somebody handed on waits on that person wherever its issue
+	// moving the assignee moves asks without an explicit recipient between the lists; an ask with
+	// an explicit recipient waits on that person wherever its issue
 	// goes, so the move leaves its row where it is.
 	var logins *events.Logins
 	if statusChanged || movedAssignees != nil {
@@ -1071,7 +1100,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	appended = append(appended, event)
 	if previousClaim != nil {
-		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed"))
+		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1152,7 +1181,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 				answered := after
 				answered.LastSeq = appendedIssueLastSeq(key, appended)
-				return queueStatusChangeStep(b, step, answeredStatusChangeEntry(answered, before.LastSeq), moved,
+				return queueStatusChangeStep(step.recovery, b, step, answeredStatusChangeEntry(answered, before.LastSeq), moved,
 					namedLastSeq, holdsNamed, closedAsks, &namedEvents)
 			}); err != nil {
 				return issueWriteResult{}, err

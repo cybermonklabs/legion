@@ -11,6 +11,9 @@ import (
 // 20261119050002 list every outcome writing_check_events admits.
 const WritingCheckRewriteRequested = "rewrite_requested"
 
+// WritingCheckOutcomes are the outcomes this build writes. The migrations reserve the others.
+var WritingCheckOutcomes = []string{WritingCheckRewriteRequested}
+
 // WritingCheckEvent is one row of writing_check_events: what the writing check decided for one
 // write, or a Rewrite a person asked for. Every string the write did not carry is "", stored as
 // null.
@@ -45,8 +48,10 @@ type WritingCheckEvent struct {
 // write go on.
 //
 // The row is the check's record of a write, and no part of the request's own write, so its
-// transaction takes no commit step a keyed request's context carries (WithoutBeforeCommit): that
-// step marks the request's Idempotency-Key committed, which only the request's own write does.
+// transaction carries no attempt (WithoutAttempt): the commit step a keyed request's context
+// carries marks the request's Idempotency-Key committed only for a transaction of its attempt,
+// and the row's commit makes no work of the attempt
+// durable, so a conflict of the request's own write still runs again.
 func (s *Store) InsertWritingCheckEvent(ctx context.Context, event WritingCheckEvent) error {
 	rules, fields := event.Rules, event.Fields
 	if rules == nil {
@@ -55,7 +60,7 @@ func (s *Store) InsertWritingCheckEvent(ctx context.Context, event WritingCheckE
 	if fields == nil {
 		fields = []string{}
 	}
-	tx, err := s.Pool.Begin(WithoutBeforeCommit(ctx))
+	tx, err := s.Pool.Begin(WithoutAttempt(ctx))
 	if err != nil {
 		return fmt.Errorf("record writing check event: %w", err)
 	}

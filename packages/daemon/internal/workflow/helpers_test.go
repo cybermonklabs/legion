@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,19 @@ func refusalCode(result intake.Result) string {
 		return ""
 	}
 	return result.Refusal.Code
+}
+
+// namesInOrder says whether text names each of names, each after the one before it: a check of
+// which names a task or a notice holds, and in what order, that reads none of the words between.
+func namesInOrder(text string, names ...string) bool {
+	for _, name := range names {
+		_, after, found := strings.Cut(text, name)
+		if !found {
+			return false
+		}
+		text = after
+	}
+	return true
 }
 
 // A review the review App submits decides a round only when the Legion footer it was written

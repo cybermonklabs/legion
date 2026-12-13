@@ -126,31 +126,7 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	t := p.t
 	home := shortTempDir(t)
-	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
-	// The RPC stand-in handles the actual claim registration and ready requests.
-	plugins := filepath.Join(home, ".omp/plugins/node_modules/@sjawhar")
-	for _, pkg := range []string{"pi-legion", "pi-envoy"} {
-		dir := filepath.Join(plugins, pkg)
-		if err := os.MkdirAll(filepath.Join(dir, "dist"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","legion":{"daemonApiVersion":%s}}`, "@sjawhar/"+pkg, p.baseContract)
-		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wrapper := filepath.Join(t.TempDir(), "omp")
-	standinLog := filepath.Join(home, "omp-standin.log")
-	if err := testexec.WriteFile(wrapper, []byte(`#!/bin/sh
-if [ "$1" = models ]; then
-  printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-export LEGION_STANDIN_PLUGIN_CONTRACT=`+p.baseContract+`
-exec `+shellQuote(p.baseStandin)+` "$@" 2>>`+shellQuote(standinLog)+`
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
+	wrapper, standinLog := standinOMP(t, home, p.baseContract, p.baseStandin)
 
 	// Each base daemon gets its own bare repository with the same fixture seed.
 	gitRoot := filepath.Join(home, "git")
@@ -161,7 +137,7 @@ exec `+shellQuote(p.baseStandin)+` "$@" 2>>`+shellQuote(standinLog)+`
 	git := fixturegit.Isolated(t, home).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(home, fixturegit.InitBare(local, "main")...)
 	git.Run(local, "git", "fetch", "--depth=1", p.seedRepo, "refs/heads/main:refs/heads/main")
-	proxy, ca := p.baseGitHub(gitRoot, p.seedSHA)
+	proxy, ca := loopbackGitHub(t, gitRoot, p.seedSHA, nil)
 	ln, err := testnats.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
@@ -198,12 +174,7 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
-	path := filepath.Dir(p.baseLegion) + string(os.PathListSeparator) + os.Getenv("PATH")
-	gh := os.Getenv("LEGION_GH_PATH")
-	env := append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+gh, "LEGION_OMP_PATH="+wrapper,
-		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
-		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
-		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+	env := archivedDaemonEnv(home, p.baseLegion, wrapper, proxy, ca)
 	cmd := exec.Command(p.baseLegion, "start", "--config", cfg)
 	cmd.Dir = home
 	cmd.Env = env
@@ -223,13 +194,7 @@ github_apps:
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			select {
-			case <-exited:
-			case <-time.After(25 * time.Second):
-				_ = cmd.Process.Kill()
-				<-exited
-			}
+			stopLegion(cmd, exited)
 			cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
@@ -264,10 +229,70 @@ github_apps:
 	return stop
 }
 
-// baseGitHub gives the archived binary's normal api.github.com client a loopback HTTPS stand-in.
-// The fixture trusts only its ephemeral certificate and never forwards a CONNECT to the network.
-func (p *deliveryRankProof) baseGitHub(gitRoot, head string) (string, string) {
-	t := p.t
+// archivedDaemonEnv is the environment an archived `legion` runs in under home: its own directory
+// first on PATH, the OMP stand-in's wrapper, the held listen socket as fd 3, a tmux server of
+// home's own, every HTTPS request through the loopback GitHub's CONNECT proxy, and the proxy's
+// certificate authority trusted.
+func archivedDaemonEnv(home, legion, wrapper, proxy, ca string) []string {
+	path := filepath.Dir(legion) + string(os.PathListSeparator) + os.Getenv("PATH")
+	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
+		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
+		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
+		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+}
+
+// stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after
+// 25 s, and returns once it has exited (exited closes when its Wait returns).
+func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-exited:
+	case <-time.After(25 * time.Second):
+		_ = cmd.Process.Kill()
+		<-exited
+	}
+}
+
+// standinOMP is the `omp` an archived executable's tmux runtime launches under home: the
+// repository's OMP stand-in (built at standin), declaring contract, the daemon API contract of
+// the executable, behind the installed plugin manifests and loaded-extension markers the boot's
+// probe checks. It answers the wrapper's path and the stand-in's stderr log beside it.
+func standinOMP(t *testing.T, home, contract, standin string) (string, string) {
+	t.Helper()
+	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
+	// The RPC stand-in handles the actual claim registration and ready requests.
+	plugins := filepath.Join(home, ".omp/plugins/node_modules/@sjawhar")
+	for _, pkg := range []string{"pi-legion", "pi-envoy"} {
+		dir := filepath.Join(plugins, pkg)
+		if err := os.MkdirAll(filepath.Join(dir, "dist"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","legion":{"daemonApiVersion":%s}}`, "@sjawhar/"+pkg, contract)
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrapper := filepath.Join(t.TempDir(), "omp")
+	standinLog := filepath.Join(home, "omp-standin.log")
+	if err := testexec.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ "$1" = models ]; then
+  printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
+  exit 0
+fi
+export LEGION_STANDIN_PLUGIN_CONTRACT=`+contract+`
+exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(standinLog)+`
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper, standinLog
+}
+
+// loopbackGitHub gives an archived binary's normal api.github.com client a loopback HTTPS
+// stand-in, serving the repositories under gitRoot over Git at head. The fixture trusts only its
+// ephemeral certificate and never forwards a CONNECT to the network. answer may serve the caller's
+// additional API records. It answers the CONNECT proxy's URL and the certificate's file.
+func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.ResponseWriter, *http.Request) bool) (string, string) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +314,9 @@ func (p *deliveryRankProof) baseGitHub(gitRoot, head string) (string, string) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if answer != nil && answer(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/graphql":
 			role := "implement"

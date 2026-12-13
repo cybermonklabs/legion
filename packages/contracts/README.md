@@ -13,8 +13,8 @@ Run each from this directory.
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one and writes nothing.
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts`
-  again; every `bun install` at the repository root already does (the root `package.json`'s
-  postinstall).
+  again; a default developer `bun install` at the repository root runs it through the root
+  `package.json`'s postinstall. CI installs pass `--ignore-scripts` and use explicit producers.
 
 ## Generated files
 
@@ -24,9 +24,12 @@ Change the source and regenerate; never edit these by hand.
   envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
   `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
-  `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`) and
+  `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
-  server embeds), and here `src/block-schema.generated.ts`.
+  server embeds) and `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
+  inventory of the issue tree's members at a stored version, from
+  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
+  `src/block-schema.generated.ts`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
@@ -36,20 +39,22 @@ Change the source and regenerate; never edit these by hand.
   A conflict in an entry resolves by running `go run ./cmd/dispatch openapi` in
   `packages/envoy` after the sources merge and build, never by hand, and CI's `envoy-go-build`
   job checks both trees with `--check`.
-  Every root `bun install` and `bun run gen:api` assembles the ignored
+  The default developer root postinstall and `bun run gen:api` assemble the ignored
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
   The assembled bytes match the Go emitter.
-  Bazel's install skips that postinstall, so each Bun target that reads an assembled document
-  runs `scripts/gen-api.ts` first in its copy (`GEN_API` in `bazel/bun/defs.bzl`).
+  Bazel's own install (`bazel/bun/repositories.bzl`) skips that postinstall (`--ignore-scripts`)
+  on every machine, so each Bun target that reads an assembled document runs `scripts/gen-api.ts`
+  first in its copy (`GEN_API` in `bazel/bun/defs.bzl`).
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
-  a route never edit one generated file. Every `bun install` renders both, and so does the
-  `typecheck` script of every package that compiles one, so `bun run typecheck` reads the
-  documents the tree holds. A `tsc` run directly, or an editor, reads the last render: run
-  `bun run gen:api` after a pull or a branch switch that changes a document. Only type checks read
-  the modules: `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with
-  `export type *`, so a type check in a tree that never ran `bun install` fails naming one.
+  a route never edit one generated file. The default developer root postinstall renders both;
+  CI installs skip lifecycle scripts and use explicit producers. The `typecheck` script of every
+  package that compiles one renders them first, so `bun run typecheck` reads the documents the
+  tree holds. A `tsc` run directly, or an editor, reads the last render: run `bun run gen:api`
+  after a pull or a branch switch that changes a document. Only type checks read the modules:
+  `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with `export type *`, so a type
+  check in a tree where no producer has rendered them fails naming one.
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
 
@@ -103,7 +108,7 @@ share one), so a consumer takes the repository from the payload's `repo`.
 
 `notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head. The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
-The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion}`, sorted by name. `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included; `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`. It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run. A consumer shows a check by its word and decides by the groups, not by the word: the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`. `skipped` names each check whose run GitHub concluded `skipped`: that check ran nothing on the commit.
+The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion}`, sorted by name. `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included; `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`. It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run. A consumer shows a check by its word and decides by the groups, not by the word: the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`. `skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass: a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word. A listener of an earlier release puts a `neutral` run in `passed`.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status. The field is left out when the record holds no status. A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries. A status has no id, so `created_at` orders two statuses of one context, never `generation`: a settlement that names a context a consumer keeps no status of for that commit, or one with a later `created_at` than the status it keeps of that context, changes those statuses alone where its attempt set is older than the one the consumer keeps, or the same at a `generation` no higher than the kept one, and is newer, and applied whole, only where its attempt set is newer or mixed, or the same at a higher `generation`. A consumer merges the `statuses` of each settlement it applies into the statuses it keeps, one context at a time: the entry with the later `created_at` stands, on an equal one the settlement's where it is applied whole and the kept one where it changes those statuses alone, and a context the settlement leaves out stays as kept (the Legion daemon's `ClassifySettlement` and `mergedStatuses`, `packages/daemon/internal/classify/settlement.go`). Dispatch's CI reconcile records the statuses from GitHub's read of each open head, since GitHub's `status` webhook event names no pull request. `fixtures/checks-settlement/listener-rules.json` holds a settlement with statuses.
 

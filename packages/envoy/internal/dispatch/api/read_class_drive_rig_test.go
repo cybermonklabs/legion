@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -246,11 +247,11 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 // A read writes nothing but the spec's closed list, wherever the write runs: the insert that
 // spends a broker token's proof, a personal token's last use, the inserts of the display trees,
 // the route roster and the event horizon (writesOf reads an upsert as the insert it is), a
-// project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
-// document's updates, and a search's record.
+// project's term statistics, the results read's owed comparisons, GitHub's rate limits, a
+// compaction's rewrite and delete of a document's updates, and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records", "comparison_reads_owed":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
@@ -614,6 +615,6 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 			_, _ = w.Write([]byte(`{"error":"the drive's listener serves no ` + r.Method + ` ` + r.URL.Path + `"}`))
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL
 }

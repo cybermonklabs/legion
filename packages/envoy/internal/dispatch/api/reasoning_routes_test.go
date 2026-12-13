@@ -204,9 +204,9 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 		!slices.Equal(risk.PreventedBy, []string{rig.check}) || risk.Visibility != graphstore.VisibilityProject {
 		t.Fatalf("the risk answers %+v", risk)
 	}
-	node, found, err := graphstore.ReadNode(context.Background(), rig.database.Pool, graphstore.KindRisk, risk.ID)
-	if err != nil || !found || node.Attributes[graphstore.AttributeEarlyWarning] != "Writes queue." ||
-		node.Attributes[graphstore.AttributePrevention] != "Build the index concurrently." {
+	node, found, err := graphstore.ReadNode[graphstore.RiskAttributes](context.Background(), rig.database.Pool, graphstore.KindRisk, risk.ID)
+	if err != nil || !found || node.Attributes.(graphstore.RiskAttributes).EarlyWarning != "Writes queue." ||
+		node.Attributes.(graphstore.RiskAttributes).Prevention != "Build the index concurrently." {
 		t.Fatalf("the risk's row is %+v (found %t, %v), want its early warning and prevention", node, found, err)
 	}
 
@@ -814,7 +814,7 @@ func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	risk := map[string]any{"lens": hidden.Address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
 	stored := func(kind, id string) string {
 		t.Helper()
-		node, held, err := graphstore.ReadNode(context.Background(), rig.database.Pool, kind, id)
+		node, held, err := graphstore.ReadAnyNode(context.Background(), rig.database.Pool, kind, id)
 		if err != nil || !held {
 			t.Fatalf("read the stored visibility of %s %s: held %t, %v", kind, id, held, err)
 		}

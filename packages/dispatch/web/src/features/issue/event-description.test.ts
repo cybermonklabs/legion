@@ -108,6 +108,25 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
+// A landed GitHub read names what it read, by its kind, and the repository; a kind this build does
+// not know is named as Dispatch wrote it.
+test("both event views name what a landed GitHub read read and where", () => {
+  const landed = (kind: string): DispatchEvent => ({
+    ...commentEvent("comment.edited"),
+    type: "issue.github_read_landed",
+    payload: { kind, repo: "acme/widgets" },
+  });
+  expect(eventDescription(landed("commit_on_branch"))).toEqual([
+    "Read a commit's place on a branch in acme/widgets from GitHub",
+  ]);
+  expect(activityDescription(landed("default_branch"))).toEqual([
+    "read the default branch in acme/widgets from GitHub",
+  ]);
+  expect(eventDescription(landed("a_later_kind"))).toEqual([
+    "Read a_later_kind in acme/widgets from GitHub",
+  ]);
+});
+
 const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_closed" }> = {
   actor: { id: "pull-request-close", kind: "system" },
   created_at: "2026-09-19T00:00:00Z",

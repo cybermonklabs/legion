@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -35,6 +36,9 @@ const (
 	nearCopyNotMade = "not_made"
 )
 
+// NearCopyOutcomes are the outcomes recorded by the near-copy gate.
+var NearCopyOutcomes = []string{nearCopyRefused, nearCopyForced, nearCopyNudged, nearCopyPassed, nearCopyNotMade}
+
 // The reasons near_copy_checks.reason gives for a check not made: why the gate's read did not
 // answer (duplicateGateResult.NotMade), or that it found a near copy whose refusal could not be
 // recorded (nearCopyOutcome.unrecorded).
@@ -43,6 +47,9 @@ const (
 	nearCopyNotMadeFailed     = "failed"
 	nearCopyNotMadeUnrecorded = "unrecorded"
 )
+
+// NearCopyNotMadeReasons describe why a near-copy check has no result.
+var NearCopyNotMadeReasons = []string{nearCopyNotMadeBound, nearCopyNotMadeFailed, nearCopyNotMadeUnrecorded}
 
 // The steps of the gate's read (readDuplicateCandidates), as near_copy_checks.read_stage records
 // the one a read was in when it ended (duplicateGateResult.ReadStage): taking a pool connection and
@@ -55,6 +62,9 @@ const (
 	nearCopyStageKeys    = "keys"
 	nearCopyStageScore   = "score"
 )
+
+// NearCopyReadStages are the stages at which a near-copy read can end.
+var NearCopyReadStages = []string{nearCopyStageConnect, nearCopyStageTerms, nearCopyStageKeys, nearCopyStageScore}
 
 // nearCopyRecordTimeout bounds the first attempt of each write recordNearCopyRefusal and
 // recordNearCopyCheck make: a refusal's row, and the row of a create after its commit. Such a row
@@ -225,7 +235,7 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 
@@ -270,7 +280,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		Project: strings.TrimSpace(query.Get("project")),
 		Checks:  []model.NearCopyCheck{},
 	}
-	if !projectKeyPattern.MatchString(page.Project) {
+	if !dispatchwire.IsProjectKey(page.Project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", page.Project))
 		return
 	}

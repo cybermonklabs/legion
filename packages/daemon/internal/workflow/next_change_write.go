@@ -17,8 +17,9 @@ import (
 // known by the write that made it, never by its fields: a route's todo, a hand-over's todo and a
 // person's todo carry no UUID, and take dispatchIssue's path. By the time the event comes back, the
 // record may have moved on from the todo the change started at: admission promoted the issue, a
-// read of its checks ended the change, a stop held the root, or a later change started. Matched, it
-// moves nothing.
+// read of its checks ended the change, a stop held the root, or a later change started. Matched, its
+// status moves nothing, and the links it names are taken as those of any newer observation are
+// (recordOwnWrite).
 //
 // A fact carries two sequences: Seq, the observation's, which the record's sequence is compared
 // with, and WriteSeq, the sequence of the status event that held the UUID, which the identity is
@@ -45,10 +46,11 @@ import (
 //  1. no write id: not matched, the fact takes dispatchIssue's path;
 //  2. the identity of this issue, not yet matched, and an observation the record has not applied:
 //     the ancestors in verifying are asked to read their checks where the fact changes what
-//     Dispatch shows (askAncestorsReadOnShownChange, dispatchIssue's own condition); the
-//     observation is recorded with the record's status kept (keepStatus), which records the todo
-//     Dispatch shows, so admission stops at its sequence fence and a later edit that still shows
-//     todo is an edit; the identity is matched at WriteSeq; consumed;
+//     Dispatch shows (askAncestorsReadOnShownChange, dispatchIssue's own condition); the links the
+//     fact names are taken (takeLinks); the observation is recorded with the record's status kept
+//     (keepStatus), which records the todo Dispatch shows, so admission stops at its sequence fence
+//     and a later edit that still shows todo is an edit; the identity is matched at WriteSeq;
+//     consumed;
 //  3. the identity of this issue, matched at the fact's WriteSeq (the write's own event delivered
 //     again or replayed, the event of a write the boot listing matched, or a listing of the write
 //     whose event the consumer matched): an observation the record has not applied, a listing a
@@ -95,8 +97,8 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 		if err := e.store.MatchStatusWrite(ctx, tx, id.WriteID, fact.WriteSeq); err != nil {
 			return false, err
 		}
-		e.logOnCommit(ctx, "workflow: the event of a next change's own todo write moves nothing", "issue", issue.Key, "write", id.WriteID,
-			"seq", fact.Seq, "write_seq", fact.WriteSeq, "generation", issue.Generation, "phase", issue.Phase, "status", issue.Status)
+		e.logOnCommit(ctx, "workflow: the status of a next change's own todo write causes no status reaction", "issue", issue.Key, "write", id.WriteID,
+			"seq", fact.Seq, "write_seq", fact.WriteSeq)
 		return true, nil
 	case id.MatchedSeq != 0 && fact.WriteSeq == id.MatchedSeq:
 		if applied {
@@ -105,8 +107,8 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 		if err := e.recordOwnWrite(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		e.logOnCommit(ctx, "workflow: a listing of a next change's own todo write past its matched event moves nothing", "issue", issue.Key,
-			"write", id.WriteID, "seq", fact.Seq, "matched_seq", id.MatchedSeq, "status", issue.Status)
+		e.logOnCommit(ctx, "workflow: the status of a listing of a next change's own todo write past its matched event causes no status reaction",
+			"issue", issue.Key, "write", id.WriteID, "seq", fact.Seq, "matched_seq", id.MatchedSeq)
 		return true, nil
 	}
 	e.warnOnCommit(ctx, "workflow: a fact carries the UUID of a next change's own todo write and is not that write's matched event; it acts as a fact with no write id",
@@ -115,12 +117,28 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // recordOwnWrite records fact, an observation of the status of a next change's own todo write the
-// record has not applied, with no move: the ancestors in verifying are asked to read their checks
-// where it changes what Dispatch shows (askAncestorsReadOnShownChange), and the observation is
-// written with the record's status kept (keepStatus).
+// record has not applied, with no move of its status: the ancestors in verifying are asked to read
+// their checks where it changes what Dispatch shows (askAncestorsReadOnShownChange), the links it
+// names are taken where it names them at all (intake.DispatchIssue.LinksKnown, takeLinks), and the
+// observation is written with the record's status kept (keepStatus). Only the status is the
+// write's own, so only the status is held back: the links are Dispatch's, which a newer observation
+// names whole whatever its status does, and once this one is recorded the sequence fence keeps
+// every older event of the issue, and the links it names, out of the record. Taking the links can
+// move the issue on or write its row (judgeMergeWait), so the record is read again before the
+// observation is written over it.
 func (e *Engine) recordOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, issue, fact); err != nil {
 		return err
+	}
+	if fact.LinksKnown {
+		if _, err := e.takeLinks(ctx, tx, issue, fact.Links, true); err != nil {
+			return err
+		}
+		taken, err := e.store.Issue(ctx, tx, issue.Key)
+		if err != nil || taken == nil {
+			return err
+		}
+		issue = *taken
 	}
 	return e.keepStatus(ctx, tx, issue, fact)
 }

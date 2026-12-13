@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // IssueSessionsFillBatch is how many rows of events one batch of FillIssueSessions reads when
@@ -85,9 +85,9 @@ const fillIssueSessionsBatchTail = `pairs as (
 `
 
 // FillIssueSessions fills 20261204124950's issue_sessions for the events stored before
-// 20261204124951's triggers went live, and answers how many rows it wrote (dispatch://INFRA-7766,
-// R5). Boot runs it after the migrations and before any caller of the two statements that read
-// issue_sessions starts (cmd/dispatch/startup_database.go).
+// 20261204124951's triggers went live, and answers how many rows it wrote. Boot runs it after the
+// migrations and before any caller of the two statements that read issue_sessions starts
+// (cmd/dispatch/startup_database.go).
 //
 // Each batch runs in its own committed transaction under WithTransactionTracking, reading at most
 // Store.IssueSessionsFillRows rows of events (IssueSessionsFillBatch where zero) by the keyset
@@ -185,13 +185,13 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, `lock table events in access share mode nowait`); err != nil {
-		if isLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock events for an issue_sessions fill batch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); err != nil {
-		if isLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock issue_sessions for a fill batch: %w", err)
@@ -232,9 +232,4 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 		return 0, false, true, fmt.Errorf("commit an issue_sessions fill batch: %w", err)
 	}
 	return written, lastIssueKey == nil, true, nil
-}
-
-func isLockNotAvailable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }

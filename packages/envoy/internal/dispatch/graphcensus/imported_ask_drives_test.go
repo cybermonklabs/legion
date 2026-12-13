@@ -520,7 +520,8 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	defer tx.Rollback(ctx)
 	joined, ledger := r.documents.Join(ctx, tx)
 	defer ledger.Discard()
-	written, err := r.documents.SeedText(joined, document, markdown, writer)
+	stored, err := r.documents.SeedText(joined, document, markdown, writer)
+	written := stored.Markdown
 	if err != nil {
 		t.Fatalf("write the decisions document's first text: %v", err)
 	}

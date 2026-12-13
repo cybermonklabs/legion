@@ -28,7 +28,6 @@ package api
 // one field whichever kind of declaration declared the route.
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -295,17 +294,20 @@ var (
 	fileRoundTripBodyLimit     = routeBodyLimit{fileRoundTripLimit, errFileRoundTripTooLarge}
 )
 
-// requestPart is the part of a request an authority rule reads.
+// requestPart is the location an authority rule or command binding names an input by.
 type requestPart string
 
 const (
-	// partBody is a member of the decoded body.
+	// partBody is a member of the request body.
 	partBody requestPart = "body"
-	// partQuery is a key of the decoded query.
+	// partPath is a wildcard in the operation's mounted path.
+	partPath requestPart = "path"
+	// partQuery is a key of the request query.
 	partQuery requestPart = "query"
 )
 
-// authorityWhere is the member of a body or the key of a query an authority rule reads.
+// authorityWhere is the member of the decoded body or the key of the decoded query an authority
+// rule reads.
 type authorityWhere struct {
 	In   requestPart
 	Name string
@@ -377,7 +379,7 @@ type routeRow struct {
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
-	// Handler answers the route.
+	// Handler answers a route that keeps no recovery point. Other routes use Recovery.
 	Handler http.HandlerFunc
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
@@ -466,6 +468,22 @@ type routeRow struct {
 	// /delivery/pipeline and /delivery/timeline write theirs as a readEntry literal, a read that
 	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
 	Read readEntry
+	// CallerIntrospection marks a caller-introspection route, which every credential class reaches:
+	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
+	// and a cut token past it, and the document names none of their refusals
+	// (openAPIOperationCodes). It changes neither the route's Auth nor its resource Kind, and only
+	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
+	// applies the credential's own limits inside its answer.
+	CallerIntrospection bool
+
+	// CLI lists the commands that call this operation, with the inputs that select and fill
+	// each command. Only /api/v2 publishes these bindings.
+	CLI []cliBinding
+	// NoCommand says why the operation has no command, instead of declaring CLI bindings.
+	NoCommand string
+	// DataChecks names the checks the handler makes on the data, for clients that explain
+	// what can still refuse a call after the caller meets its authority requirements.
+	DataChecks []dataCheck
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a
 	// JSON body's own bound; zero takes the bound of its Body (routeRow.bodyLimit). On an
@@ -476,25 +494,34 @@ type routeRow struct {
 	RefusesClosedOwner bool
 	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
 	NoRequestKey bool
-	// Replay is how a repeat of a keyed write that commits a recovery point is answered
-	// (keyedReplay), including uploads and writes that deliver to sessions. Nil for a route
-	// that commits no recovery point.
-	Replay keyedReplay
+	// Recovery supplies both the writer and the readers for a keyed recovery point.
+	Recovery recoveryRoute
 	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue
 	// message is answered (keyedReread): the post read again as it stands now, so an edit or a
 	// delete since is in the answer. Nil for every other route.
 	Reread keyedReread
-	// Resumes and RefuseKey describe a keyed write with individually committed steps.
-	Resumes   bool
-	RefuseKey func(http.ResponseWriter, *http.Request, error, json.RawMessage)
-	// KeyedFor selects recovery for a decoded body variant without changing the default write.
-	KeyedFor func(*http.Request) (keyedRoute, bool)
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
 	// never keeps (keyedWrites).
 	AnswerHoldsSecret bool
 	// DocumentOwner is whose documents the path looks a document up among by slug
 	// (loadArtifactForRequest); zero for a route that looks up none.
 	DocumentOwner documentOwnerKind
+}
+
+func (row routeRow) handler() http.HandlerFunc {
+	if row.Recovery.handler != nil {
+		return row.Recovery.handler
+	}
+	return row.Handler
+}
+
+func (row *routeRow) keyed(r *http.Request) keyedRoute {
+	var keyed keyedRoute
+	if row.Recovery.when == nil || row.Recovery.when(r) {
+		keyed = row.Recovery.keyed
+	}
+	keyed.reread = row.Reread
+	return keyed
 }
 
 // bodyLimit is the bound the row's body is held to: the one it names, or else an upload's for an
@@ -524,17 +551,17 @@ type apiRoute struct {
 	// header names (linkSuccessor): a route file's Successor, the /api/v2 mount of a routeRow served
 	// in both versions, a test hook's /api/v2/_test path. Zero on every /api/v2 route.
 	Successor successor
-	// ResultsScope is true on the routes a results token may call, the route files whose
-	// declaration states it (routeDecl.ResultsScope), and on no other: no routeRow states it, so
-	// a results token is refused on every /api/v2 route. The limited-token gate reads it
-	// (refuseLimitedToken), so such a token is refused on every other route of both versions
-	// before the route does anything.
+	// ResultsScope is true on the route files whose declaration states it (routeDecl.ResultsScope).
+	// No routeRow states it, so a results token may call only caller-introspection routes on
+	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
+	// versions that states neither ResultsScope nor CallerIntrospection, before the route does
+	// anything.
 	ResultsScope bool
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
-	// the /api/v2 route each of them has as its Successor, and on no other: the limited-token gate
-	// reads it (refuseLimitedToken), so an approve-only token is refused on every other route of
-	// both versions before the route does anything. applyApprovePolicy stamps it, with the
-	// fields below, as the table is built.
+	// the /api/v2 route each of them has as its Successor, and on no other. The limited-token gate
+	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
+	// but the caller-introspection routes, before the route does anything. applyApprovePolicy
+	// stamps it, with the fields below, as the table is built.
 	ApproveOnly bool
 	// ApproveStates is, on an /api/v2 route that takes several operations by the body's `state`,
 	// the states an approve-only token may send it, and nil on every other route: the token gets
@@ -546,6 +573,10 @@ type apiRoute struct {
 	// may call for an approval request alone, on both versions: an approve-only token's keyed
 	// answer of any other ask is refused before its key is judged (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+	// storesNothing marks a computation that stores nothing: the mount of a row of kind
+	// kindComputation, at either version, and a /api/v1 route file whose successor is such a row
+	// (routes). Its answer names no write's recipients (reportsWriteRecipients).
+	storesNothing bool
 	// columns marks the mount of a routeRow, whose Query, Body and Authorities the decoder and the
 	// authority gate read and hold (apiRoute.decoded). A route file's declaration - a /api/v1
 	// route or a test hook - and a route a test builds by hand carry false: their facts are copied
@@ -559,6 +590,11 @@ type apiRoute struct {
 // Body.Arms (openAPIUnionArms, unionBody), so they leave Request nil here.
 func (route apiRoute) shape() routeShape {
 	shape := route.Shape
+	if reportsWriteRecipients(route) {
+		if shape.Status == http.StatusNoContent {
+			shape.Also = append(slices.Clone(shape.Also), routeAnswer{Status: http.StatusOK, Body: writeEmptyResponse{}})
+		}
+	}
 	if !route.columns {
 		return shape
 	}
@@ -578,12 +614,17 @@ func (route apiRoute) shape() routeShape {
 // handler bound to s: its columns, and the facts the declaration, the keyed layer's side maps
 // and the pattern constants hold for it copied into the columns a routeRow declares them in. For a
 // /api/v1 route these are the facts register has always read.
-func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
+func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
-		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
+		Description: declaration.Description,
+		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+	}
+	if declaration.Recovery != nil {
+		row.Recovery = declaration.Recovery(s)
+	} else {
+		row.Handler = s.bound(declaration.Handler)
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -593,8 +634,6 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	limit, tooLarge := routeBody(row.Method, row.Pattern)
 	row.BodyLimit = routeBodyLimit{limit, tooLarge}
 	row.RefusesClosedOwner = name == issueUploadRoute
-	keyed := replays[name]
-	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
@@ -640,7 +679,7 @@ func mountRow(row routeRow) []apiRoute {
 // testHookRoutes is a hook's two routes: at its /api/v1 path, whose successor is the other, and
 // at its /api/v2/_test path with the same facts, its declaration's.
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook, nil)
+	atV1 := v1Route(s, hook)
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

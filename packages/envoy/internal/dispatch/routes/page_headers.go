@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"golang.org/x/net/html"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // Every HTML page the router serves - the dashboard's pages (servePage) and the sign-in callback's
@@ -35,11 +37,12 @@ const (
 
 // conversationPagePath is the path of an issue's conversation page as the browser sent it
 // (req.URL.EscapedPath()), as the dashboard reads its conversation route (parseIssuePath,
-// packages/dispatch/web/src/features/refs/page-routes.ts): /issues/, an issue key as that file's
-// issueKeyPattern writes one, and /conversation, with nothing after it, not even a slash. The web
-// app routes on the path the browser keeps, so a path that only cleans to this one, with an
-// encoded slash or dot segments behind one, is another page and does not match.
-var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/conversation$`)
+// packages/dispatch/web/src/features/refs/page-routes.ts): /issues/, an issue key by the rule
+// every Go reader of a key takes (dispatchwire.IssueKeyFragment), and /conversation, with nothing
+// after it, not even a slash. The web app routes on the path the browser keeps, so a path that
+// only cleans to this one, with an encoded slash or dot segments behind one, is another page and
+// does not match.
+var conversationPagePath = regexp.MustCompile(`^/issues/` + dispatchwire.IssueKeyFragment + `/conversation$`)
 
 // unscriptedPagePolicy is the report-only policy of a page that holds no script, the sign-in
 // callback's refusal (writeSignInRefusedPage), made once.
@@ -102,8 +105,8 @@ func conversationFramePolicy(origins []string) (string, error) {
 // 3 matches a ws: or wss: socket of the page's own host with. style-src takes inline styles, such
 // as the style attribute of the sign-in refusal page (writeSignInRefusedPage). The policy names
 // its report route with report-uri alone, and no page carries Reporting-Endpoints: a browser that
-// reads report-to ignores report-uri, and Chromium sent no report through report-to, while
-// Chrome, Firefox and Safari each send a report-uri report.
+// reads report-to ignores report-uri, and Playwright's Chromium sent no report through report-to
+// in a local test, while Chrome, Firefox and Safari each send a report-uri report.
 func pageReportPolicy(scripts []byte) string {
 	var policy strings.Builder
 	policy.WriteString("default-src 'self'; script-src 'self'")

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,11 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -24,7 +26,7 @@ import (
 func componentTreeFiles() map[string]string {
 	return map[string]string{
 		"legion.md":    "---\ntitle: Legion\n---\nThe swarm.\n",
-		"daemon.md":    "---\ntitle: Daemon\nparent: legion\ndepends_on: [envoy]\npaths: [packages/daemon]\n---\nThe daemon.\n",
+		"daemon.md":    "---\ntitle: Daemon\nparent: legion\ndepends_on: {envoy: build}\npaths: [packages/daemon]\n---\nThe daemon.\n",
 		"workspace.md": "---\ntitle: Workspace\nparent: daemon\n---\nIssue workspaces.\n",
 		"envoy.md":     "---\ntitle: Envoy\nparent: legion\n---\nRouting.\n",
 		"listener.md":  "---\ntitle: Listener\nparent: envoy\n---\nThe listener.\n",
@@ -150,7 +152,7 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if unattached.Components.Mode != "inherit" || len(unattached.Components.IDs) != 0 || unattached.Components.InheritedFrom != nil {
 		t.Fatalf("unattached components = %+v, want inherit with nothing", unattached.Components)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
 	summaries := map[string]model.IssueComponents{}
 	for _, summary := range listed {
 		summaries[summary.Key] = summary.Components
@@ -549,10 +551,9 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
 		}
 		t.Fatalf("count the calls of plpgsql functions: %v", err)

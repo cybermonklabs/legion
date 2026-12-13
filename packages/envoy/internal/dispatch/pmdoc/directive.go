@@ -285,17 +285,33 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // ParseTypedDirectiveOpen reads one line as the opening line of a typed block: its name and its
 // attributes, with the block's id under BlockIDAttr whichever way the line writes it (`#id` or
 // `id="…"`, TypedBlockIDAttribute). ok is false for a line that opens none, the whole line
-// refused where its attributes are, since the browser editor's parser refuses it too. The line
-// is passed past its indentation and its containers' markers and without its line ending, as
-// the parser passes it (typedDirectiveParser.Open), and this is the one reader of the grammar:
-// a caller outside the document parser - QuestionBlocks, which scans a stored version's
-// lines for its question blocks - reads a line with it rather than with a grammar of its own.
+// refused where its attributes are, since the browser editor's parser refuses it too. Spaces and
+// tabs after the attributes' closing brace end the line as nothing at all, as the browser editor's
+// directive tokenizer reads them (directive-container.ts, afterAttributes), so the writer, which
+// writes none, writes the same block back. The line is passed past its indentation and its
+// containers' markers and without its line ending, as the parser passes it
+// (typedDirectiveParser.Open), and this is the one reader of the grammar: a caller outside the
+// document parser - QuestionBlocks, which scans a stored version's lines for its question blocks -
+// reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
+	return parseTypedDirectiveOpenAt(line, nil)
+}
+
+// parseTypedDirectiveOpenAt is ParseTypedDirectiveOpen, filling spans, where the caller hands a
+// map over, with the byte range of each attribute's value in line: the raw text between the
+// quotes of a `name="value"` and of an `id="value"`, the characters a `#id` shortcut holds, and
+// the empty range after a name written alone, whose value is the empty string. A class (`.name`)
+// is no value and writes none. The ranges index line as the parser passes it - past its
+// indentation and its containers' markers - so a reader of the whole markdown adds the offset of
+// the line itself (AnswerAttributeSpans). Each range is written where it is read, so a line this
+// refuses leaves the ranges it read before the refusal: its one caller with a map hands a map of
+// its own to each opener and reads none of a refused line's (blockScan.openDirective).
+func parseTypedDirectiveOpenAt(line string, spans map[string][2]int) (string, BlockValues, bool) {
 	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
-	rest := line[colons:]
+	rest := strings.TrimRight(line[colons:], " \t")
 	nameEnd := 0
 	for nameEnd < len(rest) && directiveNameByte(rest[nameEnd]) {
 		nameEnd++
@@ -304,7 +320,7 @@ func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 		return "", nil, false
 	}
 	name := rest[:nameEnd]
-	attrs, err := parseDirectiveAttributes(rest[nameEnd+1 : len(rest)-1])
+	attrs, err := parseDirectiveAttributes(rest[nameEnd+1:len(rest)-1], spans, colons+nameEnd+1)
 	if err != nil {
 		return "", nil, false
 	}
@@ -342,7 +358,11 @@ func storedBareOpener(line string) (string, bool) {
 	return name, colons >= 3 && IsTypedBlock(name)
 }
 
-func parseDirectiveAttributes(value string) (BlockValues, error) {
+// parseDirectiveAttributes reads the attributes between a typed block opener's braces, and
+// records the byte range of each value it reads in spans, where the caller holds one
+// (parseTypedDirectiveOpenAt). The ranges are into value, moved by at, which is where value
+// stands in the line the caller reads ranges of.
+func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (BlockValues, error) {
 	attrs := BlockValues{}
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
@@ -366,6 +386,7 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 				return nil, fmt.Errorf("invalid id attribute")
 			}
 			attrs[BlockIDAttr] = value[start:offset]
+			recordAttributeSpan(spans, at, BlockIDAttr, start, offset)
 		case '.':
 			start := offset + 1
 			offset = start
@@ -398,6 +419,9 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 				if attrs[BlockIDAttr] != nil {
 					return nil, fmt.Errorf("invalid id attribute")
 				}
+				// The raw value stands between the quotes the read passed: `="` opens it at the
+				// name's end, and the quote before end closes it.
+				recordAttributeSpan(spans, at, BlockIDAttr, offset+len(`="`), end-1)
 				attrs[BlockIDAttr], offset = id, end
 				break
 			}
@@ -414,6 +438,7 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 			// to a space, so a tab after one is part of it.
 			if offset == len(value) || value[offset] == ' ' {
 				attrs[name] = ""
+				recordAttributeSpan(spans, at, name, offset, offset)
 				continue
 			}
 			if value[offset] != '=' {
@@ -438,6 +463,7 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 				return nil, fmt.Errorf("unterminated value for %q", name)
 			}
 			attrs[name] = html.UnescapeString(value[start:offset])
+			recordAttributeSpan(spans, at, name, start, offset)
 			offset++
 		}
 		if offset < len(value) && !unicode.IsSpace(rune(value[offset])) {
@@ -445,6 +471,15 @@ func parseDirectiveAttributes(value string) (BlockValues, error) {
 		}
 	}
 	return attrs, nil
+}
+
+// recordAttributeSpan records the byte range [start, end) of one attribute's value in spans,
+// which is nil for a caller that reads no range (parseTypedDirectiveOpenAt), moved by at, where
+// the text the range is into stands in the line the caller reads ranges of.
+func recordAttributeSpan(spans map[string][2]int, at int, name string, start, end int) {
+	if spans != nil {
+		spans[name] = [2]int{at + start, at + end}
+	}
 }
 
 // typedBlockIDShortcutExcluded is each character a typed block's written `#id` cannot hold. The
@@ -522,16 +557,19 @@ func directiveNameByte(char byte) bool {
 // ways, and the first reading that refuses it decides:
 //
 //   - As it is written, past its containers' prefixes, with the spaces and tabs of its indentation
-//     trimmed: a three-colon typed block opening (`:::name{…}`) on a line after the paragraph's
-//     first is refused, by its number. A typed block opens only on a line of its own less than four
-//     columns past its container's lines, and this one continues the paragraph instead, four or
-//     more columns past its containers' prefixes, or in inline markdown, which holds no block, so
-//     goldmark reads it as the paragraph's text. Its author wrote a block, and storing the line as
-//     text would drop the block without a word - an ask that asks nobody (LEGION-416). A line that
-//     escapes the opening (`\:::`) or writes it in code is text on purpose and never matches; the
-//     paragraph's first line is the typed block itself wherever a block can open, and in inline
-//     markdown the text a replace writes on purpose. A line opening with another space character -
-//     a no-break space a rendering can carry raw - is text.
+//     and those that end it trimmed: a three-colon typed block opening (`:::name{…}`) on a line
+//     after the paragraph's first is refused, by its number, quoting the line without those spaces
+//     and tabs. goldmark keeps the spaces and tabs that end every line of a paragraph but its
+//     last, and they end an opening as nothing at all (ParseTypedDirectiveOpen), so a line with
+//     them is refused as the same line without them is. A typed block opens only on a line of its
+//     own less than four columns past its container's lines, and this one continues the paragraph
+//     instead, four or more columns past its containers' prefixes, or in inline markdown, which
+//     holds no block, so goldmark reads it as the paragraph's text. Its author wrote a block, and
+//     storing the line as text would drop the block without a word - an ask that asks nobody. A
+//     line that escapes the opening (`\:::`) or writes it in code is text on purpose and never
+//     matches; the paragraph's first line is the typed block itself wherever a block can open, and
+//     in inline markdown the text a replace writes on purpose. A line opening with another space
+//     character - a no-break space a rendering can carry raw - is text.
 //   - As the browser editor's parser reads it: that parser takes the paragraph's source from where
 //     its text starts to where it ends, and each line of it with the whitespace it opens with
 //     trimmed, so a line continuing the paragraph refuses it however far in it stands, while a
@@ -542,7 +580,7 @@ func directiveNameByte(char byte) bool {
 func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine int) (string, bool) {
 	for index := range lines.Len() {
 		segment := lines.At(index)
-		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), "\n")
+		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), " \t\n")
 		if index > 0 && paragraphTypedOpening.Match(written) {
 			number := firstLine + bytes.Count(source[:segment.Start], []byte("\n"))
 			return fmt.Sprintf("line %d, %q, continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text", number, written), true
@@ -553,18 +591,25 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 			start = lines.At(index - 1).Stop
 		}
 		read := string(bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace))
-		switch {
-		case read == ":::" || paragraphTypedOpening.MatchString(read):
-			// Text to that parser.
-		case strings.HasPrefix(read, ":::"):
-			return malformedDirectiveReason, true
-		default:
-			if reason, ok := unsupportedDirectiveReason(read); ok {
-				return reason, true
-			}
+		if reason, ok := browserLineReason(read); ok {
+			return reason, true
 		}
 	}
 	return "", false
+}
+
+// browserLineReason is the browser editor's parser's refusal of a paragraph line, read, as that
+// parser reads it, with the whitespace it opens with trimmed: it reads `:::` alone and a
+// three-colon typed block opening as text, and refuses any other line opening with three colons,
+// a four-colon opening a block would open with included, and a leaf or text directive.
+func browserLineReason(read string) (string, bool) {
+	switch {
+	case read == ":::" || paragraphTypedOpening.MatchString(read):
+		return "", false
+	case strings.HasPrefix(read, ":::"):
+		return malformedDirectiveReason, true
+	}
+	return unsupportedDirectiveReason(read)
 }
 
 // jsWhitespace reports whether JavaScript's String.prototype.trim / trimStart takes char off: the

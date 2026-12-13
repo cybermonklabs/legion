@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
-# edited-migrations-base picks the base the edited-migrations check and the pmdoc differential
-# compare a run's tree with (.github/workflows/ci-job-envoy-go-build.yaml, the step "Write the
-# migration base the edited-migrations check and the pmdoc differential compare with"), fetches it
-# into the checkout, and prints its sha, which that step writes as its base output for both checks.
-# actions/checkout leaves the tree one commit deep, and both checks read the base's files with git,
-# so fetch it before they run.
-# ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
-# request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
-# its diff, and hands the base it prints to bazel/bazel-select.sh plan as BASE, the commit
-# bazel/affected.sh compares the head with
+# edited-migrations-base picks the base the edited-migrations check, migration lint and pmdoc
+# differential compare a run's tree with (.github/workflows/ci-job-envoy-go-build.yaml, the step
+# with id migration-base), fetches it into the checkout, and prints its sha, which that step writes
+# as its base output for all three checks. actions/checkout leaves the tree one commit deep, and
+# each check reads the base with git, so fetch it before they run.
+# That file's readme-guard job runs it too (the step "Write the base the README guard compares
+# with"), for the guard, which reads the base's README and builds its server.
+# ci.yaml's changes job runs it too, on a pull request, on a merge group and on a dispatch, and
+# hands the base it prints to bazel-shards plan as --base, the commit bazel-diff compares the head
+# with on pull requests and history checks read on every run
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
-# lint job's step "Find main's commit under this merge group" runs it once for the daemon API
-# contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
-# its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
-# reads the base's clone baseline, and .github/scripts/merge-group-entries.sh lists the pull
+# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. Both legs of
+# envoy-go-race's store unit run it too (.github/workflows/ci-job-envoy-go-race.yaml, the step
+# "Fetch the base the apply-order test compares with"), and hand the base to the Dispatch store's
+# apply-order test as DISPATCH_MIGRATION_BASE beside DISPATCH_MIGRATION_HEAD, both read with git.
+# On a merge group the lint job's step "Find main's commit under this merge group" runs it once
+# for the daemon API contract check and the ShellCheck step, the tool-fallback job checks the
+# base it prints out for its negative control, dispatch-ui's clone gate
+# (packages/dispatch/web/scripts/clone-gate.ts) reads the base's clone baseline, and
+# .github/scripts/merge-group-entries.sh lists the pull
 # requests from it to the group's head for the two checks that read them: priority-conflicts.sh,
 # which runs that script in a repository it fetched, and find-pr-payload.sh, through which the
 # pr-title job checks each one's text.

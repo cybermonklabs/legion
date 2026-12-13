@@ -39,7 +39,7 @@ import (
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
 func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string) comparison {
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+	heads, err := c.headsAttributedTo(ctx, issueKey)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
 		return noBases(model.ReasonReadFailed)
@@ -64,20 +64,31 @@ func (c *comparisonReader) headBases(ctx context.Context, issueKey, scope string
 	return noBases(c.nothingReason(ctx, issueKey))
 }
 
-// mergedInOrder reports whether heads, the merged pull request heads of an issue none of whose
-// pull requests is open, can be ordered by when each merged: it asks the read's fill
-// (fillMergeTimes, over the reader's memo fills) and gives each head the time of its merge the
-// fill holds, so pullRequestBases orders them as the fill does.
+// headsAttributedTo is delivery.Attributor.HeadsAttributedTo of issueKey, kept once it answers,
+// since the request writes no head row: headBases and ciHeadsOf share the rows. A failed read is
+// kept by neither, so the next caller reads again and handles its own failure. No reader writes
+// into the rows it is given.
+func (c *comparisonReader) headsAttributedTo(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
+	if heads, held := c.attributed[issueKey]; held {
+		return heads, nil
+	}
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	c.attributed[issueKey] = heads
+	return heads, nil
+}
+
+// mergedInOrder reports whether heads' stored merge times can order them. A missing time leaves
+// them unordered, and owes a background read of its row where a rule older than this build's last
+// judged it (mergesOrdered).
 func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.AttributedHead) bool {
 	rows := make([]delivery.MergeTime, len(heads))
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	ordered := c.server.fillMergeTimes(ctx, c.fills, rows)
-	for index := range heads {
-		heads[index].MergedAt = rows[index].MergedAt
-	}
-	return ordered
+	return c.mergesOrdered(ctx, rows)
 }
 
 // repositoryHeads is the rows of heads, the pull request heads of one issue as

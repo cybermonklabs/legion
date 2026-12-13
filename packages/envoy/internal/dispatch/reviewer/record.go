@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Kind is the kind of a text the component reads.
@@ -64,6 +65,10 @@ type Document struct {
 	Name string
 	// Markdown is the whole document, at the version the record reads.
 	Markdown string
+	// SchemaVersion is the schema version that version declares, 0 for none, read for the
+	// document the text stands in (Holds). Nothing parses the issue's primary document, whose
+	// SchemaVersion is left 0.
+	SchemaVersion int
 	// Holds is whether the text stands in the document: the document itself, a decision block
 	// of it, or an ask or a comment anchored in it. Where it does not, the document is the
 	// issue's primary document, which a record reads for a text that stands in no document.
@@ -72,6 +77,14 @@ type Document struct {
 	// the text is anchored to. The record shows the document around the first of them it
 	// finds, and from its start where it finds neither.
 	BlockID, Quote string
+}
+
+// admit admits the version the record reads by the schema version it declares
+// (versions.Stored.Admit), which each parse of Markdown that can refuse calls first: a version
+// that declares one this build does not read is refused as an element this build does not know,
+// before any parse.
+func (d Document) admit() error {
+	return versions.Stored{SchemaVersion: d.SchemaVersion}.Admit()
 }
 
 // Record is Dispatch's record of one text: every input of a model call about the
@@ -195,12 +208,6 @@ func Author(actor model.Actor, writer string) string {
 	return actor.Kind
 }
 
-// queryer is what BuildRecord reads through: the store's pool, or a transaction.
-type queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // BuildRecord reads the record of subject's text from database: the text's thread, the document
 // it stands in (or the issue's primary document), the issue's title, its decisions document, the
 // comments and messages the writer session wrote on the issue, the project's name for a project
@@ -239,7 +246,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
 		}
-		blockQuestion(&record.Text, document.Markdown, subject.BlockID)
+		blockQuestion(&record.Text, document)
 	}
 	if issueKey != "" {
 		if err := readIssue(ctx, q, issueKey, at, &record); err != nil {
@@ -332,7 +339,7 @@ func timeBound(at time.Time) *time.Time {
 
 // askThread is the ask subject.AskID with the comments on it, oldest first, before at: the ask
 // itself where the text is not that ask, and never the text's own row.
-func askThread(ctx context.Context, q queryer, subject Subject, at *time.Time) ([]Entry, error) {
+func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
 		select * from (
 			select 'ask' as kind, author, question as text, options, created_at from asks
@@ -370,7 +377,7 @@ type commentAnchor struct{ documentID, quote string }
 // commentThread is the comment thread subject.ReplyTo is in, oldest first, before at: every
 // comment from the thread's first down through the replies, and where that first comment stands
 // in a document.
-func commentThread(ctx context.Context, q queryer, subject Subject, at *time.Time) ([]Entry, commentAnchor, error) {
+func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, commentAnchor, error) {
 	var anchor commentAnchor
 	rows, err := q.Query(ctx, `
 		with recursive up as (
@@ -415,7 +422,7 @@ func commentThread(ctx context.Context, q queryer, subject Subject, at *time.Tim
 }
 
 // messageThread is the message thread subject.InReplyTo is in, oldest first, before at.
-func messageThread(ctx context.Context, q queryer, subject Subject, at *time.Time) ([]Entry, error) {
+func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
 		with recursive up as (
 			select id, in_reply_to, 0 as depth from messages where id = $1::uuid
@@ -477,37 +484,51 @@ func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []b
 // documentOwner is the issue or the project a document belongs to.
 type documentOwner struct{ issueKey, projectKey string }
 
-// versionAt is the Markdown of the newest version of the document a.id written at or before $2
-// (no bound where $2 is null), "" where it has none.
-const versionAt = `coalesce((select v.markdown from artifact_versions v
+// versionAtRows selects, from the versions of the document a.id (artifact_versions, aliased v),
+// the newest written at or before $2 (no bound where $2 is null): at most that one row.
+const versionAtRows = `from artifact_versions v
 	where v.artifact_id = a.id and ($2::timestamptz is null or v.created_at <= $2)
-	order by v.number desc limit 1), '')`
+	order by v.number desc limit 1`
 
-// blockQuestion gives text, a decision block's, the block's question as the document's markdown
+// versionAt is the Markdown of the version versionAtRows selects, "" where the document has none.
+var versionAt = `coalesce((select ` + versions.TextOf("v") + ` ` + versionAtRows + `), '')`
+
+// blockQuestion gives text, a decision block's, the block's question as document's Markdown
 // holds it (docs.AskBlockQuestionMarkdown): with the pictures, the links and the marks the ask's
 // row leaves out, so every rule of what a rewrite keeps weighs them (Preserve) and the rewrite
 // writes them back (the server's rewriteDecisionBlock). It leaves every other kind's text as it
-// is, and keeps the ask row's wording when the version read does not hold the block or cannot be
-// read as a document.
-func blockQuestion(text *Text, markdown, blockID string) {
-	if text.Kind != KindDecisionBlock || blockID == "" {
+// is, and keeps the ask row's wording when the version read declares a schema version this build
+// does not read, does not hold the block, or cannot be read as a document.
+func blockQuestion(text *Text, document Document) {
+	if text.Kind != KindDecisionBlock || document.BlockID == "" {
 		return
 	}
-	question, err := docs.AskBlockQuestionMarkdown(markdown, blockID)
+	if document.admit() != nil {
+		return
+	}
+	question, err := docs.AskBlockQuestionMarkdown(document.Markdown, document.BlockID)
 	if err != nil {
 		return
 	}
 	text.Body = question
 }
 
-// readDocument is the document id at at, and its owner.
-func readDocument(ctx context.Context, q queryer, id string, at *time.Time) (Document, documentOwner, error) {
+// readDocument is the document id at at, and its owner: its name and, from the one row of its
+// newest version written at or before at (versionAtRows), that version's Markdown and the schema
+// version it declares (versions.SchemaVersionOf), "" and 0 where the document has no such version.
+func readDocument(ctx context.Context, q store.Queryer, id string, at *time.Time) (Document, documentOwner, error) {
 	var (
 		document Document
 		owner    documentOwner
 	)
-	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), `+versionAt+`
-		from artifacts a where a.id = $1::uuid`, id, at).Scan(&document.Name, &owner.issueKey, &owner.projectKey, &document.Markdown)
+	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, ''),
+			coalesce(newest.text, ''), coalesce(newest.declared, 0)
+		from artifacts a
+		left join lateral (
+			select `+versions.TextOf("v")+` as text, `+versions.SchemaVersionOf("v")+` as declared
+			`+versionAtRows+`
+		) newest on true
+		where a.id = $1::uuid`, id, at).Scan(&document.Name, &owner.issueKey, &owner.projectKey, &document.Markdown, &document.SchemaVersion)
 	if err != nil {
 		return Document{}, documentOwner{}, fmt.Errorf("reviewer: read document %s: %w", id, err)
 	}
@@ -516,7 +537,7 @@ func readDocument(ctx context.Context, q queryer, id string, at *time.Time) (Doc
 
 // readIssue reads into record the issue's title, its primary document where the record has no
 // document, and its decisions document.
-func readIssue(ctx context.Context, q queryer, key string, at *time.Time, record *Record) error {
+func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) error {
 	if err := q.QueryRow(ctx, `select title from issues where key = $1`, key).Scan(&record.IssueTitle); err != nil {
 		return fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
@@ -548,7 +569,7 @@ func readIssue(ctx context.Context, q queryer, key string, at *time.Time, record
 
 // writerTexts are the comments and messages subject.Writer wrote on the issue key, and on its
 // documents, before at, oldest first: its newest writerTextsLimit.
-func writerTexts(ctx context.Context, q queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {
+func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {
 	if subject.Writer == "" {
 		return nil, nil
 	}

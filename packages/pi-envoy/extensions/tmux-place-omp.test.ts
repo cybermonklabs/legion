@@ -11,7 +11,10 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
 
 // Where a session sits in tmux, as the real Oh My Pi reports it (envoy-client's `readTmuxPlace`,
@@ -57,15 +60,21 @@ const WINDOW_NAME = "the-window";
 const WINDOW_INDEX = 4;
 const PANE_INDEX = 1;
 
+/** The case's tmux socket goes in a directory of its own, made under TMPDIR when its path fits there
+ *  and under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the 107 bytes a
+ *  socket path holds on Linux (`socketPathRefusal`), and tmux refuses it. The maker names a
+ *  directory <prefix>-XXXXXX. */
+const TMUX_PREFIX = "tmux-place-sock";
+const tmuxDirectory = temporaryDirectories(TMUX_PREFIX, {
+  root: socketRoot("tmux-place-omp.test.ts's tmux server", (parent) =>
+    socketPathRefusal(path.join(parent, `${TMUX_PREFIX}-XXXXXX`, "tmux.sock"))
+  ),
+});
+
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
-
-/** `value` as one word of the shell tmux runs a pane's command through. */
-function quote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 /**
  * Runs one tmux command on the case's server, resolving with its stdout and failing on its
@@ -143,13 +152,13 @@ function paneCommand(options: {
     options.workspace,
   ];
   return [
-    `printf '%s\\n%s\\n' "$TMUX" "$TMUX_PANE" > ${quote(options.environmentFile)}`,
+    `printf '%s\\n%s\\n' "$TMUX" "$TMUX_PANE" > ${shellQuote(options.environmentFile)}`,
     "&& exec env",
     ...Object.entries(sessionEnvironment(options.listener, options.nats)).map(
-      ([name, value]) => `${name}=${quote(value)}`
+      ([name, value]) => `${name}=${shellQuote(value)}`
     ),
-    ...[options.binary, ...flags].map(quote),
-    `> ${quote(options.log)} 2>&1`,
+    ...[options.binary, ...flags].map(shellQuote),
+    `> ${shellQuote(options.log)} 2>&1`,
   ].join(" ");
 }
 
@@ -272,7 +281,7 @@ test.skipIf(skip)(
     const { root, home, workspace, sessions } = await ompRoot(binary, "tmux-place-omp-", cleanup);
     const { requests, base } = await standin(home, workspace);
 
-    const socket = path.join(root, "tmux.sock");
+    const socket = path.join(tmuxDirectory(), "tmux.sock");
     const environmentFile = path.join(root, "pane-environment");
     const log = path.join(root, "omp.log");
     const environment = paneEnvironment(home, tmux);

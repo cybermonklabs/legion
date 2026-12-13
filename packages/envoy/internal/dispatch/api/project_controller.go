@@ -70,7 +70,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	// Resolve visibility and read the binding from the same fresh snapshot.
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -104,8 +104,11 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var session *string
-	if len(input.Session) == 0 || json.Unmarshal(input.Session, &session) != nil ||
-		(session != nil && (strings.TrimSpace(*session) == "" || strings.TrimSpace(*session) != *session)) {
+	decoded := len(input.Session) > 0 && json.Unmarshal(input.Session, &session) == nil
+	if decoded && session != nil {
+		warnOfALoneCR(r, "session", *session)
+	}
+	if !decoded || (session != nil && (strings.TrimSpace(*session) == "" || strings.TrimSpace(*session) != *session)) {
 		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID or null")
 		return
 	}

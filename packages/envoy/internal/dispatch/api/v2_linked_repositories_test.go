@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,7 +25,7 @@ func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/checks: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	return issueResults{Issue: issue, Checks: decodeBody[page[model.CheckBlock]](t, response).Items}
+	return issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
 }
 
 // A result at the head of a pull request the issue links in another repository is taken by POST
@@ -70,7 +71,18 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	linked.mu.Lock()
 	linked.heads["acme/tools@"+linkedCommit] = 7
 	linked.mu.Unlock()
-	read := readChecksV2(t, handler, issue)
+	before := len(linked.requests())
+	first := readChecksV2(t, handler, issue)
+	if stands := standsAt(t, first, "k1", result.ID, "the unread linked head on /api/v2", model.CommitUnknown, false); stands.Reason != model.ReasonReadFailed {
+		t.Fatalf("the unread linked commit stands %+v, want read_failed", stands)
+	}
+	if sent := len(linked.requests()) - before; sent != 0 {
+		t.Fatalf("the /api/v2 read sent GitHub %d requests, want none", sent)
+	}
+	var read issueResults
+	readOnceOwedReadsLand(t, handler.(comparisonTestHandler).server, func() {
+		read = readChecksV2(t, handler, issue)
+	})
 	stands := standsAt(t, read, "k1", result.ID, "a before_merge result at the linked pull request's head, read through /api/v2",
 		model.CommitAtBasis, false)
 	if basis := stands.Basis; basis == nil || basis.Kind != model.CheckBasisPullRequest || basis.Repo != "acme/tools" ||

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -13,10 +14,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,13 +111,16 @@ const (
 	relatedBlankTextMissing    = "the text holds no word to search for"
 	relatedSearchFailedMissing = "the search behind it failed"
 	relatedCancelledMissing    = "the request that ran it ended before the check finished"
+	// relatedAccessTimedOut opens the text of a check whose caller's access did not answer within
+	// its allowance (relatedInput.viewer), the allowance itself following.
+	relatedAccessTimedOut = "the read of the caller's access did not answer within "
 )
 
 // errRelatedAllowanceEnded is the cause a check's allowance context ends with when its own
 // deadline fires. A check whose context ended with any other cause stopped because the request
 // that ran it ended first - its client leaving, for a write sent without an Idempotency-Key; for a
 // keyed write, whose context no client's leaving ends (keyedWrites), the keyed run's own bound,
-// keyedHandlerLimit - which says nothing of how long the search takes, so it is recorded as
+// IdempotencyRunLimit - which says nothing of how long the search takes, so it is recorded as
 // cancelled rather than timeout (GET /api/v1/related-checks counts only timeout as skipped for
 // time).
 var errRelatedAllowanceEnded = errors.New("the related-item check's allowance ended")
@@ -144,7 +149,7 @@ func (s *server) relatedBounds(ctx context.Context) (context.Context, context.Ca
 
 // relatedCheckNotRun answers, and records unless input.record is false, a check its route decided
 // not to make (reason and text say why), so that write's result still says no check was made.
-func (s *server) relatedCheckNotRun(ctx context.Context, input relatedInput, reason, text string) *model.Suggestions {
+func (s *server) relatedCheckNotRun(ctx context.Context, input relatedInput, reason, text string) *displaymodel.Suggestions {
 	suggestions := notMadeSuggestions(text)
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{
@@ -156,14 +161,14 @@ func (s *server) relatedCheckNotRun(ctx context.Context, input relatedInput, rea
 }
 
 // notMadeSuggestions is the answer of a check that was not made; text says why.
-func notMadeSuggestions(text string) *model.Suggestions {
-	return &model.Suggestions{Outcome: relatedNotMade, Related: []model.WriteSuggestion{}, Missing: text}
+func notMadeSuggestions(text string) *displaymodel.Suggestions {
+	return &displaymodel.Suggestions{Outcome: relatedNotMade, Related: []displaymodel.WriteSuggestion{}, Missing: text}
 }
 
 // withSuggestions wraps a write's payload with its advice carrying the check's result, or, when
 // writeAdvice answered nil (a project document has no issue state, or the write-advice read
 // failed), with suggestionsOnlyAdvice: every issue and ask write answers its check.
-func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Suggestions) any {
+func withSuggestions(payload any, advice *writeAdvice, suggestions *displaymodel.Suggestions) any {
 	if advice != nil {
 		advice.Suggestions = suggestions
 		return withAdvice(payload, advice)
@@ -197,14 +202,28 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 // Each check reads and records under a connection mark of its own (store.ForConcurrentRead): on
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
 // and records (store.ErrNestedAcquire).
+//
+// viewer resolves the edit's live caller, credential and all: every check offers only items of
+// the projects it may read now, and where that cannot be read the check answers it was not made.
 func (s *server) decisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
+	viewer func(context.Context) (model.Viewer, error),
 ) []decisionBlockCheck {
 	if len(blocks) == 0 {
 		return nil
 	}
 	bounded, cancel, _ := s.relatedBounds(ctx)
 	defer cancel()
+	// Give the shared viewer read its own connection mark before any checks or overflow
+	// records start. They run concurrently, so using bounded's mark could make one of
+	// their open cursors look like a nested acquisition by the viewer read.
+	viewerCtx, viewerCtxErr := store.ForConcurrentRead(bounded)
+	resolveViewer := sync.OnceValues(func() (model.Viewer, error) {
+		if viewerCtxErr != nil {
+			return model.Viewer{}, viewerCtxErr
+		}
+		return viewer(viewerCtx)
+	})
 	checks := make([]decisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
 	var running sync.WaitGroup
@@ -218,6 +237,7 @@ func (s *server) decisionBlockChecks(
 		input := relatedInput{
 			project: artifact.Project, text: block.Question, title: block.Question,
 			source: source, question: true, record: true,
+			viewer: func(context.Context) (model.Viewer, error) { return resolveViewer() },
 		}
 		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
@@ -291,6 +311,29 @@ type relatedInput struct {
 	// record writes the check's records: write_suggestions rows for an issue or ask source and one
 	// related_checks row. The no-write route leaves it false.
 	record bool
+	// trees says the caller sent `Dispatch-Trees: 1` (wantsDisplayTrees), so each snippet an item
+	// carries comes with its tree (relatedSearch). answerRelated sets it from the request
+	// (wantsDisplayTrees), and a write's own check leaves it false and computes no tree.
+	trees bool
+	// viewer resolves what the check's caller may read under the check's allowance. Every
+	// statement holds its rows to those projects; a failed or timed-out read makes no check.
+	viewer func(context.Context) (model.Viewer, error)
+}
+
+// fixedRelatedViewer adapts a viewer already resolved by the route to a check's callback.
+func fixedRelatedViewer(viewer model.Viewer) func(context.Context) (model.Viewer, error) {
+	return func(context.Context) (model.Viewer, error) { return viewer, nil }
+}
+
+// relatedCheckOf is relatedCheck for the caller of r, a write whose check rides its answer: the
+// check offers only items of the projects that caller may read now (callerViewer, read under the
+// check's allowance: relatedInput.viewer), and a caller whose access cannot be read in time
+// is answered, and recorded, as a check not made.
+func (s *server) relatedCheckOf(r *http.Request, input relatedInput) *displaymodel.Suggestions {
+	input.viewer = func(ctx context.Context) (model.Viewer, error) {
+		return s.callerViewer(r.WithContext(ctx))
+	}
+	return s.relatedCheck(r.Context(), input)
 }
 
 // relatedRecord is what the related_checks row of one check holds besides its source and what
@@ -307,18 +350,18 @@ type relatedRecord struct {
 // relatedStage is one search stage's answer and how long it took from the stages' start (stage 1
 // starts with the term selection, stage 2 with the embedding, both at once).
 type relatedStage struct {
-	response model.SearchResponse
+	response displaymodel.SearchResponse
 	err      error
 	reason   string // stage 2's reason for keywords only when it did not answer
 	// cross is where stage 2's cross-project leg hands over what it found, nil where no leg
 	// runs. The stage answers without waiting for it; the check waits for it, through its grace
 	// (awaitCrossProject).
-	cross <-chan []model.SearchResult
+	cross <-chan []displaymodel.SearchResult
 	// otherProjects is what that wait got: the answered questions of the other projects
 	// (relatedOtherProjects), empty for every check whose write is not a question and for a leg
 	// that failed, overran its grace or found nothing. It never decides whether the stage
 	// answered: response stands whatever this holds.
-	otherProjects []model.SearchResult
+	otherProjects []displaymodel.SearchResult
 	took          time.Duration
 }
 
@@ -348,7 +391,7 @@ type relatedPick struct {
 // (input.question) and whose meaning stage answered also carries OtherProjects, the answered
 // questions of the other projects nearest it in meaning (relatedMeaningStage). Unless record is
 // false it then records what it offered and how it went (recordRelatedChecks).
-func (s *server) relatedCheck(ctx context.Context, input relatedInput) *model.Suggestions {
+func (s *server) relatedCheck(ctx context.Context, input relatedInput) *displaymodel.Suggestions {
 	started := s.clock().Now()
 	suggestions, record := s.runRelatedCheck(ctx, input, started)
 	record.totalMS = int(s.clock().Now().Sub(started).Milliseconds())
@@ -362,39 +405,66 @@ func (s *server) relatedCheck(ctx context.Context, input relatedInput) *model.Su
 // fields, all but the total time.
 func (s *server) runRelatedCheck(
 	ctx context.Context, input relatedInput, started time.Time,
-) (*model.Suggestions, relatedRecord) {
+) (*displaymodel.Suggestions, relatedRecord) {
 	bounded, cancel, allowance := s.relatedBounds(ctx)
 	defer cancel()
 	record := relatedRecord{project: input.project, terms: []string{}}
-	suggestions := &model.Suggestions{Related: []model.WriteSuggestion{}}
-	notMade := func(reason, text string) (*model.Suggestions, relatedRecord) {
+	suggestions := &displaymodel.Suggestions{Related: []displaymodel.WriteSuggestion{}}
+	notMade := func(reason, text string) (*displaymodel.Suggestions, relatedRecord) {
 		suggestions.Outcome, suggestions.Missing = relatedNotMade, text
 		record.reason = reason
 		return suggestions, record
 	}
 	timedOut := "the search behind it did not answer within " + allowance.String()
-	// callerGone reports a check stopped by its request going away, not by the allowance: an
-	// ask block's checks run under the edit's one allowance, which ends theirs with the same
-	// cause as their own.
-	callerGone := func() bool {
-		return bounded.Err() != nil && !errors.Is(context.Cause(bounded), errRelatedAllowanceEnded)
+	// callerGone reports that end, a context the check runs under, ended because the request that
+	// ran the check went away, not because the allowance ran out. An ask block's checks run under
+	// the edit's one allowance, which ends theirs with the same cause as their own.
+	callerGone := func(end context.Context) bool {
+		return end.Err() != nil && !errors.Is(context.Cause(end), errRelatedAllowanceEnded)
 	}
-	// ended answers a check whose allowance context is done: timed out (missing says what did not
-	// answer) when the allowance ran out, cancelled when the request went away first.
-	ended := func(missing string) (*model.Suggestions, relatedRecord) {
-		if callerGone() {
+	// endedBy answers a check after end, a context it runs under, has ended: timed out (missing
+	// says what did not answer) when the allowance ran out, cancelled when the request went away
+	// first.
+	endedBy := func(end context.Context, missing string) (*displaymodel.Suggestions, relatedRecord) {
+		if callerGone(end) {
 			return notMade(relatedReasonCancelled, relatedCancelledMissing)
 		}
 		return notMade(relatedReasonTimeout, missing)
 	}
+	ended := func(missing string) (*displaymodel.Suggestions, relatedRecord) { return endedBy(bounded, missing) }
 	// searchFailed answers a stage 1 read that failed: ended when the allowance context was done
 	// by then, failed otherwise.
-	searchFailed := func(err error) (*model.Suggestions, relatedRecord) {
+	searchFailed := func(err error) (*displaymodel.Suggestions, relatedRecord) {
 		slog.Warn("dispatch: related-item check not made", "error", err)
 		if bounded.Err() != nil {
 			return ended(timedOut)
 		}
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
+	}
+
+	// Read the caller's access under the allowance, before any project search.
+	if input.viewer == nil {
+		return searchFailed(errors.New("related check viewer was not supplied"))
+	}
+	viewer, err := input.viewer(bounded)
+	switch {
+	case err != nil && bounded.Err() != nil:
+		slog.Warn("dispatch: related-item check not made", "error", err)
+		return ended(relatedAccessTimedOut + allowance.String())
+	case err != nil && ctx.Err() != nil:
+		// An edit's ask blocks share one read of the caller's access, made under the edit's
+		// allowance (decisionBlockChecks), an ancestor of ctx and so of bounded. The read can
+		// answer that allowance's end before bounded has taken it, since a context ends its
+		// children only after its own Done has closed; ctx has ended by then, and its cause tells
+		// the allowance from the request going away.
+		slog.Warn("dispatch: related-item check not made", "error", err)
+		return endedBy(ctx, relatedAccessTimedOut+allowance.String())
+	case err != nil:
+		slog.Warn("dispatch: related-item check not made", "error", err)
+		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
+	}
+	if err := requireSearchViewer(viewer); err != nil {
+		return searchFailed(err)
 	}
 
 	if record.project == "" {
@@ -432,7 +502,7 @@ func (s *server) runRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.goReadWorker(func() {
+	s.goReadWorker(keywordCtx, func() {
 		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
@@ -441,9 +511,9 @@ func (s *server) runRelatedCheck(
 		case len(pick.terms.Terms) == 0:
 			// Every lexeme was dropped (too common, noise, or held by the source alone): no
 			// keyword matches anything, so there is no query to run.
-			stage.response = model.SearchResponse{Results: []model.SearchResult{}, Limit: suggestionSearchDepth}
+			stage.response = displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, pick.terms, excluded)
+			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, viewer, pick.terms, excluded, input.trees)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -502,8 +572,8 @@ func (s *server) runRelatedCheck(
 		// relatedMeaningStage hands the leg's answer over on the stage it answers
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
-		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded)
+		s.goReadWorker(meaningRead, func() {
+			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded, input.trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -570,7 +640,7 @@ func (s *server) runRelatedCheck(
 	endMeaning()
 	// A meaning stage cut short by the request going away did not time out, and nobody waits on
 	// the keyword stage's answer.
-	if callerGone() {
+	if callerGone(bounded) {
 		return notMade(relatedReasonCancelled, relatedCancelledMissing)
 	}
 	if answered {
@@ -637,9 +707,9 @@ func (s *server) runRelatedCheck(
 // The stage holds a relatedMeaningSlot during embedding and the meaning statement,
 // not while it waits for keyword terms. If admission or the statement outlasts the
 // allowance, the check returns keyword results. decisionBlockChecks describes the
-// queue when one edit contains several questions.
+// queue when one edit contains several questions. trees is relatedInput.trees.
 func (s *server) relatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string,
+	ctx, crossRead context.Context, project, text string, viewer model.Viewer, pick *relatedPick, excluded []string, trees bool,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
 		if ctx.Err() != nil || searchStatementEnded(err) {
@@ -659,14 +729,14 @@ func (s *server) relatedMeaningStage(
 	if err != nil {
 		return failed(relatedReasonEmbedFailed, err)
 	}
-	var cross chan []model.SearchResult
+	var cross chan []displaymodel.SearchResult
 	if crossRead != nil {
 		// The leg runs on crossRead, a mark of the meaning context, which the check ends once
 		// its wait for the leg is over: an overrunning query then gives its pool connection
 		// back at the grace rather than at the meaning deadline.
-		cross = make(chan []model.SearchResult, 1)
-		s.goReadWorker(func() {
-			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity())
+		cross = make(chan []displaymodel.SearchResult, 1)
+		s.goReadWorker(crossRead, func() {
+			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				slog.Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
@@ -691,7 +761,7 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
+	response, err := s.relatedMeaningSearch(ctx, project, viewer, pick.terms, vector, excluded, trees)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -722,7 +792,7 @@ func crossProjectDropReason(ctx context.Context, err error) string {
 // The leg's answer and the end of the grace can be ready together, and Go then picks between
 // them at random; an answer that is already there when the grace ends is taken, as
 // runRelatedCheck takes the stage's own.
-func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []model.SearchResult) []model.SearchResult {
+func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []displaymodel.SearchResult) []displaymodel.SearchResult {
 	grace, endGrace := s.clock().WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
 	defer endGrace()
 	select {
@@ -746,17 +816,17 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.
 func (s *server) relatedMeaningSearch(
-	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
-) (model.SearchResponse, error) {
-	tx, err := s.beginMeaningScan(ctx)
+	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string, trees bool,
+) (displaymodel.SearchResponse, error) {
+	tx, err := s.beginMeaningScan(ctx, false)
 	if err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded, trees,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
@@ -789,16 +859,20 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // the meaning query's further three ($9 the vector, $10 searchMeaningFloor, $11 the embedder's
 // identity), none for the keyword query, then the chosen lexemes and their idf, the keyword
 // arms' weights. An empty tsquery (no term chosen) matches nothing, so the meaning query then
-// ranks by meaning alone.
+// ranks by meaning alone. viewer is what the check's caller may read now (relatedInput.viewer),
+// which the statement binds last, as q.viewer.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they are its last
-// parameter, which is why that filter reads $11 of the keyword statement and $14 of the meaning
-// one; with none, the statement is the one without the filter.
+// parameter but the two below, which is why that filter reads $11 of the keyword statement and
+// $14 of the meaning one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
-	ctx context.Context, q queryer, statement relatedStatement, project string, picked relatedTerms,
-	excluded []string, meaning ...any,
-) (model.SearchResponse, error) {
+	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
+	excluded []string, trees bool, meaning ...any,
+) (displaymodel.SearchResponse, error) {
+	if err := requireSearchViewer(viewer); err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	snippetTerm := ""
 	if len(picked.Terms) > 0 {
 		snippetTerm = cmp.Or(picked.Terms[0].Surface, picked.Terms[0].Lexeme)
@@ -815,21 +889,23 @@ func (s *server) relatedSearch(
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
 	}
-	// The acting credential, last of the parameters each statement declares. The check runs off
-	// the write that triggered it, on a context of its own and with no credential of that
-	// writer's to hand, so it reads as one that proves no author (graphstore.ProvesAuthor): a
-	// node reserved for its author is suggested to nobody, which is the answer that can mislead
-	// no reader.
-	args = append(args, refs.VisibilityArg(model.Actor{}))
+	// The acting credential, and then the caller's viewer, last of the parameters each statement
+	// declares. The check runs off the write that triggered it, on a context of its own and with no
+	// credential of that writer's to hand, so it reads as one that proves no author
+	// (graphstore.ProvesAuthor): a node reserved for its author is suggested to nobody, which is
+	// the answer that can mislead no reader. The viewer was read from the caller's credential
+	// before the check began, so the check offers no item of a project the caller may not read.
+	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
 	// A document hit's link opens the document with these words highlighted.
-	// A write's related-item check shows no snippet tree: nothing reads one, and the trees are
-	// the dashboard's to ask for.
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, false)
+	// The snippet carries its tree for a caller that asked for the trees (relatedInput.trees),
+	// which of the reads that run this check is the dashboard's alone: a write's own check asks
+	// for none and pays for none.
+	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
 }
 
 // relatedSearchQuery is Suggestions.SearchQuery: the best relatedSearchQueryTerms chosen terms,
@@ -873,9 +949,9 @@ func milliseconds(d time.Duration) *int {
 // comment fills one place, not three. Related then takes the best suggestionRelatedCount in
 // relatedItemRank's order, keeping the search's order within each rank.
 func (s *server) fillRelatedItems(
-	ctx context.Context, input relatedInput, results []model.SearchResult, suggestions *model.Suggestions,
+	ctx context.Context, input relatedInput, results []displaymodel.SearchResult, suggestions *displaymodel.Suggestions,
 ) {
-	candidates := make([]model.SearchResult, 0, len(results))
+	candidates := make([]displaymodel.SearchResult, 0, len(results))
 	for _, result := range results {
 		if !input.excludes(result) {
 			candidates = append(candidates, result)
@@ -903,7 +979,7 @@ func (s *server) fillRelatedItems(
 	// place. Same trade - an ask row carries a state a document row has none of - on an owner
 	// that has no issue row to fall back on.
 	seen := map[string]int{}
-	related := make([]model.SearchResult, 0, len(candidates))
+	related := make([]displaymodel.SearchResult, 0, len(candidates))
 	for _, result := range candidates {
 		owner := result.Owner.Kind + ":" + cmp.Or(result.Owner.Key, result.Owner.ArtifactID)
 		at, held := seen[owner]
@@ -916,7 +992,7 @@ func (s *server) fillRelatedItems(
 			related[at] = result
 		}
 	}
-	slices.SortStableFunc(related, func(a, b model.SearchResult) int {
+	slices.SortStableFunc(related, func(a, b displaymodel.SearchResult) int {
 		return cmp.Compare(relatedItemRank(a), relatedItemRank(b))
 	})
 	picked := related[:min(len(related), suggestionRelatedCount)]
@@ -936,7 +1012,7 @@ func (s *server) fillRelatedItems(
 // either. The best suggestionOtherProjectCount are kept, each a different ask: the statement
 // already folds an ask matched through more than one window into its best one, and this keeps
 // that true of whatever came back. Only answered asks qualify for this leg.
-func fillOtherProjectItems(input relatedInput, results []model.SearchResult, suggestions *model.Suggestions) {
+func fillOtherProjectItems(input relatedInput, results []displaymodel.SearchResult, suggestions *displaymodel.Suggestions) {
 	seen := make(map[string]bool, suggestionOtherProjectCount)
 	for _, result := range results {
 		if input.excludes(result) || seen[result.ID] {
@@ -981,7 +1057,7 @@ func (s *server) resolveSuggestionProject(ctx context.Context, source suggestion
 // into whenever its words are closer to the new filing's, which they often are (a duplicate
 // restates the bug the way the next duplicate will); the open issue is the one an agent can act
 // on, so done comes last whatever the item is.
-func relatedItemRank(result model.SearchResult) int {
+func relatedItemRank(result displaymodel.SearchResult) int {
 	switch {
 	case closedOwner(result):
 		return 2
@@ -993,11 +1069,11 @@ func relatedItemRank(result model.SearchResult) int {
 }
 
 // closedOwner reports whether result belongs to an issue that is done.
-func closedOwner(result model.SearchResult) bool {
+func closedOwner(result displaymodel.SearchResult) bool {
 	return result.Owner.Kind == "issue" && result.Owner.Status == "done"
 }
 
-func relatedAskStates(ctx context.Context, q queryer, items []model.SearchResult) (map[string]string, error) {
+func relatedAskStates(ctx context.Context, q queryer, items []displaymodel.SearchResult) (map[string]string, error) {
 	var ids []string
 	for _, item := range items {
 		if item.Kind == "ask" {
@@ -1026,8 +1102,8 @@ func relatedAskStates(ctx context.Context, q queryer, items []model.SearchResult
 	return states, nil
 }
 
-func suggestionFromResult(result model.SearchResult, state string) model.WriteSuggestion {
-	item := model.WriteSuggestion{
+func suggestionFromResult(result displaymodel.SearchResult, state string) displaymodel.WriteSuggestion {
+	item := displaymodel.WriteSuggestion{
 		Kind:     result.Kind,
 		Owner:    result.Owner,
 		Artifact: result.Artifact,
@@ -1036,6 +1112,7 @@ func suggestionFromResult(result model.SearchResult, state string) model.WriteSu
 	}
 	if result.Kind != "ask" {
 		item.Snippet = result.Snippet
+		item.SnippetTree = result.SnippetTree
 	} else if state != "" {
 		item.Ask = &model.RelatedAsk{State: state}
 	}
@@ -1045,7 +1122,7 @@ func suggestionFromResult(result model.SearchResult, state string) model.WriteSu
 // suggestedIssueKey is the issue a suggested item's activity would show up on: the item's own
 // key for an issue, its owner's key for anything issue-owned, nil for a project-level document,
 // ask, comment or message that the outcome sweep's direct-activity signal cannot evaluate.
-func suggestedIssueKey(item model.WriteSuggestion) *string {
+func suggestedIssueKey(item displaymodel.WriteSuggestion) *string {
 	if item.Kind == "issue" {
 		return &item.ID
 	}
@@ -1068,7 +1145,7 @@ func nullableText(value string) any {
 // related_checks row.
 type relatedCheckRecord struct {
 	source      suggestionSource
-	suggestions *model.Suggestions
+	suggestions *displaymodel.Suggestions
 	record      relatedRecord
 }
 
@@ -1127,7 +1204,7 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
+	s.retryRecord(ctx, err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, inserts) },
 		"dispatch: related-item check not recorded", "rows", len(inserts))
 }
 
@@ -1144,7 +1221,7 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 // write must be one that can run twice: pgx cancels a statement whose context ends only by a
 // cancel request it sends afterwards, and a lock released before that request arrives lets the
 // first attempt's statement land after all.
-func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *server) retryRecord(ctx context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		slog.Warn(message, logged(err)...)
@@ -1155,7 +1232,8 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		slog.Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.detached.goDetached(func() {
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
+	s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
@@ -1168,12 +1246,10 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 // insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
 // round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
 // learned of a statement on the batch's queued queries, which belongs to the connection that sent
-// it. The rows are no write of the request that ran the check: they record a write that has
-// already committed and marked its key, so they are made outside its transaction, under a context
-// with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
-// marks the request's Idempotency-Key, and a failure is only logged.
+// it. These rows record a write that already committed and marked its key. The commit step
+// can run again here without changing that mark, and a failure is only logged.
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}
@@ -1196,8 +1272,8 @@ func relatedRecordRetryable(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return true
 	}
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && (strings.HasPrefix(pgError.Code, "40") || strings.HasPrefix(pgError.Code, "55"))
+	s := store.ReadSQLState(err)
+	return s.TransactionRollback() || s.ObjectNotInPrerequisiteState()
 }
 
 // persistSuggestions records every item a check offered, so the outcome sweep has something to
@@ -1214,11 +1290,11 @@ func relatedRecordRetryable(err error) bool {
 // ask block's check holds the document block's own id and no ask id. So the role is written
 // for an ask create alone, which is what lets the records route count the writes that offered
 // one by that column (relatedChecksOffersQuery).
-func (s *server) persistSuggestions(ctx context.Context, source suggestionSource, suggestions *model.Suggestions) {
+func (s *server) persistSuggestions(ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions) {
 	type row struct {
 		role string
 		rank int
-		item model.WriteSuggestion
+		item displaymodel.WriteSuggestion
 	}
 	rows := make([]row, 0, len(suggestions.Related)+len(suggestions.OtherProjects))
 	for i, item := range suggestions.Related {

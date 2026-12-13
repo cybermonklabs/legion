@@ -24,10 +24,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // The refusals of the objects a document route's path names (dispatch://INFRA-4071/spec R7).
@@ -113,12 +115,14 @@ const fileUploadPreconditionText = fileReplacementText + " " + uploadPreconditio
 
 // artifactUploadPreconditionText is the guard: the token of
 // live document text, which GET /api/v2/artifacts/{id}?include=text answers, and a file's or a
-// picture's.
+// picture's. A repair of a document outside the Proof schema names none, and is counted apart
+// (noteDocumentRepair).
 const artifactUploadPreconditionText = "To replace a document, precondition {document} names the token " +
 	"GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), " +
 	"which Dispatch checks under the write lock; a replacement naming none is taken for now and counted " +
-	"(envoy_dispatch_document_replacements_unguarded_total on /metrics). " + fileReplacementText + " " +
-	uploadPreconditionRefusalText
+	"(envoy_dispatch_document_replacements_unguarded_total on /metrics). A repair of a document outside the " +
+	"Proof schema has no token to name and is counted apart (envoy_dispatch_document_repairs_total). " +
+	fileReplacementText + " " + uploadPreconditionRefusalText
 
 // artifactUploadRoleText is what the description of an issue's upload says of the documents that
 // play a role on an issue.
@@ -224,15 +228,15 @@ type artifactV2 struct {
 	LatestVersionSize *int       `json:"latest_version_size"`
 	VersionCount      int        `json:"version_count"`
 	// Approval is a document's approval as of its latest version; absent for a file or an image.
-	Approval *artifactApprovalRead `json:"approval,omitempty"`
+	Approval *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
 	// Markdown, Token and Version are a document's canonical markdown, its whole-document token
 	// and the version that markdown is, with include=text (documentText): the newest version whose
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
 	Markdown *string `json:"markdown,omitempty"`
 	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string           `json:"token,omitempty"`
-	Version      *int              `json:"version,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        *string                  `json:"token,omitempty"`
+	Version      *int                     `json:"version,omitempty"`
 	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
 	// no stored version's markdown: the document holds edits no version holds yet (a room's
 	// unsettled typing), or its newest version was rendered by an older build; Version is then the
@@ -244,7 +248,7 @@ type artifactV2 struct {
 	// Asks is each ask block of Markdown, in document order, its state and answer read from its
 	// ask, as the text routes of /api/v1 answer them (artifactText.Asks): with include=text, and
 	// absent for a document with no ask block.
-	Asks []model.TextAsk `json:"asks,omitzero"`
+	Asks []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
 	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
 	// from where include names text too.
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
@@ -276,9 +280,7 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 			row.LatestVersion, row.LatestVersionAt, row.LatestVersionSize = &version.Number, &version.CreatedAt, version.Size
 		}
 	}
-	if artifact.Approval != nil {
-		row.Approval = &artifactApprovalRead{ArtifactApproval: *artifact.Approval}
-	}
+	row.Approval = artifactApprovalWithTree(artifact.Approval)
 	return row
 }
 
@@ -323,6 +325,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		if rows[index].Markdown != nil {
 			reader.text(&rows[index].MarkdownTree, *rows[index].Markdown)
 		}
+		shapeTextAsks(reader, rows[index].Asks)
 	}
 	reader.resolve()
 	return rows, nil
@@ -594,10 +597,10 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 type approvalRequestV2 struct {
 	// Ask is the request's ask, null where nothing is asked: every document it names is approved
 	// at its current version already.
-	Ask        *askWriteV2          `json:"ask"`
-	ArtifactID string               `json:"artifact_id"`
-	Version    int                  `json:"version"`
-	Approval   artifactApprovalRead `json:"approval"`
+	Ask        *askWriteV2                           `json:"ask"`
+	ArtifactID string                                `json:"artifact_id"`
+	Version    int                                   `json:"version"`
+	Approval   displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	// Coverage and CoverageUnread are approvalRequestResponse's.
 	Coverage       []string `json:"coverage"`
 	CoverageUnread bool     `json:"coverage_unread,omitempty"`
@@ -764,15 +767,17 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
 // /api/v1/artifacts/{id}/comments writes (writeComment).
-func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) createArtifactCommentV2(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		owner, ok := s.documentOwnerForHandler(w, r)
+		if !ok {
+			return
+		}
+		s.writeComment(w, r, owner, v2Body[commentInput](r), handle)
 	}
-	owner, ok := s.documentOwnerForHandler(w, r)
-	if !ok {
-		return
-	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
 }
 
 // editArtifactV2 answers POST /api/v2/artifacts/{id}/edits: the edit POST
@@ -815,12 +820,15 @@ type artifactReferencesV2Query struct {
 type artifactReferenceV2 struct {
 	Kind string `json:"kind"`
 	// ID, IssueKey, Project, Excerpt and RefKey are the citing item's, on an item citing the
-	// document.
-	ID       string  `json:"id,omitempty"`
-	IssueKey *string `json:"issue_key,omitempty"`
-	Project  string  `json:"project,omitempty"`
-	Excerpt  string  `json:"excerpt,omitempty"`
-	RefKey   string  `json:"ref_key,omitempty"`
+	// document. ExcerptTree is the tree Excerpt is shown as, for a caller that sent
+	// `Dispatch-Trees: 1`, as the referenced_by row of GET /api/v1/artifacts/{id}/references
+	// carries it (displaymodel.ReferencedByWithTree.ExcerptTree).
+	ID          string                   `json:"id,omitempty"`
+	IssueKey    *string                  `json:"issue_key,omitempty"`
+	Project     string                   `json:"project,omitempty"`
+	Excerpt     string                   `json:"excerpt,omitempty"`
+	ExcerptTree displaymodel.DisplayTree `json:"excerpt_tree,omitempty"`
+	RefKey      string                   `json:"ref_key,omitempty"`
 	// ToID is the cited item's id, and Artifact the cited document's row where it is one, on an
 	// item the document cites.
 	ToID     string      `json:"to_id,omitempty"`
@@ -867,7 +875,20 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	WriteJSON(w, http.StatusOK, pageOf(items, query.pageQuery))
+	listed := pageOf(items, query.pageQuery)
+	// Each backlink's excerpt is a cut of the citing item's text - the head of that text or of
+	// the block holding the mention - which no writer stores a tree of, so it is read where it
+	// stands (shapeBuilt) and in the mode of the item it was cut from, the kind the row names, as
+	// GET /api/v1/artifacts/{id}/references reads it (registerBacklinkExcerpts). The page is cut
+	// first, so an excerpt the page leaves out is read for nothing; an outgoing row carries no
+	// excerpt and is read for nothing either (textIn, which registers no empty text).
+	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+		for index := range listed.Items {
+			row := &listed.Items[index]
+			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)
+		}
+	})
+	WriteJSON(w, http.StatusOK, listed)
 }
 
 // citedArtifactV2 is the row of a document an item cites, as refs.Outgoing reads it. That read
@@ -1088,37 +1109,43 @@ func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 // uploadIssueArtifactV2 answers POST /api/v2/issues/{key}/artifacts: the upload POST
 // /api/v1/issues/{key}/artifacts stores. The issue was held to exist, and to be open, before the
 // body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
-func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key})
+func (s *server) uploadIssueArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key}, recovery)
+	}
 }
 
 // uploadProjectArtifactV2 answers POST /api/v2/projects/{key}/artifacts: the upload POST
 // /api/v1/projects/{key}/artifacts stores, once the path's project is held to exist.
-func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) uploadProjectArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		key := r.PathValue("key")
+		if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.uploadArtifactV2(w, r, artifactTarget{Project: key}, recovery)
 	}
-	key := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.uploadArtifactV2(w, r, artifactTarget{Project: key})
 }
 
 // uploadAgentArtifactV2 answers POST /api/v2/agents/{session_id}/artifacts: the upload POST
 // /api/v1/agents/{session_id}/artifacts stores into the conversation.
-func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) uploadAgentArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		session, err := requestSessionID(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.uploadArtifactV2(w, r, artifactTarget{Session: session}, recovery)
 	}
-	session, err := requestSessionID(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.uploadArtifactV2(w, r, artifactTarget{Session: session})
 }
 
 // uploadArtifactV2 stores the upload the decoder read (v2Body, v2Upload) under target, as
@@ -1128,8 +1155,9 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // before it commits (uploadAnswer), so it counts the version the upload wrote and carries the
 // approval that version leaves, and a read that fails stores nothing: the artifact the upload
 // holds carries no approval, and an artifact it found only the versions before it.
-func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
+func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	body := v2Body[jsonArtifactUpload](r)
+	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
@@ -1141,7 +1169,7 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r), recovery)
 }
 
 func (s *server) answerUploadV2(r *http.Request) uploadAnswer {

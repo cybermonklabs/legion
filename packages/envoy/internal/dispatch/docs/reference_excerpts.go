@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
@@ -25,28 +26,40 @@ import (
 // Deps.DeferBlockIndexBlocks names another number. Not every document defers: one of this many
 // blocks or fewer is indexed by its own write, as every document was.
 //
-// The in-request index costs about 46 µs a block on a two-core pod: refs.BlockIndexing.Queue
-// writes two rows a block, one in document_blocks and one in document_block_texts. At the bound
-// itself a write of a list of 1,999 blocks took 234, 239 and 252 ms against 144, 145 and 157 ms
-// for the same list one block longer, which defers - 92 ms for 2,000 blocks - and the same
-// difference at 5,000 blocks is 239 ms, 48 µs a block. The heavy write measured for
+// The in-request index cost about 46 µs a block on a two-core pod. A write of a list of 1,999
+// blocks that indexed them in its own request took 234, 239 and 252 ms against 144, 145 and 157 ms
+// for the same list one block longer, whose write deferred them - 92 ms for 2,000 blocks - and the
+// same difference at 5,000 blocks is 239 ms, 48 µs a block. The heavy write measured for
 // sjawhar/legion#2519 agrees: its 8,000-item list body is 8,001 blocks and spends 347 ms in
 // IndexDocumentReferences, 43 µs a block, of a request total of 939-1,130 ms against the 1 s that
 // write is held to. A bullet list is one block for the list and one for each item's paragraph; the
 // list item itself is no block.
 //
+// Under the block-text rule (refs.HoldTexts) the index writes each text to document_block_spans as
+// well as to document_block_texts, and a same-version re-index reads the version's rows first.
+// TestTheInRequestBlockIndexKeepsItsBudget times the index of a list at the bound against the same
+// index in main's shape on three paths, the two back to back in each of 21 runs, and judges the
+// ratio of each shape's mean over its faster half of the runs. With no load, in two runs of the
+// test on the pod, that ratio put the rule at 1.00 to 1.01 times main's for a new version that
+// changes one item, 1.06 to 1.08 for one that rewrites every item, and 1.17 to 1.23 for a
+// same-version re-index: at worst 46 µs × 1.23, about 57 µs a block. Beside three busy loops the
+// re-index reached 1.44 in one run of five (the test's own comment says why).
+//
 // The budget this holds the in-request index to is a tenth of that 1 s, 100 ms, which is well
 // inside the ±150 ms by which this pod moves the same byte-identical write, so the block index of
-// a document that stays inline is never what carries its write past the bound. 100 ms ÷ 48 µs a
-// block is 2,083 blocks, and the bound is 2,000 of them, the 92 ms measured above. A document of
-// 1,999 blocks is indexed by its own write and pays that there; one of 2,001 pays nothing in the
-// request, and its blocks reach the index out of it, through the block-index reconciliation,
-// which indexes every document owed one and runs every BlockIndexReconcileInterval, 30 s
-// (RunBlockIndexReconciliation, block_index.go). The settlement the write queues indexes them
-// only where it writes a version of its own, which it does only where the document changed after
-// that write (contentChangedSinceVersion, mutation.go), so an upload nothing follows is the
-// reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
-const deferBlockIndexBlocks = 2000
+// a document that stays inline is never what carries its write past the bound. The bound was set
+// from the test's earlier figure, a worst of 1.30 times main's, the ratio of the medians of five
+// runs of each shape over six runs of the test: 100 ms ÷ (46 µs × 1.30), 59.8 µs a block, is 1,672
+// blocks, where 100 ms ÷ (46 µs × 1.23), 56.6 µs, is 1,767, and the bound is 1,600 of them. A
+// document of 1,600 blocks is indexed by its own write and pays that there; one of 1,601 pays
+// nothing in the request, and its blocks reach the index out of it, through the block-index
+// reconciliation, which indexes every document owed one and runs every
+// BlockIndexReconcileInterval, 30 s (RunBlockIndexReconciliation, block_index.go). The settlement
+// the write queues indexes them only where it writes a version of its own, which it does only
+// where the document changed after that write (contentChangedSinceVersion, mutation.go), so an
+// upload nothing follows is the reconciliation's. The 8,000-item list pays nothing instead of
+// 347 ms.
+const deferBlockIndexBlocks = 1600
 
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
 // stored as the document's version (indexDocument): its references, each mention's excerpt and
@@ -175,7 +188,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled)
+	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -226,7 +239,7 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocksIndexed). A pass that lost - a newer version's
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -245,6 +258,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
+		PublicationSeq: publicationSeq,
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -268,7 +282,7 @@ func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []mode
 	read, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		logTo(logger).Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
-			"artifact", artifactID, "error", err)
+			"artifact", artifactID, "error", LoggedError(err))
 		return nil
 	}
 	return read
@@ -305,16 +319,21 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
-// located in its version, records excerpts on them by the record rule (refs.RecordExcerpts,
-// queued with refs.QueueRecordExcerpts), and counts the targets moved, which its blocks and their
-// mentions moved, as well. A document mention shows the block holding it as its excerpt, so a
-// target whose served answer the record moves is counted beside the ones whose edges the version
-// inserted or deleted (refs.ExcerptsMoved, worked out here by the record rule before the
-// reconciliation and the excerpts are written, in that order, by one write). blocksIndexed says
-// the caller queued the version's block index in tx first and that index won the revision fence,
-// which is what lets the reconciliation, queued after it, settle the document's row of the forms
-// queue in the statement that settles the whole grammar's (refs.Replacement.SettlingForms);
-// whether excerpts is nil decides only whether the excerpts are recorded or owed.
+// located in its version. With non-nil excerpts it inserts new mentions holding the version's cut
+// or known absence (refs.Replacement.QueueWithExcerpts). It still queues refs.QueueRecordExcerpts
+// afterward in the same batch to record owed or changed survivors, advance freshness and settle
+// eligible excerpt debt, even when no mention needs an UPDATE. With nil excerpts new mentions
+// start owed (refs.Replacement.Queue).
+//
+// It counts the targets moved, which its blocks and their mentions moved, as well. A document
+// mention shows the block holding it as its excerpt, so a target whose served answer the record
+// moves is counted beside the ones whose edges the version inserted or deleted
+// (refs.ExcerptsMoved, worked out here by the record rule before the reconciliation and the
+// excerpts are written, in that order, by one write). blocksIndexed says the caller queued the
+// version's block index in tx first and that index won the revision fence, which is what lets the
+// reconciliation, queued after it, settle the document's row of each drained queue in the
+// statement that settles the whole grammar's, and its rows of the Decisions page's queues in the
+// statement after it (refs.Replacement.SettlingDrainedQueues).
 //
 // A nil excerpts is a version whose excerpts the write cannot cut: it owes the document's excerpts
 // whole, in one row (refs.OweExcerpts), writes none of its mention rows, and moves no freshness,
@@ -329,7 +348,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		return model.ReferenceChanges{}, err
 	}
 	if blocksIndexed {
-		replacement = replacement.SettlingForms()
+		replacement = replacement.SettlingDrainedQueues()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
 	var writeExcerpts func(b *store.WriteBatch)
@@ -357,7 +376,11 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		return model.ReferenceChanges{}, err
 	}
 	return changes, write(ctx, tx, func(b *store.WriteBatch) error {
-		replacement.Queue(b)
+		if excerpts != nil {
+			replacement.QueueWithExcerpts(b, version, excerpts)
+		} else {
+			replacement.Queue(b)
+		}
 		writeExcerpts(b)
 		return nil
 	})
@@ -377,7 +400,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 // write queues records the version. That window is short and of the same class as a rollback's
 // (refs.StoredExcerpts). Once no process of that build can serve, the gate reads false on every
 // write and the release after this one can delete it with ClearExcerpts' call.
-func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, error) {
+func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error) {
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
@@ -394,7 +417,8 @@ func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, er
 // fence (refs.BlockIndexing.Won): the step of a pass that lost writes nothing. It plans against
 // what the index holds (heldBlockIndex), and records what this one leaves for a later indexing of
 // the same document (recordBlockIndex). Each block's excerpt is cut in the plan, around the
-// dashboard URLs of the server's origins, version.Origins.
+// dashboard URLs of the server's origins, version.Origins. The plan reads the document's stored
+// versions in the head schema's form (versions.HeadForm): the server serves a migrated database.
 func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
@@ -404,7 +428,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	indexing, err := refs.PlanBlocks(ctx, tx, index, rule, now, version)
+	indexing, err := refs.PlanBlocks(ctx, tx, versions.HeadForm, index, rule, now, version)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
@@ -583,21 +607,24 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 	return indexing, index, nil
 }
 
-// planAskQuestionAfterParts plans the reconciliation of the ask's question's references that a
-// write of its parts alone queues after them, a new edge dated at, settling the forms queue in
-// the statement that settles the whole grammar's (refs.Replacement.SettlingForms): the question
-// is the rest of the ask's text, so with it the write has indexed the whole of it, after every
-// delete that index made. It plans against the question's edges as the transaction's own queued
-// reconciliation of them leaves them, when there is one, else as the read of the ask's part index
-// found them (refs.ItemIndex.HeldRefs), which costs the write no read of its own, else as read in
-// tx (planReplacementOver).
+// planAskQuestionAfterParts plans the reconciliation of the ask's own references that a write of
+// its parts alone queues after them, a new edge dated at, settling each drained queue in the
+// statement that settles the whole grammar's (refs.Replacement.SettlingDrainedQueues): the
+// question is the rest of the ask's text, so with it the write has indexed the whole of it,
+// after every delete that index made. It reads the text the ask's own refs rows hold
+// (refs.AskIndexedText): its question, and nothing for an ask a document block holds, whose
+// question the document indexes. It plans against the question's edges as the transaction's own
+// queued reconciliation of them leaves them, when there is one, else as the read of the ask's
+// part index found them (refs.ItemIndex.HeldRefs), which costs the write no read of its own,
+// else as read in tx (planReplacementOver).
 func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, index refs.ItemIndex) (refs.Replacement, error) {
 	held, read := index.HeldRefs()
-	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, held, read)
+	found := text.Refs(r.Mentions(refs.AskIndexedText(ask).Question))
+	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, found, &at, held, read)
 	if err != nil {
 		return refs.Replacement{}, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}
-	return replacement.SettlingForms(), nil
+	return replacement.SettlingDrainedQueues(), nil
 }
 
 // planAskPartsCounted is the counted index of an ask's parts as this package makes its writes: it
@@ -610,13 +637,14 @@ func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, a
 // both and the database answers it once per kind.
 //
 // The parts are the rest of the ask's text beside its question, so the step is where the write
-// settles what the forms queue holds for the ask (refs.RefsFormsOwed). questionReconciled says
-// the write queued the question's own reconciliation before this step (planAskReferences,
-// planEditedAskReferences), counted in beside: the step then settles that queue in the
-// statement that ends the parts' index (refs.ItemIndexing.SettlingForms). A write that holds the
-// parts alone - an answer, a restoration - passes false, and the step reconciles the question's
-// references after the parts as well, counted with them (planAskQuestionAfterParts), which
-// settles both queues after both deletes.
+// settles what the drained queues hold for the ask (refs.RefsFormsOwed,
+// refs.RefsOneSourceOwed). questionReconciled says the write queued the question's own
+// reconciliation before this step (planAskReferences, planEditedAskReferences), counted in
+// beside: the step then settles those queues in the statement that ends the parts' index
+// (refs.ItemIndexing.SettlingDrainedQueues). A write that holds the parts alone - an answer, a
+// restoration - passes false, and the step reconciles the question's references after the parts
+// as well, counted with them (planAskQuestionAfterParts), which settles both queues after both
+// deletes.
 func planAskPartsCounted(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -631,7 +659,7 @@ func planAskPartsCounted(
 		return model.ReferenceChanges{}, nil, err
 	}
 	if questionReconciled {
-		indexing = indexing.SettlingForms()
+		indexing = indexing.SettlingDrainedQueues()
 		counted, err := refs.CountedChanges(ctx, tx, indexing.Moved())
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
@@ -656,18 +684,25 @@ func planAskPartsCounted(
 	}, nil
 }
 
-// planAskReferences is planReplaceCounted for ask askID, whose references are the ones its
-// question cites, read with the whole grammar through r (refs.Reader.Mentions).
-func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string) (model.ReferenceChanges, WriteStep, error) {
-	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
+// planAskReferences is planReplaceCounted for the ask's own references: the ones the text its
+// refs rows are written from cites (refs.AskIndexedText), read with the whole grammar through r
+// (refs.Reader.Mentions). An ask a document block holds writes none: its question is the
+// block's, which the document's own index holds.
+func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask) (model.ReferenceChanges, WriteStep, error) {
+	found := text.Refs(r.Mentions(refs.AskIndexedText(ask).Question))
+	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, nil)
 }
 
 // planEditedAskReferences is planAskReferences for an edit of the ask's question from previous:
 // it also counts every target the question still cites when the edit moves the head of its text,
-// which each of the ask's edges shows, cut against r's deployment (refs.EditedTargets).
-func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, previous, question string) (model.ReferenceChanges, WriteStep, error) {
-	found := text.Refs(r.Mentions(question))
-	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
+// which each of the ask's edges shows, cut against r's deployment (refs.EditedTargets). Both
+// texts are read by the one rule, so an edit of an ask a document block holds moves nothing at
+// all (refs.AskText.Before).
+func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, previous string) (model.ReferenceChanges, WriteStep, error) {
+	indexed := refs.AskIndexedText(ask)
+	found := text.Refs(r.Mentions(indexed.Question))
+	moved := refs.EditedTargets(indexed.Before(previous), indexed.Question, r.Origins(), found)
+	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, moved)
 }
 
 // ExcerptsOwedChannel is the Postgres notification channel every artifact mention left owed an
@@ -688,11 +723,14 @@ const (
 // the next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a pass waits when
 // another process holds the lease (duty.WokenLoop.Retry); retryBase is how long a document whose
 // read or record failed waits before its first retry, doubling with each failure after
-// (refs.DeferExcerptsAt), and how long a pass whose own read failed waits before the next. A test
+// (refs.DeferExcerptsAt), and how long a pass whose own read failed waits before the next. idle,
+// nil in production, is called each time the loop is about to rest with nothing owed and nothing
+// due (duty.WokenLoop.Idle), for a test that reads what the loop left only once it rests. A test
 // runs the loop faster.
 type excerptSchedule struct {
 	minGap    time.Duration
 	retryBase time.Duration
+	idle      func()
 }
 
 // referenceExcerptSchedule is the server's pace: two seconds between passes, the step the timer
@@ -725,10 +763,16 @@ const ReferenceExcerptLease = "reference-excerpts"
 // doubling to six hours (refs.DeferExcerptsAt), so it neither holds the loop at two seconds nor
 // fills every batch ahead of the documents that sort after it; a document holding an element
 // this build does not know (ErrDocNewerContent), which a newer build wrote while two builds serve
-// one database, is deferred the same way, its mentions left owed for a build that reads it. The
-// first pass each process runs also runs refs.MarkStaleExcerpts, once per process, and a marking
-// that fails is tried again by the next pass. A mention owed an excerpt is answered with the
-// document's name until this stores one.
+// one database, is deferred the same way, its mentions left owed for a build that reads it. A cut
+// from text other than the version the pass listed is deferred too, its mentions and freshness
+// left as they were, so a later pass reads it again with no new wake. One keyed read under the
+// document owner's lock compares the cut with that version's stored text (readVersionText). Only
+// a document that was unreadable, or has no stored state, stands for that stored text with no
+// blocks, which holds no excerpt: its mentions are stored with none, and the keyed read only
+// confirms that the version holds document text. Every other read is a cut, an empty one included
+// (textWithBlocksAndState). The first pass each process runs also runs refs.MarkStaleExcerpts,
+// once per process, and a marking that fails is tried again by the next pass. A mention owed an
+// excerpt is answered with the document's name until this stores one.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
 }
@@ -745,6 +789,7 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 		Wake:   wake,
 		MinGap: schedule.minGap,
 		Retry:  schedule.minGap,
+		Idle:   schedule.idle,
 		Pass: func(ctx context.Context) time.Time {
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
@@ -786,8 +831,9 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 // retry's own moment, as Postgres stamped it (refs.NextExcerptRetry), as on main. Where a test set a
 // clock, the retry was stamped and is judged on that clock's reading (excerptMoment), so the due
 // time is the wait to it from that reading (refs.NextExcerptRetryAt), added to this process's wall
-// clock, the one the loop arms its timer on (duty.RunWoken) until duty takes a clock (INFRA-6392):
-// a fake however far from the wall clock moves the timer by no more than the wait.
+// clock, the one the loop arms its timer on: this runner leaves duty.WokenLoop.Clock unset, so
+// duty.RunWoken runs its timer on the real clock whatever Deps.Clock is, and a fake however far
+// from the wall clock moves the timer by no more than the wait.
 func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
 	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
 	if documents > 0 {
@@ -839,27 +885,43 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 }
 
 // reconcileReferenceExcerpts reads each document of one batch of drift as the caller sees it
-// (TextWithBlocks), with no transaction or connection held, then records its mentions' excerpts at
-// the version the drift named in a transaction that first takes the document owner's lock
-// (lockArtifactOwner). Under that lock, a removed document or one whose latest version is now
+// (textWithBlocksAndState), with no transaction or connection held, then records its mentions'
+// excerpts at the version the drift named in a transaction that first takes the document owner's
+// lock (lockArtifactOwner). Under that lock, a removed document or one whose latest version is now
 // above the version listed (rule 1 of the record rule) is skipped without writing, and still counts
-// as moved so a full batch advances; otherwise its excerpts are recorded by the record rule
+// as moved so a full batch advances. Otherwise the text the excerpts were cut from must be the
+// listed version's text (holdsRendering): one read of that version through its key compares its
+// stored text byte for byte, or, for another renderer version's or an unstamped version, through
+// readsAs. A cut from other text, older or holding an edit no version has saved, writes nothing
+// and is deferred (refs.DeferExcerptsAt), its mentions and freshness left as they were until a
+// later pass reads it again. A matching read's excerpts are recorded by the record rule
 // (refs.RecordExcerpts). A document whose stored history does not load or whose tree is outside the
-// schema has no block to show, so its mentions are stored with none and keep the document's name
-// until its next version. A document holding an element this build does not know
-// (ErrDocNewerContent) is one a newer build wrote while two builds serve one database: its mentions
-// stay owed, for a build that reads it, and it is deferred so the batches after it are read. A
-// document it cannot read or record for any other reason is logged and deferred too
-// (refs.DeferExcerptsAt, retryBase after its first failure), its mentions left owed, so one
-// document never holds back the rest of its batch nor the batches after it; a recorded document's
-// backoff row is deleted. documents counts the ones recorded, and full reports a full batch at
-// least one of whose documents it recorded, skipped or deferred, so the next batch reads documents
-// this one did not, or a version this one did not read. A recorded or a removed document leaves the
-// drift a batch reads, and a deferred one is left out of it until its retry falls due, unless a
-// newer version has replaced the one it was deferred at. A document skipped for a newer version
-// leaves it where that version recorded its rows; where that version was too large to cut, or
-// unrendered, the document stays owed whole at that version (refs.OweExcerpts), and the next batch
-// lists it again at that version.
+// schema has no block to show, and neither has one with no stored state. Each such document stands
+// for the listed version's stored markdown with no blocks. That text holds no excerpt, so its
+// mentions are stored with none and keep the document's name until its next version; the keyed
+// read only confirms that the version holds document text (readVersionText). Every other read is a
+// cut, an empty one included, held to the listed version's stored text as any cut is: an empty
+// document renders no text and no blocks, so an older read of an empty version, taken for the
+// listed version's stored markdown, would store that version's mentions with no excerpt, stamped
+// at it, and they would answer the document's name until its next version, since a row stamped at
+// a version keeps what it holds (rule 4 of the record rule). Only the read tells the two apart
+// (textWithBlocksAndState), since TextWithBlocks answers both as "" with no blocks; the block index
+// (indexOwedDocument, windowDocument) tells them apart through the same read and holds an empty
+// read to the version's text as any other. A document holding an element this build does not
+// know (ErrDocNewerContent) is one a newer build wrote while two builds serve one database: its
+// mentions stay owed, for a build that reads it, and it is deferred so the batches after it are
+// read. A document it cannot read or record for any other reason is logged and deferred too
+// (retryBase after its first failure), its mentions left owed, so one document never holds back
+// the rest of its batch nor the batches after it; a recorded document's backoff row is deleted.
+// documents counts the ones recorded, and full reports a full batch at least one of whose
+// documents it recorded, skipped or deferred, so the next batch reads documents this one did not,
+// or a version this one did not read. A recorded or a removed document leaves the drift a batch
+// reads, and a deferred one is left out of it until its retry falls due, unless a newer version
+// has replaced the one it was deferred at. A document skipped for a newer version leaves it where
+// that version recorded its rows; where that version was too large to cut, or unrendered, the
+// document stays owed whole at that version (refs.OweExcerpts), and the next batch lists it again
+// at that version. A document retired after the drift listed it is skipped as a removed one is,
+// under the owner's lock (recordReconciledExcerpts), and leaves the drift with nothing written.
 //
 // What this pass leaves out as not yet due (refs.DriftedExcerptsAt) is judged at the pass's start,
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
@@ -883,21 +945,22 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	}
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
-		markdown, blocks, err := s.TextWithBlocks(ctx, document.FromID)
+		var cut *string
+		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()
 		case errors.Is(err, ErrDocNewerContent):
 			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read; its mentions stay owed for a build that reads it",
-				"artifact", document.FromID, "version", document.Version, "error", err)
+				"artifact", document.FromID, "version", document.Version, "error", LoggedError(err))
 			deferDocument(document)
 			continue
 		case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 			s.log().Warn("dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
-				"artifact", document.FromID, "error", err)
+				"artifact", document.FromID, "error", LoggedError(err))
 		case err != nil:
 			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not read",
-				"artifact", document.FromID, "error", err)
+				"artifact", document.FromID, "error", LoggedError(err))
 			deferDocument(document)
 			continue
 		default:
@@ -916,13 +979,17 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			}
 			reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins)
 			excerpts = refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins)
+			// With no stored state there is no cut; an empty read is one (textWithBlocksAndState).
+			if hasState {
+				cut = &markdown
+			}
 		}
 		if s.afterExcerptRead != nil {
 			s.afterExcerptRead(document.FromID)
 		}
 		// The reconciliation appends no event, so what it moved is named nowhere: until it stores
 		// an excerpt, the route answers a mention owed one with the document's name.
-		skipped, err := s.recordReconciledExcerpts(ctx, document, excerpts)
+		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut)
 		if err != nil {
 			if ctx.Err() != nil {
 				return documents, false, ctx.Err()
@@ -932,8 +999,14 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			deferDocument(document)
 			continue
 		}
-		if skipped {
+		switch outcome {
+		case excerptSkipped:
 			moved++
+			continue
+		case excerptReadMismatch:
+			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document whose read was not the text of the version it listed; its mentions stay as they were",
+				"artifact", document.FromID, "version", document.Version)
+			deferDocument(document)
 			continue
 		}
 		documents++
@@ -951,37 +1024,76 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	return documents, len(drifted) == referenceExcerptBatch && moved > 0, nil
 }
 
-// recordReconciledExcerpts records the excerpts reconciliation cut for document in one transaction
-// under its owner's lock (lockArtifactOwner). A removed document or one whose latest version has
-// moved past document.Version (rule 1 of the record rule) rolls back with nothing written and
-// reports skipped; otherwise refs.RecordExcerpts applies the record rule and commits.
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt) (skipped bool, err error) {
+// excerptRecordOutcome is how recordReconciledExcerpts ended, for the pass that counts recorded
+// documents and decides which ones to defer.
+type excerptRecordOutcome int
+
+const (
+	// excerptRecorded: the record rule committed the document's excerpts and freshness.
+	excerptRecorded excerptRecordOutcome = iota
+	// excerptSkipped: the document was removed or retired, or a newer version passed the listed
+	// one; nothing was written.
+	excerptSkipped
+	// excerptReadMismatch: the listed version has no text or does not hold the cut; nothing was written.
+	excerptReadMismatch
+)
+
+// recordReconciledExcerpts records a document's reconciled excerpts under its owner's lock
+// (lockArtifactOwner). A removed document, a retired one (artifactOwner.Retired, read under that
+// lock, which RetireDocument takes too, so a retirement that committed after the drift listed the
+// document or after its read is seen) or one whose latest version passed document.Version rolls
+// back with nothing written and reports excerptSkipped.
+//
+// Otherwise one keyed read checks the listed version (readVersionText). With a non-nil cut, it
+// reads that version's text and renderer stamp. The stored text must hold the cut's rendering
+// (holdsRendering). Byte matches are accepted. For another renderer stamp or no stamp, readsAs can
+// also accept the text. A mismatch rolls back with no mention or freshness written and reports
+// excerptReadMismatch. An empty read is a non-nil cut, "", held to the stored text as any other
+// (textWithBlocksAndState).
+//
+// A nil cut, the read of a document that was unreadable or has no stored state
+// (reconcileReferenceExcerpts), represents the version's stored markdown with no blocks. No block
+// holds a mention, so excerpts is empty. The keyed read fetches no text and only confirms that the
+// version holds document text. A missing version, or one that holds no document text, reports
+// excerptReadMismatch. Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
+func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
-		return false, err
+		return excerptRecorded, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, _, err := lockArtifactOwner(ctx, tx, document.FromID); err != nil {
+	owner, _, err := lockArtifactOwner(ctx, tx, document.FromID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return true, nil
+			return excerptSkipped, nil
 		}
-		return false, err
+		return excerptRecorded, err
 	}
 	if s.afterExcerptLock != nil {
 		s.afterExcerptLock(document.FromID)
 	}
+	if owner.Retired {
+		return excerptSkipped, nil
+	}
 	latest, err := savedVersionNumber(ctx, tx, document.FromID)
 	if err != nil {
-		return false, err
+		return excerptRecorded, err
 	}
 	if latest > document.Version {
-		return true, nil
+		return excerptSkipped, nil
+	}
+	stored, stamp, declared, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+	if err != nil {
+		return excerptRecorded, err
+	}
+	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
+		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
-		return false, err
+		return excerptRecorded, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, err
+		return excerptRecorded, err
 	}
-	return false, nil
+	return excerptRecorded, nil
 }

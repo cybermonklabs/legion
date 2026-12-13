@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,7 +100,7 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	ctx := context.Background()
 	counter := &statementCounter{}
 	counted := storetest.TracedStore(t, storetest.Open(t), counter)
-	// No heartbeat resolves the caller again while the test counts.
+	// No check resolves the caller again while the test counts (CredentialCheck an hour).
 	handler, _, cookie, request, documentService := newCookieServerOn(t, counted, time.Hour)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -118,7 +119,7 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	}
 
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	schemaVersion := strconv.Itoa(pmdoc.SchemaVersion())
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?schema_version=" + schemaVersion
 	header := http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}

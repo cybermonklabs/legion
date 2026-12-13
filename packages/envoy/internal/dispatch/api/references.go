@@ -18,12 +18,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // queueAskParts is docs.Ledger.QueueAskParts bound to this server's URL: the parts of the ask
@@ -59,19 +64,21 @@ const referencesSinceWait = time.Second
 
 // getReferences reads one node's edges in the reference graph: ?to= lists every edge pointing
 // at the node (backlinks), ?from= every edge it writes; exactly one is required. ?kind= narrows
-// edge types and ?since= keeps mentions introduced after an events.id, which excludes
-// structural edges. Cross-project by design: no project filter. A block reference names a
-// block node carrying its whole current text; one pinned to a version of its document, or a
-// revision of its ask's parts or of its comment, also reads the block as that version or revision
-// recorded it (blockReferenceNode, itemBlockReferenceNode). A finding of a lens
+// edge types, ?dependency_kind= (build or runtime) keeps the depends_on edges of that kind alone,
+// each depends_on edge answering its kind as dependency_kind, and ?since= keeps the mentions
+// whose publication position (source_seq) is above an events.id, which excludes structural
+// edges. Cross-project by design: no project filter. A block reference names a block node
+// carrying its whole current text; one pinned to a version of its document, or a revision of its
+// ask's parts or of its comment, also reads the block as that version or revision recorded it
+// (blockReferenceNode, itemBlockReferenceNode). A finding of a lens
 // (`dispatch://lens/<uuid>#b-<id>`) is the registry's lens_block node, read as a lens, a risk or a
 // constraint is (refs.Node). A document's address that moved to a lens - the pre-mortem
-// conversion retires a document and moves its address to the lens it writes in its place - answers
-// that lens (movedDocumentNode), as a moved block's old address answers the block it moved to. A
-// ?kind= this build does not emit - a newer build's, during a release - has no edges here, and the
-// answer lists it in unknown_kinds rather than refusing the read. The edges, with the excerpts of
-// their document mentions, are read with JIT off (inReferencesListRead); the node is read before
-// them on the pool.
+// conversion retires a document and moves its address to the lens it writes in its place -
+// answers that lens (movedDocumentNode), as a moved block's old address answers the block it
+// moved to. A ?kind= this build does not emit - a newer build's, during a release - has no edges
+// here, and the answer lists it in unknown_kinds rather than refusing the read. The edges, with
+// the excerpts of their document mentions, are read with JIT off (inReferencesListRead); the node
+// is read before them on the pool.
 //
 // A since read keeps only mentions whose event is at or below the safe horizon
 // (events.Horizon), at or below which every event is final. A poller passes the highest
@@ -178,7 +185,13 @@ func (s *server) readReferences(
 			}
 		}
 		if !found {
-			node, found, err = refs.Node(r.Context(), s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
+			// A ?to= names its node itself, so a recorded result it names is read as one
+			// (refs.WithResultNodes); a ?from= reads as a default read, which leaves results out.
+			nodeCtx := r.Context()
+			if query.Direction == "in" {
+				nodeCtx = refs.WithResultNodes(nodeCtx)
+			}
+			node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
@@ -481,8 +494,8 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // a node it has no edge of.
 func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, viewer refs.Viewer) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
-	kind, scope, written, ok := refs.PrefixScope(text.Prefix{Ref: ref, Block: block})
-	if !ok || !text.IsIDPrefix(written) {
+	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
+	if !ok || !mentions.IsIDPrefix(written) {
 		return ref, true
 	}
 	// A prefix nothing carries is "" and no error, which this route leaves as written.
@@ -581,7 +594,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	var canonicalID string
-	if !text.IsIDPrefix(id) {
+	if !mentions.IsIDPrefix(id) {
 		if parsed, parseErr := uuid.Parse(id); parseErr == nil {
 			canonicalID = parsed.String()
 		}
@@ -636,7 +649,7 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 // nil for a read by an id prefix and for a map that carries no tag.
 func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
 	ctx := r.Context()
-	isPrefix := text.IsIDPrefix(id)
+	isPrefix := mentions.IsIDPrefix(id)
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
@@ -704,7 +717,7 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			hooks.beforeCopySnapshot()
 		}
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
@@ -789,6 +802,16 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // a version the document lacks, to one whose blocks are not on record (an older build wrote it and
 // none indexed it) or to one that did not hold the block answers 404, each saying which. A block
 // who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
+//
+// An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
+// the node of a decision or a reading the store holds and the owed version holds, with its whole
+// text as that version holds it and the last change the index records for it when it indexes that
+// version, or 409 BLOCK_INDEX_OWED; a block who may not see, of a document who may see, answers
+// that 409 as a block id the document does not hold answers it, and once the document is indexed
+// both answer as a block no current version holds. A pinned one is read as pinnedBlockNode reads
+// any, from the record the index holds of the version it pins: a pin at the owed version itself,
+// which the index has not recorded, is its 404 of a version with no record of its blocks until an
+// index pass records that version.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -799,18 +822,71 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	if !found {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
-	node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
-	if err != nil {
-		return model.GraphNode{}, err
-	}
-	if ref.Pin == 0 {
-		if !current {
-			return s.movedBlockNode(ctx, who, query.ID, ref, document)
+	if ref.Pin != 0 {
+		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
+		if err != nil {
+			return model.GraphNode{}, err
 		}
-		node.Text, err = refs.CurrentBlockText(ctx, pool, document.ID, ref.Block)
+		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+	}
+	node, current, err := s.blockWithText(ctx, who, query.ID)
+	if err != nil || current {
 		return node, err
 	}
-	return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
+}
+
+// blockWithText is the block of a document whose node id is address, read for who as every route
+// reads one (documentBlockNode), with its whole text, and found false where who may see no such
+// block. Where the document's block index stands that text is the index's (refs.CurrentBlockText);
+// where it is owed it is the owed version's (owedBlockText), and the block takes the last change
+// the index records for it when it indexes that version (refs.KeepUnchangedVersion). A block whose
+// node the store holds but which the owed version does not hold - a decision or a reading an
+// earlier version's typed-node pass left standing, where the owed version's write ran none (refs'
+// writeStatedBlock) - is 409 BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that version
+// the store holds no node of is, where its node alone would answer it with no text.
+func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
+	pool := s.deps.Store.Pool
+	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
+	if err != nil || !found || node.Parent == nil {
+		return model.GraphNode{}, false, err
+	}
+	if !owed {
+		node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
+		return node, true, err
+	}
+	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
+	if err != nil {
+		return model.GraphNode{}, false, err
+	}
+	if !held {
+		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
+	}
+	node.Text = text
+	err = refs.KeepUnchangedVersion(ctx, pool, &node)
+	return node, true, err
+}
+
+// owedBlockText is the whole text of block blockID of the document artifactID at version, the
+// version its block index owes, and held false where that version does not hold the block: the
+// block's text in the version's stored text, read through the accessor (versions.Text) and
+// admitted by the schema version it declares before the parse, cut as the block index cuts a
+// version's stored text. A file version, a version that declares a schema version this build does
+// not read and a version that does not read back hold no block, so blockWithText answers each 409
+// BLOCK_INDEX_OWED. The server parses each version once for its process and holds the versions it
+// read last (refs.VersionTexts), so the first read of each owed version pays the parse and a later
+// one reads nothing.
+//
+// The block-index reconciliation (docs' indexOwedDocument) indexes that version from the document
+// the server serves (docs.Service.TextWithBlocks): it skips the document while a settlement is
+// pending and the served document differs from the version, indexes the version's stored text
+// (versions.TextOf) where the served document does not read or is empty, and otherwise indexes
+// the served document, differing from the version or not. This read answers the stored version
+// alone: edits the served document holds that no version holds yet answer nothing here, and where
+// the served document differs from the version with no settlement pending, the reconciliation
+// records the served document's text and this read the version's until it runs.
+func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
+	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
 
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as
@@ -820,7 +896,7 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 // document lacks, to one whose blocks are not on record or to one that did not hold the block
 // answers 404, each saying which. The lens read reads a pinned address the same way
 // (lensReadNode).
-func pinnedBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
+func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
 		return model.GraphNode{}, err
@@ -879,7 +955,9 @@ func pinnedBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, docum
 // person's answer. Where no move reaches a block or an ask, and where who may not see the one it
 // reaches, it answers the 404 of a block no current version holds, naming the address asked, so a
 // move says nothing of a node the reader may not see. The edges the read lists beside it are
-// those at the address asked: the citations of that address.
+// those at the address asked: the citations of that address. The block a move reaches is read as
+// an address of it is (blockWithText), so one of a document whose block index is owed answers as
+// it does there: a decision or a reading through its node, any other block 409 BLOCK_INDEX_OWED.
 func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address string, ref text.Ref, document model.GraphNode) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	noBlock := errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
@@ -900,15 +978,14 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 		}
 		return node, nil
 	}
-	node, found, err := refs.Node(ctx, pool, who, refs.BlockNodeKind, reached.Address, true)
+	node, found, err := s.blockWithText(ctx, who, reached.Address)
 	if err != nil {
 		return model.GraphNode{}, err
 	}
-	if !found || node.Parent == nil {
+	if !found {
 		return model.GraphNode{}, noBlock
 	}
-	node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
-	return node, err
+	return node, nil
 }
 
 // movedDocumentNode is the lens the address of the document stored at refKey moved to: the lens
@@ -933,7 +1010,7 @@ func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey 
 // refs.Node answers for the address, or, where the address is a retired document's, which refs
 // answers as the document's issue (refs.loadArtifactNodes), the document itself, read by its uuid,
 // since a retired document's blocks and versions stay readable.
-func documentAtAddress(ctx context.Context, q refs.Queryer, who model.Actor, refKey string) (model.GraphNode, bool, error) {
+func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, refKey string) (model.GraphNode, bool, error) {
 	document, found, err := refs.Node(ctx, q, who, graphstore.KindArtifact, refKey, true)
 	if err != nil || !found || document.Kind == graphstore.KindArtifact {
 		return document, found, err
@@ -1000,7 +1077,7 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 // refs.RemovedItemBlockNode builds, and a pin past the item's current revision or to one that did
 // not hold the block answers 404, each saying which. The lens read reads a pinned address of an
 // item's block the same way (lensReadNode).
-func pinnedItemBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, item, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
+func pinnedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, item, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	kind := refs.ItemKind(ref.Item)
 	noun := itemBlockNoun(ref.Item)
 	at, err := refs.ItemBlockAt(ctx, q, kind, item.ID, ref.Block, ref.Pin)
@@ -1057,7 +1134,7 @@ func itemBlockNoun(kind string) string {
 // a reference to a block that is there costs no query for it, and through q, the queryer the read
 // that missed the block reads with, so the lens read's reads of a pinned block
 // (pinnedItemBlockNode, from lensReadNode) take it on their own transaction.
-func itemBlockNotFound(ctx context.Context, q refs.Queryer, kind refs.ItemKind, itemID, missing string) error {
+func itemBlockNotFound(ctx context.Context, q store.Queryer, kind refs.ItemKind, itemID, missing string) error {
 	deleted, err := postIsDeleted(ctx, q, kind, itemID)
 	if err != nil {
 		return err
@@ -1075,7 +1152,7 @@ func itemBlockNotFound(ctx context.Context, q refs.Queryer, kind refs.ItemKind, 
 // storage (refs.ItemKind.ItemTable), as postHistoryOwner reads it. A row deleted outright
 // between the caller's read and this one answers false, and the caller's own refusal then
 // stands as it wrote it.
-func postIsDeleted(ctx context.Context, q refs.Queryer, kind refs.ItemKind, itemID string) (bool, error) {
+func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, itemID string) (bool, error) {
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return false, nil
 	}
@@ -1131,17 +1208,32 @@ func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 	return ref, nil
 }
 
-// parseReferencesQuery turns ?to=|?from=, ?kind=, and ?since= into an edge query addressed the
-// way graph_edges stores the node (refs.TargetOf): text.TargetID for the to side (ref_key for
-// artifacts; an ask's part and a comment's or message's block under its storage kind), the
-// item id for the from side (the caller swaps an artifact's ref_key for its uuid). The reference
-// itself is read by parseRequestRef, as the batched read reads each of its own. It returns apart
-// the ?kind= values that are no edge kind of this build.
+// parseReferencesQuery turns ?to=|?from=, ?kind=, ?dependency_kind= and ?since= into an edge
+// query addressed the way graph_edges stores the node (refs.TargetOf): text.TargetID for the to
+// side (ref_key for artifacts; an ask's part and a comment's or message's block under its storage
+// kind), the item id for the from side (the caller swaps an artifact's ref_key for its uuid). The
+// reference itself is read by parseRequestRef, as the batched read reads each of its own. It
+// returns apart the ?kind= values that are no edge kind of this build. A ?dependency_kind= the
+// request gives is held as it is, untrimmed, and once, as the /api/v2 decoder holds it: the key
+// given more than once is 400 INVALID_QUERY, and so is any value but build or runtime, the empty
+// one among them; a request that leaves the key out drops no edge for it.
 func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, text.Ref, []string, error) {
 	values := r.URL.Query()
 	query, ref, unknownKinds, err := referencesQueryFor(values.Get("to"), values.Get("from"), values.Get("kind"), origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
+	}
+	if given, present := values["dependency_kind"]; present {
+		if len(given) != 1 {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind is given %d times; it takes one value", len(given))
+		}
+		kind := given[0]
+		if !slices.Contains(dependencyKinds, kind) {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind takes %s; %q is none of them", strings.Join(dependencyKinds, ", "), kind)
+		}
+		query.DependencyKind = kind
 	}
 	if since := strings.TrimSpace(values.Get("since")); since != "" {
 		value, err := strconv.ParseInt(since, 10, 64)
@@ -1152,6 +1244,11 @@ func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, te
 	}
 	return query, ref, unknownKinds, nil
 }
+
+// dependencyKinds are the values dependency_kind takes on the references read: the kinds of a
+// depends_on edge (notes.DependencyKind), each the enum of the parameter's declarations
+// (referencesQuery, referencesV2Query).
+var dependencyKinds = []string{string(notes.Build), string(notes.Runtime)}
 
 // referencesQueryFor is the edge query parseReferencesQuery describes, from the values a request
 // gave to, from and kind (a comma list), with no since: each version of the references route
@@ -1239,7 +1336,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 // stale excerpt whose version is still set is served until the reconciliation marks it owed
 // (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
 // not see is none.
-func documentMentionExcerpts(ctx context.Context, q refs.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
+func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {
 		return err
@@ -1276,7 +1373,14 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	answer := artifactReferencesRead{
+		Outgoing: outgoingReferenceReads(outgoing, reader), ReferencedBy: displaymodel.ReferencedByWithTrees(referencedBy),
+	}
+	reader.resolve()
+	registerBacklinkExcerpts(answer.ReferencedBy, trees)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.
@@ -1310,6 +1414,35 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 	return s.listETag(hash, trees)
 }
 
+// artifactsByRefKeyStatement is loadArtifactsByRefKey's read of the documents $1 names, each
+// with the version rows join gives it as v, whose columns are selected by columns, in
+// versionColumns' order.
+func artifactsByRefKeyStatement(columns, join string) string {
+	return `
+		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
+		       a.created_by, a.created_at,
+		       ` + columns + `
+		from artifacts a
+		` + join + `
+		where a.ref_key = any($1)
+		order by a.ref_key, v.number
+	`
+}
+
+// The two reads of loadArtifactsByRefKey, built once: every version of each document, and its
+// latest version alone. The latest is a lateral over artifact_versions that names each column
+// versionColumns reads, its size as versionColumns computes it (versions.SizeOf), so the select
+// over it reads those columns by name.
+var (
+	artifactsByRefKeyQuery       = artifactsByRefKeyStatement(versionColumns, `join artifact_versions v on v.artifact_id = a.id`)
+	latestArtifactsByRefKeyQuery = artifactsByRefKeyStatement(
+		`v.number, v.named, v.summary, v.authors, v.created_at, v.size, v.mime, v.sha256`,
+		`join lateral (
+			select v.number, v.named, v.summary, v.authors, v.created_at, `+versions.SizeOf("v")+` as size, v.mime, v.sha256
+			from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
+		) v on true`)
+)
+
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
 // order, or with latestOnly only its latest version. A document with no version is absent.
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
@@ -1317,21 +1450,11 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	if len(refKeys) == 0 {
 		return artifacts, nil
 	}
-	versions := `join artifact_versions v on v.artifact_id = a.id`
+	query := artifactsByRefKeyQuery
 	if latestOnly {
-		versions = `join lateral (
-			select * from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
-		) v on true`
+		query = latestArtifactsByRefKeyQuery
 	}
-	rows, err := q.Query(ctx, `
-		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at,
-		       `+versionColumns+`
-		from artifacts a
-		`+versions+`
-		where a.ref_key = any($1)
-		order by a.ref_key, v.number
-	`, refKeys)
+	rows, err := q.Query(ctx, query, refKeys)
 	if err != nil {
 		return nil, err
 	}

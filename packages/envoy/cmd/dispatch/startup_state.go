@@ -65,12 +65,16 @@ type startupState struct {
 	webDistDir     string
 	dashboardBuild dashboard.Published
 	fileStore      files.Store
+	// searchIndexesInBackground is that openDatabase left the search indexes to the background
+	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
 	people          *store.PgPeopleStore
 	signingKey      auth.SigningKeys
 	sessions        *store.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm
@@ -123,7 +127,7 @@ type startupLeases struct {
 	documentCompaction      duty.Leases
 	editNotices             duty.Leases
 	blockIndex              duty.Leases
-	refsForms               duty.Leases
+	refsDrains              duty.Leases
 	issueAskRepair          duty.Leases
 	redeliver               duty.Leases
 	ciReconcile             duty.Leases

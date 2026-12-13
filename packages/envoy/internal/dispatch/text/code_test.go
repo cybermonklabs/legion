@@ -23,24 +23,15 @@ func TestExtractMarksEachOccurrenceOnItsOwn(t *testing.T) {
 	}
 }
 
-// A bare key and a `#id` carry the mark as an address does, the one reading of the body's code
-// contexts serving every reader of it.
-func TestMentionsMarksBareCandidatesInCode(t *testing.T) {
-	resolver := mapResolver{
-		issues:    map[string]bool{"CORE-1": true},
-		questions: map[string]Ref{"q2": {Kind: "ask", IssueKey: "CORE-1", ID: "a2"}},
+// A body that writes nothing bare in code is answered as it stands, so no write copies a scan
+// it keeps whole.
+func TestIndexedAnswersTheScanItDropsNothingOf(t *testing.T) {
+	located := ExtractAt("Run `dispatch://CORE-2/spec` and see dispatch://CORE-3.", NewOrigins("https://dispatch.test"))
+	if len(located) != 2 || !located[0].InCode || !located[0].Address || !located[1].Address {
+		t.Fatalf("ExtractAt() read %#v, want both marked as addresses and the first in code", located)
 	}
-	located, err := Mentions("`CORE-1` and #q2 and\n\n    CORE-1\n", NewOrigins("https://dispatch.test"), resolver)
-	if err != nil {
-		t.Fatalf("Mentions() error: %v", err)
-	}
-	want := []bool{true, false, true}
-	got := make([]bool, len(located))
-	for index, item := range located {
-		got[index] = item.InCode
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Mentions() read %#v with InCode %v, want %v", located, got, want)
+	if indexed := Indexed(located); &indexed[0] != &located[0] || len(indexed) != len(located) {
+		t.Fatalf("Indexed() copied a scan it drops nothing of: %#v", indexed)
 	}
 }
 
@@ -53,18 +44,18 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 		t.Fatalf("codeRanges(%q) = %#v, want five", body, ranges)
 	}
 	for index, candidate := range ranges {
-		if candidate.start >= candidate.end {
+		if candidate.Start >= candidate.End {
 			t.Errorf("range %d is empty: %#v", index, candidate)
 		}
-		if index > 0 && ranges[index-1].end > candidate.start {
+		if index > 0 && ranges[index-1].End > candidate.Start {
 			t.Errorf("range %d starts inside range %d: %#v", index, index-1, ranges)
 		}
 	}
 	// The fenced block's own backticks open no span: the block took them.
-	if got := body[ranges[2].start:ranges[2].end]; got != "```\nfenced `x`\n```\n" {
+	if got := body[ranges[2].Start:ranges[2].End]; got != "```\nfenced `x`\n```\n" {
 		t.Errorf("the fenced range is %q", got)
 	}
-	if got := body[ranges[3].start:ranges[3].end]; !strings.HasPrefix(got, "    indented") {
+	if got := body[ranges[3].Start:ranges[3].End]; !strings.HasPrefix(got, "    indented") {
 		t.Errorf("the indented range is %q", got)
 	}
 }
@@ -80,10 +71,10 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 		t.Fatalf("CodeRanges(%q) = %#v, want the five codeRanges reads", body, exported)
 	}
 	for index, candidate := range ranges {
-		block := slices.ContainsFunc(blocks, func(block codeRange) bool {
-			return block.start == candidate.start && block.end == candidate.end
+		block := slices.ContainsFunc(blocks, func(block CodeRange) bool {
+			return block.Start == candidate.Start && block.End == candidate.End
 		})
-		if want := (CodeRange{Start: candidate.start, End: candidate.end, Block: block}); exported[index] != want {
+		if want := (CodeRange{Start: candidate.Start, End: candidate.End, Block: block}); exported[index] != want {
 			t.Errorf("CodeRanges(%q)[%d] = %#v, want %#v", body, index, exported[index], want)
 		}
 	}
@@ -128,7 +119,7 @@ func TestCodeRangesMatchTheSharedCodeTable(t *testing.T) {
 func codeTexts(body string) []string {
 	var texts []string
 	for _, code := range codeRanges(body) {
-		texts = append(texts, body[code.start:code.end])
+		texts = append(texts, body[code.Start:code.End])
 	}
 	return texts
 }

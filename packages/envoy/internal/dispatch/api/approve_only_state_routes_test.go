@@ -16,7 +16,7 @@ import (
 
 // decisionAtBlock is the decision of the view at block, or a failure naming the blocks the view
 // holds.
-func decisionAtBlock(t *testing.T, view issueDecisions, block string) model.Decision {
+func decisionAtBlock(t *testing.T, view issueDecisions, block string) decisionRead {
 	t.Helper()
 	blocks := make([]string, 0, len(view.Decisions))
 	for _, decision := range view.Decisions {
@@ -26,7 +26,7 @@ func decisionAtBlock(t *testing.T, view issueDecisions, block string) model.Deci
 		blocks = append(blocks, decision.BlockID)
 	}
 	t.Fatalf("no decision at block %q; the view holds %v", block, blocks)
-	return model.Decision{}
+	return decisionRead{}
 }
 
 // TestAnApproveOnlyTokenKeepsADecisionOnBothVersions: the token's keep of a decision's block is

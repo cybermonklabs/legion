@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -65,11 +65,22 @@ var openSet = struct {
 
 // templateForm names each step storetest adds to Open's template outside the migrations, one a
 // line, in the order it runs them: JIT off on the build (testdb.WithoutJIT, with the build's name
-// written <template>), then each of templateSteps. A change to one of them moves the template's
+// written <template>), then each of templateSteps, then the statement of each search index
+// migrateWithThisTree builds (store.SearchIndexes). A change to one of them moves the template's
 // name (templateDigest) as a change to a migration file does, so a server never hands a binary a
-// template built with other steps. A statement storetest runs on the template after the
-// migrations is added to templateSteps, which both runs it and names it here.
-var templateForm = strings.Join(append([]string{testdb.WithoutJIT("<template>")}, templateSteps...), "\n")
+// template built with other steps or other search indexes. A statement storetest runs on the
+// template after the migrations is added to templateSteps, which both runs it and names it here.
+var templateForm = strings.Join(append(append([]string{testdb.WithoutJIT("<template>")}, templateSteps...), searchIndexStatements()...), "\n")
+
+// searchIndexStatements is the statement of each index store.Store.BuildSearchIndexes builds, in
+// its order.
+func searchIndexStatements() []string {
+	var statements []string
+	for _, index := range store.SearchIndexes() {
+		statements = append(statements, index.Statement)
+	}
+	return statements
+}
 
 // templateDigest is the digest that names Open's template in production: the SHA-256, in hex, of
 // the embedded migrations' digest (store.MigrationsDigest), a zero byte and templateForm. It covers
@@ -519,9 +530,8 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		}
 		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
 		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
-		var pgError *pgconn.PgError
 		switch {
-		case errors.As(dropErr, &pgError) && pgError.Code == "3D000":
+		case store.ReadSQLState(dropErr).Is(pgerrcode.InvalidCatalogName):
 			// Another maker's sweep dropped it after this one listed it: nothing was swept here.
 		case dropErr != nil:
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: %v\n", other, dropErr)

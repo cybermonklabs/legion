@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedRun is one run: the database it writes, the plan it writes, and the text source it draws
@@ -21,11 +22,22 @@ type seedRun struct {
 	out      io.Writer
 	started  time.Time
 
+	// form is the form the database stores a document version in, read once from its catalogue
+	// before the first write (versions.ReadForm): a database seeded with --no-migrate holds the
+	// previous release's schema, which has neither the version form's table nor its functions.
+	// Every read and write of a version's text, here and in the store passes the seed
+	// runs, is written for it.
+	form versions.Form
+
 	plan   *seedPlan
 	random *rand.Rand
 	// The expert-press profile plans deliveries before asks: their actual count decides how
 	// many filler events precede the ask openings. The legacy profile plans at write time.
 	expertPressDeliveries []delivery
+
+	// legion is the Legion history of the big project, laid out from the sizes alone
+	// (newLegionPlan); the plan's worked issues take the statuses their stored rows say.
+	legion *legionPlan
 
 	// progressAt is when the last progress line was written, so a phase reports often enough to
 	// be watched and seldom enough to be read.
@@ -55,6 +67,13 @@ type seedRun struct {
 	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
 	searchItems, excerptFreshness, excerptOwed bool
 
+	// oneSourceQueue and oneSourceSeed are whether the schema carries refs_one_source_owed
+	// (20261203001000) and refs_one_source_seed (20261203001010), read with them: one before
+	// either owes nothing there, so the run empties and counts the one-source queue only where
+	// it finds it (settleOwedWork, checkNoOwedWork, oneSourceOwed) and counts the walk of its
+	// seed only where it finds the walk's cursor (checkNoOwedWork, oneSourceSeedOwed).
+	oneSourceQueue, oneSourceSeed bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -83,19 +102,30 @@ const (
 // projects, then their architecture and issues, then the priorities the issues of every project
 // advance, then the documents the issues own, then the asks, comments and messages over both,
 // then the events, then the deliveries of a person's words to agent sessions, whose ids follow
-// every event's and whose seqs follow their owners', and last the state a server would otherwise
-// have to settle for itself. The priorities answer to no foreign key — a priority belongs to no
-// project — and are written after the issues because the relations they take are stated on
-// issue keys.
+// every event's and whose seqs follow their owners', then the Legion history of the big project,
+// and last the state a server would otherwise have to settle for itself. The priorities answer
+// to no foreign key — a priority belongs to no project — and are written after the issues
+// because the relations they take are stated on issue keys. The Legion history's sessions write
+// their events in the filler log (writeEvents), and its own tables follow the log, whose filing
+// events its stored filings record.
 func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
-
-	var err error
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
 	}
 	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.oneSourceQueue, err = schemaCarriesTable(ctx, r.database, "refs_one_source_owed"); err != nil {
+		return err
+	}
+	if r.oneSourceSeed, err = schemaCarriesTable(ctx, r.database, "refs_one_source_seed"); err != nil {
 		return err
 	}
 	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
@@ -103,7 +133,8 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 
 	planned := time.Now()
-	r.plan = newPlan(r.sizes)
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
 	if r.sizes.expertPress {
 		r.expertPressDeliveries = r.planDeliveries()
 		required := len(r.plan.asks) + len(r.expertPressDeliveries)
@@ -113,6 +144,10 @@ func (r *seedRun) do(ctx context.Context) error {
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
+	if big := r.plan.projects[legionProject]; big.FirstIssue != 0 || big.Issues != r.sizes.BigProjectIssues {
+		return fmt.Errorf("the big project holds issues %d to %d of the plan, not the first %d the Legion history works the tail of",
+			big.FirstIssue, big.FirstIssue+big.Issues, r.sizes.BigProjectIssues)
+	}
 
 	steps := []struct {
 		name string
@@ -130,6 +165,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"messages", r.writeMessages},
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
+		{"legion", r.writeLegion},
 		{"event counters", r.settleEventCounters},
 		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
@@ -179,6 +215,20 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// hasColumn reads from the catalogue whether the schema's table has column. A database migrated
+// from a release before a column was added has none, and the seed fills it with --no-migrate, so a
+// writer of that table asks first.
+func (r *seedRun) hasColumn(ctx context.Context, table, column string) (bool, error) {
+	var has bool
+	if err := r.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from information_schema.columns
+		where table_schema = current_schema() and table_name = $1 and column_name = $2
+	)`, table, column).Scan(&has); err != nil {
+		return false, fmt.Errorf("read whether %s carries %s: %w", table, column, err)
+	}
+	return has, nil
 }
 
 // progressInterval is how often a phase writes a progress line.

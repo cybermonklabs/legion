@@ -37,7 +37,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +46,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -91,11 +91,6 @@ const loopSeedActor = "ses-loop-seed"
 // record, since 464,602 comment rows would otherwise mint 464,602 identical maps. Nothing writes
 // to it - json.Marshal only reads - so the writers share it.
 var loopSeedActorBody = sessionActor(loopSeedActor)
-
-// loopProjectKeyPattern is a Dispatch project key (internal/dispatch/store/migrations/
-// 0001_init.up.sql: projects.key's check), so -project is refused before the first connection
-// rather than by a 400 after 891 issues have nowhere to go.
-var loopProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
 // The logical path of each object of the seed: what names it in the id map and in its idempotency
 // key, so one object has one path however many runs reach it. The widths are fixed so a path reads
@@ -992,8 +987,10 @@ func runLoopSeedWrite(args []string) error {
 	if *workers < 1 {
 		return fmt.Errorf("-workers must be at least 1")
 	}
-	if !loopProjectKeyPattern.MatchString(*project) {
-		return fmt.Errorf("-project %q is not a project key (%s)", *project, loopProjectKeyPattern)
+	// -project is refused before the first connection rather than by a 400 after 891 issues have
+	// nowhere to go.
+	if !dispatchwire.IsProjectKey(*project) {
+		return fmt.Errorf("-project %q is not a project key (%s)", *project, dispatchwire.ProjectKeyRule)
 	}
 	if *out == "" {
 		*out = filepath.Join(loadtestRoot(), "loopseed.meta.json")

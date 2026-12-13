@@ -28,6 +28,8 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactList(w, r, query, project)
 }
 
-func (s *server) uploadProjectArtifact(w http.ResponseWriter, r *http.Request) {
-	s.uploadArtifactFor(w, r, artifactTarget{Project: r.PathValue("key")})
+func (s *server) uploadProjectArtifact(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.uploadArtifactFor(w, r, artifactTarget{Project: r.PathValue("key")}, recovery)
+	}
 }

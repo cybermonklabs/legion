@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The block types the typed-node pass reads: a decision and a reading, whose blocks are nodes of
@@ -207,7 +208,7 @@ type heldTie struct {
 // (TypedSources.Authors), and only that one, so a later write by another writer, the browser's
 // included, moves nothing of it, and a version several people wrote names nobody it cannot tell
 // introduced the block. A reading's authored_by follows the same rule.
-func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record IndexedVersion, blocks []model.ArtifactBlock, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
+func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, record IndexedVersion, blocks []model.ArtifactBlock, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
 	if tree == nil {
 		return TypedFacts{}, nil
 	}
@@ -417,7 +418,7 @@ func foreignTies(issue string, ties ...[]Pointer) map[tieKey]struct{} {
 // namedAskRows is, of blocks, ask blocks of document artifactID, each whose row names the ask's
 // node, with that ask's id, read in one statement: the node an ask block's shaped hangs on
 // (TypedFacts.pairs). A block no row holds, or whose row names no node yet, is absent.
-func namedAskRows(ctx context.Context, q Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
+func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
 	if len(blocks) == 0 {
 		return nil, nil
 	}
@@ -484,7 +485,7 @@ type DecisionIndexing struct {
 // its pairs hold these same ties, so it moves none of them
 // (TestTheReconcilerMovesNoRowTheTypedPassWrote). Bare facts, of a version holding no typed block,
 // state the nodes it no longer holds as one and drop the rows of those kinds the index holds.
-func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
+func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
@@ -532,8 +533,11 @@ func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifac
 // the version's decisions and readings and the reconcile of the rows of their ties and of the
 // rows of those kinds index holds of blocks the version no longer holds as one of its own
 // (pairScope.holding), against index, with what each states appended to the pass's facts. Bare
-// facts whose index holds no such row plan nothing.
-func (d *DecisionIndexing) planTies(ctx context.Context, q Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
+// facts whose index holds no such row plan nothing. That share takes the head schema's form
+// (versions.HeadForm), which any read of a stored version it makes goes through, as docs'
+// planBlockIndex does: its one caller, PlanDecisionNodes, is planned only by the server (docs'
+// indexDeferredVersion), which serves a migrated database.
+func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
 	scope := facts.typedScope().holding(index)
 	if !facts.read && len(scope.blocks) == 0 {
 		return nil
@@ -541,7 +545,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q Queryer, index BlockI
 	writer := facts.document.Writer
 	d.blocks = BlockIndexing{
 		artifactID: d.artifactID, refKey: facts.document.RefKey, version: d.version, versionAt: versionAt,
-		pairs: facts.typedPairs(), scope: scope,
+		form: versions.HeadForm, pairs: facts.typedPairs(), scope: scope,
 	}
 	only := make(map[string]struct{}, len(facts.typed))
 	for _, id := range facts.typed {
@@ -620,7 +624,7 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // those decisions or an ask whose block the document holds. A node outside the document - the
 // reading of a copy of one of its asks on another document - is no node of it. The read is the
 // plan's, in its write's read phase.
-func unheldTypedNodes(ctx context.Context, q Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
+func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
 	rows, err := q.Query(ctx, `
 		with candidates as (
@@ -733,8 +737,11 @@ type OpenedAskTies struct {
 // Moved answers, by block, the targets whose counts that block's rows moved, which the
 // ask.opened that records its ask names: an opened block held no shaped row before, since its
 // pairs had no ask's node to hang on, so each moved target is one its own pairs reach. Stated
-// answers what it states, held for those events.
-func PlanOpenedAskTies(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, at time.Time, facts TypedFacts, opened map[string]string) (OpenedAskTies, error) {
+// answers what it states, held for those events. The reconcile takes the head schema's form
+// (versions.HeadForm), which any read of a stored version it makes goes through, as docs'
+// planBlockIndex does: only the server's settlement plans it (docs' writeOpenedAskTies), and the
+// server serves a migrated database.
+func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, at time.Time, facts TypedFacts, opened map[string]string) (OpenedAskTies, error) {
 	plan := OpenedAskTies{held: index}
 	if !facts.read || len(opened) == 0 {
 		return plan, nil
@@ -757,7 +764,7 @@ func PlanOpenedAskTies(ctx context.Context, q Queryer, index BlockIndex, artifac
 		}
 	}
 	plan.blocks = BlockIndexing{
-		artifactID: artifactID, refKey: facts.document.RefKey, version: version, versionAt: at,
+		artifactID: artifactID, refKey: facts.document.RefKey, version: version, versionAt: at, form: versions.HeadForm,
 		pairs: pairs, scope: &pairScope{kinds: []string{TupleShaped}, blocks: slices.Sorted(maps.Keys(own))},
 	}
 	tuples, held, err := plan.blocks.planBlockRefs(ctx, q, index, facts.document.Writer)

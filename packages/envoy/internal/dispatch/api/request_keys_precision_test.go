@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -218,6 +219,33 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	}
 }
 
+// A replay that reads a recovered create's resource again (writeRefreshed) answers the audience its
+// first answer stored read again, and keeps one that answer called unknown: the events that answer
+// named need not be every event the write reached its audience through, so a known audience read
+// from them alone would tell the client those events' recipients, or nobody, were all it reached.
+func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	for _, known := range []bool{false, true} {
+		stored, err := json.Marshal(map[string]any{"id": "m1", "write_recipients": model.WriteRecipients{
+			Known: known, Items: []model.WriteRecipient{}, EventIDs: []int64{},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)
+		served.writeRefreshed(response, request, http.StatusCreated, stored, map[string]any{"id": "m1"})
+		var answer writeRecipientFields
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Recipients == nil || answer.Recipients.Known != known {
+			t.Errorf("the replay of a first answer whose audience was known=%v answered %s, want known=%v", known, response.Body.String(), known)
+		}
+	}
+}
+
 // request_keys holds its rows to their states: an answered key holds no lease, and nothing of an
 // answer is stored without its status.
 func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
@@ -237,11 +265,8 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	}
 }
 
-// Every route the keyed layer's own tables name - those that replay a recovery point, read the
-// post a kept answer holds again, never keep their answer, take an upload's body, or read a body
-// of their own size (handoffWriteRoute, markdownRoundTripRoute, fileRoundTripRoute) - is a route
-// the server registers and keys (keyedMethod): a pattern spelled wrong would silently turn its rule
-// off.
+// Every route the keyed layer's side tables name is a route the server registers and keys
+// (keyedMethod): a pattern spelled wrong would silently turn its rule off.
 func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	t.Parallel()
 	registered := map[string]bool{}
@@ -251,9 +276,6 @@ func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 		}
 	}
 	tables := map[string][]string{}
-	for route := range (&server{}).keyedReplays() {
-		tables["keyedReplays"] = append(tables["keyedReplays"], route)
-	}
 	for route := range answerHoldsSecret {
 		tables["answerHoldsSecret"] = append(tables["answerHoldsSecret"], route)
 	}

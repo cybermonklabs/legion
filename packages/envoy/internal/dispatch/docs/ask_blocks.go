@@ -552,7 +552,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 		withheld++
 	}
 	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
-		"withheld", withheld, "answers", len(r.inStep), "reason", err)
+		"withheld", withheld, "answers", len(r.inStep), "reason", LoggedError(err))
 	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
 	r.events = withoutIndexes(r.events, droppedEvents)
 	r.inStep = nil
@@ -969,7 +969,7 @@ func (s *Service) reconcileAskBlocks(
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question)
+			changes, index, err := planAskReferences(ctx, tx, reader, ask)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
 			}
@@ -1050,7 +1050,7 @@ func (s *Service) reconcileAskBlocks(
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", err)
+					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
 				reworded = true
@@ -1081,7 +1081,7 @@ func (s *Service) reconcileAskBlocks(
 			recordAskBlock(ctx, tx, artifactID, ask)
 			// The question and the parts through one reader (refs.NewReader).
 			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins)
-			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask.ID, previous.Question, ask.Question)
+			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask, previous.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}
@@ -1455,6 +1455,8 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 // Every other refusal of the parse is given here, so a block read this way and one read strictly
 // differ in their question alone. The ask-edit route reads a block leniently to repair it, since
 // an ask edit carrying a question writes one into the block (SetAskBlockText).
+// Text copied into the ask's row uses line feeds, including a CR decoded from a character
+// reference in the document: this extraction stores plain text without passing through Render.
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	blockID := node.ID()
 	view := pmdoc.AskOf(node)
@@ -1471,7 +1473,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	for _, child := range content {
 		switch child.Type {
 		case "paragraph":
-			questionParts = append(questionParts, strings.TrimSpace(pmdoc.TextContent(child)))
+			questionParts = append(questionParts, strings.TrimSpace(pmdoc.LineFeeds(pmdoc.TextContent(child))))
 		case "bullet_list":
 			for _, item := range child.Children {
 				if len(item.Children) == 0 {

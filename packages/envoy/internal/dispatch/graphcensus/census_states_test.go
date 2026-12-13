@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // statesDocumentID is the spec TestCensusCountsEveryNodeThatIsNotGone indexes.
@@ -117,7 +118,7 @@ func indexStatesVersion(t *testing.T, database *store.Store, document preStoreDo
 		t.Fatalf("begin the index of version %d: %v", version, err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, written, err := refs.IndexBlocks(ctx, tx, document.artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, document.artifactID, version, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d of %s: %v", version, document.refKey, err)
 	}
@@ -171,7 +172,7 @@ func requireStatesHeld(t *testing.T, database *store.Store, document preStoreDoc
 	ctx := context.Background()
 	for id, state := range want {
 		address := document.refKey + "#" + id
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, address)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, address)
 		if err != nil {
 			t.Fatalf("read the node of %s: %v", address, err)
 		}

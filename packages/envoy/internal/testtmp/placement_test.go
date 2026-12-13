@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,13 +19,14 @@ import (
 // places a temporary directory itself on purpose. The test logs every one it skips, so a run says
 // what it did not read and nothing is left out quietly.
 var exceptions = map[string]string{
-	"internal/testtmp": "this package, where both shapes belong: Dir reads os.TempDir and makes the directory " +
-		"itself, naming /tmp when it falls back, so that no other test has to",
+	"internal/testtmp": "this package, where both shapes belong: Place reads os.TempDir and makes the directory " +
+		"itself, naming /tmp when it falls back, and Dir calls it, so that no other test has to; its own tests make " +
+		"their bases under /tmp",
 }
 
 // Every test of this module that wants a temporary directory of its own takes it from this
-// package, so that one place measures a socket path against what Linux holds and one place knows
-// where to fall back to (docs/testing.md, "Unix sockets in Go tests"). The check reads the
+// package, so that one place measures a socket path against what the system holds and one place
+// knows where to fall back to (docs/testing.md, "Unix sockets in Go tests"). The check reads the
 // module's test files and fails on the two shapes the copied helpers were written in: an
 // os.MkdirTemp whose first argument is a string literal naming a directory, which writes there
 // wherever the test runs and whatever TMPDIR says, and an os.TempDir, which reads TMPDIR without
@@ -48,7 +50,7 @@ func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 		"take the directory from testtmp.Dir(t, longest), or the socket path from testtmp.Socket(t, name): it measures "+
 		"the path against the %d bytes a unix socket path holds and falls back to %s for that length alone, saying so "+
 		"(docs/testing.md, \"Unix sockets in Go tests\")",
-		len(offences), strings.Join(offences, "\n\t"), MaxSocketPath, fallbackBase)
+		len(offences), strings.Join(offences, "\n\t"), maxSocketPath(runtime.GOOS), fallbackBase)
 }
 
 // placements names, as file:line and the call, every place in the module's test files that puts a

@@ -4,21 +4,31 @@ go_library(
     name = "storetest",
     srcs = [
         "causes.go",
+        "check_rows.go",
         "clones.go",
+        "commit_cut.go",
+        "document_storage.go",
         "holds.go",
         "large_arguments.go",
         "leases.go",
+        "linked.go",
         "locks.go",
         "log.go",
         "machine_login_revocations.go",
+        "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "restore.go",
+        "rollback.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "table_items.go",
         "traced.go",
+        "tx_observe.go",
+        "version_form.go",
         "xidwindow.go",
         "xidwindow_gaps.go",
         "xidwindow_measure.go",
@@ -37,12 +47,18 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/internal/sqlclass",
+        "//packages/envoy/internal/dispatch/store/internal/txrecord",
+        "//packages/envoy/internal/dispatch/store/internal/txsample",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -71,11 +87,13 @@ go_test(
         "jit_test.go",
         "past_end_test.go",
         "pool_hold_test.go",
+        "restore_test.go",
         "sent_test.go",
         "server_template_children_test.go",
         "server_template_rows_test.go",
         "server_template_test.go",
         "storetest_test.go",
+        "table_items_test.go",
         "teardown_bound_test.go",
         "teardown_end_test.go",
         "template_bound_test.go",
@@ -93,12 +111,16 @@ go_test(
     # server_template_test.go digests every file under ../migrations, the store's.
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":storetest"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -124,7 +146,13 @@ go_test_part(
     of = "storetest_test",
     args = [],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from storetest_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )
 
 # A file the tests of another package read, named in the data of that test:

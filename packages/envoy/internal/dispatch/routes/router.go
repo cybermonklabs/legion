@@ -1,17 +1,10 @@
-// Package routes assembles the Dispatch HTTP server routes.
-//
-// Authenticated people use a signed cookie issued when they sign in through a Cognito sign-in
-// pool or with Google directly. Test and local harnesses can inject header identity. The web
-// app's GitHub reads go to GitHub as the GitHub App.
 package routes
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -140,10 +133,14 @@ type AppContextOptions struct {
 	Sessions    auth.SessionStore
 	People      auth.PeopleStore
 	Identity    identity.Identity
-	SignIn      *oidc.CodeFlow
-	SignInRule  identity.SignInRule
-	Store       *store.Store
-	AgentTokens *auth.SharedAgentTokens
+	// IdentityCache is the process's one identity cache, the one main gives Identity too; the API
+	// keeps personal tokens in it, and the sign-out and the sign-in callback drop a login's entries
+	// from it once their writes are done. Nil has the API build one of its own (api.DepsInput).
+	IdentityCache *identity.Cache
+	SignIn        *oidc.CodeFlow
+	SignInRule    identity.SignInRule
+	Store         *store.Store
+	AgentTokens   *auth.SharedAgentTokens
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -189,11 +186,12 @@ type AppContextOptions struct {
 	// TestModels are the models a test request may name in its Dispatch-Test-Model header
 	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
 	// api.Deps.TestModels.
-	TestModels    map[string]reviewer.Model
-	Events        *events.Broker
-	App           *auth.AppConfig
-	GitHubAPIBase string
-	OIDC          api.ServiceTokenVerifier
+	TestModels               map[string]reviewer.Model
+	Events                   *events.Broker
+	ResolveWriteDestinations api.WriteDestinationResolver
+	App                      *auth.AppConfig
+	GitHubAPIBase            string
+	OIDC                     api.ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
 	GitHubRate *githubrate.Counter
@@ -218,14 +216,21 @@ type AppContextOptions struct {
 	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
 	MergeWindowQueueCaps mergewindow.QueueCaps
+	// ConflictWorker is shared by the API and the merge-window evaluator.
+	ConflictWorker *api.ForwardMergeWorker
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
+	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says the process runs the search items worker. See
+	// api.Deps.SearchItemsWorkerRuns.
+	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -233,9 +238,15 @@ type AppContextOptions struct {
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
+	// CredentialCheck replaces how often the document and live sockets resolve their caller
+	// again; zero keeps the server's one second. See api.Deps.CredentialCheck.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced; zero keeps the server's twelve seconds. See api.Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces how long one Define may run; zero keeps the server's 150 seconds. See
+	// api.Deps.DefineBound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -325,55 +336,62 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		dashboardAssets = apiAssets{store: opts.AssetStore}
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store:                  opts.Store,
-		Identity:               opts.Identity,
-		AgentTokens:            opts.AgentTokens,
-		NewIssueLabel:          opts.NewIssueLabel,
-		NewIssueSession:        opts.NewIssueSession,
-		SpecForm:               opts.SpecForm,
-		ServerURL:              opts.ServerURL,
-		ServedOrigins:          opts.ServedOrigins,
-		FormerOrigins:          opts.FormerOrigins,
-		WhoamiOrigins:          hosts.origins,
-		EnvoyURL:               opts.EnvoyURL,
-		EnvoyToken:             opts.EnvoyToken,
-		EnvoyAccountTokenFile:  opts.EnvoyAccountTokenFile,
-		EnvoyGoogleAudience:    opts.EnvoyGoogleAudience,
-		Docs:                   opts.Docs,
-		Embedder:               opts.Embedder,
-		Answerer:               opts.Answerer,
-		RewriteDefine:          opts.RewriteDefine,
-		TestModels:             opts.TestModels,
-		Events:                 opts.Events,
-		Renames:                opts.Renames,
-		MergeWindowRepos:       opts.MergeWindowRepos,
-		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
-		App:                    opts.App,
-		GitHubAPIBase:          opts.GitHubAPIBase,
-		GitHubRate:             opts.GitHubRate,
-		OIDC:                   opts.OIDC,
-		BrokerTokens:           opts.BrokerTokens,
-		AgentStream:            opts.AgentStream,
-		AgentPublisher:         opts.AgentPublisher,
-		AgentSecretsURL:        opts.AgentSecretsURL,
-		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
-		LegionStatusScope:      opts.LegionStatusScope,
-		SearchHedgeAfter:       opts.SearchHedgeAfter,
-		Files:                  opts.Files,
-		TestHooksEnabled:       opts.TestHooksEnabled,
-		RouteRosterTTL:         opts.RouteRosterTTL,
-		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
-		HorizonStallAfter:      opts.HorizonStallAfter,
-		HorizonWarnEvery:       opts.HorizonWarnEvery,
-		ListenerRosterUncached: opts.ListenerRosterUncached,
-		OutboxPublishes:        opts.OutboxPublishes,
-		Metrics:                opts.Metrics,
-		AnswersLatency:         opts.AnswersLatency,
-		DashboardEntry:         opts.DashboardEntry,
-		BuildCommit:            opts.BuildCommit,
-		QuestionMapETagKeys:    opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
-		DashboardAssets:        dashboardAssets,
-		ParentStatusRule:       opts.ParentStatusRule,
+		Store:                    opts.Store,
+		Identity:                 opts.Identity,
+		IdentityCache:            opts.IdentityCache,
+		AgentTokens:              opts.AgentTokens,
+		NewIssueLabel:            opts.NewIssueLabel,
+		NewIssueSession:          opts.NewIssueSession,
+		SpecForm:                 opts.SpecForm,
+		ServerURL:                opts.ServerURL,
+		ServedOrigins:            opts.ServedOrigins,
+		FormerOrigins:            opts.FormerOrigins,
+		WhoamiOrigins:            hosts.origins,
+		EnvoyURL:                 opts.EnvoyURL,
+		EnvoyToken:               opts.EnvoyToken,
+		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
+		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		Docs:                     opts.Docs,
+		Embedder:                 opts.Embedder,
+		Answerer:                 opts.Answerer,
+		RewriteDefine:            opts.RewriteDefine,
+		TestModels:               opts.TestModels,
+		Events:                   opts.Events,
+		ResolveWriteDestinations: opts.ResolveWriteDestinations,
+		Renames:                  opts.Renames,
+		MergeWindowRepos:         opts.MergeWindowRepos,
+		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
+		ConflictWorker:           opts.ConflictWorker,
+		App:                      opts.App,
+		GitHubAPIBase:            opts.GitHubAPIBase,
+		GitHubRate:               opts.GitHubRate,
+		OIDC:                     opts.OIDC,
+		BrokerTokens:             opts.BrokerTokens,
+		AgentStream:              opts.AgentStream,
+		AgentPublisher:           opts.AgentPublisher,
+		AgentSecretsURL:          opts.AgentSecretsURL,
+		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
+		LegionStatusScope:        opts.LegionStatusScope,
+		IssueCreateScope:         opts.IssueCreateScope,
+		SearchHedgeAfter:         opts.SearchHedgeAfter,
+		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
+		Files:                    opts.Files,
+		TestHooksEnabled:         opts.TestHooksEnabled,
+		RouteRosterTTL:           opts.RouteRosterTTL,
+		CredentialCheck:          opts.CredentialCheck,
+		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
+		DefineBound:              opts.DefineBound,
+		HorizonStallAfter:        opts.HorizonStallAfter,
+		HorizonWarnEvery:         opts.HorizonWarnEvery,
+		ListenerRosterUncached:   opts.ListenerRosterUncached,
+		OutboxPublishes:          opts.OutboxPublishes,
+		Metrics:                  opts.Metrics,
+		AnswersLatency:           opts.AnswersLatency,
+		DashboardEntry:           opts.DashboardEntry,
+		BuildCommit:              opts.BuildCommit,
+		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
+		DashboardAssets:          dashboardAssets,
+		ParentStatusRule:         opts.ParentStatusRule,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -471,6 +489,11 @@ func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
 }
 
+// ConflictWorker is the client the API and the merge-window evaluator share.
+func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
+	return ctx.apiDeps.ConflictWorker
+}
+
 // oauthStateTTL is how long a sign-in may take between /auth/start and the issuer's callback.
 const oauthStateTTL = oauthStateMaxAge * time.Second
 
@@ -539,24 +562,34 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 // from the mounting itself (TestAKeyedWriteNeverRunsUnkeyed).
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
-	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
-	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
-	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
-	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
-	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
-	mux.HandleFunc("/", r.staticHandler)
+	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
+	// dashboard's own files, served by staticHandler, write none. The mounts beside the API table
+	// that resolve a caller through r.login (POST /auth/logout, GET /auth/whoami, the RUM forward and
+	// the GitHub proxy) sit inside background.TimeAuth just outside their access-log line, as every
+	// row of the table does, so each is observed once as its line is written. The sign-in flow
+	// (/auth/start, /auth/callback and /auth/_dev/signin) and the CSP report intake
+	// (cspReportsPath) resolve no caller and are not timed.
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, authLogoutPath.Pattern(), r.authLogout)))))
+	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(),
+		background.WrapWriteMount(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports)))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM)))))
+	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount("", githubRESTPath.Pattern(),
+			api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))))
+	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
-		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn))
+		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
 	}
 	return r, background
 }
@@ -575,16 +608,10 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		signInUnconfigured(w)
 		return
 	}
-	state, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
-	nonce, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
+	// Two separate draws of 24 bytes: 192 bits make a state or a nonce nobody can guess, and
+	// nothing reads their length (verifyOAuthState checks only that each is not empty).
+	state := auth.RandomToken("", 24)
+	nonce := auth.RandomToken("", 24)
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
@@ -665,7 +692,13 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
-	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken); err != nil {
+	// A sign-in under another Google account than the address's row records ends every session of
+	// the address (auth.PeopleStore.SignInSubject), so this process's entries for the address go
+	// once the write is done. A write that failed may have landed all the same, and a drop costs
+	// only a read.
+	err = r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name)
+	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
+	if err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return
@@ -715,13 +748,16 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 	return true
 }
 
+// authLogout ends the caller's sign-in: it advances their session generation, so every cookie
+// signed under an earlier one stops resolving, and forgets their refresh token and confirmation.
+// It then drops their entries from this process's identity cache, so this process refuses the
+// cookie at its next request; another process refuses it once its own entry ends. A write that
+// failed may have landed all the same, and a drop costs only a read, so the entries go then too.
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
-	if !ok {
-		return
-	}
+	email := req.Context().Value(writeMountLoginKey{}).(string)
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
+			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
 			return
@@ -730,8 +766,24 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if err := r.ctx.People.End(req.Context(), email); err != nil {
 		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
 	}
+	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Set("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type writeMountLoginKey struct{}
+
+// resolveWriteMountLogin authenticates before an attempt. An issuer refresh or discovery
+// belongs to the request's identity, not to the logout, proxy or RUM forward work that might run
+// again.
+func (r *router) resolveWriteMountLogin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		email, ok := r.login(w, req)
+		if !ok {
+			return
+		}
+		next(w, req.WithContext(context.WithValue(req.Context(), writeMountLoginKey{}, email)))
+	}
 }
 
 // whoamiAnswer is what GET /auth/whoami answers a signed-in person, the Go mirror of
@@ -783,15 +835,13 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
-		return
-	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
 // login resolves the signed-in person for the browser's routes and names them in the access log.
+// api.TimeSignIn adds the resolution to the request's authentication time (Background.TimeAuth).
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
-	login, err := r.ctx.Identity.Login(req)
+	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		identity.WriteError(w, err)
 		return "", false
@@ -1437,8 +1487,8 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 // /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
-	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
-	// or a state cookie that could not be signed.
+	// codeSigninStartFailed is a sign-in /auth/start could not open: a state cookie that could
+	// not be signed.
 	codeSigninStartFailed = "SIGNIN_START_FAILED"
 	// codeAuthParamsInvalid is an /auth/callback that carries the issuer's error, lacks a code or
 	// a state, or carries a code longer than oidc.MaxCallbackCode.
@@ -1618,12 +1668,4 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 <p><a href="/auth/start">Sign in with a different account</a></p>
 </body></html>
 `, message)
-}
-
-func randomToken() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
 }

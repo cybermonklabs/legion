@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // searchItemsWorkerInterval is how often the worker drains search_items_queue. A second, so that a
@@ -44,10 +45,11 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 }
 
 // drainSearchItemsQueue runs the worker's batches until one takes fewer than a full batch
-// (store.SearchItemsQueueBatch), fails, or ctx ends.
+// (store.SearchItemsQueueBatch), fails, or ctx ends. The server's database holds the head's
+// schema (versions.HeadForm).
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the next tick", "error", err)
@@ -81,9 +83,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // duty.Exclusive makes one attempt, so the process that skipped tries again every
 // searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
 // once in the life of a release has no period. A failure is logged and the process serves on,
-// since nothing in this release reads the table; ctx ending is no failure. The one failure it
-// stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
-// progressRowGone): waiting brings neither the row nor its table back.
+// refusing a search of the present until a later try finishes the fill (searchItemsReady); ctx
+// ending is no failure. The one failure it stops on for good is the fill's record not being there
+// to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
+// table back.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

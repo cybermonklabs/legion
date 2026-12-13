@@ -269,7 +269,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+installations.Installations["acme-org"].Token)
-		response, err := http.DefaultClient.Do(request)
+		response, err := brokerHTTP.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}

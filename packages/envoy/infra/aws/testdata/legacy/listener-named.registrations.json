@@ -1,0 +1,695 @@
+{
+  "example-listener-alarms": {
+    "type": "aws:sns/topic:Topic",
+    "inputs": {
+      "tags": {
+        "service": "example-listener"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-api-token": {
+    "type": "aws:secretsmanager/secret:Secret",
+    "inputs": {
+      "description": "The API token of the Envoy listener example-listener",
+      "tags": {
+        "service": "example-listener"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-api-token-value": {
+    "type": "random:index/randomPassword:RandomPassword",
+    "inputs": {
+      "length": 64,
+      "special": false
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-api-token-version": {
+    "type": "aws:secretsmanager/secretVersion:SecretVersion",
+    "inputs": {
+      "secretId": "example-listener-api-token-id",
+      "secretString": {
+        "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
+        "value": "sha256:7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-ci-head-suite-record-refused-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "WebhookRefusals",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github, w1=ci, w2=head||w2=suite, w3=record, result=refused*, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-ci-record-refused-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "WebhookRefusals",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github, w1=ci, w2=record, result=refused*, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-cloudmap": {
+    "type": "aws:servicediscovery/service:Service",
+    "inputs": {
+      "dnsConfig": {
+        "dnsRecords": [
+          {
+            "ttl": 10,
+            "type": "A"
+          }
+        ],
+        "namespaceId": "example-listener-namespace-id",
+        "routingPolicy": "MULTIVALUE"
+      },
+      "name": "example-listener",
+      "namespaceId": "example-listener-namespace-id",
+      "tags": {
+        "service": "example-listener"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-durable-refused": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "alarmDescription": "An Envoy listener start refused its durable consumer (`subscribe refused, shutting down`), so every replacement task exits 1 while the old task keeps serving, until the circuit breaker rolls the deployment back and the apply fails. Read the line's `error` in /ecs/example-listener: a durable carrying an idle heartbeat or an ack policy other than explicit, which NATS cannot change in place, is recreated by the recipe in cybermonklabs/legion packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor; `bus: NATS denied the publish to \"\u003csubject\u003e\"` is the listener's NATS grant refusing the durable's read, create or update, which the grant must allow.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "DurableRefusals",
+      "namespace": "Envoy/example-listener",
+      "okActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-durable-refused-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "DurableRefusals",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" \u0026\u0026 $.msg = \"subscribe refused, shutting down\" }"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-execution-api-token-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": \"arn:example:example-listener-api-token\"}]}",
+      "role": "example-listener-execution-role-autonamed"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "path": "/",
+      "tags": {
+        "service": "example-listener"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-execution-role-policy-0": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "example-listener-execution-role-autonamed"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/example-listener",
+      "retentionInDays": 30,
+      "tags": {
+        "service": "example-listener"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-namespace": {
+    "type": "aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace",
+    "inputs": {
+      "name": "example-listener.internal",
+      "tags": {
+        "service": "example-listener"
+      },
+      "vpc": "vpc-example"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-publish-failure": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "alarmDescription": "Envoy listener could not publish to JetStream (`listener exception publish failed` or `\u003cwebhook\u003e publish failed`, e.g. `nats: no response from stream`) — a delivery from the Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is retried by Slack three times with backoff and lost only if every attempt fails, any other GitHub sender's delivery answered 503 is lost, and delivery-exception notices are lost. A GitHub delivery is counted at its first failure in each listener task; a later failure of it is logged `redelivery \u003cdelivery\u003e: github publish failed` and not counted. Read /ecs/example-listener for the nats error.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "PublishFailures",
+      "namespace": "Envoy/example-listener",
+      "okActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-publish-failure-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "PublishFailures",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" \u0026\u0026 $.msg = \"listener exception publish failed\" }"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-reconnect-hooks-stalled": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "alarmDescription": "An Envoy listener's KV watch rebuild has not succeeded for a minute after a NATS reconnect (`envoy nats reconnect hooks have not succeeded`): its interest, role-claim, session and CI caches no longer follow their buckets and serve what they last held, and `/healthz` reports this as 200 `degraded` naming `KV watch rebuild` — deliberately not a 503, which would replace the only task into the same failing rebuild with empty caches. The bus keeps retrying the rebuild with backoff. Read the line's `error` in /ecs/example-listener for the failing bucket read: typically a JetStream that refuses or does not answer consumer creation for the KV streams. The stall may instead be the fixed naming mode's read of the cutover marker (`envoy.bucket` in `envoy_session_consumers`), which runs after the rebuild, so the caches are then current: `/healthz` names which, `KV watch rebuild` or `cutover marker read` with that bucket and key.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "ReconnectHooksStalled",
+      "namespace": "Envoy/example-listener",
+      "okActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-reconnect-hooks-stalled-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "ReconnectHooksStalled",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-service": {
+    "type": "aws:ecs/service:Service",
+    "inputs": {
+      "availabilityZoneRebalancing": "DISABLED",
+      "cluster": "cluster-example",
+      "deploymentCircuitBreaker": {
+        "enable": true,
+        "rollback": true
+      },
+      "deploymentMaximumPercent": 200,
+      "deploymentMinimumHealthyPercent": 100,
+      "desiredCount": 1,
+      "enableExecuteCommand": true,
+      "launchType": "FARGATE",
+      "networkConfiguration": {
+        "assignPublicIp": false,
+        "securityGroups": [
+          "example-listener-sg-id"
+        ],
+        "subnets": [
+          "subnet-a",
+          "subnet-b"
+        ]
+      },
+      "serviceRegistries": {
+        "registryArn": "arn:example:example-listener-cloudmap"
+      },
+      "tags": {
+        "service": "example-listener"
+      },
+      "taskDefinition": "arn:example:example-listener-task",
+      "waitForSteadyState": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "example-listener-sg-egress",
+      "example-listener-sg-ingress-9020"
+    ]
+  },
+  "example-listener-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "The listener task of example-listener",
+      "tags": {
+        "service": "example-listener"
+      },
+      "vpcId": "vpc-example"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-sg-egress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "cidrBlocks": [
+        "0.0.0.0/0"
+      ],
+      "fromPort": 0,
+      "protocol": "-1",
+      "securityGroupId": "example-listener-sg-id",
+      "toPort": 0,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-sg-ingress-9020": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "cidrBlocks": [
+        "10.9.0.0/16"
+      ],
+      "fromPort": 9020,
+      "protocol": "tcp",
+      "securityGroupId": "example-listener-sg-id",
+      "toPort": 9020,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-stream-subject-dropped": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "alarmDescription": "An Envoy listener start dropped another deployment's `ENVOY_NOTIFICATIONS` subject because it overlaps one of its own (`envoy nats stream subject replaced by an overlapping one`) — that deployment receives nothing on the dropped subject until it starts again; read /ecs/example-listener for the dropped and kept subjects, then reconcile the subject lists across the deployments.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "StreamSubjectsDropped",
+      "namespace": "Envoy/example-listener",
+      "okActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-stream-subject-dropped-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "StreamSubjectsDropped",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, level=WARN, w1=envoy, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-subscribe-exhausted": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "alarmDescription": "An Envoy listener start gave up setting up its durable subscription 135 s after its first attempt (`subscribe failed after max attempts, shutting down`). ECS had already stopped the old task, so every replacement exits 1 the same way once its own bind gives up. Read the line's `error` in /ecs/example-listener: `consumer is already bound to a subscription` means something still holds the durable's push binding (find it with `nats consumer info ENVOY_NOTIFICATIONS listener-\u003cmachine id\u003e`, push_bound, and stop it); any other error is JetStream failing the consumer lookup, create or update.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "SubscribesExhausted",
+      "namespace": "Envoy/example-listener",
+      "okActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-subscribe-exhausted-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "SubscribesExhausted",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" \u0026\u0026 $.msg = \"subscribe failed after max attempts, shutting down\" }"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"envoy-listener\", \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"command\": [\"/usr/local/bin/envoy-listener\"], \"portMappings\": [{\"containerPort\": 9020, \"protocol\": \"tcp\"}], \"environment\": [{\"name\": \"PORT\", \"value\": \"9020\"}, {\"name\": \"ENVOY_LISTEN_HOST\", \"value\": \"0.0.0.0\"}, {\"name\": \"ENVOY_MACHINE_ID\", \"value\": \"example-machine\"}, {\"name\": \"NATS_URLS\", \"value\": \"nats://example-bus.example-namespace.internal.example:4222\"}, {\"name\": \"ENVOY_ALLOW_REMOTE_NATS\", \"value\": \"1\"}, {\"name\": \"ENVOY_NATS_REPLICAS\", \"value\": \"1\"}], \"secrets\": [{\"name\": \"ENVOY_API_TOKEN\", \"valueFrom\": \"arn:example:example-listener-api-token\"}], \"healthCheck\": {\"command\": [\"CMD-SHELL\", \"curl -sf \\\"http://$(hostname -i | cut -d' ' -f1):9020/healthz\\\" || exit 1\"], \"interval\": 30, \"timeout\": 5, \"retries\": 3, \"startPeriod\": 30}, \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/example-listener\", \"awslogs-region\": \"example-region-9\", \"awslogs-stream-prefix\": \"envoy-listener\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:example:role/example-listener-execution-role",
+      "family": "example-listener",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "example-listener"
+      },
+      "taskRoleArn": "arn:example:role/example-listener-task-role"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "example-listener-api-token-version",
+      "example-listener-execution-api-token-read",
+      "example-listener-execution-role-policy-0",
+      "example-listener-task-ecs-exec"
+    ]
+  },
+  "example-listener-task-ecs-exec": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"ssmmessages:CreateControlChannel\", \"ssmmessages:CreateDataChannel\", \"ssmmessages:OpenControlChannel\", \"ssmmessages:OpenDataChannel\"], \"Resource\": \"*\"}]}",
+      "role": "example-listener-task-role-autonamed"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "path": "/",
+      "tags": {
+        "service": "example-listener"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-webhook-publish-failure-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "PublishFailures",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github||source=slack, verb=publish, result=failed*, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-webhook-publish-refused-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/example-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "WebhookRefusals",
+        "namespace": "Envoy/example-listener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "example-listener-webhook-refused": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "alarmDescription": "Envoy listener refused a webhook delivery (`\u003csource\u003e publish refused`, `github ci record refused` or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, and the same input is refused on every attempt. A GitHub delivery is counted at its first refusal in each listener task: Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, and each later refusal of it is logged `redelivery \u003cdelivery\u003e: \u003caction\u003e refused` and not counted. A delivery refused before a fix deploys is recovered once the fix lands within those 72 hours; past them it is lost. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/example-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "WebhookRefusals",
+      "namespace": "Envoy/example-listener",
+      "okActions": [
+        "arn:example:example-listener-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  }
+}

@@ -29,15 +29,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -149,9 +150,11 @@ type jsonArtifactUpload struct {
 	Precondition *model.EditPrecondition `json:"precondition"`
 }
 
-func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
-	issueKey := r.PathValue("key")
-	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
+func (s *server) uploadArtifact(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		issueKey := r.PathValue("key")
+		s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey}, recovery)
+	}
 }
 
 // issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
@@ -249,6 +252,12 @@ func uploadBodyV1(artifact model.Artifact, version model.Version) artifactUpload
 	return artifactUploadResponse{Artifact: artifact, Version: version}
 }
 
+// replayBodyV1 is the body a repeat of an /api/v1 upload reads back from its recovery point
+// (replayUpload): the body answerUploadV1 gave the first request.
+func replayBodyV1(_ context.Context, _ *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+	return uploadBodyV1(artifact, version), nil
+}
+
 // uploadRecovery identifies the version the keyed upload committed.
 type uploadRecovery struct {
 	ArtifactID string `json:"artifact_id"`
@@ -256,8 +265,8 @@ type uploadRecovery struct {
 }
 
 // replayUpload reads the upload's committed artifact and version without writing another version.
-// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
-// advice.
+// The route's binding replays a kept answer before reaching here (replayKeptAnswer); only
+// that answer carries write advice.
 func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
 	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
 		ctx, pool := r.Context(), s.deps.Store.Pool
@@ -339,7 +348,7 @@ func unstorableDocumentText[T string | []byte](field string, content T) *apiErro
 	return unstorableText(field, string(content))
 }
 
-func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) {
+func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxArtifactBlobSize+(1<<20))
 	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
@@ -361,19 +370,25 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	if !ok {
 		return
 	}
-	s.storeUpload(w, r, input, target, answerUploadV1)
+	s.storeUpload(w, r, input, target, answerUploadV1, recovery)
 }
 
 // storeUpload stores the upload input holds under target, once the route has read it: the work
 // of POST /api/v1/{issues,projects}/{key}/artifacts and
 // /api/v1/agents/{session_id}/artifacts (uploadArtifactFor) and their /api/v2 routes
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
-// in the body answer gives.
-func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
+// in the body answer gives. A keyed upload commits the version it stored as its key's recovery
+// point, through the handle the route's binding gave it (recovery).
+func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer, recovery recoveryHandle[uploadRecovery]) {
 	actor, ok := s.requireActor(w, r, input.supplied)
 	if !ok {
 		return
 	}
+	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
+	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
+	// the upload warned of one that holds a lone carriage return before it trimmed the name
+	// (warnOfALoneCR).
+	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return
@@ -429,7 +444,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	if target.IssueKey != nil {
 		writer = s.specWriterOf(r, actor)
 	}
-	s.storeArtifact(w, r, input, writer, kind, target, answer)
+	s.storeArtifact(w, r, input, writer, kind, target, answer, recovery)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
@@ -457,6 +472,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
+	warnOfALoneCR(r, "name", body.Name)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -572,7 +588,9 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 	if !read {
 		return artifactUploadInput{}, false
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
+	sentName := r.FormValue("name")
+	warnOfALoneCR(r, "name", sentName)
+	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
 		if err == nil {
@@ -742,7 +760,7 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // from its row (fleetServesFilesFromRows, read here in the read phase through db).
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	db store.Queryer,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,
@@ -824,6 +842,7 @@ func (s *server) storeArtifact(
 	kind string,
 	target artifactTarget,
 	answer uploadAnswer,
+	recovery recoveryHandle[uploadRecovery],
 ) {
 	actor := writer.actor
 	checksum := sha256.Sum256(input.content)
@@ -1032,14 +1051,18 @@ func (s *server) storeArtifact(
 	}
 	var documentMarkdown string
 	// documentReadBack is the rendering this write stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
+	// Ledger.ReadBackOf), which the advice's blocks read in place of parsing the same markdown
+	// again (documentBlocksFor).
 	var documentReadBack *pmdoc.Node
 	var documentChanges model.ReferenceChanges
 	// indexedBlocks is what the block index stated in the node and tuple store, which waits for
 	// the event this upload queues below: that event is the cause every node and tuple of the
 	// pass carries, and no tuple may be updated once appended.
 	var indexedBlocks graphstore.Uncaused
+	// repaired says the document's write replaced a live tree outside the Proof schema, which the
+	// write knows under its own locks (docs.WrittenText.Repaired): a repair, counted once it
+	// commits apart from the replacements that name no token (noteDocumentRepair).
+	var repaired bool
 	// A first upload under a name the owner holds nothing under replaces nothing, so a token names
 	// a version that is not there: the caller read something this owner does not hold, or another
 	// writer has taken the name since. The caller believed its write was conditional, so it is
@@ -1057,8 +1080,8 @@ func (s *server) storeArtifact(
 		// it was before #3000, and counted once it commits (noteUnguardedReplacement): the refusal
 		// of a missing token comes back once every deployed client sends one (INFRA-4980). A
 		// repair - a live tree outside the Proof schema, which has no token for anyone to name -
-		// names none by design. A role file converted above has no live document tree to replace,
-		// so its text is seeded, as a new document's is.
+		// names none by design, and is counted apart (noteDocumentRepair). A role file converted
+		// above has no live document tree to replace, so its text is seeded, as a new document's is.
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
 		if err != nil {
 			// The document service knows the tree a token missed and nothing of this route's
@@ -1068,6 +1091,7 @@ func (s *server) storeArtifact(
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
+		repaired = written.Repaired
 	} else {
 		// An upload over a file or an image that already exists names the token of the version
 		// it is replacing, as a document's does, checked here under the owner's lock against the
@@ -1089,7 +1113,7 @@ func (s *server) storeArtifact(
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+		return recovery.queue(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1215,12 +1239,17 @@ func (s *server) storeArtifact(
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
 	}
-	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
+	// A conversion seeds a live tree instead of replacing either kind of content unchecked. A
+	// repair names no token by design, and is counted apart from the replacements a refusal of a
+	// missing token would refuse.
 	if !created && !converted && input.precondition == nil {
-		if kind == "doc" {
-			s.noteUnguardedReplacement(artifact)
-		} else {
+		switch {
+		case kind != "doc":
 			s.noteUnguardedFileReplacement(artifact)
+		case repaired:
+			s.noteDocumentRepair(artifact)
+		default:
+			s.noteUnguardedReplacement(artifact)
 		}
 	}
 	if kind == "doc" {
@@ -1256,6 +1285,14 @@ func (s *server) storeArtifact(
 	}
 }
 
+// getArtifact answers the read of one artifact on its four routes: by id, an issue's or a
+// project's document by its slug or filename, and an agent's conversation's file by its slug. A
+// retired document (model.Artifact.Retired, which docs.ArtifactColumns reads from
+// artifact_retirements, and at a cut from that table's shadow at the cut) answers as any other,
+// with Dispatch-Document-Retired (contracts.DispatchDocumentRetiredHeader) beside its body: the
+// body keeps the shape every client of a release before reads strictly, and no list of its owner's
+// documents names it, so the header is how a reader that named it learns it is retired. A
+// refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1273,6 +1310,9 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -1290,12 +1330,12 @@ type artifactText struct {
 	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
 	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
 	// release before answered every document, and the document marks it optional to a reader.
-	Asks     []model.TextAsk `json:"asks,omitzero"`
-	Markdown string          `json:"markdown"`
+	Asks     []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
+	Markdown string                          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string            `json:"token"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        string                   `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
 	// that markdown (versionOfText), so a review naming it approves the text this read answered,
 	// and Unsettled is false. Unsettled is true when Markdown equals no stored version's markdown:
@@ -1340,9 +1380,32 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
 		reader.text(&answer.MarkdownTree, answer.Markdown)
+		shapeTextAsks(reader, answer.Asks)
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// shapeTextAsks registers the stored texts each ask entry of a document's text carries with
+// reader: the words an answer gave and each label it chose (registerSelectedLabels), which
+// fills the entry of SelectedTrees at its own index so a reader draws a chosen option from the
+// tree of exactly the label beside it. Both are stored texts - the ask's own answer text and an
+// option's label, whose trees the write of the ask stored - so they go through the request's
+// own reader.
+//
+// With no reader every entry stays as it stood, so a caller that asked for no trees reads the
+// bytes it read before.
+func shapeTextAsks(reader *displayTreeReader, asks []displaymodel.TextAskWithTrees) {
+	if reader == nil {
+		return
+	}
+	for index := range asks {
+		entry := &asks[index]
+		reader.textOf(&entry.AnswerTree, entry.Answer)
+		if entry.Selected != nil {
+			registerSelectedLabels(reader, *entry.Selected, &entry.SelectedTrees)
+		}
+	}
 }
 
 // readsAsks reports whether this request said that it reads the asks member of the text routes'
@@ -1417,7 +1480,8 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 		return artifactText{}, err
 	}
 	return artifactText{
-		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		Asks: displaymodel.TextAsksWithTrees(text.Asks), Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version,
+		Blocks: blocks,
 	}, nil
 }
 
@@ -1567,7 +1631,7 @@ type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
@@ -1662,7 +1726,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	// A document's version is read with its Markdown, which is nil for a version that stores a
 	// file's bytes instead; a version of a file or an image stores bytes.
 	var version model.Version
-	var stored *string
+	var stored *versions.Stored
 	if artifact.Kind == "doc" {
 		var err error
 		if version, stored, err = s.loadVersion(r.Context(), s.deps.Store.Pool, artifact.ID, number); err != nil {
@@ -1674,7 +1738,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	// under its new name, and an older version's carries its number (versionFilename).
 	filename := versionFilename(artifact.Name, stored != nil, number, latest)
 	if stored != nil {
-		markdown := *stored
+		markdown := stored.Text
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
@@ -1702,8 +1766,9 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
-			// from, so the answer carries that text, its digest and its size.
-			rendered, listed, err := docs.VersionBlocks(markdown)
+			// from, so the answer carries that text, its digest and its size. The version is
+			// admitted by the schema version it declares before it is parsed (docs.VersionBlocks).
+			rendered, listed, err := docs.VersionBlocks(*stored)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -1746,43 +1811,20 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
-// storedVersion is what one version of a document stores, as the change set and the footnote read
-// read it: its Markdown, nil for a version that stores none, and whether the version stores a
-// file's bytes instead, in its row or by its hash in the file store, which a document holds from
-// before a Markdown upload made the file or the image it was that document (storeArtifact). A
-// version that stores neither has no type its row records.
-type storedVersion struct {
-	markdown *string
-	file     bool
-}
-
-// versionsMarkdown is what each of numbers that the document has stores, by number, in one read
-// (storedVersion); a number the document has no version of has no entry. It reads whether a
-// version holds bytes or a hash and never the bytes, which are a whole file's. The change set
-// reads its two versions here (twoVersionsMarkdown), and the footnote read the version a pin names
-// (documentMarkdownAt).
-func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]storedVersion, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select number, markdown, content is not null or sha256 is not null from artifact_versions
-		where artifact_id = $1::uuid and number = any($2::int[])
-	`, artifactID, numbers)
-	if err != nil {
-		return nil, err
+// versionHoldsBytes reports whether version number of the document artifactID, a row that holds
+// no document text (versions.Stored.File), stores a file's bytes, in its row or by its hash in the
+// file store: one a document holds from before a Markdown upload made the file or the image it
+// was that document (storeArtifact). A row that holds neither names no type. It reads whether the
+// row holds bytes or a hash and never the bytes, which are a whole file's.
+func (s *server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
+	var holds bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select content is not null or sha256 is not null from artifact_versions
+		where artifact_id = $1::uuid and number = $2
+	`, artifactID, number).Scan(&holds); err != nil {
+		return false, err
 	}
-	defer rows.Close()
-	stored := make(map[int]storedVersion, len(numbers))
-	for rows.Next() {
-		var number int
-		var version storedVersion
-		if err := rows.Scan(&number, &version.markdown, &version.file); err != nil {
-			return nil, err
-		}
-		stored[number] = version
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return stored, nil
+	return holds, nil
 }
 
 // deref is the string a nullable column holds, or "".
@@ -1851,7 +1893,8 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	if !ok {
 		return
 	}
-	summary := strings.TrimSpace(input.Summary)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 	if summary == "" {
 		writeError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
@@ -2127,7 +2170,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// A batch that left the document as it was names no version, however deliberate its summary,
 	// so edits that change nothing never pile up byte-identical versions.
 	if edit.Changed {
-		summary := strings.TrimSpace(input.Summary)
+		// Stored with line feeds alone, as a named version's summary is (nameVersion).
+		summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 		if summary != "" {
 			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {
@@ -2219,9 +2263,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
 	// code and containers, which a caller's own reading of that markdown would only approximate.
+	// Resolve the live caller inside the checks' shared allowance. callerViewer preserves the
+	// access-log identity and returns the original caller-resolution error.
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+			func(ctx context.Context) (model.Viewer, error) { return s.callerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
@@ -2782,14 +2829,14 @@ func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactT
 
 // versionColumns is the column list a version read selects over artifact_versions aliased v, in
 // the order scanned into model.Version: number, named, summary, authors, created_at, size, mime,
-// sha256. The size never reads a document's markdown (model.VersionSize).
-const versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + model.VersionSize + `, v.mime, v.sha256`
+// sha256. The size never reads a document's text (versions.SizeOf).
+var versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
 // artifactVersionsStatement reads the versions of every artifact in $1 at once, so a list of
 // artifacts costs one statement rather than one per artifact. Ordering by the artifact first
 // leaves each artifact's own versions in `order by v.number`, the order one artifact's read
 // answers; scanVersionsByArtifact keys them by the artifact id the columns end on.
-const artifactVersionsStatement = `
+var artifactVersionsStatement = `
 		select ` + versionColumns + `, v.artifact_id::text
 		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
 	`
@@ -2862,32 +2909,25 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 	return versions, rows.Err()
 }
 
-// loadVersion reads one version of a document with its markdown, which the content route answers,
-// so its size is that markdown's length rather than a second read of the column. The markdown is
-// nil for a version that stores a file's bytes instead, one a document holds from before an upload
-// made it a document (storeArtifact), and the version is then read for no more than that.
-func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *string, error) {
-	var version model.Version
-	var authors []byte
-	var markdown *string
-	if err := q.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, v.markdown
-		from artifact_versions v where v.artifact_id = $1 and v.number = $2
-	`, artifactID, number).Scan(
-		&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt,
-		&version.MIME, &version.SHA256, &markdown,
-	); err != nil {
+// loadVersion reads one version of a document with its text and metadata in one statement
+// (versions.Version), the text which the content route answers, so its size is that text's length
+// rather than a second read of the column. The stored row is nil for a version that stores a
+// file's bytes instead (versions.Stored.File), one a document holds from before an upload made it
+// a document (storeArtifact). The row carries the schema version the version declares, which
+// admits it before a parse of its text (docs.VersionBlocks).
+func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *versions.Stored, error) {
+	metadata, stored, err := versions.Version(ctx, q, artifactID, number)
+	if err != nil {
 		return model.Version{}, nil, err
 	}
-	if markdown == nil {
-		return version, nil, nil
+	version, err := docs.VersionOf(metadata)
+	if err != nil {
+		return model.Version{}, nil, err
 	}
-	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		return model.Version{}, nil, fmt.Errorf("decode version authors: %w", err)
+	if stored.File {
+		return model.Version{}, nil, nil
 	}
-	size := len(*markdown)
-	version.Size = &size
-	return version, markdown, nil
+	return version, &stored, nil
 }
 
 // artifactKind is what an upload is stored as - doc, image or file - and the type a file or an

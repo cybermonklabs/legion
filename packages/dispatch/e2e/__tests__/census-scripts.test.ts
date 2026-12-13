@@ -1,8 +1,14 @@
 /** The `scripts` census group (`web/scripts/census/groups/scripts.ts`), run over repositories this
  *  file writes. It must credit a `bun run` invocation in a placed shell script that starts at the
- *  repository root and runs `cd` into its package before calling `bun run <name>`, as
- *  `e2e/tools/forced-bounded-diagnostic.sh` does for `test:harness`, and it must return on a
- *  command whose words hold a form feed, a vertical tab, a no-break space or a byte-order mark.
+ *  repository root and runs `cd` into its package before calling `bun run <name>`, and it must
+ *  return on a command whose words hold a form feed, a vertical tab, a no-break space or a
+ *  byte-order mark.
+ *
+ *  It must place a script loaded through transitive runtime imports of shared test support,
+ *  including a cycle. A constructed URL can place a script, but must not cause traversal of an
+ *  unimported support module. Type-only bindings and arbitrary literals in support modules, support
+ *  outside the test directories and unreachable support modules must not place scripts.
+ *
  *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
  *  and refuse a target whose command it cannot read. Run by the census runner over this
  *  repository, it must give each file of the runner's `groups/` the runner as a place, which the
@@ -14,7 +20,7 @@ import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
@@ -29,9 +35,8 @@ const groupsDirectory = fileURLToPath(new URL("../../web/scripts/census/groups",
 const scratch = temporaryDirectories("census-scripts");
 // The programs themselves, never a mise shim, which fails under the rows' own homes: git for the
 // fixtures and, first on the children's PATH, for the group's own `git ls-files`, and this Bun.
-const hostGit = hostTool("git");
-if (hostGit === null) throw new Error("census-scripts.test.ts needs git on this host's PATH");
-const git: string = hostGit;
+const git = hostTool("git") as string;
+const withoutGit = skipWithout("git");
 const bun = process.execPath;
 
 /** The environment of every child a row starts: a home of the row's own with no git configuration
@@ -98,7 +103,7 @@ async function groupRun(
   return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
 }
 
-test(
+test.skipIf(withoutGit)(
   "a root-invoked shell script that cds into its package places the package script it runs",
   async () => {
     const env = rowEnvironment();
@@ -124,7 +129,7 @@ test(
   rowLimit("short", "short", "short")
 );
 
-test(
+test.skipIf(withoutGit)(
   "the group returns on a form feed, a vertical tab, a no-break space and a byte-order mark in a command",
   async () => {
     // Bash ends a word at none of these characters, so each is part of a word. A lexer that ends
@@ -153,11 +158,80 @@ test(
   rowLimit("short", "short", "short")
 );
 
+test.skipIf(withoutGit)(
+  "a CI test places only scripts loaded by its transitive runtime support imports",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/e2e/__tests__/entry.test.ts":
+          'import { fixture } from "./support-entry";\n',
+        "packages/dispatch/e2e/__tests__/support-entry.ts": `
+export { fixture } from "./support-middle.ts";
+import type { TypeOnly } from "./type-only-support";
+import { type InlineTypeOnly } from "./inline-type-only-support";
+export type { TypeOnly } from "./type-only-support";
+export { type InlineTypeOnly } from "./inline-type-only-support";
+import { type TypeOnlyScript } from "../tools/type-only.ts";
+export { type TypeOnlyScript } from "../tools/type-only.ts";
+`,
+        "packages/dispatch/e2e/__tests__/support-middle.ts":
+          'export const fixture = () => import("./support-leaf");\n',
+        "packages/dispatch/e2e/__tests__/support-leaf.ts": `
+import "./support-entry";
+import "../outside-support";
+export const preload = new URL("../tools/reached.cjs", import.meta.url);
+export const mention = "../tools/literal-only.cjs";
+export const supportPath = new URL("./url-only-support.ts", import.meta.url);
+`,
+        "packages/dispatch/e2e/__tests__/type-only-support.ts": `
+export type TypeOnly = string;
+export const preload = new URL("../tools/type-only.ts", import.meta.url);
+`,
+        "packages/dispatch/e2e/__tests__/inline-type-only-support.ts": `
+export type InlineTypeOnly = string;
+export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url);
+`,
+        "packages/dispatch/e2e/__tests__/url-only-support.ts":
+          'export const preload = new URL("../tools/url-only.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/__tests__/unreachable-support.ts":
+          'export const preload = new URL("../tools/unreachable.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/outside-support.ts":
+          'export const preload = new URL("./tools/outside.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/tools/reached.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/type-only.ts": "export type TypeOnlyScript = string;\n",
+        "packages/dispatch/e2e/tools/inline-type-only.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/literal-only.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/outside.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/url-only.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/unreachable.cjs": "module.exports = {};\n",
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual(
+      [
+        "packages/dispatch/e2e/tools/inline-type-only.cjs",
+        "packages/dispatch/e2e/tools/literal-only.cjs",
+        "packages/dispatch/e2e/tools/outside.cjs",
+        "packages/dispatch/e2e/tools/type-only.ts",
+        "packages/dispatch/e2e/tools/unreachable.cjs",
+        "packages/dispatch/e2e/tools/url-only.cjs",
+      ].map((path) => expect.objectContaining({ path }))
+    );
+    expect(result.counts).toEqual({ items: 7, placed: 1, unplaced: 6 });
+  },
+  rowLimit("short", "short", "short")
+);
+
 // The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
 // command from its directory, the default `bun run <name>` of `bun_script_test` among them, and
 // the group follows a shell script a target runs as it follows one a workflow step runs. A target
 // tagged `manual` runs in no job, so it places nothing.
-test(
+test.skipIf(withoutGit)(
   "a test target of a package's BUILD.bazel places what its command runs, and a manual one places nothing",
   async () => {
     const env = rowEnvironment();
@@ -198,7 +272,7 @@ test(
 
 // The group reads a target's command from literals alone, so a target whose command is written
 // any other way fails the census as UNKNOWN rather than leaving a step out.
-test(
+test.skipIf(withoutGit)(
   "a target whose command the group cannot read makes the census UNKNOWN",
   async () => {
     const env = rowEnvironment();
@@ -234,7 +308,7 @@ test(
 // so the group gives each file of that directory the runner as a place of kind 2. The runner runs
 // from this package of this repository, as `bun run census:structure` runs it; its exit status is
 // not read, since any item of the repository with no place fails it.
-test(
+test.skipIf(withoutGit)(
   "run by the census runner over this repository, the group gives each file of web/scripts/census/groups/ the place kind 2 of the runner",
   async () => {
     const runnerPlace = "kind 2: packages/dispatch/web/scripts/census/census.ts";

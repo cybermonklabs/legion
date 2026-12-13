@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // asOfCorpusURLEnv names the database that holds the copy of production's event log that
@@ -326,7 +327,7 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the corpus copy: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database = storetest.Reopened(t, database, asOfJITOff)
 	if !asOfCorpusHoldsTheCopy(t, database) {
 		t.Skip("the database " + asOfCorpusURLEnv + " names holds no copy of the event log: corpus.events and public.events " +
@@ -336,7 +337,12 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the corpus copy: %v", err)
 	}
-	t.Logf("migrated the copy in %v", time.Since(started).Round(time.Millisecond))
+	// The present searches the test times read the search indexes, which a boot builds after its
+	// migrations (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes on the corpus copy: %v", err)
+	}
+	t.Logf("migrated the copy and built its search indexes in %v", time.Since(started).Round(time.Millisecond))
 	derived, _ := deriveAsOfCorpus(t, database)
 
 	var newest time.Time
@@ -486,13 +492,29 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
+// execAsOfCorpusDerivation runs statements, a derivation's text, in one transaction of the store's
+// own: the store refuses transaction-control SQL on the pool, so the file holds no BEGIN or COMMIT.
+func execAsOfCorpusDerivation(t *testing.T, database *store.Store, statements string) error {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, statements); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // deriveAsOfCorpusWith runs statements, a derivation of the present tables from corpus.events, and
 // vacuums the tables it writes: deriveAsOfCorpus's first run, with the file's text.
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, statements); err != nil {
+	if err := execAsOfCorpusDerivation(t, database, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
@@ -601,7 +623,7 @@ func mainsAsOfCorpusDerivation(t *testing.T) string {
 	return strings.Replace(statements, analyzed, "", 1)
 }
 
-// firstIssueSessionsMigration is the first of dispatch://INFRA-7766's migrations,
+// firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
 // 20261204124950_issue_sessions.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 
@@ -650,7 +672,7 @@ func openReusedAsOfCorpus(t *testing.T) *store.Store {
 	ctx := t.Context()
 	database := openBeforeIssueSessions(t)
 	asOfCorpusFixture(t, database)
-	if _, err := database.Pool.Exec(ctx, mainsAsOfCorpusDerivation(t)); err != nil {
+	if err := execAsOfCorpusDerivation(t, database, mainsAsOfCorpusDerivation(t)); err != nil {
 		t.Fatalf("derive the present tables from the copy as main's derivation does: %v", err)
 	}
 	if err := database.Migrate(ctx); err != nil {

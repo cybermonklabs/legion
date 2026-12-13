@@ -46,13 +46,23 @@ dispatch_export_open() {
 # caller reading an issue to find out whether it exists expects a 404 and counts it itself, while
 # a caller that expects none still stops on it: both returns are nonzero under `set -e` and
 # `pipefail`.
+#
+# A 2xx attachment (attachment, below) is named on stderr too, and returns 1 with its body
+# unprinted.
 get() {
   local _get_status
   _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
     --retry-connrefused --max-time 120 \
-    -H "@$workdir/auth" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
   case "$_get_status" in
-    2??) cat "$workdir/body" ;;
+    2??)
+      if attachment "$workdir/headers"; then
+        printf "GET %s answered %s with a stored file's bytes (Content-Disposition: attachment), not JSON\n" \
+          "$1" "$_get_status" >&2
+        return 1
+      fi
+      cat "$workdir/body"
+      ;;
     404)
       printf 'GET %s answered %s\n' "$1" "$_get_status" >&2
       return 4
@@ -62,6 +72,27 @@ get() {
       return 1
       ;;
   esac
+}
+
+# attachment HEADERS succeeds when the last response in HEADERS, the file curl's -D writes (one
+# block per response it read, each opening with its status line), carries a Content-Disposition
+# whose disposition type is attachment, in any letter case and with or without parameters (RFC
+# 6266). Dispatch sends it with a version that stores a file's bytes (a document keeps those of
+# the file it was before a Markdown upload made it one) and with a download, and never with a
+# document version's JSON, whose fields those bytes can spell.
+attachment() {
+  awk '
+    { sub(/\r$/, "") }
+    /^HTTP\// { found = 0; next }
+    {
+      line = tolower($0)
+      if (line !~ /^content-disposition:/) next
+      sub(/^content-disposition:[ \t]*/, "", line)
+      sub(/[ \t]*;.*$/, "", line)
+      sub(/[ \t]+$/, "", line)
+      found = (line == "attachment")
+    }
+    END { exit found ? 0 : 1 }' "$1"
 }
 
 # uri escapes one value for a query string or a path segment.
@@ -107,9 +138,19 @@ list_events() {
   done
 }
 
-# markdown writes one version of an issue's primary document to a file, byte for byte. The
-# artifact id comes from "$workdir/issues/<key>.json", the per-issue summary each export writes
-# there with a `spec_artifact` field.
+# markdown KEY VERSION FILE writes one version of an issue's primary document to FILE, byte for
+# byte. The artifact id comes from "$workdir/issues/<key>.json", the per-issue summary each export
+# writes there with a `spec_artifact` field. A read that get refuses, a stored file's bytes among
+# them, leaves no FILE, and so does an answer with no `markdown` string, which is never written
+# as the text `null`. A version whose markdown is "" is written as an empty FILE.
 markdown() {
-  get "/artifacts/$(uri "$(jq -r .spec_artifact "$workdir/issues/$1.json")")/versions/$2" | jq -j .markdown >"$3"
+  local _markdown_path _markdown_body
+  rm -f "$3"
+  _markdown_path="/artifacts/$(uri "$(jq -r .spec_artifact "$workdir/issues/$1.json")")/versions/$2"
+  _markdown_body="$(get "$_markdown_path")" || return
+  jq -je '.markdown | strings' <<<"$_markdown_body" >"$3" || {
+    rm -f "$3"
+    printf 'GET %s answered no markdown\n' "$_markdown_path" >&2
+    return 1
+  }
 }

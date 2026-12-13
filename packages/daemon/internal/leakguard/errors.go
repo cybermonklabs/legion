@@ -7,18 +7,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/termsafe"
 )
 
-// RefusedBy is the check a refusal names. Its two values are the two constants below: a named
+// RefusedBy is the check a refusal names. Its three values are the three constants below: a named
 // type rather than a bare string, so a reader of a Refusal sees which values the field holds. An
-// untyped string constant still converts to it, so the type documents the two values and does
+// untyped string constant still converts to it, so the type documents the three values and does
 // not enforce them.
 type RefusedBy string
 
-// The two sentences a refusal names the refusing check by. byRules is this package's rule pass
+// The three sentences a refusal names the refusing check by. byRules is this package's rule pass
 // over the deployment's private-name rules; bySharedCheck is the shared public leak check, whose
-// own report the refusal carries.
+// own report the refusal carries; byCredentialRules is the pass of the credential rules,
+// gitleaks' own default rules and the rule of Dispatch's agent token (CheckCredentials), which
+// runs alone.
 const (
-	byRules       RefusedBy = "the deployment's private-name rules match it"
-	bySharedCheck RefusedBy = "the shared public leak check refused it"
+	byRules           RefusedBy = "the deployment's private-name rules match it"
+	bySharedCheck     RefusedBy = "the shared public leak check refused it"
+	byCredentialRules RefusedBy = "the credential rules match it"
 )
 
 // Refusal is a write refused because of the text it carries. It is one of the three answers this
@@ -27,14 +30,16 @@ const (
 type Refusal struct {
 	// What is the write, in the entry point's words: "the push to origin", "the gh call".
 	What string
-	// By names the check that refused: byRules or bySharedCheck.
+	// By names the check that refused: byRules, bySharedCheck or byCredentialRules.
 	By RefusedBy
 	// Lines is the report. The rule pass writes one line for each distinct finding, to
 	// maxLinesShown lines and one more that counts the matches past them (shownReport), naming the
 	// record, the class the deployment's rule gives it, the text that matched and the line it
 	// stands on, within the bounds RuleSet.scan names, with a record about a file named by its
 	// path, each label as shownText shows it. A refusal by the shared check carries that check's own report
-	// instead, which is the only account of it anyone gets.
+	// instead, which is the only account of it anyone gets. A refusal by the credential rules
+	// names each line and rule id alone, within the same bounds, and last the id of every rule that
+	// matched (CheckCredentials).
 	Lines []string
 }
 

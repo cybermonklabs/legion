@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -133,6 +134,9 @@ var errBrokerTokensStarting = errors.New("the listener is still opening the stor
 type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
+	// logger is where the verifier logs (ciphertoken.Options.Logger): main sets the listener's
+	// own; nil, as newBrokerTokens leaves it, is slog.Default().
+	logger *slog.Logger
 }
 
 // newBrokerTokens is the credential config names, or nil when it names none.
@@ -216,6 +220,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		// Everywhere else the connection is what is left, which is right for the listener's other
 		// deployments, where /v1 is reached directly.
 		Address: listenerSourceAddress,
+		Logger:  b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
@@ -349,10 +354,14 @@ func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	key := hex.EncodeToString(sum[:])
 	// BoundedOn ends the wait with the request, or with the connection the create went out on, as
 	// the session, interest and role-claim bucket calls a request makes do, and waits within it for
-	// a connection nats.go is reconnecting; the abandoned create may still land once sent, which is
-	// the right way round for a record whose whole purpose is to be there.
+	// a connection nats.go is reconnecting. The create is sent under the request's context
+	// (bus.KeyValue.CreateWithin), so none of it is sent once the request has ended, while the lag
+	// of a deadline's timer stays under 100 ms: a create that landed after the request answered
+	// would read the proof as spent when its client presents it again after a 503. A create
+	// already on the wire may still land, which is the right way round for a record whose whole
+	// purpose is to be there.
 	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
-		return s.kv.Create(key, nil)
+		return s.kv.CreateWithin(ctx, key, nil)
 	})
 	if bus.IsCASConflict(err) {
 		return true, nil
@@ -396,7 +405,9 @@ func withProofSpend(ctx context.Context, spend *proofSpend) context.Context {
 // since the delete is made against that create's revision. The proof can then be presented once
 // more inside its window, as the first presentation could. It runs on a context the request's own
 // end does not cancel, bounded by proofReleaseBudget and by the connection the delete went out on
-// (bus.BoundedOn), and a spend with no record is no call.
+// (bus.BoundedOn), and a spend with no record is no call. The delete is sent under that context
+// (bus.KeyValue.DeleteWithin), so none of it is sent once the budget has run out, while the lag of
+// a deadline's timer stays under 100 ms.
 func (s *proofSpend) release(ctx context.Context) error {
 	if s.key == "" {
 		return nil
@@ -404,7 +415,7 @@ func (s *proofSpend) release(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReleaseBudget)
 	defer cancel()
 	_, _, err := bus.BoundedOn(ctx, s.kv, func() (struct{}, error) {
-		return struct{}{}, s.kv.Delete(s.key, nats.LastRevision(s.revision))
+		return struct{}{}, s.kv.DeleteWithin(ctx, s.key, jetstream.LastRevision(s.revision))
 	})
 	s.key = ""
 	return err

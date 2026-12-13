@@ -18,10 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -88,9 +90,9 @@ type broadcast struct {
 	Body   string      `json:"body"`
 	// BodyTree is the ProseMirror tree Body is shown as, present only for a caller that sent
 	// `Dispatch-Trees: 1`.
-	BodyTree  model.DisplayTree `json:"body_tree,omitempty"`
-	Delivery  string            `json:"delivery"`
-	CreatedAt time.Time         `json:"created_at"`
+	BodyTree  displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Delivery  string                   `json:"delivery"`
+	CreatedAt time.Time                `json:"created_at"`
 }
 
 // attachTrees registers the broadcast's body with the request's reader, which fills the tree
@@ -160,29 +162,33 @@ type createBroadcastInput struct {
 // recovery point, and a repeat is answered from it (replayBroadcast) before the registry is read:
 // a retry of a send that landed owes nothing to the registry and must not fail because the
 // listener is down.
-func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createBroadcast(handle recoveryHandle[broadcastRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		var input createBroadcastInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.IdempotencyKey != nil {
+			writeError(w, r, apicode.InvalidJSON,
+				"idempotency_key is the Idempotency-Key header, not a body member")
+			return
+		}
+		s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, handle)
 	}
-	var input createBroadcastInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.IdempotencyKey != nil {
-		writeError(w, r, apicode.InvalidJSON,
-			"idempotency_key is the Idempotency-Key header, not a body member")
-		return
-	}
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
 }
 
 // sendBroadcast sends body in mode delivery to each session of sessionIDs that can take it, as
 // the person actor, once the route has read its body: the work of POST /api/v1/broadcasts and
 // POST /api/v2/broadcasts. It answers 201 the broadcast once it is committed, each recipient's
 // delivery running behind the answer, with the sessions it left out; or the refusal.
-func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string, handle recoveryHandle[broadcastRecovery]) {
+	body = pmdoc.LineFeeds(body)
+	warnOfALoneCR(r, "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -234,7 +240,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, err := s.writeBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, err := s.writeBroadcast(r.Context(), actor, body, delivery, recipients, excluded, handle)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -261,7 +267,8 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		sends = append(sends, broadcastSend{message: recipient.Message.Message, attempt: 1})
 	}
 	sending := detachedFrom(r.Context())
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
+	store.AttemptFrom(r.Context()).RecordLaunch("detached work")
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
 	// The send's own answer carries the body it has just stored the tree of, so it is read where
 	// it stands rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
@@ -306,9 +313,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	return requested, nil
 }
 
-// broadcastRecovery is the recovery point a keyed broadcast commits with its broadcast
-// (bindRequestKeyRecovery): the broadcast, and the sessions the send left out and why, which a
-// repeat answers as the send did.
+// broadcastRecovery records the committed broadcast and the exclusions its repeat must answer.
 type broadcastRecovery struct {
 	BroadcastID string               `json:"broadcast_id"`
 	Excluded    []broadcastExclusion `json:"excluded"`
@@ -434,7 +439,7 @@ func resolveBroadcastTargets(
 		session, ok := live[sessionID]
 		switch {
 		case !ok, session.State == dispatchenvoy.StateGone:
-			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: "no live session"})
+			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !advertisesDelivery(session, delivery):
 			targets = append(targets, broadcastTarget{
 				sessionID: sessionID, title: session.Title, reason: "does not advertise " + delivery,
@@ -471,6 +476,7 @@ func (s *server) writeBroadcast(
 	body, delivery string,
 	recipients []broadcastTarget,
 	excluded []broadcastExclusion,
+	handle recoveryHandle[broadcastRecovery],
 ) (broadcastRead, []model.Event, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -491,7 +497,7 @@ func (s *server) writeBroadcast(
 	}
 	// The recovery point right after its broadcast: a repeat that took the key over meanwhile
 	// refuses it here, and this transaction rolls back before it writes a message.
-	if err := bindRequestKeyRecovery(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+	if err := handle.bind(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return broadcastRead{}, nil, err
 	}
 	events := make([]model.Event, 0, len(recipients))
@@ -667,7 +673,8 @@ func (s *server) sendOwedBroadcastRecipients(ctx context.Context, read broadcast
 	// Detached from the request and counted in the server's background wait, as the original
 	// send's delivery is; the listener client's receipt timeout bounds each recipient's send.
 	sending := detachedFrom(ctx)
-	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
+	s.detached.Go(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
 	return nil
 }
 

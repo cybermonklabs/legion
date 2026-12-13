@@ -148,7 +148,7 @@ func (o *excerptOracle) drainPasses(s excerptSide) {
 }
 
 // backoffRows is how many backoff rows (reference_excerpt_backoff) q holds for document.
-func backoffRows(t *testing.T, q Queryer, document string) int {
+func backoffRows(t *testing.T, q store.Queryer, document string) int {
 	t.Helper()
 	var rows int
 	if err := q.QueryRow(context.Background(), `

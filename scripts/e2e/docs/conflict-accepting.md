@@ -4,7 +4,7 @@
 
   an outstanding forward merge lands after the reviewer's approval while the issue stands in `accepting` or `retro`, driven through the live daemon's GitHub envelopes, HTTP routes and worker stream;
   the reviewer first takes its conflict hold, proving its topic is reachable, then takes no message or task after the landing;
-  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head with no approval wait
+  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -24,7 +24,7 @@ The retro proof also drives the architect's sign-off before the landing.
 Both assert that the landing keeps the phase, records the merged head, sends nothing to the reviewer's role topic or live connection, and logs no review request.
 The earlier delivery of the hold to that reviewer is the observation's positive control.
 In `accepting`, a CI settlement tells the architect the merged head before it signs off.
-Both then complete retro and read a merger start task that names the merged head and waits for required checks, not a new approval.
+Both then complete retro and read a merger start task that names the merged head.
 Running the same driver on code that still asks for a review at a landing fails at the reviewer-message assertion.
 
 `CONFLICT_ACCEPTING_EVIDENCE_DIR` and `CONFLICT_RETRO_EVIDENCE_DIR` keep each script's transcript, proof output, broker log and daemon log; each defaults to a fresh temporary directory that the script prints.

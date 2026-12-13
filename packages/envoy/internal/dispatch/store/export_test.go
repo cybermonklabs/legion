@@ -7,3 +7,22 @@ var (
 	OpenEmptyTestStore = openEmptyTestStore
 	MigrateThrough     = migrateThrough
 )
+
+// SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
+func SearchItemKindsForTest() []string {
+	kinds := make([]string, len(searchItemSources))
+	for i, source := range searchItemSources {
+		kinds[i] = source.kind
+	}
+	return kinds
+}
+
+// RefsOneSourceSeedKindsForTest is the kind of each arm of the one-source seed's walk, the kinds
+// WalkRefsOneSourceSeed writes to refs_one_source_owed.
+func RefsOneSourceSeedKindsForTest() []string {
+	kinds := make([]string, len(refsOneSourceSeedArms))
+	for i, arm := range refsOneSourceSeedArms {
+		kinds[i] = arm.kind
+	}
+	return kinds
+}

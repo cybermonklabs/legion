@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -105,13 +106,14 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	}
 	seedCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	canonical, err := service.SeedText(seedCtx, artifactID, "## Database\nUse SQLite", model.Actor{Kind: "user", ID: "seed"})
+	stored, err := service.SeedText(seedCtx, artifactID, "## Database\nUse SQLite", model.Actor{Kind: "user", ID: "seed"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	canonical := stored.Markdown
 	if canonical != "## Database\n\nUse SQLite\n" {
 		t.Fatalf("canonical = %q", canonical)
 	}
@@ -572,7 +574,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSa
 	}
 	seedServiceText(t, service, artifactID, looseList)
 	settleCurrentGeneration(t, service, artifactID)
-	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 	typeAndUndo(t, service, artifactID)
 
@@ -1239,5 +1241,31 @@ func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	}
 	if !reflect.DeepEqual(named.Changes.Targets, want) {
 		t.Fatalf("named version changes = %#v, want %#v", named.Changes.Targets, want)
+	}
+}
+
+// VersionOf builds the version the accessor's Metadata describes, field for field, its authors
+// decoded from the JSON the row stores, and refuses authors that decode to no list of actors with
+// the decode's error.
+func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
+	t.Parallel()
+	summary, mime, sha, size := "checkpoint", "text/markdown", "ab12", 7
+	createdAt := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	version, err := VersionOf(versions.Metadata{
+		Number: 3, Named: true, Summary: &summary, Authors: json.RawMessage(`[{"id": "alice", "kind": "user"}]`),
+		CreatedAt: createdAt, MIME: &mime, SHA256: &sha, Size: &size,
+	})
+	want := model.Version{
+		Number: 3, Named: true, Summary: &summary, Authors: []model.Actor{{Kind: "user", ID: "alice"}},
+		CreatedAt: createdAt, Size: &size, MIME: &mime, SHA256: &sha,
+	}
+	if err != nil || !reflect.DeepEqual(version, want) {
+		t.Errorf("VersionOf = %#v, %v, want %#v", version, err, want)
+	}
+
+	version, err = VersionOf(versions.Metadata{Number: 4, Authors: json.RawMessage(`{"kind": "user"}`)})
+	var typeErr *json.UnmarshalTypeError
+	if !errors.As(err, &typeErr) || err.Error() != "decode version authors: "+typeErr.Error() || !reflect.DeepEqual(version, model.Version{}) {
+		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
 	}
 }

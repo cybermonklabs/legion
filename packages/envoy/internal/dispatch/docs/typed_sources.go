@@ -103,9 +103,22 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 	return authors, nil
 }
 
+// firstVersionAuthorsStatement is the history read firstVersionAuthors sends, keyed by the
+// document and its block ids.
+const firstVersionAuthorsStatement = `
+		select first.block_id, v.authors
+		from (
+			select t.block_id, min(t.version) as version from document_block_history t
+			where t.artifact_id = $1::uuid and t.block_id = any($2::text[])
+			group by t.block_id
+		) first
+		join artifact_versions v on v.artifact_id = $1::uuid and v.number = first.version
+		where case when jsonb_typeof(v.authors) = 'array' then jsonb_array_length(v.authors) end = 1
+	`
+
 // firstVersionAuthors is, of ids, blocks of document artifactID, the session that wrote each one's
 // first version, by block id: the earliest version a block index stated the block's text at
-// (document_block_texts), where that version's row records exactly one author
+// (document_block_history), where that version's row records exactly one author
 // (artifact_versions.authors) and that author is a session (graphstore.AuthorOf). A block no index
 // has stated, such as one the version being indexed introduces, has no first version yet and is
 // absent, and so is one whose first version records several authors or none, one whose
@@ -127,16 +140,7 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 // index of the whole document. An and beside the type test would not keep it off such a row,
 // since the planner may evaluate an and's terms in any order.
 func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []string) (map[string]model.Actor, error) {
-	rows, err := tx.Query(ctx, `
-		select first.block_id, v.authors
-		from (
-			select t.block_id, min(t.version) as version from document_block_texts t
-			where t.artifact_id = $1::uuid and t.block_id = any($2::text[])
-			group by t.block_id
-		) first
-		join artifact_versions v on v.artifact_id = $1::uuid and v.number = first.version
-		where case when jsonb_typeof(v.authors) = 'array' then jsonb_array_length(v.authors) end = 1
-	`, artifactID, ids)
+	rows, err := tx.Query(ctx, firstVersionAuthorsStatement, artifactID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the first versions of the blocks of %s: %w", artifactID, err)
 	}

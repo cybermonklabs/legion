@@ -143,7 +143,13 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
 		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
 	}
-	conn := tx.Conn()
+	// Store tests import explaintest, so the helper cannot import store.
+	var conn *pgx.Conn
+	if fixture, ok := tx.(interface{ InnerConnForTest() *pgx.Conn }); ok {
+		conn = fixture.InnerConnForTest()
+	} else {
+		conn = tx.Conn()
+	}
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))
 	description, err := conn.Prepare(ctx, name, statement)
 	if err != nil {

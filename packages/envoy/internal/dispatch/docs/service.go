@@ -19,14 +19,15 @@ import (
 	"weak"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -99,9 +100,9 @@ type Deps struct {
 	MaxDocConnections int
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
-	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// Zero or less means deferBlockIndexBlocks, 1,600, and a deployment leaves it zero. Only a
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
-	// than two thousand.
+	// than sixteen hundred.
 	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
@@ -168,6 +169,18 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
+	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
+	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
+	// compaction commits on a transaction of its own, on the compaction pool, which no caller's
+	// rollback reaches, so a caller that must write nothing sets it: cmd/dispatch's decisions step
+	// under --dry-run, whose own transactions roll back, and whose step refuses a dry run through a
+	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
+	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
+	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
+	// document it writes from the store (coldFork).
+	// kept for one release: decisions-step
+	NoCompactionQueue bool
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -331,11 +344,6 @@ type Service struct {
 	// to write the mark only once the call has looked and missed, so the call can find it only
 	// through the update's wake.
 	afterMarkMiss func(room string)
-	// afterReadCopy runs once a read of a room has copied the room's document (holdLive) and
-	// before that copy is offered to the room's replica (startFromRead). Nil outside tests;
-	// tests use it to commit into the room, and to leave the room's replica recovered, in the
-	// one window where the copy no longer stands for the room.
-	afterReadCopy func(room string)
 	// afterCaptureAuthorsTake runs after a room-backed version capture has bounded the in-flight
 	// credits it lists and before it reads the room. Nil outside tests; tests use it to edit the
 	// room in that window.
@@ -406,6 +414,10 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
+	// blockTextsCopy is the block-index tick's copy of the old block texts into
+	// document_block_spans (block_spans_copy.go): its limits and test hooks, which only a test
+	// sets, and the caps a missed deadline halved. Its zero value copies by the copy's constants.
+	blockTextsCopy blockTextsCopy
 	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
 	// transaction and cut its excerpts, and before it opens the transaction that takes the
 	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
@@ -422,16 +434,16 @@ type Service struct {
 	beforeSettleCommit func(room string)
 	// beforeObserveUpdate runs in a room's update observer, which ygo runs once the update's
 	// transaction has released the document, before the observer drains the room's update log -
-	// classifying and crediting its own update and every other committed before it that no
-	// observer has reached yet. A repair's observer does not run it. Nil outside tests; tests use
-	// it to hold an observer before it classifies anything: the held update stays unclassified
-	// unless another transaction's observer, or an exact read (readPoint), reaches the log first,
-	// which classifies it in commit order (renderedReplica).
+	// delivering its own update and every other committed before it that no drainer has reached
+	// yet. A repair's observer does not run it. Nil outside tests; tests use it to hold an
+	// observer before it delivers anything: the held update stays undelivered unless another
+	// transaction's observer, or an exact read (readPoint), reaches the log first, which delivers
+	// it in commit order (roomRendering).
 	beforeObserveUpdate func(room string)
 	// afterCreditUpdate runs in a room's update observer once its drain of the update log has
-	// classified a content change, credited its authors and recorded each update's class, outside
-	// the replica's lock, and before it arms the room's settlement. Nil outside tests; tests use it
-	// to hold that window, in which the observer's own update is credited and pending
+	// delivered a content change, credited its authors and recorded each update's class, outside
+	// the room's deliver, and before it arms the room's settlement. Nil outside tests; tests use
+	// it to hold that window, in which the observer's own update is credited and pending
 	// (queueUpdateClass) but not handed to persistence, whose observer runs after this one.
 	afterCreditUpdate func(room string)
 	// afterLiveCommit runs once a transaction's writes to a document have committed and the
@@ -555,19 +567,26 @@ type Service struct {
 	markTimer func(time.Duration) (<-chan time.Time, func() bool)
 	// now is the clock the unrecorded-mark sweep ages marks by (sweepUnrecordedMarks), and the
 	// block-index tick times its object pass by (objectPassInterval).
-	now      func() time.Time
-	settleWG sync.WaitGroup
-	// evictWG counts the forced evictions failRoomLocked spawns. They flush the room through
-	// the store, so shutdown joins them before it closes.
-	evictWG sync.WaitGroup
-	// gateMu makes "is the service stopping?" and the Add that follows it one step, against
-	// Shutdown's store. sync.WaitGroup panics if an Add from zero lands while a Wait is
-	// registered, and without this the check and the Add straddle the store.
+	now func() time.Time
+	// settles counts the settlements Shutdown joins: each armed settlement timer holds one unit
+	// from its arming until its callback returns or a stop releases it (scheduleSettleAfterLocked,
+	// stopSettleTimer), and a settlement run in a timer's place takes that timer's unit over
+	// (takeSettleTimer), or one of its own when it took none (settleOwedNow).
+	settles duty.Work
+	// evictions counts the evictions Shutdown joins: a failed room's (failRoomLocked) and the
+	// closes the append gate's refusals and a replaced history start (refuseClosedIssueAppend,
+	// closeRoomOnReplacedHistory). They flush the room through the store, so shutdown joins them
+	// before it closes.
+	evictions duty.Work
+	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
+	// settles and evictions under it, and every new admission of either takes its Begin under it,
+	// so an admission comes wholly before that stop, counted, or wholly after it, refused by both
+	// groups, and no admission succeeds once a reader of stopping can see it set.
 	//
 	// Lock order: a room's mu is taken BEFORE this - failRoomLocked and
 	// scheduleSettleAfterLocked both run under it - so nothing may take a room's mu while
-	// holding this one. Shutdown therefore holds it around the stopping store alone, never
-	// across the rooms.Range that locks each room.
+	// holding this one. Shutdown therefore holds it around the stop alone, never across the
+	// rooms.Range that locks each room.
 	gateMu          sync.Mutex
 	nextSettleTimer atomic.Uint64
 	// roomGenerations is where every roomState.roomGeneration is drawn from (nextRoomGeneration),
@@ -595,13 +614,16 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
-	// replicas holds, for each resident room document, a weak pointer to the replica its update
-	// observer keeps (weak.Pointer[renderedReplica]), which the document's reads walk (readLive),
-	// keyed by a weak pointer to that document (keepReplica).
-	replicas sync.Map
-	// renderPaths counts how the renderings the rooms' update observers and the document writes
-	// need were had (renderPathCounts); every replica counts on it (keepReplica).
+	// renderings holds, for each resident room document, a weak pointer to the rendering state its
+	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
+	// resident reads, keyed by a weak pointer to that document (keepRendering).
+	renderings sync.Map
+	// renderPaths counts how the renderings the rooms' commit notes and the document writes need
+	// were had (renderPathCounts); every room counts on it (keepRendering).
 	renderPaths renderPathCounts
+	// commitHooks are the test hooks of the rooms' commit notes, deliveries and queued classes
+	// (commitHooks); every room reads them (keepRendering).
+	commitHooks commitHooks
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).
 	forkTrees forkTreeCounts
@@ -666,8 +688,9 @@ type Service struct {
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
-	// Shutdown stops and Quiesce pauses (compactionQueue). Every committed append and every load
-	// notes its room there; noteStoredUpdates names them.
+	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
+	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
+	// noteStoredUpdates names them.
 	compactions *compactionQueue
 	// processID names this process to the other envoy-dispatch processes on its database: it is
 	// minted once, when the service is built at boot, and is what the room-sync listener's
@@ -1173,8 +1196,15 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		service.beforeFailedEviction = service.waitForFailedEvictionHold
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
+	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
+	// returns at its next take, and every note after finds the queue shut.
+	// kept for one release: decisions-step
+	if deps.NoCompactionQueue {
+		service.compactions.shutDown()
+	}
 	// The store tells the queue of every append it commits and every load it reads; a store that
 	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
 	// it wraps.
@@ -1521,12 +1551,12 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		// drainErr is a durable append the budget did not see through, which Shutdown cannot
 		// leave to a later load; a settlement it cuts short it can.
 		drainErr error
-		workers  sync.WaitGroup
+		// workers counts the rooms' workers below. Nothing stops it: Shutdown starts every one
+		// of them before its one wait for them.
+		workers duty.Work
 	)
 	for _, room := range loaded {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			settles := false
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
 				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
@@ -1553,12 +1583,12 @@ func (s *Service) Shutdown(ctx context.Context) error {
 					s.log().Warn("dispatch: close document peers before shutdown", "room", room.name, "error", err)
 				}
 			}
-		}()
+		})
 	}
 	// The budget ending does not end this wait: a cancelled settlement may still be rendering,
 	// which no context interrupts, and the store has to outlast it, and its room's editors are
 	// closed once it has returned, so their updates reach the store.
-	waitGroup(ctx, &workers)
+	_ = workers.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		s.stopAccepting()
 		// A worker may still be running, so its outcome is read under its lock.
@@ -1569,7 +1599,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// A settlement that a timer, or a room's last browser leaving, started before the timers
 	// stopped runs under no budget of its own; it gets what is left of this one before the gate
 	// closes and abandons it.
-	waitGroup(drainCtx, &s.settleWG)
+	s.waitSettles(drainCtx)
 	s.stopAccepting()
 	s.waitSettles(ctx)
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
@@ -1728,7 +1758,9 @@ func (s *Service) scheduleSettleLocked(room string, state *roomState) {
 
 // scheduleSettleAfterLocked arms room's settlement to run after delay, in place of the timer armed
 // on state, if any. A closed issue's room is armed as an open one's is: its document settles
-// whether or not its issue is closed (settleRoomWithin). Its caller holds state.mu.
+// whether or not its issue is closed (settleRoomWithin). A writer that rolls back can rearm
+// settlement it took over: the timer settles the room's state, not the writer's discarded fork.
+// Its caller holds state.mu.
 func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration) {
 	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) || state.failed != nil {
 		return
@@ -1737,9 +1769,10 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		state.settleDeferred = true
 		return
 	}
-	// The advisory read above skips the work; this one registers the timer against Shutdown's
-	// store, so the Add cannot land after waitSettles has begun.
-	if !s.addUnlessStopping(&s.settleWG) {
+	// The advisory read above skips the work; this admission is counted against Shutdown's stop
+	// (gateMu), so a timer armed after that stop is refused and none escapes waitSettles.
+	admitted := s.admit(&s.settles)
+	if !admitted {
 		return
 	}
 	state.roomGeneration = s.nextRoomGeneration()
@@ -1765,7 +1798,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		if s == nil {
 			return
 		}
-		defer s.settleWG.Done()
+		defer s.settles.Done()
 		// An armed timer holds its state (unusedLocked), so the state can go only once the timer
 		// has left the register, and so can a room a late departure's settlement loaded, which
 		// this settlement may be a retry of (retireSettlementRoom).
@@ -1805,12 +1838,12 @@ func (s *Service) unregisterSettleTimer(timerID uint64) {
 	s.timerMu.Unlock()
 }
 
-// stopSettleTimer stops an armed settlement timer and releases the settleWG count it held.
+// stopSettleTimer stops an armed settlement timer and releases the settles count it held.
 func (s *Service) stopSettleTimer(timer clock.Timer) bool {
 	if !s.takeSettleTimer(timer) {
 		return false
 	}
-	s.settleWG.Done()
+	s.settles.Done()
 	return true
 }
 
@@ -1826,7 +1859,7 @@ func (s *Service) takeOverSettlementLocked(state *roomState) bool {
 	return stopped || s.isSettleTimerArmed(state.settle) || state.settling > 0
 }
 
-// takeSettleTimer stops an armed settlement timer and hands its caller the settleWG count the timer
+// takeSettleTimer stops an armed settlement timer and hands its caller the settles count the timer
 // held, for a settlement the caller runs in the timer's place, so Shutdown joins it as it would the
 // timer's own. The caller releases the count once that settlement has returned.
 func (s *Service) takeSettleTimer(timer clock.Timer) bool {
@@ -1970,14 +2003,14 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 		// below.
 		s.log().Info("dispatch: document settlement wrote nothing into a replaced room", "room", room, "error", err)
 	default:
-		s.log().Error("dispatch: settle document", "room", room, "error", err)
+		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
 	if !counted {
 		return
 	}
 	state.settleFailures++
 	if fails {
-		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err), nil)
 		return
 	}
 	s.scheduleSettleLocked(room, state)
@@ -2058,9 +2091,8 @@ type settlementRead struct {
 // readSettlementTree is a read of doc, the room instance a settlement holds, for that settlement:
 // the room's tree at an exact commit position (treePoint), every update of the instance through
 // which the settlement stores before it versions the read (Ledger.flushThrough), so the version
-// holds no update the store lacks at the head it records. The tree is the one the room's replica
-// holds, read under the replica's lock and owned by this read alone. It bounds first the
-// in-flight credits that version lists: an update observer credits a change only once the room
+// holds no update the store lacks at the head it records. The tree is read inside one live-document
+// read (crdt.Doc.View) and owned by this read alone. It bounds first the
 // holds it, so each credit observed before the read is for a change the read holds. afterTake
 // runs between that bound and the read. Holding state.mu across the read would block the update
 // observer that credits and broadcasts every peer's keystroke.
@@ -2549,7 +2581,7 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 // head an append no room's cursor gates goes after (appendUpdateTxClass). Each reads it inside its
 // own transaction, under the document's advisory lock, so no append can land between it and what
 // they write.
-func currentUpdateCursor(ctx context.Context, q Queryer, artifactID string) (int64, error) {
+func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
 	var cursor int64
 	if err := q.QueryRow(ctx, `
 		select coalesce(max(version), 0) from doc_updates where artifact_id = $1
@@ -2576,7 +2608,7 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
 // most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
 // lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
+// the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
 // and the settlement leaves the document to resume, as one that finds its lock held has always
 // done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
 // lock_timeout, read before the wait, is set again first: a setting made with set_config's local
@@ -2598,20 +2630,22 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("open the shutdown settlement savepoint: %w", err)
+	}
+	defer savepoint.Rollback(ctx)
 	var previous string
 	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
+	// Read the old timeout before setting the shutdown bound on this savepoint.
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
-		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
-		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
+	err = savepoint.SendBatch(ctx, wait).Close()
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		if err := savepoint.Rollback(ctx); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
@@ -2619,11 +2653,11 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if _, err := savepoint.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return fmt.Errorf("release the shutdown settlement savepoint: %w", err)
 	}
 	return nil
 }
@@ -2718,7 +2752,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	var cursor *roomCursor
 	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
 		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(artifactID, doc)
+		read, err := s.liveTree(doc)
 		if err != nil {
 			return err
 		}
@@ -2767,7 +2801,8 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// the lock first never reads a stored update as one still to store and stores it a second
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
-	ledger := &Ledger{service: s, ownTx: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomWaitAttempt(ctx)}
+	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
 	if err != nil {
@@ -2794,48 +2829,36 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	return report
 }
 
-// addUnlessStopping registers one worker with group unless Shutdown has already begun, and
-// reports whether it did. The check and the Add are one step against Shutdown's stopping store
-// (gateMu), so an Add can never follow the Wait that store precedes.
-func (s *Service) addUnlessStopping(group *sync.WaitGroup) bool {
-	s.gateMu.Lock()
-	defer s.gateMu.Unlock()
-	if s.stopping.Load() {
-		return false
-	}
-	group.Add(1)
-	return true
-}
-
-// stopAccepting closes the gate: after it returns, no addUnlessStopping registers a worker, so a
-// Wait that follows cannot race an Add. It holds gateMu around the store alone - never across
-// work that locks a room, which would invert the room-then-gate order.
+// stopAccepting closes the gate: it stores stopping and stops settles and evictions in one hold of
+// gateMu, so after it returns every new admission of a settle or an eviction is refused, the two
+// groups having stopped at one moment, and a wait that follows waits only for what was admitted
+// before. It holds gateMu around the stop alone - never across work that locks a room, which
+// would invert the room-then-gate order.
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	s.stopping.Store(true)
+	s.settles.Stop()
+	s.evictions.Stop()
 }
 
+// admit counts one settle or eviction in group under gateMu, the hold stopAccepting stops both
+// groups in, and answers false, counting nothing, once the gate has closed.
+func (s *Service) admit(group *duty.Work) bool {
+	s.gateMu.Lock()
+	defer s.gateMu.Unlock()
+	return group.Begin(1)
+}
+
+// waitSettles waits until no settlement it counts runs, or until ctx ends, so a bounded shutdown
+// never waits forever on work it cannot cancel; it leaves nothing behind when ctx ends first.
 func (s *Service) waitSettles(ctx context.Context) {
-	waitGroup(ctx, &s.settleWG)
+	_ = s.settles.WaitContext(ctx)
 }
 
+// waitEvictions is waitSettles for the evictions Shutdown joins.
 func (s *Service) waitEvictions(ctx context.Context) {
-	waitGroup(ctx, &s.evictWG)
-}
-
-// waitGroup blocks until wg drains or ctx ends, so a bounded shutdown never waits forever on
-// work it cannot cancel.
-func waitGroup(ctx context.Context, wg *sync.WaitGroup) {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
+	_ = s.evictions.WaitContext(ctx)
 }
 
 // roomIssueState is one document and whether its issue is open, as issueOpenChanged and
@@ -3089,10 +3112,10 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 	}
 	// Shutdown joins the close, as it does a failed room's eviction (failRoomLocked); one that
 	// begins after Shutdown stopped accepting work runs unjoined, since the room still must close.
-	tracked := s.addUnlessStopping(&s.evictWG)
+	tracked := s.admit(&s.evictions)
 	go func() {
 		if tracked {
-			defer s.evictWG.Done()
+			defer s.evictions.Done()
 		}
 		if s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
@@ -3221,11 +3244,12 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 // its own, which Shutdown joins: the caller is ygo's persistence worker, which a close waits for. A
 // shutdown already under way closes every room itself.
 func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance) {
-	if !s.addUnlessStopping(&s.evictWG) {
+	admitted := s.admit(&s.evictions)
+	if !admitted {
 		return
 	}
 	go func() {
-		defer s.evictWG.Done()
+		defer s.evictions.Done()
 		live := s.srv.GetDoc(room)
 		if live == nil || s.instanceOf(live) != instance {
 			return
@@ -3639,25 +3663,35 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 }
 
 func (s *Service) failRoom(room string, cause error) {
+	s.failRoomForAttempt(room, cause, nil)
+}
+
+func (s *Service) failRoomForAttempt(room string, cause error, attempt *store.Attempt) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	s.failRoomLocked(room, state, cause)
+	s.failRoomLocked(room, state, cause, attempt)
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
 // (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
 // whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
 // and the settlement retry above do.
-func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
+func (s *Service) failRoomLocked(room string, state *roomState, cause error, attempt *store.Attempt) {
 	if state.failed != nil {
+		s.recordFailedRoomWait(state.recovery, attempt)
 		return
 	}
-	s.log().Warn("dispatch: a document room failed", "room", room, "error", cause)
+	s.log().Warn("dispatch: a document room failed", "room", room, "error", LoggedError(cause))
 	state.failed = cause
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
 	state.roomGeneration = s.nextRoomGeneration()
+	failure := &failedRoomRecovery{done: done, room: store.RoomRecovery{
+		ArtifactID: room, FailedAt: time.Now(), Generation: state.roomGeneration,
+	}}
+	state.recovery = failure
+	s.recordFailedRoomWait(failure, attempt)
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
 	// The failed room's updates are dropped, or stored as their observer recorded them once
@@ -3668,23 +3702,66 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	// the generation moved (retrySettleLocked). The document's pending-settlement row, which
 	// only a committed settlement deletes, makes the replacement's load settle it once
 	// (onLoadDocument).
-	// Shutdown joins the evictions it did not cause. The consequence differs from settleWG's
-	// gate, which skips the work as well as the waiting: this eviction runs either way, because
-	// awaitRoomRecovery blocks every reader of a failed room on the close(done) below, and a
-	// gated eviction that never ran would strand them. Only the joining is skipped.
-	tracked := s.addUnlessStopping(&s.evictWG)
+	// Shutdown joins the evictions it did not cause. The consequence differs from a settle's
+	// admission, which skips the work as well as the waiting: this eviction runs either way,
+	// because awaitRoomRecovery blocks every reader of a failed room on the close(done) below,
+	// and a gated eviction that never ran would strand them. Only the joining is skipped.
+	tracked := s.admit(&s.evictions)
 	go func() {
 		if tracked {
-			defer s.evictWG.Done()
+			defer s.evictions.Done()
 		}
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
+		} else {
+			failure.recovered = time.Now()
 		}
 		close(done)
 	}()
+}
+
+func (s *Service) recordFailedRoomWait(failure *failedRoomRecovery, attempt *store.Attempt) {
+	if attempt == nil {
+		return
+	}
+	attempt.AddRoomWait(failure.room, func(ctx context.Context) (time.Time, error) {
+		return s.waitForFailedRoom(ctx, failure)
+	})
+}
+
+// failedRoomRecovery keeps the failure's own generation even if the room's state is replaced.
+// The eviction writes recovered before closing done; the wait reads it only after that close.
+type failedRoomRecovery struct {
+	room      store.RoomRecovery
+	done      <-chan struct{}
+	recovered time.Time
+}
+
+func (s *Service) waitForFailedRoom(ctx context.Context, failure *failedRoomRecovery) (time.Time, error) {
+	if ledgerFrom(ctx).inTransaction() {
+		return time.Time{}, fmt.Errorf("%w: cannot wait for room recovery inside a joined transaction", ErrServiceUnavailable)
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-failure.done:
+	}
+	room := failure.room.ArtifactID
+	if state := s.lockExistingState(room); state != nil {
+		err := state.failed
+		s.unlockState(room, state)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		}
+	}
+	if failure.recovered.IsZero() {
+		// Another close can recover the room after this failure's eviction failed.
+		return time.Now(), nil
+	}
+	return failure.recovered, nil
 }
 
 // awaitRoomRecovery waits for a failed room's forced eviction. Its next caller
@@ -3716,7 +3793,7 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 		// reach no server log at all: the refusal is what the server knows about the
 		// failure, so it names the room and the cause it refused for.
 		s.log().Warn("dispatch: refuse a transaction's operation on a failed document room",
-			"room", room, "error", failure)
+			"room", room, "error", LoggedError(failure))
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
 	if ctx.Value(withoutRecoveryWait{}) != nil {
@@ -3746,18 +3823,11 @@ func WithoutRecoveryWait(ctx context.Context) context.Context {
 // queryFrom returns the caller's transaction when it is inside one. A document read made while
 // an API write transaction is open must go through that transaction: a second connection from
 // the shared pool is what deadlocks it (store.ErrNestedAcquire).
-func (s *Service) queryFrom(ctx context.Context) Queryer {
+func (s *Service) queryFrom(ctx context.Context) store.Queryer {
 	if tx, ok := txFromContext(ctx); ok {
 		return tx
 	}
 	return s.store.Pool
-}
-
-// Queryer is the read surface shared by the pool and a transaction, so a read can be pointed
-// at whichever the caller is inside.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // issueOpen reads the document's issue state from q. Which q is the whole question: an API
@@ -3765,7 +3835,7 @@ type Queryer interface {
 // connection is the only one it may use, while a room load must read from the pool that owns
 // the load - a writer holding a connection waits for that load, so a load that waits for the
 // shared pool closes the same cycle the transaction rule closes.
-func (s *Service) issueOpen(ctx context.Context, q Queryer, artifactID string) (bool, error) {
+func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
 	var open bool
 	if err := q.QueryRow(ctx, `
 		select coalesce(i.closed_at is null, true)

@@ -2,8 +2,14 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "kvwatchtest",
-    srcs = ["kvwatchtest.go"],
+    srcs = [
+        "following.go",
+        "kvwatchtest.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/kvwatch"],
+    deps = [
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/testwait",
+    ],
 )

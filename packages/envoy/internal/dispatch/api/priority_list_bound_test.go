@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // What a priority's issue list is held to, from R1 of dispatch://INFRA-5609: 9 of 10 reads within
@@ -101,17 +101,17 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 	answer, statement := listingRequest(t, forced.handler, forced.trace, target)
 	switch {
 	case request.v2:
-		listed := decodeBody[page[model.IssueSummary]](t, answer)
+		listed := decodeBody[page[displaymodel.IssueSummary]](t, answer)
 		if len(listed.Items) != priorityListPage || listed.Total != request.answers {
 			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
 		}
 	case request.paged:
-		page := decodeBody[model.IssueSummaryPage](t, answer)
+		page := decodeBody[displaymodel.IssueSummaryPage](t, answer)
 		if len(page.Issues) != priorityListPage || page.Total != request.answers {
 			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, request.answers)
 		}
 	default:
-		if issues := decodeBody[[]model.IssueSummary](t, answer); len(issues) != request.answers {
+		if issues := decodeBody[[]displaymodel.IssueSummary](t, answer); len(issues) != request.answers {
 			t.Fatalf("%s answers %d issues, want %d", target, len(issues), request.answers)
 		}
 	}

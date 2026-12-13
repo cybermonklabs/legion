@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -235,7 +236,7 @@ func TestAnIssueLinkCommitsWhileAHeadWriteHoldsThePullRequestsRow(t *testing.T) 
 			_ = headWrite.Rollback(context.Background())
 		}
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	if _, err := headWrite.Exec(ctx, `select from pull_request_heads where repo = $1 and number = 401 for no key update`, mergewindowtest.Repo); err != nil {
 		t.Fatalf("hold #401's head row as a head write does: %v", err)
 	}

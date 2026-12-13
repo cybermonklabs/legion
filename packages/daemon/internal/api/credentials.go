@@ -130,20 +130,16 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 
 // claimForGrant finds the claim session, tree and issue name and authenticates it with secret, as
 // the claim form of the grants route does; the lenient identity read of an undecodable grants
-// body (grantIdentityCheck) uses it too.
+// body (grantIdentityCheck) uses it too. It reads that one claim (Supervisor.GrantClaim), the
+// first in token order that matches, in any state: authentication checks the machine's current
+// capability, which a machine still retired does not hold.
 func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, bool, error) {
-	claims, err := s.supervisor.Claims(ctx)
-	if err != nil {
+	current, found, err := s.supervisor.GrantClaim(ctx, issue, tree, sessionID)
+	if err != nil || !found {
 		return nil, false, err
 	}
-	for _, current := range claims {
-		if !current.HoldsSession(sessionID) || current.Tree != tree || current.Issue != issue {
-			continue
-		}
-		m, _, ok := s.authenticated(current.Token, secret)
-		return m, ok, nil
-	}
-	return nil, false, nil
+	m, _, ok := s.authenticated(current.Token, secret)
+	return m, ok, nil
 }
 
 // grantIdentityCheck is readBody's identity check for the grants route: the claim form

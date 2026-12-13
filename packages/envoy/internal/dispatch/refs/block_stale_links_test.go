@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A stale index pass retracts the links of the version's own kinds that another release dropped,
@@ -65,7 +66,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 	firstRecord := document.writeVersion(t, 1, first.markdown, writer)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 1, firstRecord.at, first.markdown, first.blocks,
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, firstRecord.at, first.markdown, first.blocks,
 			text.ExtractAt(first.markdown, text.NewOrigins("https://dispatch.example")), nil, text.Origins{}, TypedFacts{})
 		if err != nil || !won {
 			t.Fatalf("index version 1 (won %t): %v", won, err)
@@ -136,7 +137,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 // requireCurrentOut fails unless the block node address holds exactly the current relations of
 // kind want names, each `<to_kind>/<to_id>`, in the store's order.
-func requireCurrentOut(t *testing.T, q Queryer, address, kind string, want []string, when string) {
+func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want []string, when string) {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), q, BlockNodeKind, address, []string{kind})
 	if err != nil {

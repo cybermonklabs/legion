@@ -132,8 +132,8 @@ gofile "$root/plain_test.go" '' 'func TestWithNoConstraint(t *testing.T) {}'
 run_lister demo "$root"
 check "exits non-zero" "$(is "$((status != 0))" 1)"
 check "prints nothing on standard output" "$(is "$out" "")"
-check "says no file carries it" \
-  "$(contains "$err" "no \*_test.go file in '$root' is constrained by '//go:build demo' alone")"
+check "says no file carries it" "$(contains "$err" \
+  "no \*_test.go file in '$root' is constrained by '//go:build demo', alone or in a disjunction")"
 
 echo "case: a tagged file that declares no test"
 root=$(fixture notests)
@@ -146,7 +146,8 @@ check "says the tagged files declare none" \
 
 echo "case: a constraint shape it refuses"
 shape_number=0
-for shape in 'demo && linux' '!demo' 'demo || linux' '(demo || othertag) && linux'; do
+for shape in 'demo && linux' '!demo' '(demo || othertag) && linux' '!demo || linux' \
+  'demo || !linux'; do
   shape_number=$((shape_number + 1))
   root=$(fixture "shape$shape_number")
   gofile "$root/ok_test.go" demo 'func TestOfTheTag(t *testing.T) {}'
@@ -157,6 +158,38 @@ for shape in 'demo && linux' '!demo' 'demo || linux' '(demo || othertag) && linu
   check "'$shape' names the file" "$(contains "$err" "$root/compound_test.go")"
   check "'$shape' names the constraint line" "$(contains "$err" "//go:build $shape")"
 done
+
+echo "case: a disjunction naming the tag, beside a bare-tag file"
+# Go builds a file under -tags demo when any one term of its disjunction is demo.
+root=$(fixture disjunction)
+gofile "$root/bare_test.go" demo 'func TestOfTheBareTag(t *testing.T) {}'
+gofile "$root/either_test.go" 'demo || linux' \
+  'func TestOfTheDisjunction(t *testing.T) {}' \
+  'func newSharedHarness(t *testing.T) {}'
+gofile "$root/spaced_test.go" 'othertag||demo ||  third' \
+  'func TestAnAlsoTaggedOne(t *testing.T) {}'
+run_lister demo "$root"
+check "exits 0" "$(is "$status" 0)"
+check "every file's tests, sorted" \
+  "$(is "$out" '^(TestAnAlsoTaggedOne|TestOfTheBareTag|TestOfTheDisjunction)$')"
+check "says nothing on standard error" "$(is "$err" "")"
+
+echo "case: a disjunction naming the tag as the only constrained file"
+root=$(fixture disjunctiononly)
+gofile "$root/either_test.go" 'othertag || demo' 'func TestOfTheDisjunction(t *testing.T) {}'
+gofile "$root/plain_test.go" '' 'func TestWithNoConstraint(t *testing.T) {}'
+run_lister demo "$root"
+check "exits 0" "$(is "$status" 0)"
+check "its test is named" "$(is "$out" '^(TestOfTheDisjunction)$')"
+
+echo "case: a disjunction that does not name the tag contributes nothing"
+root=$(fixture disjunctionother)
+gofile "$root/other_test.go" 'othertag || linux' \
+  'func TestOfTheOtherDisjunction(t *testing.T) {}'
+gofile "$root/wanted_test.go" demo 'func TestOfTheTag(t *testing.T) {}'
+run_lister demo "$root"
+check "exits 0" "$(is "$status" 0)"
+check "it is not named, and it is no error" "$(is "$out" '^(TestOfTheTag)$')"
 
 echo "case: a constraint that merely begins with the tag is no refusal"
 root=$(fixture neighbour)
@@ -197,10 +230,17 @@ check "names the path" "$(contains "$err" "'$work/no-such-directory' is not a di
 
 echo "case: this repository's own tree"
 # packages/envoy/cmd/listener/server_change_test.go is the one serverchange file today, and
-# TestServerChange the one test it declares.
+# TestServerChange the one test it declares. packages/envoy/cmd/dispatch/broker_rig_test.go carries
+# `//go:build multiprocess || failover` and declares no test; the multiprocess list is not pinned
+# whole here, only that it reads past that file to a test of the multiprocess files.
 run_lister serverchange "$repo_root/packages/envoy/cmd/listener"
 check "exits 0" "$(is "$status" 0)"
 check "the listener's serverchange test" "$(is "$out" '^(TestServerChange)$')"
+run_lister multiprocess "$repo_root/packages/envoy/cmd/dispatch"
+check "the dispatch multiprocess run exits 0" "$(is "$status" 0)"
+check "the dispatch multiprocess list is an anchored alternation" "$(contains "$out" '^\^(')"
+check "the dispatch multiprocess list names the revocation test" \
+  "$(contains "$out" 'TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds')"
 
 # Exercise the cross-platform helper's real Go listing and the Darwin vet macro's actual command.
 echo "case: cross-platform tag sets include negated, legacy, Unicode and tag-only packages"
@@ -218,19 +258,27 @@ printf '//go:build probe_\xce\xb2\n\npackage lib\n\nfunc Beta() {}\n' > "$root/m
 printf '// +build legacy,!probe\n\npackage lib\n\nfunc Legacy() {}\n' > "$root/mod/lib/legacy.go"
 printf '//go:build !probe\n\npackage lib\n\nfunc NoProbe() {}\n' > "$root/mod/lib/noprobe.go"
 printf '//go:build odatrace\n\npackage lib\n\nconst Hooked = true\n' > "$root/mod/lib/hooked.go"
-sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' python3 .github/scripts/go_build_tags.py mod darwin arm64)
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
 check "prints every application tag, then the set without probe" \
   "$(is "$sets" $'-tags=hidden,legacy,probe,probe_\xce\xb2\n-tags=hidden,legacy,probe_\xce\xb2')"
+mkdir -p "$work/refusing-go"
+cat > "$work/refusing-go/go" <<'GO'
+#!/usr/bin/env bash
+echo 'stand-in go: refusing the listing' >&2
+exit 2
+GO
+chmod +x "$work/refusing-go/go"
 status=0
-sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOFLAGS=-no-such-flag python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
+sets=$(cd "$root" && PATH="$work/refusing-go:$PATH" python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
 check "a failed Go listing fails the helper" "$(is "$status" 1)"
-check "the failure names the Go command" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... failed')"
+check "the failure names the Go command and exit code" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... exited 2; its standard error is above')"
+check "the failure keeps Go's standard error" "$(contains "$sets" 'stand-in go: refusing the listing')"
 
 echo "case: tag sets read constraint headers as Go does"
 printf '/* A block comment. */\n//go:build blocked\n\npackage lib\n\nfunc Blocked() {}\n' > "$root/mod/lib/blocked.go"
 printf '  //go:build indented\n\npackage lib\n\nfunc Indented() {}\n' > "$root/mod/lib/indented.go"
 printf '\xef\xbb\xbf//go:build marked\n\npackage lib\n\nfunc Marked() {}\n' > "$root/mod/lib/marked.go"
-covered=$(GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
+covered=$(GOPROXY=off PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -244,14 +292,13 @@ PY
 check "every file that darwin can build is covered, including all three header forms" \
   "$(is "$covered" "beta.go blocked.go indented.go legacy.go lib.go marked.go noprobe.go only.go probe.go")"
 
-echo "case: the replacement Darwin vet command vets the file under a negated tag"
-root=$(fixture vet-negated)
-mkdir -p "$root/.github/scripts" "$root/deep/module"
-cp "$script_dir/go_build_tags.py" "$root/.github/scripts/"
-printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
-printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
-printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
-PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
+# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
+# <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
+vet_fixture() {
+  local root=$1
+  mkdir -p "$root/.github/scripts" "$root/deep/module"
+  cp "$script_dir/go_build_tags.py" "$script_dir/go-vet-tool.sh" "$root/.github/scripts/"
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
 import ast
 import sys
 from pathlib import Path
@@ -265,10 +312,38 @@ scope["go_vet_darwin"]("fixture")
 command = steps[0]["command"]
 Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
 PY
+}
+
+echo "case: the replacement Darwin vet command vets the file under a negated tag"
+root=$(fixture vet-negated)
+vet_fixture "$root"
+printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
+printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
 status=0
 loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
 check "the actual vet command fails on the negated file" "$(is "$status" 1)"
 check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
 check "the error names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
+
+# go vet put the tag set into the cache key of every package's vet (.github/scripts/go-vet-tool.sh
+# says how), so each set vetted every package again. -x prints each run of the vet tool after the
+# `cd` into the package's directory; the build cache is the case's own, so the first set finds none.
+echo "case: the Darwin vet command vets a package that both tag sets build alike once"
+root=$(fixture vet-shared)
+vet_fixture "$root"
+mkdir -p "$root/deep/module/plain"
+printf 'module example.com/shared\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
+printf '//go:build !feature\n\npackage module\n\nvar Off = 1\n' > "$root/deep/module/off.go"
+printf 'package plain\n\nfunc Plain() {}\n' > "$root/deep/module/plain/plain.go"
+mkdir "$root/gocache"
+status=0
+loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-x GOCACHE="$root/gocache" bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
+vets() { grep -A1 -x -F "cd $1" <<<"$loop" | grep -c 'vet\.cfg$' || true; }
+check "the vet command passes" "$(is "$status" 0)"
+check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
+check "the package whose files the tag chooses is vetted under each set" "$(is "$(vets "$root/deep/module")" 2)"
+check "the package both sets build alike is vetted once" "$(is "$(vets "$root/deep/module/plain")" 1)"
 
 summary "go-tagged-tests.sh"

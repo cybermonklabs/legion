@@ -1,0 +1,46 @@
+kind: Changed
+body: |-
+  Personal agent tokens now expire (`expires_at` on `agent_tokens` and `agent_read_tokens`,
+  migration `20261202060032_agent_token_expiry`, which sets existing rows to 90 days after the
+  migration without rewriting them). A mint may name an `expires_at` after the database's `now()`
+  and at most 366 days after it (otherwise `400 AGENT_TOKEN_INPUT`), defaulting to 90 days after
+  the mint; token lists carry `expires_at`, scope changes keep it, and from `expires_at` on a
+  token is refused `401 TOKEN_EXPIRED` naming the expiry (revocation is checked first, keeping
+  `401 TOKEN_REVOKED`). Every answer to a live personal token carries the `Dispatch-Token-Expires`
+  header (RFC 3339 in UTC), including the `101` of `/ws/live`.
+
+  Each Dispatch server process now keeps resolved credential identities in an in-memory LRU cache
+  (`identity.Cache`, at most 65,536 entries, 5 s TTL cut to a membership confirmation's remaining
+  age or a personal token's expiry, never keeping unknown tokens) and drops its own entries at once
+  on sign-out, membership end, sign-in under another account, token revoke or token scope change.
+  Concurrent first requests on one credential share one read, so a burst runs each identity
+  statement once and writes a personal token's use once.
+  Open `/ws/live` and `/ws/doc/{room}` sockets now re-resolve their caller every 1 s
+  (`api.Deps.CredentialCheck`, overridable under `DISPATCH_TEST_HOOKS=1` via
+  `DISPATCH_TEST_CREDENTIAL_CHECK`), apart from the live socket's 15 s ping and heartbeat frame
+  (`defaultStreamHeartbeat`), using `ciphertoken.Verifier.LiveKeptUntil` for broker tokens without
+  spending the source address's rate bucket and writing no frame after the cancel. A broker
+  token's check waits for the broker at most one check past the verifier's kept answer: a
+  not-live answer closes the socket `1008`, and no answer by then closes it `4001`, on which the
+  client reopens it. Concurrent introspections of one broker token share one that runs on a
+  context of its own (`ciphertoken.Verifier.known`, bounded at 5 s), so a caller that gives up
+  ends only its own wait: a request joined to a socket check's introspection gets the broker's
+  answer, and the answer is kept. A panic in that shared introspection no longer stops Dispatch
+  or the Envoy listener: each caller waiting on it gets the broker-unreachable answer (a `503`,
+  or a socket close for a reopen), and the panic is logged once, with its value and stack
+  (`ciphertoken.Options.Logger`, the listener's own logger there). `LiveUntil` and
+  `LiveKeptUntil` no longer answer `ErrRateLimited` when they joined a request's introspection
+  that the address bucket refused: they ask the broker again, spending nothing, so a stranger who
+  empties the bucket of a socket's address no longer closes the listener's relay socket (`1013`)
+  or Dispatch's `/ws/live` (`1008`).
+
+  `store.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
+  (`proofSpendTimeout`), and a proof-store failure answers `503 PROOF_STORE_UNAVAILABLE` with
+  `Retry-After: 1` (logging the failure class alone) instead of `503 BROKER_UNAVAILABLE`.
+  `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing
+  each request's and socket upgrade's credential resolution and access gates by credential kind,
+  on the route table, `GET /auth/whoami`, `POST /auth/logout`, the RUM forward and the GitHub proxy;
+  a request that resolves no credential and runs no gate is not observed.
+time: 2026-12-02T14:01:38Z
+custom:
+  Issue: INFRA-7327

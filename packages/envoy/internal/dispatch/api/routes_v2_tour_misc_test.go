@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,6 +88,10 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/block-schema", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/openapi", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
 		},
 		{
@@ -272,6 +277,22 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
 			},
 		},
+		{
+			// The broker token of an account entry that names no person and no project, one of the
+			// two credentials the route answers, reads a page holding a merged head's repository.
+			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				seedExec(t, tour.database, "a merged head of the tour", `
+					insert into pull_request_heads (repo, number, head_sha, state)
+					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged')
+					on conflict do nothing
+				`)
+				caller := newBrokerCaller(t)
+				token := "a-tour-token-for-a-service-" + uuid.NewString()
+				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
+			},
+		},
 	}
 }
 
@@ -304,7 +325,7 @@ func (tour *routeTour) sessionGroup(t *testing.T) string {
 // searchRecord is alice's search of a toured issue through GET /api/v2/search-results once its
 // record is stored: the record's id, which the answer carried as search_id, and the first hit the
 // search answered, the hit at rank 1.
-func (tour *routeTour) searchRecord(t *testing.T) (string, model.SearchResult) {
+func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
 	tour.issue(t)
 	response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
@@ -355,7 +376,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 }
 
 // searchedIssues is the keys of the issues a search answered, sorted.
-func searchedIssues(results []model.SearchResult) []string {
+func searchedIssues(results []displaymodel.SearchResult) []string {
 	var keys []string
 	for _, result := range results {
 		if result.Kind == "issue" {
@@ -432,10 +453,11 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	processAllPending(t, database, embedder)
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
-	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit}
-	for name, statement := range map[string]string{"column": searchQueryMeaningSeveral, "joined": searchQueryMeaningSeveralJoined} {
+	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	present := searchKinds(0).statements()
+	for name, statement := range map[string]string{"column": present.meaningSeveral, "joined": present.meaningSeveralJoined} {
 		rows, err := database.Pool.Query(context.Background(), statement,
-			searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
+			presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}

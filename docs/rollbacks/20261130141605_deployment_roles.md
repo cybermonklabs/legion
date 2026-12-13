@@ -1,5 +1,3 @@
-20261130141605_deployment_roles writes the role checks of `claims`, `phases` and `issue_releases` and the checks `issues_phase_check` and `issues_held_from_check` again, and touches none of the six, so the block holds over it; a rollback past it runs that migration's own way back first ([Rolling back the release whose deployment defines roles](#rolling-back-the-release-whose-deployment-defines-roles)), so that the roll-forward writes the checks again.
-
 # Rolling back the release whose deployment defines roles
 
 This release's migration `20261130141605_deployment_roles.up.sql` writes five checks again.

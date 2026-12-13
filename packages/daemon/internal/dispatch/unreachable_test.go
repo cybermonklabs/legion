@@ -27,6 +27,8 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 	}{
 		{"a 503 with no JSON body, the shape a raw HTML error page from in front of Dispatch takes",
 			&Error{Status: 503, Message: "<html>503 Service Temporarily Unavailable</html>"}, true},
+		{"503 WRITE_CONFLICT: Dispatch cannot complete the write now",
+			&Error{Status: http.StatusServiceUnavailable, Code: "WRITE_CONFLICT", Message: "the write conflicted with another transaction; try again"}, true},
 		{"a codeless 4xx from whatever sits in front of Dispatch, such as a wrong host's own 404 page",
 			&Error{Status: 404, Message: "not found"}, true},
 		{"408 Request Timeout", &Error{Status: 408, Code: "TIMEOUT", Message: "come back later"}, true},
@@ -181,6 +183,9 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 func TestPermanentRefusalTellsAConflictByItsCode(t *testing.T) {
 	if _, permanent := PermanentRefusal(&Error{Status: 409, Code: ParentContended, Message: "retry"}); permanent {
 		t.Fatal("409 PARENT_CONTENDED read as permanent")
+	}
+	if _, permanent := PermanentRefusal(&Error{Status: http.StatusServiceUnavailable, Code: "WRITE_CONFLICT", Message: "the write conflicted with another transaction; try again"}); permanent {
+		t.Fatal("503 WRITE_CONFLICT read as permanent")
 	}
 	if _, permanent := PermanentRefusal(&Error{Status: 409, Code: "ISSUE_CLOSED", Message: "issue is closed"}); !permanent {
 		t.Fatal("409 ISSUE_CLOSED read as an outage to ride out")

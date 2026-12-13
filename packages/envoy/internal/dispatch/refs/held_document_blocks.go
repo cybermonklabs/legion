@@ -44,7 +44,7 @@ type blockParentDifference struct {
 // having clause is that rule, and the two array_aggs carry the far ends the pass retracts.
 func heldBlockParentDifferences(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	refKey string,
 	blockIDs []string,
 	parentIDs []*string,
@@ -131,7 +131,7 @@ func heldLinkKinds(blockRefKinds string) string {
 // first settlement to read the row, whose claim retracts the relation (docs' claimCopies), or the
 // block-index reconciliation's index pass ends it. One probe a block, through
 // graph_tuples_current, whose predicate the kind written into the text proves.
-func heldCopiedFrom(ctx context.Context, q Queryer, refKey string, ids []string) (map[string][]string, error) {
+func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -194,7 +194,7 @@ func heldCopiedFrom(ctx context.Context, q Queryer, refKey string, ids []string)
 // block node again for each member, its id left to a join filter: on a document of 1,000 blocks
 // that removed 499,500 rows, and a document of 150,000 blocks is the read this pass makes
 // (TestTheHeldDocumentReadProbesEachMembersNodeOnce).
-func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) (map[string][]heldLink, error) {
+func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (map[string][]heldLink, error) {
 	blockRefKinds, err := BlockRefKinds(ctx, q)
 	if err != nil {
 		return nil, err

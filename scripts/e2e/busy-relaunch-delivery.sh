@@ -60,13 +60,13 @@
 #
 # --base-commit <rev> is the negative control, and an empty <rev> is refused with exit 2. The tree
 # of <rev> is taken with `git archive` into a directory of the run's own under TMPDIR (removed on
-# any exit), this checkout's driver file is laid over it, `bun install --frozen-lockfile` gives it
-# node_modules of its own, and the same run is made there: the driver, `legion` and both plugins
-# are built from that tree. The driver names no Go symbol the base lacks — it reads the new claim
-# column through SQL and the relaunch sentence as literals — so it builds there. The control passes
-# when that run fails and each of five steps fails at the assertion it names: busy-late-turn at
-# stale-result (the base drops the late turn's result and sends the task again), newer-task at
-# accepted (`a delivery is already pending`), relaunch-subagent-worker and
+# any exit), this checkout's driver file is laid over it, `bun install --frozen-lockfile
+# --ignore-scripts` gives it node_modules of its own, and the same run is made there: the driver,
+# `legion` and both plugins are built from that tree. The driver names no Go symbol the base lacks
+# — it reads the new claim column through SQL and the relaunch sentence as literals — so it builds
+# there. The control passes when that run fails and each of five steps fails at the assertion it
+# names: busy-late-turn at stale-result (the base drops the late turn's result and sends the task
+# again), newer-task at accepted (`a delivery is already pending`), relaunch-subagent-worker and
 # relaunch-subagent-architect at sentence (the base names no work in what it sends a relaunched
 # process), and relaunch-task at claim-row (the base's schema has no ended_work); what
 # busy-own-turn and idle-control did there is printed as it came. A proof.log an earlier run left
@@ -175,7 +175,7 @@ negative_control() {
     fail "could not take the tree of $base_sha"
   cp "$root/$driver_file" "$base_work/$driver_file" ||
     fail "could not lay $driver_file over the tree of $base_sha"
-  (cd "$base_work" && bun install --frozen-lockfile) >"$base_evidence/bun-install.log" 2>&1 ||
+  (cd "$base_work" && bun install --frozen-lockfile --ignore-scripts) >"$base_evidence/bun-install.log" 2>&1 ||
     fail "bun install in the tree of $base_sha failed; see $base_evidence/bun-install.log"
   note "the tree of $base_sha in $base_work, with this checkout's $driver_file laid over it and node_modules of its own"
   pass

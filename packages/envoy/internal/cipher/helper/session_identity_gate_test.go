@@ -1,21 +1,14 @@
-// packages/envoy/internal/cipher/helper/session_identity_gate_test.go
 //go:build linux
 
-// The three defects a fresh-reviewer round found in the first cut of a session identity that
-// outlives its process (dispatch://INFRA-1167). Each is a way the durable record — which now
-// holds a private key and an enrollment that carries a person's grants — could be handed to the
-// wrong process or lost outright:
+// A durable session record holds a private key and an enrollment that carries a person's
+// grants. These tests check that it goes only to the process that owns the session identity:
 //
-//  1. Recover matched a record to a live process by pid and start ticks alone. Both are counted
-//     from boot and both repeat after one, so after a reboot an UNRELATED process could match a
-//     record exactly and be re-pinned with its key and its enrollment, without ever knowing the
-//     session id the whole model rests on.
-//  2. Name ownership was decided in one lock and taken in another, so two roots could both find
-//     a name free and both take it; and retire left the live set before entering the dormant
-//     one, so a process coming back in between found neither and stranded the old identity.
-//  3. The dormant record was consumed before the registration that wanted it committed, so a
-//     register that then failed — draining, a peer whose pid changed, a lost ancestry race —
-//     destroyed the identity, and the enrollment id was dropped even when it succeeded.
+//  1. Recover must not match an unrelated process by pid and start ticks after a reboot, since
+//     both repeat across boots.
+//  2. Name ownership and the transition from live to dormant must be atomic, so two roots
+//     cannot take one name and a returning process cannot miss its old identity.
+//  3. A failed registration must preserve the dormant record, and a successful one must retain
+//     its enrollment id.
 package helper
 
 import (
@@ -586,8 +579,8 @@ func requireReclaimable(t *testing.T, r *rig, key *ecdsa.PrivateKey) {
 	}
 }
 
-// A second review round of the fixes above found four more ways the identity could reach the
-// wrong process, or be revoked out from under the session holding it. These pin them.
+// Session ownership must survive ancestry races, renames and registration failures without
+// handing the identity to another process or revoking the enrollment its holder keeps.
 
 // TestTheAncestryWinnerIsRefusedToAPeerWhosePIDChanged: a registration whose pid turns out to be
 // inside a session another root won still has to prove its peer is who it said. Without that
@@ -729,8 +722,7 @@ func TestNamingASessionThatHasLeftIsNotASuccess(t *testing.T) {
 	}
 }
 
-// A third review round found four more, all of them ways a session LOSES the identity it came
-// back for rather than ways a stranger gains one. These pin them.
+// A returning session must retain its identity through transient failures.
 
 // TestATransientRenewFailureDoesNotCostTheInheritedEnrollment: the renew that confirms an
 // inherited enrollment is the one thing standing between a session and a fresh identity, so
@@ -763,15 +755,15 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	// same fake (confirmInherited's retry), which nothing has moved from its start. So the row
 	// sends the register, fires that retry once it is armed, and only then reads the answer.
 	// The first confirm's bound (DefaultFirstConfirmBound on the same fake) is no longer pending
-	// then: the first attempt cancels it as it returns, before the retry is armed
-	// (server.go:1681-1682, 1384).
+	// then: confirmInherited cancels it as the first attempt returns, before retryUntilStop
+	// arms the retry.
 	const waitSeconds = 5
 	wait := waitSeconds * time.Second
 	replies := sendCall(t, r.sock, Request{Op: "register", SessionID: &id, WaitSeconds: waitSeconds})
 	retry := start.Add(time.Second)
 	r.clock.AwaitArmedAt(t, "the inherited enrollment's confirming renew retried 1 s after the 503", retry)
 	before := moveTo(r.clock, retry)
-	// A retried renew that fails too arms the next retry 2 s on (server.go:1659, 1384-1385), which
+	// A retried renew that fails too arms the next retry 2 s on (confirmInherited's retryUntilStop), which
 	// nothing in the row fires, and fails the row at once. The register's own waits run out on the
 	// fake: the connection's deadlines, armed before the register made its session
 	// (registerWaits), and its wait, armed from start, or from the retry where the register's

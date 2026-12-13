@@ -194,9 +194,9 @@ func TestV2DeclaredAuthority(t *testing.T) {
 			}
 			refused := mark(unscoped, "session-someone-else")
 			if code, text := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != "SESSION_SCOPE" ||
-				!strings.Contains(text, brokerTestSession) || !strings.Contains(text, "session-someone-else") {
+				strings.Contains(text, brokerTestSession) || !strings.Contains(text, "session-someone-else") || !strings.Contains(text, "/api/v1/whoami") {
 				t.Errorf("%s by a broker token for %s held to no one project, marking another session: %d %s, "+
-					"want 403 SESSION_SCOPE naming both sessions", write.name, brokerTestSession, refused.Code, refused.Body.String())
+					"want 403 SESSION_SCOPE naming the addressed session and whoami, not the credential's session", write.name, brokerTestSession, refused.Code, refused.Body.String())
 			}
 		}
 	})

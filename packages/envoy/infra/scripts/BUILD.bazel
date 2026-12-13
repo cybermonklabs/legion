@@ -22,6 +22,16 @@ harness_test(
     shard_count = 8,
 )
 
+# Files the step target //.github/ci/jobs:envoy-infra-build_steps reads.
+# keep
+exports_files(
+    [
+        "quoted-path-control.jq",
+        "quoted-path-control.sh",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

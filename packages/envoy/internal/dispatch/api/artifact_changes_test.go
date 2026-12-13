@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // GET /api/v1/artifacts/{id}/changes answers what changed between two stored versions of one
@@ -691,7 +693,7 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := compareVersions(tc.before, tc.after)
+			changes, err := compareVersions(versions.Stored{Text: tc.before}, versions.Stored{Text: tc.after})
 			if err != nil {
 				t.Fatalf("compare the two versions: %v", err)
 			}

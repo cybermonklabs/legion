@@ -7,22 +7,21 @@ go_library(
         "code.go",
         "dashboard_pages.go",
         "diff.go",
-        "mentions.go",
+        "digit_byte.go",
+        "doc.go",
+        "head_runes.go",
         "origins.go",
         "refs.go",
-        "runes.go",
-        "storable.go",
+        "storable_text.go",
+        "units16.go",
     ],
     embedsrcs = ["dashboard-pages.json"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/weborigin",
         "@com_github_pmezard_go_difflib//difflib",
-        "@com_github_yuin_goldmark//ast",
-        "@com_github_yuin_goldmark//parser",
-        "@com_github_yuin_goldmark//text",
-        "@com_github_yuin_goldmark//util",
     ],
 )
 
@@ -33,12 +32,13 @@ go_test(
         "code_test.go",
         "dashboard_pages_test.go",
         "diff_test.go",
-        "mentions_test.go",
+        "fence_cases_test.go",
+        "head_runes_test.go",
         "origins_test.go",
         "refs_href_test.go",
         "refs_test.go",
-        "runes_test.go",
-        "storable_test.go",
+        "storable_text_test.go",
+        "units16_test.go",
         "whitespace_fixture_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -53,9 +53,34 @@ exports_files(
     [
         "testdata/dispatch-href-references.json",
         "testdata/dispatch-text-references.json",
+        "testdata/head-refs.json",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
+    ],
+)
+
+# The shared fence cases, which pmdoc's, refs' and the load test's fence readers are held to.
+# keep
+exports_files(
+    ["testdata/cases/fences.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+    ],
+)
+
+# The shared UTF-16 count cases, which api's, itemblocks', model's and pmdoc's counts are held to.
+# keep
+exports_files(
+    ["testdata/cases/units16.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
     ],
 )
 

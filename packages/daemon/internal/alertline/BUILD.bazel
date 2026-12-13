@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "alertline",
+    srcs = ["alertline.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/alertline",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//pubsub/v1:pubsub",
+    ],
+)
+
+go_test(
+    name = "alertline_test",
+    srcs = ["alertline_test.go"],
+    embed = [":alertline"],
+    deps = ["@org_golang_google_api//option"],
+)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The ways a top-level unit or a typed block of a document stands between two of its versions
@@ -147,14 +148,14 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 // artifactID names, once the route has read both numbers and held from below to: the core
 // of GET /api/v1/artifacts/{id}/changes and GET /api/v2/artifacts/{id}/changes, which answer one
 // body for one document and pair. A version the document does not have is 404 NOT_FOUND, and a
-// version that stores no Markdown is refused as twoVersionsMarkdown says: 400 NOT_DOCUMENT for one
+// version that stores no document text is refused as twoVersions says: 400 NOT_DOCUMENT for one
 // that stores a file, and the refusal GET …/versions/{number} answers for one that stores nothing.
 //
 // It reads the two versions' stored markdown and parses it, never the block index, so it answers
 // for a large document as soon as both versions are stored, without waiting for the index's
 // deferred pass over its blocks (deferBlockIndexBlocks). It never reads the file store.
 func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
-	before, after, err := s.twoVersionsMarkdown(r.Context(), artifactID, from, to)
+	before, after, err := s.twoVersions(r.Context(), artifactID, from, to)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -168,38 +169,43 @@ func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 	WriteJSON(w, http.StatusOK, changes)
 }
 
-// twoVersionsMarkdown is the stored markdown of versions from and to of one document, in one
-// read (versionsMarkdown). Both numbers are held to versions the document has first, from before
-// to: a version the document does not have is the 404 NOT_FOUND GET …/versions/{number} answers
-// for it, naming the version. Then each version, from before to, must store Markdown, which may be
-// "" (a document made with no content). A version that stores a file's bytes, which a document
-// holds from before a Markdown upload made the file or the image it was that document
-// (storeArtifact), is 400 NOT_DOCUMENT naming it: its row says so, and the file store is not asked
-// whether it still holds the bytes. A version that stores no Markdown, no bytes and no hash is the
-// refusal GET …/versions/{number} serves it with as a file (bytelessVersionRefusal), since its row
-// names no type. Neither is read as "", which would answer a change set against a text no version
-// holds.
-func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, from, to int) (string, string, error) {
-	stored, err := s.versionsMarkdown(ctx, artifactID, []int{from, to})
+// twoVersions is versions from and to of one document as they are stored, in one read
+// (versions.Texts): each one's text and the schema version it declares. Both numbers are held to
+// versions the document has first, from before to: a version the document does not have is the
+// 404 NOT_FOUND GET …/versions/{number} answers for it, naming the version. Then each version,
+// from before to, must store document text, which may be "" (a document made with no content):
+// a whole row's Markdown or a delta row's text, which versions.Stored.File tells apart from a row
+// that holds none. A version that stores a file's bytes, which a document holds from before a
+// Markdown upload made the file or the image it was that document (storeArtifact), is 400
+// NOT_DOCUMENT naming it: its row says so (versionHoldsBytes), and the file store is not asked
+// whether it still holds the bytes. A version that stores no document text, no bytes and no hash
+// is the refusal GET …/versions/{number} serves it with as a file (bytelessVersionRefusal), since
+// its row names no type. Neither is read as "", which would answer a change set against a text no
+// version holds.
+func (s *server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
+	stored, err := versions.Texts(ctx, s.deps.Store.Pool, artifactID, []int{from, to})
 	if err != nil {
-		return "", "", err
+		return versions.Stored{}, versions.Stored{}, err
 	}
 	for _, number := range []int{from, to} {
 		if _, held := stored[number]; !held {
-			return "", "", errorf(apicode.NotFound, "the document has no version %d", number)
+			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotFound, "the document has no version %d", number)
 		}
 	}
 	for _, number := range []int{from, to} {
-		version := stored[number]
-		if version.markdown != nil {
+		if !stored[number].File {
 			continue
 		}
-		if version.file {
-			return "", "", errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+		holdsBytes, err := s.versionHoldsBytes(ctx, artifactID, number)
+		if err != nil {
+			return versions.Stored{}, versions.Stored{}, err
 		}
-		return "", "", s.bytelessVersionRefusal(artifactID, number, nil)
+		if holdsBytes {
+			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+		}
+		return versions.Stored{}, versions.Stored{}, s.bytelessVersionRefusal(artifactID, number, nil)
 	}
-	return *stored[from].markdown, *stored[to].markdown, nil
+	return stored[from], stored[to], nil
 }
 
 // cutVersion is one stored version as a change set compares it: the text it cuts to once its
@@ -273,7 +279,7 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-// compareVersions is the change set from the stored markdown before to the stored markdown after
+// compareVersions is the change set from the stored version before to the stored version after
 // (artifactChanges), its document and version numbers left for the caller to fill in.
 //
 // It names what differs first (nameChanges), and then says whether the change set is unchanged,
@@ -281,9 +287,9 @@ type cutBlock struct {
 // unchanged, whatever its two texts were. So no pair of texts can answer a change that names
 // nothing. Two stored texts that are the same are never parsed, since they cut to one text and
 // name nothing, and the same line makes them unchanged.
-func compareVersions(before, after string) (artifactChanges, error) {
+func compareVersions(before, after versions.Stored) (artifactChanges, error) {
 	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
-	if before != after {
+	if before.Text != after.Text {
 		earlier, err := readCutVersion(before)
 		if err != nil {
 			return artifactChanges{}, err
@@ -381,12 +387,16 @@ func keyRuns(earlier, later []cutUnit) {
 	}
 }
 
-// readCutVersion parses one stored version with the parser every read of a stored text uses
-// (pmdoc.ParseRendering, as typedBlocksIn parses), cuts its ask blocks out of the tree
+// readCutVersion reads one stored version back into a tree as every read of a stored version that
+// can refuse it does (docs.ReadStoredVersion: admitted by the schema version it declares, then
+// parsed with pmdoc.ParseRendering, as typedBlocksIn parses), cuts its ask blocks out of the tree
 // (docs.WithoutAskBlocks) and renders what is left once, with the offset of every block in that
-// text.
-func readCutVersion(markdown string) (cutVersion, error) {
-	tree, err := pmdoc.ParseRendering(markdown)
+// text. A version a newer build wrote - it declares a schema version this build does not read, or
+// holds an element it does not know - is refused 409 DOC_NEWER_CONTENT, as every read of a
+// document refuses it; any other refusal is the parser's own error, which the route answers as it
+// always has.
+func readCutVersion(stored versions.Stored) (cutVersion, error) {
+	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {
 		return cutVersion{}, err
 	}
@@ -395,7 +405,7 @@ func readCutVersion(markdown string) (cutVersion, error) {
 	if err != nil {
 		return cutVersion{}, err
 	}
-	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, markdown)}, nil
+	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, stored.Text)}, nil
 }
 
 // cutUnits cuts a version's cut text into its top-level units, in document order: its `##`

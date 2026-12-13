@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -19,22 +21,26 @@ var testClaude = ClaudeLaunch{Binary: "/opt/claude/bin/claude", PluginDir: "/opt
 // The inner command of a Claude Code role: the bridge around `claude -p` in stream-json both ways
 // (--verbose, which stream-json output requires) re-emitting each user message it takes, its
 // thinking summarized so the pane is shown it, every permission granted, only the configured MCP
-// server, both plugin directories, the session, and last `--append-system-prompt-file` on the
-// claim's prompt file, a path, never the prompt's text.
+// server, the claude-envoy plugin and the role's own generated plugins, the session, and
+// last `--append-system-prompt-file` on the claim's prompt file, a path, never the prompt's text.
 func TestClaudeInnerCommand(t *testing.T) {
 	const promptFile = "/state/secrets/c-system-prompt.md"
-	got := claudeInnerCommand("/opt/legion/legion", testClaude, claudelaunch.Args{MCPConfig: "/state/claude/c/mcp.json", Session: "11111111-2222-4333-8444-555555555555", PromptFile: promptFile})
+	got := claudeInnerCommand("/opt/legion/legion", testClaude, claudelaunch.Args{Role: claim.RoleImplementer,
+		MCPConfig: "/state/claude/c/mcp.json", Session: "11111111-2222-4333-8444-555555555555", PromptFile: promptFile})
 	want := "/opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p --input-format stream-json --output-format stream-json --verbose" +
 		" --replay-user-messages" +
 		" --thinking-display summarized" +
 		" --permission-mode bypassPermissions --strict-mcp-config --mcp-config /state/claude/c/mcp.json" +
-		" --plugin-dir /opt/legion/claude-envoy --plugin-dir /opt/legion/claude-envoy/legion" +
+		" --plugin-dir /opt/legion/claude-envoy --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/legion" +
+		" --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/superpowers" +
+		" --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer/compound-engineering" +
 		" --session-id 11111111-2222-4333-8444-555555555555" +
 		" --append-system-prompt-file /state/secrets/c-system-prompt.md"
 	if got != want {
 		t.Errorf("fresh:\n%s\nwant\n%s", got, want)
 	}
-	resumed := claudeInnerCommand("/opt/legion/legion", testClaude, claudelaunch.Args{MCPConfig: "/m.json", Session: "11111111-2222-4333-8444-555555555555", Resume: true, PromptFile: "/state dir/p.md"})
+	resumed := claudeInnerCommand("/opt/legion/legion", testClaude, claudelaunch.Args{Role: claim.RoleTester,
+		MCPConfig: "/m.json", Session: "11111111-2222-4333-8444-555555555555", Resume: true, PromptFile: "/state dir/p.md"})
 	if !strings.Contains(resumed, " --resume 11111111-2222-4333-8444-555555555555 ") || strings.Contains(resumed, "--session-id") ||
 		!strings.HasSuffix(resumed, " --append-system-prompt-file '/state dir/p.md'") {
 		t.Errorf("resumed: %s", resumed)
@@ -218,7 +224,8 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	if configDir != filepath.Join(host.StateDir, "claude", string(spec.Claim)) {
 		t.Errorf("ClaudeConfigDir = %s", configDir)
 	}
-	if !strings.Contains(inner, " claude-bridge -- ") || !strings.Contains(inner, "--mcp-config "+filepath.Join(configDir, "mcp.json")) ||
+	// The launch is shell text, so the path under the test's temporary directory is one shell word.
+	if !strings.Contains(inner, " claude-bridge -- ") || !strings.Contains(inner, "--mcp-config "+shellprefix.Word(filepath.Join(configDir, "mcp.json"))) ||
 		!strings.Contains(strings.Join(pairs, " "), "CLAUDE_CONFIG_DIR="+configDir) {
 		t.Errorf("Launch = %s, %q", inner, pairs)
 	}

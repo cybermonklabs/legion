@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -263,7 +264,7 @@ func TestAnIssueResolvesToItsProjectsDefaultRepository(t *testing.T) {
 			t.Fatalf("list CORE: status=%d body=%s", response.Code, response.Body.String())
 		}
 		answers := map[string]string{}
-		for _, issue := range decodeBody[[]model.IssueSummary](t, response) {
+		for _, issue := range decodeBody[[]displaymodel.IssueSummary](t, response) {
 			answers[issue.Key] = repoName(issue.ResolvedRepo)
 		}
 		return answers
@@ -364,7 +365,7 @@ func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *test
 		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	result := decodeBody[recordedResult](t, recorded)
-	standsAt(t, readResults(t, handler, issue.Key), "k2", result.Result.ID,
+	standsAt(t, readResultsAfterDrain(t, handler, issue.Key), "k2", result.Result.ID,
 		"a result at a default-branch commit of the default repository", model.CommitAtBasis, false)
 }
 

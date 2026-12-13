@@ -36,6 +36,40 @@ import {
 } from "@legion/contracts";
 import { z } from "zod";
 
+export const writeRecipientsRow = z.looseObject({
+  known: z.boolean(),
+  items: z.array(
+    z.looseObject({
+      kind: z.string(),
+      id: z.string(),
+      state: z.string(),
+      session_id: z.string().optional(),
+      attempts: z
+        .array(
+          z.looseObject({
+            item_id: z.string().optional(),
+            target: z.string(),
+            session_id: z.string().optional(),
+            state: z.string(),
+            kept: z.boolean(),
+            attempt: z.number().int(),
+            delivery: z.string(),
+          })
+        )
+        .optional(),
+    })
+  ),
+  event_ids: z.array(z.number().int()),
+});
+
+export type WriteRecipientRow = z.output<typeof writeRecipientsRow>["items"][number];
+
+export const writeRecipientFields = { write_recipients: z.unknown().optional() };
+
+function writeObject<Shape extends Record<string, z.ZodType>>(shape: Shape) {
+  return z.looseObject({ ...shape, ...writeRecipientFields });
+}
+
 /** The components of an issue as `architectureGuidance` and `componentsChange` read them. The
  *  route answers `ids` as `null` when empty, where the payload's `IssueComponentsSchema` has a
  *  list, and `mode` as any string. */
@@ -109,7 +143,7 @@ const ask = {
 
 /** An ask's write: `askCommand` reads the question, the urgency, whom it waits on and the advice
  *  too. The route answers `urgency` as any string, where the payload has the set of urgencies. */
-const askWrite = z.looseObject({
+const askWrite = writeObject({
   ...ask,
   question: askFields.question,
   urgency: z.string(),
@@ -126,7 +160,7 @@ const documentComment = {
 };
 
 /** A suggestion as `suggestCommand` reads it: its id alone. */
-const suggestion = z.looseObject({ id: commentFields.id });
+const suggestion = writeObject({ id: commentFields.id });
 
 /** One architecture source as `architectureSyncLines` reads it; the payload's declaration is the
  *  route's form. */
@@ -199,7 +233,7 @@ const advance = z.looseObject(issueFields.advances.unwrap().unwrap().element.unw
 const externalLink = z.looseObject(ExternalLinkSchema.unwrap().shape);
 
 /** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`). */
-const updatedIssue = z.looseObject({
+const updatedIssue = writeObject({
   key: issueFields.key,
   status: issueFields.status,
   title: issueFields.title.optional(),
@@ -224,7 +258,7 @@ export const WRITE_ROWS = {
    *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. It
    *  reads `repo` and `due_date` behind a check of their own (`refuseUnsavedRepository`,
    *  `refuseUnsavedDueDate`), which says what an answer without them means, so both are optional. */
-  issue: z.looseObject({
+  issue: writeObject({
     key: issueFields.key,
     title: issueFields.title,
     project: issueFields.project,
@@ -242,14 +276,14 @@ export const WRITE_ROWS = {
   /** The same write where the call wrote `components`: `componentsChange` reads them with no guard
    *  of its own, so this row requires them (`DispatchClient.updateIssue` picks it). */
   updateIssueComponents: updatedIssue.extend({ components }),
-  claimIssue: z.looseObject({
+  claimIssue: writeObject({
     status: issueFields.status,
     claim: z.looseObject({ at: z.string() }).nullable(),
     legion_managed_status: z.boolean().optional(),
   }),
   /** `statusChangeCommand` reads each changed issue's key, status and parent, and the named
    *  issue's status and the URLs of its links, the links behind a `?? []` of its own. */
-  changeIssueStatus: z.looseObject({
+  changeIssueStatus: writeObject({
     changed: z
       .array(
         z.looseObject({
@@ -266,8 +300,8 @@ export const WRITE_ROWS = {
   }),
   ask: askWrite,
   artifactAsk: askWrite,
-  editAsk: z.looseObject({ ...ask, question: askFields.question }),
-  resolveAsk: z.looseObject({
+  editAsk: writeObject({ ...ask, question: askFields.question }),
+  resolveAsk: writeObject({
     ...ask,
     resolution: z.looseObject({ reason: z.string() }).optional(),
   }),
@@ -276,7 +310,7 @@ export const WRITE_ROWS = {
    *  `actorActText` reads behind guards of its own), the labels it chose and its text. The route
    *  answers `selected` as `null` where it chose none, and `answer` as null on an ask with none,
    *  which the command refuses. */
-  answerAsk: z.looseObject({
+  answerAsk: writeObject({
     ...ask,
     state: z.string(),
     answer: z
@@ -290,18 +324,21 @@ export const WRITE_ROWS = {
       })
       .nullable(),
   }),
-  createProject: z.looseObject({
+  createProject: writeObject({
     key: z.string(),
     name: z.string(),
     created_at: z.string(),
     default_assignee: z.string().optional(),
   }),
   /** Dispatch answers a project with no source 404 `SOURCE_NOT_FOUND`, so a 2xx holds one. */
-  syncArchitectureSources: z.array(architectureSource),
-  syncArchitectureSource: architectureSource,
+  syncArchitectureSources: z.union([
+    z.array(architectureSource),
+    writeObject({ value: z.array(architectureSource) }),
+  ]),
+  syncArchitectureSource: architectureSource.extend(writeRecipientFields),
   /** `requestApprovalCommand` reads `approval` where the answer holds no ask, which the route
    *  always answers, and its `by` through `?.`. */
-  requestApproval: z.looseObject({
+  requestApproval: writeObject({
     version: z.number().int(),
     coverage: z.array(z.string()).nullish(),
     coverage_unread: z.boolean().optional(),
@@ -314,10 +351,10 @@ export const WRITE_ROWS = {
       .nullable(),
     approval: z.looseObject({ by: z.looseObject({ id: z.string() }).nullish() }),
   }),
-  planApprove: z.looseObject({ version: z.number().int() }),
+  planApprove: writeObject({ version: z.number().int() }),
   /** `deployCommand` prints the recorded build: its program, commit, time, source, recorder and
    *  link, and the whole answer under `--json`. */
-  recordDeploy: z.looseObject({
+  recordDeploy: writeObject({
     deploy: z.looseObject({
       program: z.string(),
       commit: z.string(),
@@ -327,14 +364,14 @@ export const WRITE_ROWS = {
       recorded_by: actor,
     }),
   }),
-  reviewArtifact: z.looseObject({
+  reviewArtifact: writeObject({
     version: z.number().int(),
     state: z.string(),
     ask_id: z.string().nullable(),
     reason: z.string().nullable(),
     actor,
   }),
-  recordResult: z.looseObject({
+  recordResult: writeObject({
     line: z.string(),
     result: z.looseObject({
       id: z.string(),
@@ -346,38 +383,38 @@ export const WRITE_ROWS = {
     }),
   }),
   dryRunResult: storesNothing(z.looseObject({ line: z.string(), result: z.unknown() })),
-  retractResult: z.looseObject({
+  retractResult: writeObject({
     result_id: z.string(),
     reason: z.string(),
     created_at: z.string(),
     actor,
   }),
-  recordSpecCheckResult: z.looseObject({
+  recordSpecCheckResult: writeObject({
     id: z.string(),
     seq: z.number().int(),
     attestation: z.looseObject({
       predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
     }),
   }),
-  comment: z.looseObject({ ...documentComment, issue_key: commentFields.issue_key }),
-  artifactComment: z.looseObject(documentComment),
+  comment: writeObject({ ...documentComment, issue_key: commentFields.issue_key }),
+  artifactComment: writeObject(documentComment),
   suggest: suggestion,
   artifactSuggest: suggestion,
-  resolveComment: z.looseObject({
+  resolveComment: writeObject({
     id: commentFields.id,
     issue_key: commentFields.issue_key,
     artifact_id: commentFields.artifact_id,
   }),
   /** `editCommentCommand` reads what `resolveCommentCommand` reads of its answer. */
-  editComment: z.looseObject({
+  editComment: writeObject({
     id: commentFields.id,
     issue_key: commentFields.issue_key,
     artifact_id: commentFields.artifact_id,
   }),
-  message: z.looseObject({ id: messageFields.id, advice }),
+  message: writeObject({ id: messageFields.id, advice }),
   /** `editMessageCommand` reads the id and the issue, which it refuses when null. */
-  editMessage: z.looseObject({ id: messageFields.id, issue_key: messageFields.issue_key }),
-  agentMessage: z.looseObject({
+  editMessage: writeObject({ id: messageFields.id, issue_key: messageFields.issue_key }),
+  agentMessage: writeObject({
     id: messageFields.id,
     deliveries: z
       .array(
@@ -385,20 +422,20 @@ export const WRITE_ROWS = {
       )
       .nullish(),
   }),
-  messageReply: z.looseObject({
+  messageReply: writeObject({
     id: messageFields.id,
     body: messageFields.body,
     in_reply_to: messageFields.in_reply_to.optional(),
     duplicate: z.boolean().optional(),
   }),
   /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
-  deliveryReply: z.looseObject({}),
-  acceptMessageDelivery: z.looseObject({
+  deliveryReply: writeObject({}),
+  acceptMessageDelivery: writeObject({
     message_id: z.string(),
     body: z.string(),
     delivery: z.string(),
   }),
-  docEdit: z.looseObject({
+  docEdit: writeObject({
     applied: z.number().int(),
     version: z.looseObject({ number: versionFields.number }).nullable(),
     changed: z.boolean().optional(),
@@ -409,20 +446,20 @@ export const WRITE_ROWS = {
     advice: caughtAdvice,
   }),
   /** No caller of `nameArtifactVersion` reads its answer: any object Dispatch answers is the row. */
-  nameArtifactVersion: z.looseObject({}),
-  writeHandoff: z.looseObject({
+  nameArtifactVersion: writeObject({}),
+  writeHandoff: writeObject({
     id: z.string(),
     issue_key: z.string(),
     phase: z.string(),
     version: z.number().int(),
   }),
-  projectArtifact: z.looseObject({
+  projectArtifact: writeObject({
     artifact: z.looseObject({ ...uploadedDocument, project: artifactFields.project }),
     version: pictureUpload.version,
     advice,
   }),
-  agentArtifact: z.looseObject(pictureUpload),
-  artifact: z.looseObject({
+  agentArtifact: writeObject(pictureUpload),
+  artifact: writeObject({
     artifact: z.looseObject(uploadedDocument),
     version: pictureUpload.version,
     advice,

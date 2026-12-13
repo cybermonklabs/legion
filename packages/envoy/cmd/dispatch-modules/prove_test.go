@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -265,7 +266,9 @@ type proofInventory struct {
 	set       *tables.Set
 	claims    []tables.ModuleClaim
 	dirClaims map[string]string
-	// targets are the walk's packages that Go can import; others are the walk's other packages.
+	// targets are the real targets, each a package that a fixture can import (a non-test .go file,
+	// a package clause other than main, and no internal element that bars the fixtures); others
+	// are the walk's other packages.
 	targets, others map[string]bool
 	gaps            []proofGap
 }
@@ -301,7 +304,7 @@ func newProofInventory(t *testing.T, p *proof) *proofInventory {
 				break
 			}
 		}
-		if name == "" || name == "main" {
+		if _, internal := internalTo(pkg.Dir); name == "" || name == "main" || internal {
 			in.others[pkg.Dir] = true
 		} else {
 			in.targets[pkg.Dir] = true
@@ -966,6 +969,36 @@ func mustLoad(t *testing.T, p *proof, run int) []string {
 	return problems
 }
 
+// startLoads starts the load check of each of p's two runs, as mustLoad runs one, each in a
+// goroutine of its own, so that their go list processes overlap each other and the caller's work.
+// The function it returns waits for both and gives each run's problems, run 1's first. It fails the
+// test on an error as mustLoad does, from the caller's goroutine, since FailNow must be called from
+// the goroutine that runs the test (Go 1.27.3's testing (*common).FailNow).
+func startLoads(t *testing.T, p *proof) func() [2][]string {
+	t.Helper()
+	var problems [2][]string
+	var errs [2]error
+	var wg sync.WaitGroup
+	for i, run := range p.runs {
+		wg.Go(func() { problems[i], errs[i] = p.loadCheck(run) })
+	}
+	// A test that ends before it waits, on a t.Fatal of its own, still waits here for each go list,
+	// which reads a run's tree, before the tree is removed: p's trees are in a t.TempDir, and the
+	// cleanup that removes a test's t.TempDir directories is registered at its first t.TempDir call
+	// (Go 1.27.3's testing (*common).makeTempDir), before p was made, so it runs after this one.
+	t.Cleanup(wg.Wait)
+	return func() [2][]string {
+		t.Helper()
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return problems
+	}
+}
+
 // holding gives the lines of lines that hold each of parts.
 func holding(lines []string, parts ...string) []string {
 	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
@@ -1102,7 +1135,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 
 		t.Run("weborigin dropped from dispatch-lib", func(t *testing.T) {
 			restore := editTree(t, p, 1, tables.ArchitectureDir+"/dispatch-lib.md", func(text string) string {
-				return strings.Replace(text, "depends_on: [clock, weborigin]", "depends_on: [clock]", 1)
+				return strings.Replace(text, "depends_on: {clock: build, weborigin: build}", "depends_on: {clock: build}", 1)
 			})
 			problems := recheck(t, p, 1)
 			restore()
@@ -1560,4 +1593,23 @@ func fileClaimRows(t *testing.T, p *proof, file string) (*proofRow, *proofRow) {
 		t.Fatalf("the claimed file %s has no sibling's or control's row", file)
 	}
 	return claimed, other
+}
+
+func TestAPackageBelowANestedInternalIsNoTargetOfTheProof(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		dir, parent string
+		barred      bool
+	}{
+		{dir: tables.EnvoyTree + "/internal/dispatch/store/internal/sqlclass", parent: tables.EnvoyTree + "/internal/dispatch/store", barred: true},
+		{dir: tables.EnvoyTree + "/internal/dispatch/store/internal/sqlclass/internal/x", parent: tables.EnvoyTree + "/internal/dispatch/store/internal/sqlclass", barred: true},
+		{dir: tables.EnvoyTree + "/internal/dispatch/api"},
+		{dir: tables.EnvoyTree + "/internal/dispatch/internal/shared"},
+		{dir: tables.EnvoyTree + "/dispatchwire/events"},
+	} {
+		parent, barred := internalTo(tc.dir)
+		if parent != tc.parent || barred != tc.barred {
+			t.Errorf("internalTo(%q) = %q, %v; want %q, %v", tc.dir, parent, barred, tc.parent, tc.barred)
+		}
+	}
 }

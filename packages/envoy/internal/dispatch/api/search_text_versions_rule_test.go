@@ -9,9 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,9 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/pgclienttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -58,7 +58,7 @@ var r3KeywordTables = []string{"search_text_versions", "search_text_versions_fil
 // spec has; and the markdown of each (spec, from 1). halved is the version that holds the halved
 // spec instead (textversionstest.HalvedSpec), and differing the version whose stored document
 // vector is written apart from the one its trigger makes, as an older trigger wrote 7.1 % of
-// production's (textversionstest.ProductionShape.Differing): the trigger's vector less its first
+// production's (textversionstest.WriteDifferingSpecVector): the trigger's vector less its first
 // lexeme. Each is 0 where the issue holds none.
 type r3Issue struct {
 	title, retitle    string
@@ -381,18 +381,19 @@ type r3AtCut struct {
 // last cut, also go to each database through the search route with as_of, and must answer there
 // what they answer on A.
 //
-// The restore runs a pg_dump and a pg_restore of the server's major version or later, the two PATH
-// gives where both are, else the two of the newest /usr/lib/postgresql/<major>/bin that holds both,
-// and the test fails, naming each pair it tried and the server's version, where none gives both
-// (requireR3RestoreTools). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
-// naming the query and the cut.
+// The restore uses pgclienttest.Require's native clients. The two switches r3StrippedSwitch and
+// r3StoredRankSwitch make the test fail, naming the query and the cut.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
 	w := newR3World(t)
-	tools := requireR3RestoreTools(t, w.database)
+	var serverVersionNum int
+	if err := w.database.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&serverVersionNum); err != nil {
+		t.Fatalf("read the server's version: %v", err)
+	}
+	tools := pgclienttest.Require(t, serverVersionNum)
 
 	// W: the first half, C's first fill and sweep, then the second half and C's second.
 	for round := range r3Half {
@@ -646,7 +647,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	var queries []r3Query
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
-		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader}
+		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
 		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
@@ -703,10 +704,6 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 	return answered, nil
 }
 
-// r3Statements names the two statements of a cut (r3AnswersAt), by the ranksFirst each is built
-// for, as they are prepared on a database's connection.
-var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
-
 // r3AnswersAt runs each query's statement of bound (by its ranksFirst) on database, all of them in
 // one read-only transaction under the settings the route runs its statement under
 // (searchScanSettings over searchKeywordScan), each setting in an Exec of its own as at a cut.
@@ -716,8 +713,9 @@ var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_
 // a cut's statement on B read 37 to 66 ms of planning and 1.3 to 8.7 ms of execution, and the
 // test, sending each statement as the store sends a bound one (pgx.QueryExecModeCacheDescribe,
 // planned at each run), ran its statements for 6 m 29 s. So each of the cut's two statements is
-// prepared once on the transaction's connection and runs under its generic plan
-// (searchGenericPlanSetting), planned once for all the cut's queries, and both are deallocated
+// prepared once on the transaction's connection under its SQL text and runs under its generic
+// plan (searchGenericPlanSetting), planned once for all the cut's queries. Using the SQL text
+// as the prepared key lets the classed transaction record it in full. Both are deallocated
 // before the next cut, so a connection keeps no plan of a cut it has passed. An answer does not
 // depend on the plan, and the four databases run under the same one. A cut costs its settings'
 // round trips and its two prepares once, and each statement one.
@@ -732,18 +730,19 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
-	for ranksFirst, statement := range bound {
-		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
-			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
+	conn := storetest.InnerConn(tx)
+	for _, statement := range bound {
+		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+			return nil, fmt.Errorf("prepare the bound statement: %w", err)
 		}
-		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
+		defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), statement) }()
 	}
 	answers := make([]*statementAnswer, len(queries))
 	for index, query := range queries {
 		if !query.sent {
 			continue
 		}
-		rows, err := tx.Query(ctx, r3Statements[query.ranksFirst], query.arguments...)
+		rows, err := tx.Query(ctx, bound[query.ranksFirst], query.arguments...)
 		if err != nil {
 			return nil, fmt.Errorf("the query %q: %w", query.text, err)
 		}
@@ -825,111 +824,16 @@ func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof
 	return members
 }
 
-// r3RestoreTools are the paths of the pg_dump and the pg_restore the restore runs, one pair from
-// one place (requireR3RestoreTools).
-type r3RestoreTools struct {
-	dump, restore string
-}
-
-// r3PostgresLibraries holds a directory <major>/bin for each major of PostgreSQL's client that
-// Debian's and Ubuntu's postgresql-client-<major> installed, each with its pg_dump and pg_restore.
-const r3PostgresLibraries = "/usr/lib/postgresql"
-
-// requireR3RestoreTools answers the pg_dump and the pg_restore the restore runs, both of the
-// server's major version or later, which a dump of the server needs ("pg_dump N dumps servers
-// <= N", packages/envoy/deploy/scripts/autodeploy.sh). It takes the two PATH gives where both run
-// and print such a major, else the two of the newest r3PostgresLibraries/<major>/bin where both
-// run and print such a major: PATH can give an older major first, as on CI's runner, whose
-// /usr/bin/pg_dump, postgresql-common's pg_wrapper, printed 16.16 after
-// postgresql-client-18 installed its two in /usr/lib/postgresql/18/bin. It logs the two it takes,
-// with their versions, and where no pair is it fails t, naming each pair it tried, with what each
-// tool printed for --version or why it did not run, and the server's version.
-func requireR3RestoreTools(t *testing.T, database *store.Store) r3RestoreTools {
-	t.Helper()
-	var serverVersion string
-	if err := database.Pool.QueryRow(t.Context(), `show server_version_num`).Scan(&serverVersion); err != nil {
-		t.Fatalf("read the server's version: %v", err)
-	}
-	number, err := strconv.Atoi(serverVersion)
-	if err != nil {
-		t.Fatalf("the server's version %q is no number: %v", serverVersion, err)
-	}
-	serverMajor := number / 10000
-	major := regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
-	// version answers the tool at path and what it prints for --version, or why it does not run,
-	// and whether it runs and prints a major of the server's or later.
-	version := func(path string) (string, bool) {
-		output, err := exec.CommandContext(t.Context(), path, "--version").Output()
-		if err != nil {
-			return fmt.Sprintf("%s, none that runs (%v)", path, err), false
-		}
-		printed := strings.TrimSpace(string(output))
-		found := major.FindStringSubmatch(printed)
-		if found == nil {
-			return fmt.Sprintf("%s %q", path, printed), false
-		}
-		toolMajor, _ := strconv.Atoi(found[1])
-		return fmt.Sprintf("%s %q", path, printed), toolMajor >= serverMajor
-	}
-	var tried []string
-	// take answers whether both of tools run and print a major of the server's or later, and
-	// logs them where they do; where they do not, it adds them to tried, as from's pair.
-	take := func(from string, tools r3RestoreTools) bool {
-		dump, dumpFits := version(tools.dump)
-		restore, restoreFits := version(tools.restore)
-		if dumpFits && restoreFits {
-			t.Logf("the restore runs %s and %s, from %s, for a server of %d (server_version_num %d)",
-				dump, restore, from, serverMajor, number)
-			return true
-		}
-		tried = append(tried, fmt.Sprintf("%s gives %s and %s", from, dump, restore))
-		return false
-	}
-
-	// A tool PATH does not give stays its bare name, which fails to run with exec.LookPath's error.
-	onPath := func(tool string) string {
-		if path, err := exec.LookPath(tool); err == nil {
-			return path
-		}
-		return tool
-	}
-	if tools := (r3RestoreTools{dump: onPath("pg_dump"), restore: onPath("pg_restore")}); take("PATH", tools) {
-		return tools
-	}
-	entries, err := os.ReadDir(r3PostgresLibraries)
-	if err != nil {
-		tried = append(tried, fmt.Sprintf("%s gives none (%v)", r3PostgresLibraries, err))
-	}
-	var majors []int
-	for _, entry := range entries {
-		if libraryMajor, err := strconv.Atoi(entry.Name()); err == nil {
-			majors = append(majors, libraryMajor)
-		}
-	}
-	slices.Sort(majors)
-	slices.Reverse(majors)
-	for _, libraryMajor := range majors {
-		directory := filepath.Join(r3PostgresLibraries, strconv.Itoa(libraryMajor), "bin")
-		tools := r3RestoreTools{dump: filepath.Join(directory, "pg_dump"), restore: filepath.Join(directory, "pg_restore")}
-		if take(directory, tools) {
-			return tools
-		}
-	}
-	t.Fatalf("the restore needs a pg_dump and a pg_restore of the server's major version or later from one place, and none gives both: %s; for a server of %d (server_version_num %d)",
-		strings.Join(tried, "; "), serverMajor, number)
-	return r3RestoreTools{}
-}
-
 // r3Dump writes database whole, with tools' pg_dump, into a dump of pg_dump's custom format (-Fc)
 // under t's own directory, the data of each of excludedData left out, and answers its path.
-func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name string, excludedData ...string) string {
+func r3Dump(t *testing.T, tools pgclienttest.Clients, database *store.Store, name string, excludedData ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name+".dump")
 	arguments := []string{"--format=custom", "--file=" + path}
 	for _, table := range excludedData {
 		arguments = append(arguments, "--exclude-table-data=public."+table)
 	}
-	r3RunTool(t, tools.dump, database.Pool.Config().ConnString(), arguments...)
+	r3RunTool(t, tools.Dump, database.Pool.Config().ConnString(), arguments...)
 	return path
 }
 
@@ -941,20 +845,20 @@ func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name stri
 // is a copy of template1, which on a server can hold already an extension the dump creates, owned
 // by another role, as the issue pods' test server holds vector, so the dump's COMMENT ON EXTENSION
 // is refused to the role that restores it. No read reads a comment.
-func r3Restore(t *testing.T, tools r3RestoreTools, dump, what string) *store.Store {
+func r3Restore(t *testing.T, tools pgclienttest.Clients, dump, what string) *store.Store {
 	t.Helper()
 	target := storetest.Empty(t)
-	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
+	r3RunTool(t, tools.Restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
 	database, err := store.Open(t.Context(), target)
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = asOfReachMargin
 	return database
 }
 
-// r3RunTool runs the pg_dump or pg_restore at the path tool, one requireR3RestoreTools answered,
+// r3RunTool runs the pg_dump or pg_restore at the path tool, one pgclienttest.Require answered,
 // with arguments on the database databaseURL names, given as --dbname with no password and the
 // password in PGPASSWORD for that one command, so no password is in a process's arguments. A
 // failure names the tool by its path, the database's name and the tool's output, never the URL.

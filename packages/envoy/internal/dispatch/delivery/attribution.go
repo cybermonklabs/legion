@@ -89,7 +89,7 @@ import (
 // repository and ranked the title and the body first. 2 is the order above, with the two links and
 // the head branch over the title and the body. 6 is the rule of 2, with each merged row's merge
 // commit and merge time stored: raising it offers each merged row stored before once more, and
-// that refresh stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3,
+// that refresh stores both from GitHub's answer (refreshPullRequestHead, headRow). It is 6, not 3,
 // because cybermonklabs/legion#4230 numbers its own rules 3 to 5.
 // 8 is the rule of 6 with a tie between candidates broken by issue key in byte order
 // (collate "C"). It is 8, not 7, because cybermonklabs/legion#4230 numbers its own rule 7.
@@ -632,8 +632,8 @@ type Attributor struct {
 	linkedQuery     string
 	headQuery       string
 	windowQuery     string
-	headsRead       headsStatement
-	mergeInRead     headsStatement
+	headsRead       string
+	mergeInRead     string
 }
 
 // NewAttributor is the Attributor of renames.
@@ -691,7 +691,7 @@ type attributionCandidate struct {
 // stored inputs of the pull request at url, in repo, best first, each marked held or not: the
 // whole ranked list of that source, so a caller that must skip a candidate can take the next
 // rather than make a second read.
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db Querier, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
@@ -805,7 +805,7 @@ type ResolvedCandidate struct {
 // caller's for the candidates of every other source. One statement, whatever the
 // number of pull requests: one walk resolves every candidate's issue together, as the batch's
 // does.
-func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
+func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {
 		return resolved, nil

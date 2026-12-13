@@ -70,30 +70,25 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Run
--- 20261206053940_sign_off_wake first only when the rollback runs that recorded migration's way back.
--- Then run the newer releases' ways back, whatever their stamps: 20261203182606_release_suspends_claims, then
--- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
--- the rollback runs them, since their release reached main later, and then
--- 20261207001429_production_check_of_each_merge; this one runs next, before
--- 20261205174728_release_cyber_policy_holds and the older ways back. It touches only these seven
--- columns, the key `readmission` of each queued supervise row, the keys paced_due, paced_passed_by,
--- paced_left_ahead and paced_late of each queued notice and this migration's schema_version row,
--- which no other way back reads or writes (each that strips a key of a queued row strips its own),
--- so it changes nothing any other way back depends on. The first update takes `readmission` off
--- each queued supervise row that holds it, and the second the four keys of a wait's account off
--- each queued notice that holds any of them; each leaves every other key, and the release before
--- then starts the claim as it did, a re-admission's start leaving the hour of the claim's failed
--- launches as its every other start does, and publishes each catch-up as it did. The drops and the
--- delete go together: the delete is what makes the version the store reports that release's own
--- again, and the roll forward then runs this file again, which adds the columns at their defaults.
--- What the drops cost is the hour of each claim's failed launches and the re-admissions on record:
--- after the roll forward a claim held for its failed launches counts none, so a claim that keeps
--- failing to start launches up to launch_failure_limit more times before the hold meets it again,
--- and the first phase of an issue re-admitted before the rollback, or a start a re-admission left
--- waiting then, names no re-admission. What the strip costs is the account of the wait in the
--- `supervise: wake ran` line of each catch-up it strips, which the release before does not write
--- anyway. Each statement runs again with no error.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It touches
+-- only these seven columns, the key `readmission` of each queued supervise row, the keys
+-- paced_due, paced_passed_by, paced_left_ahead and paced_late of each queued notice and this
+-- migration's schema_version row, which no other way back reads or writes (each that strips a key
+-- of a queued row strips its own), so it changes nothing any other way back depends on. The first
+-- update takes `readmission` off each queued supervise row that holds it, and the second the four
+-- keys of a wait's account off each queued notice that holds any of them; each leaves every other
+-- key, and the release before then starts the claim as it did, a re-admission's start leaving the
+-- hour of the claim's failed launches as its every other start does, and publishes each catch-up
+-- as it did. The drops and the delete go together: the delete is what makes the version the store
+-- reports that release's own again, and the roll forward then runs this file again, which adds the
+-- columns at their defaults. What the drops cost is the hour of each claim's failed launches and
+-- the re-admissions on record: after the roll forward a claim held for its failed launches counts
+-- none, so a claim that keeps failing to start launches up to launch_failure_limit more times
+-- before the hold meets it again, and the first phase of an issue re-admitted before the rollback,
+-- or a start a re-admission left waiting then, names no re-admission. What the strip costs is the
+-- account of the wait in the `supervise: wake ran` line of each catch-up it strips, which the
+-- release before does not write anyway. Each statement runs again with no error.
 --
 -- begin;
 -- update outbox set payload = payload - 'readmission' where kind = 'supervise' and payload ? 'readmission';

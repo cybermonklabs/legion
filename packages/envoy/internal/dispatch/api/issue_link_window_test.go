@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,7 +28,7 @@ import (
 // an event the window judges again on. The pull request's head row stores none of the other facts
 // its attribution reads (its body, its commit messages, its
 // head repository), so the link reaches the row through one read of the pull request through the
-// App (delivery.Attributor.RefreshPullRequestHead), and until that read the row keeps the issue its
+// App (delivery.Attributor.refreshPullRequestHead), and until that read the row keeps the issue its
 // last read gave it.
 //
 // Through the issue PATCH route, with the window's reconcile running as the server runs it (a
@@ -108,7 +109,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()
 	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, wake) }()
-	t.Cleanup(func() { cancel(); <-runnerDone; <-listenerDone })
+	testcleanup.Add(t, func() { cancel(); <-runnerDone; <-listenerDone })
 	boot := testwait.Until(t, "the window reconcile's complete pass at its start", func() (time.Time, bool) {
 		at := readAt()
 		return at, !at.Equal(seeded)
@@ -118,7 +119,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 
 	wakes := listenRefreshWakes(t, ctx, h)
 	release := h.GitHub.HoldPullReads(401)
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	head := func() string {
 		t.Helper()
 		var issueKey *string
@@ -275,7 +276,7 @@ func listenRefreshWakes(t *testing.T, ctx context.Context, h *mergewindowtest.Ha
 			mu.Unlock()
 		}
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		<-done
 		_ = conn.Close(context.Background())
 	})

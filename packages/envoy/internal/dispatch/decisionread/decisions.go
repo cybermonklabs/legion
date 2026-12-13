@@ -1,4 +1,4 @@
-// Package decisionread answers a decision node of the store in model.Decision's shape. A
+// Package decisionread answers a decision node of the store in displaymodel.Decision's shape. A
 // decision is one node: an agent's is a
 // `decision` block node, and a person's is the answered ask's own `ask` node. This package is the
 // one reader of what every read of a decision answers about it - its words, their text sum, the
@@ -29,10 +29,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Node names one node Decisions reads: Kind and ID as graph_nodes keys it. A `decision` block
@@ -49,7 +52,7 @@ func TextSum(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Decisions answers each of nodes the store holds as a decision, in model.Decision's shape and in
+// Decisions answers each of nodes the store holds as a decision, in displaymodel.Decision's shape and in
 // the order of nodes, reading for the person or session who: every statement binds the
 // visibility predicate of the registry (refs.VisibleRow, refs.VisibleKind), so a node, or a spec
 // node a decision shaped, that who may not see is absent. Each answer names its node in NodeKind
@@ -66,7 +69,7 @@ func TextSum(text string) string {
 //
 //   - Text, its words, and TextSHA256, their sum (TextSum). An agent's words are the decision's
 //     own (refs.DecisionWords), read off the block's text as the block index recorded it last
-//     (document_block_texts), so a reading it closes with is none of them. A decision whose
+//     (document_block_history), so a reading it closes with is none of them. A decision whose
 //     document owes its block index is read off the document's newest version, whose markdown
 //     holds it as it stands (walker.changed). A person's words are the ask's question, from its
 //     row: the answer is the ask node's, and no other field restates it.
@@ -105,8 +108,8 @@ func TextSum(text string) string {
 // A node whose stored value does not parse - an uncertainty or a replaced outside its type, or
 // words that do not read back - is left out and logged, and the read goes on with the others. A
 // failure of the store fails the read. TextTree is left for the caller's own reader.
-func Decisions(ctx context.Context, q graphstore.Queryer, who model.Actor, nodes []Node) ([]model.Decision, error) {
-	decisions := []model.Decision{}
+func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]displaymodel.Decision, error) {
+	decisions := []displaymodel.Decision{}
 	if len(nodes) == 0 {
 		return decisions, nil
 	}
@@ -183,7 +186,7 @@ type staleBasis struct {
 // each leave the link as it is: the read marks nothing it cannot read. A version that holds no
 // such block gives no words, which differ from those the block holds now. stood[i] is
 // decisions[i]'s basis.
-func markStale(ctx context.Context, q graphstore.Queryer, versions *walker, decisions []model.Decision, stood []staleBasis) error {
+func markStale(ctx context.Context, q store.Queryer, versions *walker, decisions []displaymodel.Decision, stood []staleBasis) error {
 	type waiting struct{ decision, link int }
 	var asked []waiting
 	var documents []string
@@ -271,7 +274,7 @@ type heldNode struct {
 // block node's document is the one whose ref_key opens its address (a ref_key holds no '#'), and
 // an ask's the document holding its block (asks.block_artifact_id), a block of a type bound at $4
 // (pmdoc.WaitingTypes). The block's texts are every
-// text the block index recorded of it (document_block_texts), newest first, each beside its
+// text the block index recorded of it (document_block_history), newest first, each beside its
 // version's created_at; the document's indexed versions are document_indexed_versions', newest
 // first; and the document owes its block index where document_block_versions holds no version.
 func nodesRead() string {
@@ -282,7 +285,7 @@ func nodesRead() string {
 	       q.question, q.issue_key, coalesce(place.block_id, ''),
 	       row.changed_version,
 	       (select json_agg(json_build_object('version', x.version, 'text', x.text, 'at', v.created_at) order by x.version desc)
-	        from document_block_texts x
+	        from document_block_history x
 	        left join artifact_versions v on v.artifact_id = x.artifact_id and v.number = x.version
 	        where x.artifact_id = doc.id and x.block_id = place.block_id),
 	       (select array_agg(i.version order by i.version desc) from document_indexed_versions i where i.artifact_id = doc.id),
@@ -323,7 +326,7 @@ type storedText struct {
 }
 
 // readNodes reads each node of the two arrays (nodesRead), keyed by its index among them, for who.
-func readNodes(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
+func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
 	rows, err := q.Query(ctx, nodesRead(), kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes: %w", err)
@@ -366,7 +369,7 @@ var factKinds = []string{graphstore.TupleDecidedBy, refs.TupleFromAsk, refs.Tupl
 // readFacts reads, for each node, the relations and values of factKinds it holds now, in one
 // statement: the newest tuple of each relation (kind and far end) and of each value (kind alone),
 // answered while it asserts (graphstore.CurrentTupleRead's rule, CurrentOut's and CurrentValue's).
-func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (map[int][]fact, error) {
+func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[int][]fact, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, f.kind, f.to_kind, f.to_id, f.at, f.seq
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
@@ -400,7 +403,7 @@ func readFacts(ctx context.Context, q graphstore.Queryer, kinds, ids []string) (
 // last changed in (versionEventRead). A target whose document holds no row for it - one that still
 // owes its block index - has no such version. It sets each link's ChangedSinceTie; its Stale waits
 // on the decision's own change, which the walk answers (markStale).
-func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
+func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
@@ -505,12 +508,12 @@ func (node heldNode) isDecision() bool {
 		node.kind == refs.BlockNodeKind && node.supertag == refs.DecisionSupertag && node.state != graphstore.StateGone
 }
 
-// decision is node, a decision (isDecision), in model.Decision's shape, with the values it holds
+// decision is node, a decision (isDecision), in displaymodel.Decision's shape, with the values it holds
 // (facts) and its links, or the error that says which stored value of it does not parse. Its
 // words and the version they last changed in come from one walk (walker.changed), whose words
 // as they stand are the basis its links' Stale compares (markStale).
-func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (model.Decision, staleBasis, error) {
-	decision := model.Decision{
+func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (displaymodel.Decision, staleBasis, error) {
+	decision := displaymodel.Decision{
 		NodeKind: node.kind, NodeID: node.id,
 		BlockID: node.blockID, Asks: []string{}, Links: links,
 	}
@@ -543,7 +546,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		changed, err := versions.changed(ctx, node, pmdoc.TypeWaitsOnPerson)
 		switch {
 		case err != nil && !errors.Is(err, errUnreadable):
-			return model.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, err
 		case err != nil && node.rowVersion != nil:
 			decision.ChangedVersion = *node.rowVersion
 		case err == nil:
@@ -556,7 +559,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		basis.isType = isDecisionType
 		changed, err := versions.changed(ctx, node, isDecisionType)
 		if err != nil {
-			return model.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, err
 		}
 		if changed.block != nil {
 			decision.Text = changed.words
@@ -596,7 +599,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 				decision.Replaced = true
 			case "false":
 			default:
-				return model.Decision{}, staleBasis{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
 			}
 		case refs.ValueUncertainty:
 			switch held.toID {
@@ -604,7 +607,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			case "high":
 				decision.Unsure = true
 			default:
-				return model.Decision{}, staleBasis{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
 			}
 		}
 	}
@@ -637,7 +640,7 @@ var errUnreadable = errors.New("the text does not read back")
 // caller holding one transaction reads one snapshot. err is the first failure of the store,
 // which ends the call.
 type walker struct {
-	q        graphstore.Queryer
+	q        store.Queryer
 	versions map[versionKey]versionRead
 	err      error
 }
@@ -650,33 +653,32 @@ type versionKey struct {
 
 // versionRead is one version as the walk reads it: its tree, nil where the document holds no
 // such version, holds no markdown at it or where that markdown does not read back (unreadable),
-// and when the version was written.
+// and when the version was written. A version that declares a schema version this build does not
+// read does not read back either: it is refused before any parse (versions.Stored.Tree).
 type versionRead struct {
 	tree       *pmdoc.Node
 	at         *time.Time
 	unreadable bool
 }
 
-// version is version number of document artifactID, read once.
+// version is version number of document artifactID, read once through the accessor
+// (versions.Version).
 func (w *walker) version(ctx context.Context, artifactID string, number int) versionRead {
 	key := versionKey{artifactID: artifactID, number: number}
 	if read, held := w.versions[key]; held || w.err != nil {
 		return read
 	}
-	var markdown *string
-	var at time.Time
 	read := versionRead{}
-	err := w.q.QueryRow(ctx, `select markdown, created_at from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		artifactID, number).Scan(&markdown, &at)
+	metadata, stored, err := versions.Version(ctx, w.q, artifactID, number)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		w.err = fmt.Errorf("read version %d of %s: %w", number, artifactID, err)
 		return read
 	default:
-		read.at = &at
-		if markdown != nil {
-			if tree, err := pmdoc.ParseRendering(*markdown); err == nil {
+		read.at = &metadata.CreatedAt
+		if !stored.File {
+			if tree, err := stored.Tree(); err == nil {
 				read.tree = tree
 			} else {
 				read.unreadable = true
@@ -721,7 +723,7 @@ type changedWords struct {
 // version, whose markdown gives the words, and each version the index has not recorded
 // (document_indexed_versions) is read off its own markdown, newest first, as the index itself
 // reads the versions it did not record (refs' textSince). A version the index recorded holds the
-// block's text at its latest document_block_texts row at or before it. A row stands from its
+// block's text at its latest document_block_history row at or before it. A row stands from its
 // version on, so the walk steps from row to row, and reads the unrecorded versions just below
 // each row's version off their markdown, which a pass that indexed several versions at once
 // covered without recording: their block can hold the row's words with another text around them.

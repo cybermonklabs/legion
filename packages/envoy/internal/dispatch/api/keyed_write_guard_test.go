@@ -6,16 +6,15 @@
 package api
 
 import (
-	"fmt"
 	"go/ast"
 	"go/types"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
@@ -23,13 +22,17 @@ import (
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
 
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
-var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
-
 // sharedPool is the shared pool's type: its transactions take the commit step a keyed request's
 // context carries (store.WithBeforeCommit), and its bare statements do not.
 const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
+
+// backgroundTracker is the type of the server's background tracker, whose Go runs a function on a
+// goroutine of its own; detachedField is that tracker, the one field of that type whose Go runs its
+// function after the handler's commit step has ended.
+const (
+	backgroundTracker = "github.com/sjawhar/envoy/internal/dispatch/duty.Work"
+	detachedField     = "github.com/sjawhar/envoy/internal/dispatch/api.server.detached"
+)
 
 // poolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
@@ -111,43 +114,8 @@ type keyedWriteGuard struct {
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
 	// writingCall matches a call of any SQL function the migrations define to write a row
-	// (writingFunctions): a statement that selects one writes as an insert does.
+	// (store.WritingSQLFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
-}
-
-// writingFunctions is every SQL function the module's migrations create whose body, as the latest
-// migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root.
-func writingFunctions(root string) ([]string, error) {
-	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
-	if err != nil {
-		return nil, err
-	}
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("no migrations under %s", root)
-	}
-	slices.Sort(paths)
-	bodies := map[string]string{}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
-		}
-	}
-	writing := map[string]bool{}
-	for changed := true; changed; {
-		changed = false
-		calls := writingCallOf(slices.Collect(maps.Keys(writing)))
-		for name, body := range bodies {
-			if !writing[name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
-				writing[name], changed = true, true
-			}
-		}
-	}
-	return slices.Sorted(maps.Keys(writing)), nil
 }
 
 // writingCallOf matches a call of any of functions, nil when there are none.
@@ -155,7 +123,11 @@ func writingCallOf(functions []string) *regexp.Regexp {
 	if len(functions) == 0 {
 		return nil
 	}
-	return regexp.MustCompile(`\b(?:` + strings.Join(functions, "|") + `)\s*\(`)
+	patterns := make([]string, 0, len(functions))
+	for _, name := range functions {
+		patterns = append(patterns, regexp.QuoteMeta(name))
+	}
+	return regexp.MustCompile(`\b(?:` + strings.Join(patterns, "|") + `)\s*\(`)
 }
 
 // TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks enforces what KEY_COMMITTED rests on
@@ -171,14 +143,15 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // everything the handler runs while its commit step is live: its own calls, a go statement's, and
 // the functions it hands a Go method (errgroup, WaitGroup) or anything else, since a handler that
 // waits for them runs them inside its request. Only work handed to the server's background tracker
-// (backgroundWork.goDetached) runs after the handler's commit step has stopped and is no write of
-// the request's. In every function it reaches, a write statement - its SQL read as the other static
-// guards read it, through the caller that names it when the function takes it as a parameter, and
-// a statement that calls a SQL function a migration defines to write counted as one - run on the
-// shared pool itself or on any other pool or connection is refused, and so is a transaction begun
-// on one of those others, which the commit step never joins, unless it is read-only. A statement
-// whose SQL it cannot read at all is refused too, since it cannot be told from a write.
-// keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
+// (server.detached's Go, a duty.Work's) runs after the handler's commit step has stopped and is no
+// write of the request's. In every function it reaches, a write statement - its SQL read as the
+// other static guards read it, through the caller that names it when the function takes it as a
+// parameter, and a statement that calls a SQL function a migration defines to write counted as
+// one - run on the shared pool itself or on any other pool or connection is refused, and so is a
+// transaction begun on one of those others, which the commit step never joins, unless it is
+// read-only. A statement whose SQL it cannot read at all is refused too, since it cannot be told
+// from a write. keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it
+// leaves.
 func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -259,6 +232,21 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	}
 }
 
+// TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes holds the guard to the
+// mention sender's lane worker, which a keyed comment or delivery route starts through the sender's
+// own duty.Work (queueLocked, unpark). Only the server's background tracker (server.detached) runs
+// its work after the handler's commit step has ended, so the guard follows the Go of every other
+// Work.
+func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T) {
+	t.Parallel()
+	guard := newKeyedWriteGuard(t)
+	guard.offences()
+	if !guard.reaches("api.mentionSender.serve") {
+		t.Error("the guard does not follow a keyed handler into the mention sender's lane worker " +
+			"(api.mentionSender.serve): it skips every duty.Work's Go, not only server.detached's")
+	}
+}
+
 // reachesLiteralIn reports whether the guard reaches a function literal declared in name.
 func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
 	for fn := range g.reached {
@@ -279,11 +267,7 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
 	}
-	writing, err := writingFunctions(graph.root)
-	if err != nil {
-		t.Fatalf("read the SQL functions the migrations define: %v", err)
-	}
-	guard.writingCall = writingCallOf(writing)
+	guard.writingCall = writingCallOf(store.WritingSQLFunctions())
 	keyed := keyedRouteNames()
 	for _, row := range tableRowsInSource(t, graph) {
 		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })
@@ -322,12 +306,52 @@ type sourceRow struct {
 	handler ast.Expr
 }
 
+// returnedExpression reads a factory whose entire body returns one value. Other shapes
+// must be handled explicitly rather than silently leaving a handler out of the guards.
+func returnedExpression(body *ast.BlockStmt) ast.Expr {
+	if len(body.List) == 1 {
+		if ret, ok := body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			return ret.Results[0]
+		}
+	}
+	return nil
+}
+
+// recoveryHandlerInSource follows a typed binding to the handler its writer factory returns.
+// The v1 declaration wraps the binding in a function; the v2 row holds the binding itself.
+func recoveryHandlerInSource(graph *lockGraph, binding ast.Expr) ast.Expr {
+	if wrapper, ok := ast.Unparen(binding).(*ast.FuncLit); ok {
+		binding = returnedExpression(wrapper.Body)
+	}
+	call, ok := ast.Unparen(binding).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		method := graph.functionValue(selector)
+		if len(method) != 1 || method[0] != graph.named["api.recoveryRoute.onlyWhen"] {
+			return nil
+		}
+		call, ok = ast.Unparen(selector.X).(*ast.CallExpr)
+		if !ok {
+			return nil
+		}
+	}
+	binder := graph.functionValue(call.Fun)
+	if len(binder) != 1 || binder[0] != graph.named["api.bindRecoveryRoute"] || len(call.Args) != 4 {
+		return nil
+	}
+	factory := graph.functionValue(call.Args[1])
+	if len(factory) != 1 {
+		return nil
+	}
+	return returnedExpression(factory[0].body)
+}
+
 // tableRowsInSource reads the table's routes from the source that declares them, since a handler
 // read at run time is a function value and what these guards ask is what that function's source
-// runs: each route file's routeDecl, whose method, pattern and handler fields name an http.Method
-// constant, a pattern and a method expression of the server, and each routeRow, whose method,
-// pattern and handler columns name an http.Method constant, a version-free pattern and a method
-// of the server. A route is named by every route the server mounts it as, read off the table with
+// runs: each routeDecl or routeRow gives a method, pattern and a handler or typed recovery binding.
+// A route is named by every route the server mounts it as, read off the table with
 // its test hooks in: a route file at its pattern, a hook at its /api/v1 and its /api/v2/_test
 // path, a routeRow at /api/v1 and /api/v2 where it is mounted there. Every route the table mounts
 // is named by one route read here, so a declaration the read misses fails rather than leaving its
@@ -385,7 +409,7 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 					}
 				}
 			}
-			if columns["Method"] == nil || columns["Pattern"] == nil || columns["Handler"] == nil {
+			if columns["Method"] == nil || columns["Pattern"] == nil {
 				return
 			}
 			method, ok := methodOf(columns["Method"])
@@ -397,15 +421,23 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 				t.Errorf("%s holds a %s %s whose pattern the guard cannot read", source.path, method, kind)
 				return
 			}
+			handler := columns["Handler"]
+			if binding := columns["Recovery"]; binding != nil {
+				handler = recoveryHandlerInSource(graph, binding)
+			}
+			if handler == nil || len(graph.functionValue(handler)) == 0 {
+				t.Errorf("%s holds a %s %s whose handler the guard cannot read", source.path, method, pattern)
+				return
+			}
 			if kind == "routeRow" {
-				add(source.path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
+				add(source.path, method, handler, true, "/api/v1"+pattern, "/api/v2"+pattern)
 				return
 			}
 			patterns := []string{pattern}
 			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
 				patterns = append(patterns, testHookV2Pattern(pattern))
 			}
-			add(source.path, method, columns["Handler"], false, patterns...)
+			add(source.path, method, handler, false, patterns...)
 		}
 		ast.Inspect(source.file, func(node ast.Node) bool {
 			literal, ok := node.(*ast.CompositeLit)
@@ -468,9 +500,9 @@ func (g *keyedWriteGuard) walk(fn *lockFunction) {
 // says it runs on its caller's goroutine, and every function it is passed, whatever it does with
 // it. The copy-lock guard leaves out a function handed to a Go method or time.AfterFunc, whose
 // locks are another goroutine's; but a handler that waits for its errgroup or WaitGroup runs that
-// work inside its request, where a write commits while the mark is live. Only goDetached is
-// presumed to run after the handler (detached), so a bare write anywhere else - a timer's callback
-// included - is named, and moves into a transaction or onto goDetached.
+// work inside its request, where a write commits while the mark is live. Only the background
+// tracker's Go is presumed to run after the handler (detached), so a bare write anywhere else - a
+// timer's callback included - is named, and moves into a transaction or onto that Go.
 func (g *keyedWriteGuard) callees(call *ast.CallExpr) []*lockFunction {
 	return g.graph.calleesAndPassed(call)
 }
@@ -491,16 +523,19 @@ func ownCalls(fn *lockFunction) []*ast.CallExpr {
 	return calls
 }
 
-// detached reports whether call hands its work to the server's background tracker
-// (backgroundWork.goDetached), which runs it on a goroutine of its own after the handler's commit
-// step has ended: the one way a keyed handler starts work that is not the request's.
+// detached reports whether call hands its work to the server's background tracker (server.detached,
+// through backgroundTracker's Go), which runs it on a goroutine of its own after the handler's
+// commit step has ended: the one way a keyed handler starts work that is not the request's. The
+// method is known by its receiver's type and package, not by its name alone, so the Go of an
+// errgroup.Group a handler waits for, which runs inside its request, is still followed; and the Go
+// must be that of the server's detached field, since every other duty.Work (the mention sender's
+// lanes among them) runs work the guard follows as it follows a go statement.
 func (g *keyedWriteGuard) detached(call *ast.CallExpr) bool {
-	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
+	fn, receiver := g.method(call)
+	if fn == nil || receiver != backgroundTracker || fn.Name() != "Go" {
 		return false
 	}
-	selection, ok := g.graph.info.Selections[selector]
-	return ok && selection.Obj().Name() == "goDetached"
+	return g.field(ast.Unparen(call.Fun).(*ast.SelectorExpr).X) == detachedField
 }
 
 func (g *keyedWriteGuard) reaches(name string) bool {
@@ -608,17 +643,27 @@ func readOnly(call *ast.CallExpr) bool {
 // poolMethod is the receiver type and the method call names, when it is a method of one of
 // poolStatementReceivers.
 func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method string) {
+	fn, receiver := g.method(call)
+	if fn == nil || !poolStatementReceivers[receiver] {
+		return "", ""
+	}
+	return receiver, fn.Name()
+}
+
+// method is the method call selects and its receiver's type, named by its package's path and the
+// type's name (sharedPool's form), or nil when call selects no method of a named type.
+func (g *keyedWriteGuard) method(call *ast.CallExpr) (*types.Func, string) {
 	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok {
-		return "", ""
+		return nil, ""
 	}
 	selection, ok := g.graph.info.Selections[selector]
 	if !ok {
-		return "", ""
+		return nil, ""
 	}
 	fn, ok := selection.Obj().(*types.Func)
 	if !ok || fn.Signature().Recv() == nil {
-		return "", ""
+		return nil, ""
 	}
 	recv := fn.Signature().Recv().Type()
 	if pointer, isPointer := recv.(*types.Pointer); isPointer {
@@ -626,11 +671,29 @@ func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method strin
 	}
 	named, ok := recv.(*types.Named)
 	if !ok || named.Obj().Pkg() == nil {
-		return "", ""
+		return nil, ""
 	}
-	name := named.Obj().Pkg().Path() + "." + named.Obj().Name()
-	if !poolStatementReceivers[name] {
-		return "", ""
+	return fn, named.Obj().Pkg().Path() + "." + named.Obj().Name()
+}
+
+// field is the struct field expr selects, named by its struct's package path and type name and the
+// field's name (detachedField's form), or "" when expr selects no field of a named struct.
+func (g *keyedWriteGuard) field(expr ast.Expr) string {
+	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok {
+		return ""
 	}
-	return name, fn.Name()
+	selection, ok := g.graph.info.Selections[selector]
+	if !ok || selection.Kind() != types.FieldVal {
+		return ""
+	}
+	recv := selection.Recv()
+	if pointer, isPointer := recv.(*types.Pointer); isPointer {
+		recv = pointer.Elem()
+	}
+	named, ok := recv.(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return ""
+	}
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name() + "." + selection.Obj().Name()
 }

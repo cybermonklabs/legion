@@ -71,7 +71,7 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 	read, cancel := clock.WithDeadline(store.ForConcurrentWorker(detachedFrom(ctx)), deadline)
 	// A read worker, not detached work that shutdown waits out: it only reads, and it ends by
 	// deadline.
-	s.goReadWorker(func() {
+	s.goReadWorker(ctx, func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
@@ -114,6 +114,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
 	}
+	warnOfALoneCR(r, "turn_id", input.TurnID)
 	if s.deps.AgentStream == nil {
 		writeError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
@@ -129,7 +130,8 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
-		s.detached.goDetached(func() {
+		store.AttemptFrom(ctx).RecordLaunch("detached work")
+		s.detached.Go(func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -153,6 +155,10 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
+	// The stop reaches the session through the agent stream, a frame with no event, and a write's
+	// recipients are read from its events alone (recordWithdrawals appends one only for a message
+	// the session withdrew), so the answer cannot name who the write reaches.
+	partialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
@@ -194,7 +200,8 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	// An unbuffered handoff gives the HTTP handler ownership only if it is
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
-	s.detached.goDetached(func() {
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
+	s.detached.Go(func() {
 		defer cancelReply()
 		var answer result
 		select {
@@ -229,6 +236,9 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, press, started, cutoff)
 		}
 	})
+	// Nothing joins the transport goroutine, so the attempt records it as a launch that names
+	// the stop request. The coordinator's launch was recorded before detached.Go above.
+	store.AttemptFrom(ctx).RecordLaunch("agent stop request")
 	go func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
 		transport <- result{frame, err}
@@ -253,9 +263,11 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	var counts withdrawalCounts
 	var err error
 	if answer.Outcome == agentstream.Stopped {
-		// This is not the keyed handler's commit. It must not share the
-		// handler's connection mark or try to change its already decided answer.
-		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
+		// This is not the request's write: ctx comes from detachedFrom, which carries no write
+		// attempt, and the key's commit step marks only a transaction of the request's attempt
+		// (markRequestKeyCommitted), so the commit marks no Idempotency-Key and leaves the
+		// request's answer as decided. It must not share the handler's connection mark either.
+		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(ctx), s.keyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
 		cancelWrite()
 	}

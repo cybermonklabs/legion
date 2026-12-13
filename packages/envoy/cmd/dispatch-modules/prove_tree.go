@@ -29,18 +29,38 @@ func makeProof(repo repository, scratch string) (*proof, error) {
 	}
 	pl.plan()
 	p := &proof{repo: repo, moduleIDs: pl.modules, runs: pl.runs, leftOut: pl.leftOut, problems: pl.problems}
-	for _, run := range p.runs {
+	// The two runs' trees are independent, and prove and each test that proves a tree wait for
+	// both, so each run plants its tree and then checks it in a goroutine of its own. A run writes
+	// only under its own Root and into its own proofRun and its rows (plant, plantRuleFiles,
+	// check), reads the checkout without writing it (copyTree, trackedFiles' git ls-files) and reads
+	// p.repo alone of the proof. What else the two share is read-only but for stdTops'
+	// sync.OnceValues, the sync.Maps scalars and globRegexps, and syscall.ForkLock, which
+	// programfile.Write holds for reading and os/exec takes for writing around a fork. makeProof
+	// returns what the runs give one after another: the first error of run 1's plant, run 2's plant,
+	// run 1's check and run 2's check, in that order, else run 1's problems, run 2's, then
+	// coverage's. A run that fails does not stop the other, whose tree stays under scratch, as the
+	// tree of a failed run does.
+	var problems [2][]string
+	var plantErrs, checkErrs [2]error
+	var wg sync.WaitGroup
+	for i, run := range p.runs {
 		run.Root = filepath.Join(scratch, fmt.Sprintf("run%d", run.Number))
-		if err := p.plant(run); err != nil {
-			return nil, fmt.Errorf("run %d: %w", run.Number, err)
+		wg.Go(func() {
+			if plantErrs[i] = p.plant(run); plantErrs[i] == nil {
+				problems[i], checkErrs[i] = p.check(run)
+			}
+		})
+	}
+	wg.Wait()
+	for _, errs := range [][2]error{plantErrs, checkErrs} {
+		for i, err := range errs {
+			if err != nil {
+				return nil, fmt.Errorf("run %d: %w", p.runs[i].Number, err)
+			}
 		}
 	}
-	for _, run := range p.runs {
-		problems, err := p.check(run)
-		if err != nil {
-			return nil, fmt.Errorf("run %d: %w", run.Number, err)
-		}
-		p.problems = append(p.problems, problems...)
+	for _, runProblems := range problems {
+		p.problems = append(p.problems, runProblems...)
 	}
 	p.problems = append(p.problems, p.coverage()...)
 	return p, nil

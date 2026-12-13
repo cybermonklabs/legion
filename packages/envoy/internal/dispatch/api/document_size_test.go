@@ -10,9 +10,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // renderWatch is a document service that records, while watching, every read that renders a
@@ -46,6 +49,11 @@ func (w *renderWatch) Text(ctx context.Context, artifactID string) (string, erro
 func (w *renderWatch) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
 	w.record("TextWithToken", artifactID)
 	return w.API.TextWithToken(ctx, artifactID)
+}
+
+func (w *renderWatch) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
+	w.record("TextWithSchemaVersion", artifactID)
+	return w.API.TextWithSchemaVersion(ctx, artifactID)
 }
 
 func (w *renderWatch) Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
@@ -87,7 +95,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 		service := docs.New(docs.Deps{Store: database, Persistence: broken, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		watch.API = service
 		return watch
 	})

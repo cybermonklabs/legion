@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -76,14 +77,28 @@ const goingTerminalWrites = 3
 var errGoingRunGone = fmt.Errorf("the record holds no such run: %w", pgx.ErrNoRows)
 
 // goingRequest is one answer run as the record holds it: the question a reader asked, and the
-// window the run has to answer it in.
+// window the run has to answer it in. The POST's answer carries the tree of the question's words
+// beside them for a caller that sent `Dispatch-Trees: 1` (goingRequest.shape); no read of the
+// record fills it.
 type goingRequest struct {
-	ID        string      `json:"id"`
-	Author    model.Actor `json:"author"`
-	Project   string      `json:"project"`
-	Words     string      `json:"words"`
-	CreatedAt time.Time   `json:"created_at"`
-	EndsAt    time.Time   `json:"ends_at"`
+	ID        string                   `json:"id"`
+	Author    model.Actor              `json:"author"`
+	Project   string                   `json:"project"`
+	Words     string                   `json:"words"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	CreatedAt time.Time                `json:"created_at"`
+	EndsAt    time.Time                `json:"ends_at"`
+}
+
+// texts walks the question's words beside their tree field (textVisit): the one list the POST's
+// answer registers and its write stores.
+func (request *goingRequest) texts(visit textVisit) {
+	visitTreeText(visit, &request.WordsTree, request.Words)
+}
+
+// shape registers the question's words (texts) with reader.
+func (request *goingRequest) shape(reader *displayTreeReader) {
+	request.texts(reader.text)
 }
 
 // goingEvent is one stored frame of a run's stream: the frame, and the sequence it holds, which
@@ -259,10 +274,9 @@ const goingFrameRow = `
 // wraps it. Only the process running the answer appends a frame that does not end the stream; a
 // terminal frame goes through endGoingRun, which the table settles.
 //
-// The transaction is the frame's alone and none of a request's own work, so it takes no commit
-// step a keyed request's context carries (store.WithoutBeforeCommit): the answer's context is
-// derived from its POST's, and a frame that committed while that POST was still answering would
-// otherwise mark the POST's key, or be rolled back with a key a repeat had taken over.
+// The transaction is the frame's alone and none of a request's own work: every caller runs on a
+// context that carries no write attempt (the run's detachedFrom context, a GET's, or the sweep's),
+// so its commit marks no Idempotency-Key (markRequestKeyCommitted).
 func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
@@ -317,7 +331,7 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 // and answers that transaction. A transaction it could not lock the node in is rolled back before
 // it answers the error.
 func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string) (pgx.Tx, error) {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
 	}
@@ -832,11 +846,11 @@ func goRunGone(ctx context.Context, pool *store.Pool, id string) (goingRunGone, 
 	}
 	// lockGoingRun answers nil only where this transaction holds the node's row, so the read below
 	// finds it.
-	node, _, err := graphstore.ReadNode(ctx, tx, graphstore.KindInteraction, id)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 	if err != nil {
 		return goingRunGone{}, err
 	}
-	if node.Attributes[graphstore.AttributeSource] != graphstore.SourceGoingRequests {
+	if !held || node.Attributes.(graphstore.InteractionAttributes).Source != graphstore.SourceGoingRequests {
 		return goingRunGone{}, nil
 	}
 	var done goingRunGone

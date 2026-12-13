@@ -57,6 +57,19 @@ function offered(page: Page, label: string): Promise<string[]> {
 
 const coreDefaultRepository = "/api/v1/projects/CORE/default-repository";
 
+/** A write's answer without the write's recipients, which every write whose answer is an object
+ * carries beside its own fields (write_recipients): the recipients must be there in their shape,
+ * and the rest is the row the test compares whole. */
+function writeAnswerRow(answer: Record<string, unknown>): Record<string, unknown> {
+  const { write_recipients: recipients, ...row } = answer;
+  expect(recipients).toEqual({
+    known: expect.any(Boolean),
+    items: expect.any(Array),
+    event_ids: expect.any(Array),
+  });
+  return row;
+}
+
 // SLOW(>=2s): Three page loads, two writes read back from the server, and a retry of the save.
 test("a person sets a project's default repository in Settings, a new issue of the project resolves to it, and Clear puts it back to None", async ({
   browser,
@@ -110,7 +123,10 @@ test("a person sets a project's default repository in Settings, a new issue of t
     const setAnswer = await runClockUntil(page, set);
     expect(await firstAnswer).toBe(200);
     expect(setAnswer.request().postDataJSON()).toEqual({ repo: "acme/widgets" });
-    expect(await setAnswer.json()).toEqual({ project: "CORE", repo: "acme/widgets" });
+    expect(writeAnswerRow(await setAnswer.json())).toEqual({
+      project: "CORE",
+      repo: "acme/widgets",
+    });
     await expect(box).toHaveValue("acme/widgets");
     await expect(clear).toBeVisible();
     const shot = testInfo.outputPath(`repository-default-${testInfo.project.name}.png`);
@@ -156,7 +172,7 @@ test("a person sets a project's default repository in Settings, a new issue of t
     await clear.click();
     const clearAnswer = await cleared;
     expect(clearAnswer.request().postDataJSON()).toEqual({ repo: null });
-    expect(await clearAnswer.json()).toEqual({ project: "CORE", repo: null });
+    expect(writeAnswerRow(await clearAnswer.json())).toEqual({ project: "CORE", repo: null });
     await expect(box).toHaveValue("");
     await expect(box).toHaveAttribute("placeholder", "None");
     await expect(clear).toHaveCount(0);
@@ -401,7 +417,7 @@ test("an architecture source typed owner/x.git.git is listed as owner/x.git, and
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const files = {
-    "api.md": "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API surface.\n",
+    "api.md": "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API surface.\n",
     "store.md": "---\ntitle: Store\n---\nThe durable state.\n",
   };
   await seedFakeGithub({ "owner/x.git": { contents: "read", files, installation_id: 101 } });
@@ -448,7 +464,7 @@ test("Refresh imports the architecture model and a rejected model keeps the prev
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const files = {
-    "api.md": "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API surface.\n",
+    "api.md": "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API surface.\n",
     "store.md": "---\ntitle: Store\n---\nThe durable state.\n",
   };
   await seedFakeGithub({ "legion/arch": { contents: "read", files, installation_id: 101 } });
@@ -566,6 +582,11 @@ test("a person sets and changes a project's default assignee, and no write clear
     await expect(
       page.getByText("Every project names a default assignee, and it cannot be cleared")
     ).toBeVisible();
+    await expect(
+      page.getByText("Every project names a default assignee, and it cannot be cleared")
+    ).toContainText(
+      "A question without an explicit recipient also reaches that person when its issue is unassigned or it is on a project document."
+    );
     // Each project names the person who created it until somebody moves it.
     await expect(core).toHaveText("alice");
     await expect(ops).toBeEnabled();
@@ -953,12 +974,11 @@ test("a default assignee the page has not read yet is never shown as Unassigned"
   }
 });
 
-// INFRA-6244, the tester's: while a scope change of the Agent tokens list is out, its scope boxes
-// are held rather than disabled (`TokenScopeChoices`), so a press of one writes nothing. The base
-// drew them disabled, which the browser paints as boxes that cannot be pressed, and a held
-// control is painted as a disabled one is (`components/held-press.ts`, `heldPress`). Builds Job
-// infra-6244-tester2-tqsh9 read the row's other box while the first change was out: on the base
-// its picture differs from its picture at rest, and at 26160f4c it is the same picture.
+// While a scope change of an agent token is out, the scope boxes of its Edit dialog are held
+// rather than disabled (`TokenScopeChoices`), so a press of one writes nothing, and a held control
+// is painted as a disabled one is (`components/held-press.ts`, `heldPress`): the token's other
+// box looks as a box that cannot be pressed while the change is out. The change's answer closes
+// the dialog, so the picture after the answer is read in the dialog opened again.
 test("while a token's scope change is out, its other scope boxes look as boxes that cannot be pressed", async ({
   page,
 }) => {
@@ -971,10 +991,16 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
     return route.fallback();
   });
   await page.goto("/settings");
-  await page.getByLabel("Token label").fill("Scoped");
   await page.getByRole("button", { name: "New token" }).click();
-  const actAsYou = page.getByRole("checkbox", { exact: true, name: "Act as you (Scoped)" });
-  const approve = page.getByRole("checkbox", {
+  const newToken = page.getByRole("dialog", { name: "New token" });
+  await newToken.getByLabel("Label", { exact: true }).fill("Scoped");
+  await newToken.getByRole("button", { name: "Create token" }).click();
+  await expect(newToken).toHaveCount(0);
+  const editScoped = page.getByRole("button", { exact: true, name: "Edit Scoped" });
+  const edit = page.getByRole("dialog", { name: "Edit Scoped" });
+  await editScoped.click();
+  const actAsYou = edit.getByRole("checkbox", { exact: true, name: "Act as you (Scoped)" });
+  const approve = edit.getByRole("checkbox", {
     exact: true,
     name: "Approve and control credentials (Scoped)",
   });
@@ -987,6 +1013,7 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
   const atRest = await actAsYou.screenshot();
 
   await approve.click();
+  await edit.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => writes.length).toBe(1);
   await page.mouse.move(0, 0);
   await expect
@@ -996,7 +1023,10 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
     .toBe(false);
 
   held.resolve();
+  await expect(edit).toHaveCount(0);
+  await editScoped.click();
   await expect(approve).not.toBeChecked();
+  await page.mouse.move(0, 0);
   await expect
     .poll(async () => (await actAsYou.screenshot()).equals(atRest), {
       message: "the scope box does not look as it did at rest once the change is answered",

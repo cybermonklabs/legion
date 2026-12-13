@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The issue references read runs with JIT off whatever its session starts with (inClosureRead):
@@ -104,9 +105,11 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 	})
 	deps.Store = jitOn
 	routes := http.NewServeMux()
+	served := register(routes, t.Context(), deps)
+	served.referencesBound = testReferencesClosureBound
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.
-	t.Cleanup(Register(routes, t.Context(), deps).Wait)
+	testcleanup.Add(t, served.waitBackground)
 	return routes, jitOn, sent
 }
 
@@ -159,7 +162,7 @@ var listJITOff = jitOffRead{
 	jitOff:  "set local jit = off",
 	outside: "the route read its edges or their stored excerpts outside inReferencesListRead's transaction",
 	statement: func(sql string) bool {
-		return strings.HasPrefix(sql, "select kind, other_kind, other_id, created_at, source_seq, at_block from (") ||
+		return strings.HasPrefix(sql, "select kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (") ||
 			strings.HasPrefix(strings.TrimSpace(sql), "select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r")
 	},
 }

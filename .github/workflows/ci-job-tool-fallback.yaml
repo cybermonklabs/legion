@@ -23,8 +23,7 @@ jobs:
       # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
       # a change reaches them. No step runs that target: the proof runs actions, and the target
       # checks only that their files parse, which the steps prove by running.
-      BAZEL_UNIT: tool-fallback/tool-fallback
-      BAZEL_TARGETS: //.github/ci/jobs:tool-fallback_steps
+      CONFIGURED_GROUP: tool-fallback/tool-fallback
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

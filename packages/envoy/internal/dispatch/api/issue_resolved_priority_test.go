@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,13 +183,13 @@ func readResolved(t *testing.T, handler http.Handler, key string) model.Issue {
 
 // listResolved is GET /api/v1/issues?<query> as it answers a person at a browser. A query that
 // names no status lists the issues of every status.
-func listResolved(t *testing.T, handler http.Handler, query string) []model.IssueSummary {
+func listResolved(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[[]model.IssueSummary](t, response)
+	return decodeBody[[]displaymodel.IssueSummary](t, response)
 }
 
 // requireReadsResolved fails unless the single read and the listing of the issue's project each
@@ -1309,9 +1310,11 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 // issue's, each with its reason. The list is closed: an operation found outside it and outside
 // resolvedP0Requests fails TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows by name.
 var resolvedP0Filters = map[string]string{
-	"POST /api/v1/me/inbox/dismiss": "its priority is a filter of the Inbox rows the dismissal reaches, and it takes no parent",
-	"POST /api/v1/me/inbox/read":    "its priority is a filter of the Inbox rows the mark-all reaches, and it takes no parent",
-	"PATCH /api/v2/me/marks":        "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and it takes no parent",
+	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
 }
 
 // TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows is the inventory of J2's last clause

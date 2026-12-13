@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -371,6 +370,20 @@ func requireStoredRoleHolders(t *testing.T, stored []storedRoleHolder, want []is
 	}
 	if !matches {
 		t.Errorf("the stored set is %+v, want %v with daemon_proven %t on each pair", stored, want, marked)
+	}
+}
+
+// requireStoredRoleHolderTimes fails unless stored has exactly want's roles, each with recorded_at
+// equal to that role's wanted time, regardless of row order.
+func requireStoredRoleHolderTimes(t *testing.T, stored []storedRoleHolder, want map[string]time.Time, state string) {
+	t.Helper()
+	matches := len(stored) == len(want)
+	for role, recordedAt := range want {
+		index := slices.IndexFunc(stored, func(holder storedRoleHolder) bool { return holder.Role == role })
+		matches = matches && index >= 0 && stored[index].RecordedAt.Equal(recordedAt)
+	}
+	if !matches {
+		t.Errorf("the stored legacy fold %s is %+v, want recorded_at by role %v", state, stored, want)
 	}
 }
 
@@ -855,9 +868,8 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 		}
 	}
 	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
-		var refusal *pgconn.PgError
-		if err := insert(role, "ses-x"); !errors.As(err, &refusal) || refusal.Code != "23514" {
-			t.Errorf("the table answered the role %q with %v, want its check refusing it (23514)", role, err)
+		if err := insert(role, "ses-x"); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+			t.Errorf("the table answered the role %q with %v, want its check refusing it (%s)", role, err, pgerrcode.CheckViolation)
 		}
 	}
 }

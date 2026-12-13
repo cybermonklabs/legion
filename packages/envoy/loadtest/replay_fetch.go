@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // replay-fetch reads one project's issues, event logs, artifact listings and document texts from
@@ -114,6 +116,10 @@ type httpStatusError struct {
 
 func (e *httpStatusError) Error() string { return fmt.Sprintf("GET %s: status %d", e.route, e.status) }
 
+// errStoredFile is get's error for a 2xx attachment (isAttachment), which replay-fetch never
+// decodes. It is Dispatch's own answer for that path, so get never asks for it again.
+var errStoredFile = errors.New("a stored file's bytes (Content-Disposition: attachment)")
+
 // get sends one GET, retrying a transport error, 429 or 5xx with exponential backoff up to
 // attempts tries. A transport error is reported by its type only, since its text names the host.
 func (f *replayFetcher) get(ctx context.Context, route, path string, attempts int) ([]byte, error) {
@@ -121,6 +127,9 @@ func (f *replayFetcher) get(ctx context.Context, route, path string, attempts in
 		f.gets.Add(1)
 		res := f.api.call(ctx, http.MethodGet, path, who{}, nil)
 		if res.ok() {
+			if res.attachment {
+				return nil, fmt.Errorf("GET %s: %w", route, errStoredFile)
+			}
 			return res.body, nil
 		}
 		if !res.transient() || attempt >= attempts || ctx.Err() != nil {
@@ -227,11 +236,13 @@ func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
 	return best, found
 }
 
-// docText reads a document version's markdown: ok is false when Dispatch will not serve it (any
-// non-2xx but 401 and 403 once retries are spent), which is cached as <n>.unreadable.
+// docText reads a document version's markdown. ok is false when Dispatch will not serve it as a
+// document version, which is cached as <n>.unreadable: any non-2xx but 401 and 403 once retries
+// are spent, or a 2xx attachment (errStoredFile). A version served as JSON is cached as
+// <n>.document.json; a <n>.json beside it is never read, as its body may be a stored file's bytes.
 func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, bool, error) {
 	dir := filepath.Join(f.raw, "versions", id)
-	okPath := filepath.Join(dir, strconv.Itoa(n)+".json")
+	okPath := filepath.Join(dir, strconv.Itoa(n)+".document.json")
 	badPath := filepath.Join(dir, strconv.Itoa(n)+".unreadable")
 	body, err := os.ReadFile(okPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -243,6 +254,9 @@ func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, 
 		var se *httpStatusError
 		if errors.As(err, &se) && se.status != http.StatusUnauthorized && se.status != http.StatusForbidden {
 			return nil, false, writeFileAtomic(badPath, []byte(strconv.Itoa(se.status)+"\n"))
+		}
+		if errors.Is(err, errStoredFile) {
+			return nil, false, writeFileAtomic(badPath, []byte("attachment\n"))
 		}
 		if err != nil {
 			return nil, false, err
@@ -524,10 +538,11 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	return counts, writeFileAtomic(filepath.Join(out, bundleMetaFile), append(metaJSON, '\n'))
 }
 
-// issueNumber is the integer after the dash of a project's issue key.
+// issueNumber is the number of key, an issue key of project (dispatchwire.SplitIssueKey), so a key
+// the server would refuse, such as one with a leading zero, is refused here too.
 func issueNumber(project, key string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimPrefix(key, project+"-"))
-	if err != nil || !strings.HasPrefix(key, project+"-") || n < 1 {
+	keyProject, n, ok := dispatchwire.SplitIssueKey(key)
+	if !ok || keyProject != project {
 		return 0, fmt.Errorf("issue key %q is not %s-<number>", key, project)
 	}
 	return n, nil

@@ -13,12 +13,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
 type API interface {
-	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error)
-	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
+	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error)
+	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
@@ -26,6 +29,7 @@ type API interface {
 	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
 	Text(ctx context.Context, artifactID string) (string, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
+	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
 	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)
 	TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error)
@@ -47,10 +51,10 @@ type API interface {
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor) (AskBlockText, error)
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	// kept for one release: heading-keep
-	DecisionHeading(ctx context.Context, q graphstore.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
+	DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
-	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
+	VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
 	CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)
@@ -69,6 +73,22 @@ type API interface {
 	Quiesce(ctx context.Context) error
 }
 
+// Stored is what a write of a document's whole text stored (SeedText, ReplaceText): Markdown, the
+// markdown the write stored as the document's text, and Tree, the tree it rendered that markdown
+// from. Tree is never nil when the call succeeded.
+//
+// It is the record between the write and the stage that records the version, which counts the
+// document's task items off Tree rather than reading Markdown again (WriteDocumentText,
+// RecordTaskProgress). Tree is the write's own tree, taken as a write takes an upload
+// (asUploaded), which the read-back of the markdown the write stored does not stand for
+// (Ledger.ReadBackOf): a write that takes an anchor mark or a server-owned attribute off what its
+// caller wrote stores markdown that read-back's own markdown does not match, and the ledger
+// answers nil for it.
+type Stored struct {
+	Markdown string
+	Tree     *pmdoc.Node
+}
+
 // VersionResult is a written document version together with what its markdown moved in the
 // reference graph. Every caller that appends an `artifact.*` event for the version passes
 // Changes to the payload builder, so no producer can emit one that stays silent about the
@@ -80,11 +100,17 @@ type API interface {
 // before the event that records the version exists, and no tuple may be updated afterwards, so
 // the facts travel here and the caller appends them under that event, in the same transaction
 // (graphstore.Caused).
+//
+// held is, where SnapshotVersion or SettleVersion wrote no version because the latest version
+// holds the live document (snapshotVersion), the rendering of the live document it compared, and
+// the zero value otherwise: the decisions step's restore indexes the latest version from it
+// (issueRestore.indexHeldVersion).
 type VersionResult struct {
 	Version model.Version
 	Wrote   bool
 	Changes model.ReferenceChanges
 	Blocks  graphstore.Uncaused
+	held    renderedTree // kept for one release: decisions-step
 }
 
 // EditOutcome is what one batch of document edit operations did. Changed compares the document's

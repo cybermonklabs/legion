@@ -49,6 +49,13 @@ func WithdrawnReason(issueKey string) string {
 // keyed request it still ends at the keyed run's bound (keyedRunLimit). issueSettleBudget
 // (docs.SettleIssueDocuments) bounds only the waits for the rooms' durable appends and whether a
 // retry starts, not a settlement already running.
+//
+// The settlement runs aside from the request's write attempt (store.AsideFromAttempt), as it is
+// not the request's write: its commit marks no Idempotency-Key and does not make the attempt
+// durable, so a close whose own transaction then meets a serialization failure or a deadlock runs
+// again. The second attempt settles only what is still owed. A document room the settlement fails
+// is still recorded on the attempt, so the next attempt waits, outside every transaction, until
+// that room has recovered.
 func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -56,8 +63,8 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if _, open, err := issueStatus(ctx, issueKey, pooledOwnerRead(s.deps.Store.Pool)); err != nil || !open {
 		return
 	}
-	if err := s.deps.Docs.SettleIssueDocuments(ctx, issueKey); err != nil {
-		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", err)
+	if err := s.deps.Docs.SettleIssueDocuments(store.AsideFromAttempt(ctx), issueKey); err != nil {
+		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 
@@ -432,7 +439,7 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 // ctx must not end when the client goes away (outlivingTheClient), and no transaction is open.
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
 	if err := s.sweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
-		slog.Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", err)
+		slog.Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 

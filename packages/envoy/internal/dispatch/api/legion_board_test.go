@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // nameLegionDaemon names project's daemon, which is what brings the board.
@@ -583,7 +586,7 @@ func newFakeLegionDaemon(t *testing.T, handler http.Handler, project string) *fa
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
 	}))
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	nameLegionDaemon(t, handler, project, daemon.URL)
 	return daemon
 }
@@ -890,7 +893,7 @@ func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *t
 	board := legionBoardOf(t, handler, "INFRA")
 	header := board.Header
 	if header.ReadOK || header.ReadError == nil || !strings.HasPrefix(*header.ReadError, "record: ") ||
-		!strings.Contains(*header.ReadError, "SQLSTATE 22P02") {
+		!store.TextNamesSQLState(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
 		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, deref(header.ReadError))
 	}
 	for column, want := range map[string][]string{

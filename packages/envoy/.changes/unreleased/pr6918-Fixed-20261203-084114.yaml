@@ -1,0 +1,49 @@
+kind: Fixed
+body: |-
+  Dispatch's migration runner no longer gives up on a migration after three attempts whose lock
+  waits timed out, and neither Dispatch's nor the broker's runner gives up on its step on the
+  version table after three (the broker runs its migrations once, in one transaction, and retries
+  only its version-table step). One migration run shares one three-minute retry budget across all
+  its steps (`pgmigrate.LockTimeoutRetryBudget`, `pgmigrate.Locking.ForRun`), and only its
+  attempts that end in a lock timeout, and the pauses between attempts, spend it: each such
+  attempt spends the time it took, its statements and the diagnosis of its holders included, and
+  each pause spends its own. An attempt that succeeds spends none of it, however long it runs, a
+  concurrent index build's whole run included. The runner tries a step again only while what the
+  run has spent, plus the next pause, fits within the budget, with pauses doubling from 2 s up to
+  10 s, and it reads the budget again after each pause, with the pause's real time charged: a
+  pause that wakes past the end of the budget ends the step with its last lock timeout and starts
+  no further attempt, while a next attempt due exactly at the budget still runs. Once the budget is
+  spent, the step's lock timeout ends the start, so no later step (the broker's migration
+  transaction among them) begins, and the next start goes on from there. The broker's migration
+  transaction gets a cut of its own as it begins (`pgmigrate.Locking.BeforeStep`).
+  Within each attempt, from its cut on (when it began plus what was left of the budget then), the
+  lock watch reads every 100 ms at most and cancels the runner's own backend only while it waits
+  for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on
+  a committed relation (the waits that hold readers, as `20261125163550_asks_node` waits for SHARE
+  ROW EXCLUSIVE on `graph_nodes` while it holds `asks`; a table the migration itself creates holds
+  no reader), failing the start by the cut plus 8 s of `pgmigrate` cleanup bounds
+  (`deadlineCancelTimeout`, `watchCloseTimeout`, `LockTimeout`, `diagnosisCleanupTimeout`) and the
+  watch's 100 ms interval, plus, for a concurrent build, `diagnosisCleanupTimeout` and the close of
+  its connection, plus the rollback (and, in Dispatch, the advisory key's release), while the
+  watch can read. Every other wait keeps its own bound (`lock_timeout`, or `IndexBuildLockTimeout`
+  for a concurrent build, whose wait for older snapshots is not cancelled): past its cut an
+  attempt whose waits hold no reader still makes each of its remaining waits up to its own bound
+  (a build's for writers, for older snapshots, and the drop of a leftover, each up to
+  `IndexBuildLockTimeout`, five minutes), and the diagnosis after it follows (`LockTimeout` plus
+  `diagnosisCleanupTimeout`, 6 s), then the rollback (and, in Dispatch, the advisory key's
+  release). So the budget bounds a start's timed-out attempts and pauses, not the start: a start
+  also takes its migrations' successful attempts, however long they run, and the attempt running
+  when the budget runs out overruns it as above. The runner does not enforce the Deployment's
+  600 s progress deadline, which a release whose migrations run long must fit. A cancel whose
+  answer the watch could not read still comes back as the cut's `LockTimeoutError`, naming the
+  last wait the watch read.
+  Lock-holder diagnosis now runs after the failed attempt's transaction has rolled back and its
+  session lock has been released (`pgmigrate.DiagnoseLockTimeout`), so diagnosing a timeout holds
+  neither the aborted transaction nor Dispatch's migration advisory lock, and, in Dispatch, no
+  pooled connection; the broker's `migrate` keeps its acquired connection until its deferred
+  `releaseMigrationConn`, so there the diagnosis runs while that connection is still held. Each
+  WARN of a timed-out attempt names what the run's timed-out attempts and pauses have spent of the
+  budget (`spent`) and the budget.
+time: 2026-12-03T08:41:14Z
+custom:
+  Issue: pr6918

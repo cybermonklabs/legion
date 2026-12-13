@@ -30,6 +30,10 @@ type AccountEntry struct {
 	// other caller. oauthwire.LegionDaemonSessionPrefix + Project makes the entry a Legion
 	// daemon's own (exchange.Claims.LegionStatus).
 	Session string
+	// Issuers is the names, in BROKER_K8S_OIDC_ISSUER, of the issuers whose tokens the exchange
+	// takes for this account: those the entry names, or the list's first issuer alone where it
+	// names none. The empty name is the one issuer of a list written as one bare URL.
+	Issuers []string
 }
 
 // ReadEntry lists one Kubernetes service account whose pods may read and may write nothing: the
@@ -53,4 +57,7 @@ type ReadEntry struct {
 	// nobody whose session a request could name, and it is one of the exchange.Set's
 	// Reservations, held for the account as AccountEntry.Session is.
 	Session string
+	// Issuers is the names of the issuers whose tokens the exchange mints this account's
+	// read-only token for, as AccountEntry.Issuers is.
+	Issuers []string
 }

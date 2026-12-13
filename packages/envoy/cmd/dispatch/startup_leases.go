@@ -135,19 +135,19 @@ func (startup *startupState) openLeasePool() {
 	startup.leaseCallers = leaseCallers
 }
 
+// reserveLeases reserves a lease-pool connection for every caller by name at boot, before any
+// loop starts, whether or not this configuration runs its loop. The inventory is in the
+// store.LeasePoolSize comment (internal/dispatch/store/pool.go). The reserve helper ends the
+// process if a name has reserved one already, and store.LeaseCallers.Complete refuses to serve
+// unless the reservations are exactly the pool's size.
+//
+// The check sees only callers that reserve. For hands every name the same pool, so a
+// goroutine added inside a caller that has reserved already, or one reservation variable
+// passed to a second consumer, takes a connection nothing counted, and the count still
+// matches. Each caller that can hold a connection while another does needs a reserve of its
+// own here.
 func (startup *startupState) reserveLeases() {
 	leaseCallers := startup.leaseCallers
-	// reserve takes the lease pool's connection for one caller, by a name that says which caller
-	// it is, and ends the process if that name has reserved one already. Every caller reserves
-	// just below, before any loop starts and whether or not this configuration runs its loop, so
-	// every configuration reserves the same callers; leaseCallers.Complete then checks them
-	// against the pool's size while nothing of this process is yet at work.
-	//
-	// The check sees only callers that reserve. For hands every name the same pool, so a
-	// goroutine added inside a caller that has reserved already, or one reservation variable
-	// passed to a second consumer, takes a connection nothing counted, and the count still
-	// matches. Each caller that can hold a connection while another does needs a reserve of its
-	// own here.
 	reserve := func(name string) duty.Leases {
 		leases, err := leaseCallers.For(name)
 		if err != nil {
@@ -166,12 +166,12 @@ func (startup *startupState) reserveLeases() {
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
 	leases.blockIndex = reserve("block index")
-	// The reference forms drain's, a caller of its own beside the block index's: the two passes
+	// The reference drains', a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the
 	// other does. It drains all of its queues under the one lease, a pass of each one after the
 	// other (docs.Service.RunRefsFormsReconciliation), so it keeps the one connection it had
 	// before the added queues, and the pool's size stays what it was.
-	leases.refsForms = reserve("refs forms")
+	leases.refsDrains = reserve("refs drains")
 	leases.issueAskRepair = reserve("issue ask repair")
 	// The webhook redelivery sweep's and the CI reconcile pass's, reserved whether or not this
 	// configuration runs them, as every caller's here is: the count the pool is sized for is the

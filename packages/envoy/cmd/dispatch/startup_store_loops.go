@@ -15,7 +15,7 @@ func (startup *startupState) startStoreLoops() {
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
-	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
+	blockIndexLeases, refsDrainsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsDrains, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
@@ -65,9 +65,10 @@ func (startup *startupState) startStoreLoops() {
 	// its pass is over.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
-	// the five keyword arms search, for the indexes a later release builds on the filled table;
-	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
-	// and stopping with ctx as they do.
+	// the five keyword arms search, and a search of the present reads it through its bm25 and
+	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady)
+	// and the indexes are built (api's searchIndexesReady, below). Two writers keep it, both
+	// started here, among the loops, and stopping with ctx as they do.
 	//
 	// The worker runs in every process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of
@@ -81,6 +82,11 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	// The search indexes, where the boot did not build them before serving
+	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
+	// a second process from building beside it, and it tries again every minute until every index
+	// is built, by this process or another, and then stops.
+	startup.startSearchIndexBuild()
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no
@@ -100,6 +106,11 @@ func (startup *startupState) startStoreLoops() {
 	// fields from the table once `priority_members_fields_fill.done` reads true
 	// (api.RunPriorityMembersFieldsFill).
 	go api.RunPriorityMembersFieldsFill(ctx, database)
+	// The rank and the creation time priority_members stores on each row (migrations
+	// 20261206095642 to 20261206095644), which a page of one priority's issue list reads its order
+	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
+	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
+	go api.RunPriorityMembersOrderFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -152,16 +163,21 @@ func (startup *startupState) startStoreLoops() {
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
 	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
-	// The reference forms drain: each comment, ask, issue message and document a build that
+	// The reference drains: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
-	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions
-	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
-	// for the text stored before it), and each one the release before indexed without the
-	// reference forms of this release's node kinds (refs_store_forms_owed). A loop of its own under a
-	// lease of its own, on the block index's interval: a period a process of the previous release
-	// served under the block index's lease would otherwise drain none of it, and a document's row
-	// is settled only by this build's own index of the document.
-	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
+	// (refs_forms_owed), each one the release before the Decisions page's reading settled that
+	// reads an issue's Decisions page as no more than its document (refs_decisions_forms_owed,
+	// and refs_decisions_forms_seed_owed for the text stored before it), each one an older build
+	// indexed without the reference forms of the store's node kinds (refs_store_forms_owed) or of a
+	// check result (refs_result_forms_owed), and each source a build that predates the one-source
+	// rule indexed with the rule before it (refs_one_source_owed). One loop under one lease
+	// (docs.RefsDrainsLease) runs a pass of each queue, on the block index's interval, and before
+	// the one-source queue's a batch of the walk that seeds that queue with the text stored before
+	// its triggers (store.WalkRefsOneSourceSeed, migration 20261203001010) while that walk is not
+	// done, so the boot waits for none of it: a period a process of a previous release served
+	// under that release's own lease would otherwise drain none of the queues that release does
+	// not know, and a document's row is settled only by this build's own index of the document.
+	go documentService.RunRefsFormsReconciliation(ctx, refsDrainsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, the catch-up of what a process of another build
 	// writes while one lives, and, once the fleet is this one build, the restore of the answered
