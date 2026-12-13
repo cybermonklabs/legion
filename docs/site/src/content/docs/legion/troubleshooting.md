@@ -3244,29 +3244,41 @@ tells nothing: that completion decides the issue.
   that names the cut. Every step is a `pgx` call or a Dispatch or GitHub read that gives up on
   a cancelled context, so the wait for the return is short, and each read is cut on its own at
   the acknowledgement window, so a handling that reaches the limit is most often waiting on the
-  database. One Postgres advisory lock is what it most often waits on: the project's barrier,
-  `pg_advisory_xact_lock(1208004, hashtext('<project>'))` with `<project>` the daemon's `project`
-  in legion.yaml, which every fact takes exclusive for the length of its transaction, and the
-  daemon's other lifecycle writes take too, so the holder is as often one of those as another fact.
-  A write of the same daemon waits first in the daemon's own fact gate, which holds no connection
-  and so is not in `pg_locks`: there the query below shows only the holder and the writes already
-  past the gate, this daemon's or another's. Ask the daemon's database who holds the barrier
-  rather than guessing:
+  database. Two Postgres advisory locks are what it most often waits on. The first is the
+  project's barrier, `pg_advisory_xact_lock(1208004, hashtext('<project>'))` with `<project>` the
+  daemon's `project` in legion.yaml, which every fact takes exclusive for the length of its
+  transaction, and the daemon's other lifecycle writes take too, so the holder is as often one of
+  those as another fact. The second is the key `pg_advisory_xact_lock(hashtext('legion.apply_fact'))`,
+  which every exclusive holder of every project in the database takes right after its barrier
+  (`legion_take_exclusive`): where several projects' daemons share one database, a write of one
+  project can hold its own barrier and wait on that key behind another project's write. A write
+  of the same daemon waits first in the daemon's own fact gate, which holds no connection and so
+  is not in `pg_locks`: there the query below shows only the holders and the writes already past
+  the gate, this daemon's or another's. Ask the daemon's database who holds the two locks rather
+  than guessing:
 
   ```sql
-  select a.pid, a.state, a.xact_start, a.query
+  select a.pid, l.granted,
+         case l.objsubid when 2 then 'barrier' else 'shared key' end as lock,
+         pg_blocking_pids(a.pid) as blocked_by, a.application_name, a.xact_start, a.query
     from pg_locks l
     join pg_stat_activity a on a.pid = l.pid
    where l.locktype = 'advisory'
-     and l.classid = 1208004
-     and l.objid = (hashtext('<project>')::bigint & 4294967295)::oid
-     and l.objsubid = 2
+     and ((l.classid = 1208004
+           and l.objid = (hashtext('<project>')::bigint & 4294967295)::oid
+           and l.objsubid = 2)
+       or (l.classid = ((hashtext('legion.apply_fact')::bigint >> 32) & 4294967295)::oid
+           and l.objid = (hashtext('legion.apply_fact')::bigint & 4294967295)::oid
+           and l.objsubid = 1))
    order by l.granted desc, a.xact_start;
   ```
 
-  The first row is the holder, the rest are waiting on it, and `xact_start` says how long it has
-  held. The next delivery of the same event takes the same path and is cut the same way, until the
-  daemon gives the event up at its bound ([A message the intake gave up](#a-message-the-intake-gave-up)).
+  The rows with `granted` true are the holders, the rest are waiting, and `blocked_by` names the
+  process each waits behind: a holder of the shared key that is not one of this project's
+  barrier rows is another project's write, and its `query` and `application_name` say which
+  daemon it is. `xact_start` says how long each has held. The next delivery of the same event
+  takes the same path and is cut the same way, until the daemon gives the event up at its bound
+  ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
   The limit this deployment runs with is in the daemon's log at every boot, in a line beginning
   `intake: one fact's handling is cut after <n>s`, at warn when the limit is above an hour,

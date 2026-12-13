@@ -340,7 +340,8 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 		}
 	}
 	return store.TransactScoped(ctx, r.trees.Pool(), "check a left pod's workspace", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-
+		// A read that found no reader goes on as a clean read where a person's confirmation of
+		// that very pod holds now, read under the barrier this transaction holds.
 		var confirmed store.PodReleaseConfirmation
 		var byConfirmation bool
 		if noReader != nil {
@@ -350,7 +351,11 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 			}
 		}
 		if declines && !byConfirmation {
-
+			// A turn that ran beside the read can have pushed the work the read found: a decline
+			// from it would hold the pod as holding that work until another turn, and for good
+			// once the claims stop (pods.IdleDecline.HoldsUnpushedWork). The read is discarded,
+			// and the next pass reads again, as a clean read beside such a turn is
+			// (workflow.LeftPodCloseAfterCheck).
 			turned, err := r.trees.LeftPodTurned(ctx, r.project, row.Issue, payload.TurnStart)
 			if err != nil {
 				return err
@@ -402,10 +407,12 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 					"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "head", work.Head, "closing", closed)
 			})
 		}
-
+		// The check's row is finished twice: here, fenced on this run's lease, so a lease another
+		// lane holds fails the whole transaction (record.ErrOutboxLeaseLost); and once the check
+		// returns, by the lane's own finish (outbox.finish), whose FinishOutbox then deletes
+		// nothing and answers nil.
 		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
 	})
-
 }
 
 // declineFor is the decline a workspace check records for what its read found (work, failed nil)
@@ -964,7 +971,11 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 			return err
 		}
 		pg.OnCommit(ctx, func() {
-
+			// A launcher's decline (payload.Launcher) is of the release of a pod no claim owns,
+			// told to the issue's architect once for the pod; a role's tells that role, and no
+			// release is asked again until a role of the issue starts a turn. A decline of a pod
+			// no path can read tells the issue's architect and the project's controller once for
+			// the pod, and no timer asks again.
 			line := "outbox: the release of an issue's pod is declined, and the pod stays with its workspace"
 			if decline.NoReader != nil {
 				line = "outbox: the release of an issue's pod is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
@@ -974,7 +985,6 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 		})
 		return nil
 	})
-
 }
 
 // declineReason is what the hold record and the log line say a read that found work found: the

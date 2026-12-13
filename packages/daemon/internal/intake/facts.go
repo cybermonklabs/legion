@@ -4175,13 +4175,17 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if err != nil {
 			return err
 		}
-
+		// The boot's catch-up marks the event's Dispatch id beside its own (WithDispatchMark), so
+		// a later live delivery of the event is a duplicate. The id is marked already where the
+		// live delivery came first or an earlier generation's catch-up marked it, which is no
+		// error, and the answer is not read.
 		if mark, ok := ctx.Value(dispatchMarkKey{}).(string); ok {
 			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", storetext.Text(mark)); err != nil {
 				return err
 			}
 		}
-
+		// A duplicate records its position too: it is acknowledged as applied, so its consumer is
+		// past it either way.
 		if err := recordStreamPosition(ctx, tx); err != nil {
 			return err
 		}
@@ -4397,7 +4401,6 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 		}
 		return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 	})
-
 	if errors.Is(err, errFoundUnmarked) {
 		return false, nil
 	}

@@ -411,7 +411,6 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			project, request.Issue, request.PodUID, started, turn))
 		return err
 	})
-
 	if err != nil {
 		return PodReleaseConfirmation{}, false, fmt.Errorf("confirm the release of %s's pod %s: %w", request.Issue, request.PodUID, err)
 	}
@@ -457,7 +456,6 @@ func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, p
 		}
 		return err
 	})
-
 	if err != nil {
 		return PodReleaseConfirmation{}, false, fmt.Errorf("read the confirmation of the release of %s's pod %s: %w", issue, pod, err)
 	}
@@ -496,7 +494,6 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 			where id = $1 and (used_at is null or used_at < $2)`, id, at, string(act))
 		return err
 	})
-
 	if err != nil {
 		return false, fmt.Errorf("record the use of confirmation %d of %s's pod %s: %w", id, issue, pod, err)
 	}

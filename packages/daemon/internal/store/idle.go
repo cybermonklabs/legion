@@ -777,7 +777,6 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 		told, err = recordDecline(ctx, tx, project, issue, decline)
 		return err
 	})
-
 	if err != nil {
 		return false, fmt.Errorf("%s %s's pod: %w", what, issue, err)
 	}

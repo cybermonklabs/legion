@@ -674,7 +674,10 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if !may {
 			return nil
 		}
-
+		// The controller's postRequestedPodUpdate can open a round over an unused
+		// post-pause pod through openPodUpdateUnderLimits. Its disk hold remains
+		// durable until replacement, so cancel a marked release whose read lost
+		// that race rather than taking the new round's pod.
 		if decision.SuspendsNoRole {
 			var updating bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from claims c
@@ -687,7 +690,11 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 				return nil
 			}
 		}
-
+		// The release's own check is its workspace-check row inside the mark's range, the range
+		// holds reads; a check below it is an earlier release's and holds no pod of this one. The
+		// row's kind keeps the name of the save it replaced (record.OutboxKindIssueBundle
+		// says why). The teardown never runs ahead of the check: a pod whose workspace nobody read
+		// could hold work that no branch on origin has, and the teardown deletes its disk.
 		var checking bool
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from outbox where issue = $1 and kind = 'issue_bundle' and id >= $2 and id <= $3)`,
@@ -708,7 +715,6 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision.Committed = true
 		return nil
 	})
-
 	if err != nil {
 		return ReleaseDecision{}, fmt.Errorf("authorize issue release: %w", err)
 	}

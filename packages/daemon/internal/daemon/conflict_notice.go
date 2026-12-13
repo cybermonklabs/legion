@@ -61,7 +61,6 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 				}
 				return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())
 			})
-
 		},
 	})
 }

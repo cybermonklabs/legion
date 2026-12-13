@@ -186,7 +186,6 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		}
 		return nil
 	})
-
 	if err != nil {
 		return Pause{}, nil, fmt.Errorf("pause %s: %w", req.Project, err)
 	}

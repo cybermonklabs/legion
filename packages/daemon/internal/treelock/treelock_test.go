@@ -522,7 +522,7 @@ func TestABarrierTakeInATransactionTheRunnerDidNotOpenIsRefused(t *testing.T) {
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx := context.Background()
 	takes := map[string]func(context.Context, pgx.Tx) error{
-		"Take": func(ctx context.Context, tx pgx.Tx) error { return treelock.Take(ctx, tx, treelock.Exclusive()) },
+		"Take":          func(ctx context.Context, tx pgx.Tx) error { return treelock.Take(ctx, tx, treelock.Exclusive()) },
 		"Ensure":        treelock.Ensure,
 		"RequireTrees":  func(ctx context.Context, tx pgx.Tx) error { return treelock.RequireTrees(ctx, tx, "A") },
 		"RequireIssues": func(ctx context.Context, tx pgx.Tx) error { return treelock.RequireIssues(ctx, tx, "TEST-1") },

@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
-
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 

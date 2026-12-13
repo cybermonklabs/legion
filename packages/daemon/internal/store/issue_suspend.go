@@ -111,7 +111,6 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		act = may
 		return nil
 	})
-
 	if err != nil {
 		return false, fmt.Errorf("authorize issue suspension: %w", err)
 	}

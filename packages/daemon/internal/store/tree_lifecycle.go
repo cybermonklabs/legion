@@ -56,7 +56,6 @@ func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, aut
 		lifecycle = opened
 		return nil
 	})
-
 	if err != nil {
 		return treelifecycle.Lifecycle{}, err
 	}
@@ -171,7 +170,6 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 		}
 		return nil
 	})
-
 }
 
 // ReserveWorkflowTreeCleanup records the workflow close before any resource snapshot. A retry of an
@@ -219,7 +217,8 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		}
 		var generation int64
 		var lingering, retroOpen bool
-
+		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
+		// project here is the normalized runtime project, so the key alone names the root.
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
 			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
@@ -232,7 +231,6 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		reserved = err == nil
 		return err
 	})
-
 	if err != nil {
 		return treelifecycle.Lifecycle{}, false, err
 	}
@@ -252,7 +250,6 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 		lifecycle = reserved
 		return nil
 	})
-
 	if errors.Is(err, treelifecycle.ErrLifecycleClosed) {
 		return treelifecycle.Lifecycle{}, false, nil
 	}
@@ -326,7 +323,6 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 		}
 		return nil
 	})
-
 	if err != nil {
 		return err
 	}
@@ -339,7 +335,6 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 		}
 		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
 	})
-
 }
 
 // TreeLive is whether tree has a lifecycle whose cleanup is not confirmed: open, or reserved and

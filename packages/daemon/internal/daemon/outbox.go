@@ -2646,7 +2646,6 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 		}
 		return settle(ctx, tx)
 	})
-
 }
 
 // message posts under a row's key and checks the marker first. The marker also settles a retry
