@@ -1,0 +1,3 @@
+./internal/daemon	ok
+./internal/workflow	ok
+./internal/api	ok
