@@ -40,7 +40,7 @@ export const EVENT_CLASS_RULES: Readonly<Record<EventClass, string>> = {
     "an issue write that gives the issue a title: its summary, and its parent's panel, whose edge shows the title",
   "issue status": "an issue write that moves the issue's status: its summary",
   "document inventory":
-    "a document of an issue made, renamed, removed or retired: the issue's summary and the issue's panel",
+    "a document of an issue made, renamed, removed, restored or retired: the issue's summary and the issue's panel",
   "document version":
     "a document's new version: its issue's summary, and each cited block it changed",
   "ask edit": "a write of an ask's own words, anchor or rewrite state: that ask's read",
@@ -77,6 +77,7 @@ export const EVENT_TYPE_CLASSES: Readonly<
   "artifact.human_edited": ["access change"],
   "artifact.removed": ["document inventory"],
   "artifact.renamed": ["document inventory"],
+  "artifact.restored": ["document inventory", "truncated reference list"],
   "artifact.version": ["document version", ...MOVES_EDGES],
   "ask.anchor_refreshed": ["ask edit", ...MOVES_EDGES],
   "ask.answered": ["ask answer", ...MOVES_EDGES],

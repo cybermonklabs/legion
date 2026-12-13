@@ -2,12 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import {
-  inboxQuery,
-  prioritySummaryQuery,
-  projectsQuery,
-  userAgentStateQuery,
-} from "../../api/queries";
+import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
 import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { AuthenticatedUser } from "../../api/types";
@@ -68,7 +63,7 @@ function PinnedAgentRow({
   sessionId: string;
   unread: number;
 }): ReactNode {
-  const name = useAgentText().sessionText(sessionId, undefined);
+  const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -204,7 +199,10 @@ export function Sidebar({
   user: AuthenticatedUser;
 }): ReactNode {
   const location = useLocation();
-  const inbox = useQuery(inboxQuery());
+  // The navigation waits on its own two lists alone. The Inbox number is a sum of count reads,
+  // which the Inbox link reads itself (`RailInboxLink`) and draws once they answer, and no gate
+  // below waits on it: a count read that fails, as one from a server built before it answers
+  // 404, hides no navigation.
   const pinned = useQuery({
     queryKey: ["issues", "pinned"],
     queryFn: (context) => readerOf(context).listIssues({ pinned: true }),
@@ -253,14 +251,7 @@ export function Sidebar({
       </button>
     );
 
-  if (
-    inbox.isError ||
-    pinned.isError ||
-    projects.isError ||
-    standsFailed(inbox) ||
-    standsFailed(pinned) ||
-    standsFailed(projects)
-  ) {
+  if (pinned.isError || projects.isError || standsFailed(pinned) || standsFailed(projects)) {
     return (
       <>
         {hideControl}
@@ -268,7 +259,7 @@ export function Sidebar({
       </>
     );
   }
-  if (inbox.isPending || pinned.isPending || projects.isPending) {
+  if (pinned.isPending || projects.isPending) {
     return (
       <>
         {hideControl}

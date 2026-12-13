@@ -15,6 +15,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { statesOf } from "../../__tests__/registry-states";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { api } from "../../__tests__/shared-api";
@@ -199,7 +200,9 @@ function table(
     issuePageOf(await answered(options), options)
   );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const registry = spyOn(api, "listAgents").mockImplementation(async () => agents ?? []);
+  const registry = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) =>
+    statesOf(await (agents ?? []))(sessions, roles)
+  );
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     login: "alice",
@@ -2784,11 +2787,8 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
-// Which claims have lapsed is the agent registry's answer. Until `/api/v1/agents` answers, no
-// session's claim reads lapsed, so a count of Nobody or lapsed would leave out the issue whose
-// session has gone. The Claimed by filter offers the values the registry decides with no count
-// beside them until then, and counts them once the registry answers. Nobody counts the issues no
-// one claims, which the registry never decides, so it draws its count from the first.
+// Unknown claimants still count as held, so a premature Nobody-or-lapsed count would omit ended
+// claimants. Nobody needs no registry answer because it counts only issues without a claim.
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
@@ -2856,10 +2856,15 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   const refused = Promise.reject(new Error("agent list refused"));
   refused.catch(() => undefined);
   const held = Promise.withResolvers<Agent[]>();
+  const running: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-running", origin: { session_title: "Running holder" } },
+    at: "2026-09-10T00:00:00Z",
+  };
   const { client, registry } = table(
     [
       issue("CORE-1", { assignee: "alice", priority: 1 }),
       issue("CORE-2", { assignee: "bob", priority: 2 }),
+      issue("CORE-3", { assignee: "alice", claim: running, priority: 1 }),
     ],
     "?unclaimed=1",
     { agents: refused }
@@ -2868,9 +2873,11 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   await screen.findByTestId("unclaimed-unchecked");
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   // The shell's next poll of the list: its read is out while the filters are read again.
-  registry.mockImplementation(() => held.promise);
+  registry.mockImplementation(async (sessions, roles) =>
+    statesOf(await held.promise)(sessions, roles)
+  );
   await act(async () => {
-    void client.refetchQueries({ queryKey: ["agents"] });
+    void client.refetchQueries({ queryKey: ["agent-states"] });
     await Promise.resolve();
   });
   expect(registry).toHaveBeenCalledTimes(2);
@@ -2884,8 +2891,8 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   });
 });
 
-// With Nobody or lapsed picked and `/api/v1/agents` still pending, the listed rows can still
-// change when the registry answers, so no column draws a count until the registry settles.
+// With Nobody or lapsed picked and the registry's read of the claim holders still pending, the
+// listed rows can still change when it answers, so no column draws a count until it settles.
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();

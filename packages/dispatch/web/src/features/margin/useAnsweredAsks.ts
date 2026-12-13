@@ -56,5 +56,7 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
     /** Whether a read of the asks the reader waits on is out (`useReadRetry`), asked only while
      *  the read is drawn as failed, so no other render reads its `isFetching`. */
     retrying: failed && retry.retrying,
+    /** When the list last answered, a client time (`dataUpdatedAt`), 0 before any answer. */
+    updatedAt: query.dataUpdatedAt,
   };
 }

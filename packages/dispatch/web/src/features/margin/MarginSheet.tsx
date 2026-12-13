@@ -84,7 +84,6 @@ export interface MarginSheetModel {
      *  not in, or it has not yet shown again what it holds there, a compose that comes back with
      *  the arrival included. The margin's card list (`CommentsTab`) is `aria-busy` until then. */
     arriving: boolean;
-    asksPending: boolean;
     commentsError: boolean;
     commentsPending: boolean;
     /** The decisions beside the spec's blocks, in the spec's order; none beside any other
@@ -211,7 +210,6 @@ export function MarginSheet({
       answeredAsksPending,
       answeredAsksRetrying,
       arriving,
-      asksPending,
       commentsError,
       commentsPending,
       decisions,
@@ -521,7 +519,6 @@ export function MarginSheet({
               answeredAsksRetrying={answeredAsksRetrying}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
-              asksPending={asksPending}
               commentsError={commentsError}
               commentsPending={commentsPending}
               decisions={decisions}

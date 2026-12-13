@@ -125,6 +125,7 @@ import { stackValue } from "./harness-ports";
 import { openIssueDetails } from "./issue-details";
 import { issueReferenceName } from "./reference-surfaces";
 import { settledState } from "./settled";
+import { setHidden } from "./shell";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
@@ -381,20 +382,6 @@ async function writeVersion(artifact: string, words: string): Promise<void> {
   );
 }
 
-/** Sets the page's `document.visibilityState`, as a tab put behind another and brought back,
- *  and tells the page as the browser does: `visibilitychange` on `document`, which bubbles to
- *  `window`, where TanStack's `focusManager` listens. */
-async function setHidden(page: Page, hidden: boolean): Promise<void> {
-  await page.evaluate((hide) => {
-    if (hide) {
-      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-    } else {
-      Reflect.deleteProperty(document, "visibilityState");
-    }
-    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-  }, hidden);
-}
-
 // This row's production guard is the longest complete traced run times 1.15, rounded up to a
 // whole minute.
 // Complete runs took 222,628 ms, 294,778 ms, 272,325 ms, 264,599 ms, 256,008 ms,
@@ -402,7 +389,6 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
 // 246,559 ms, 250,640 ms, 240,946 ms and 371,909 ms.
 // The longest took 371,909 ms, which times 1.15 is 427,695 ms and rounds up to 8 minutes.
 const PRODUCTION_QUESTION_MAP_ROW_TIMEOUT_MS = 480_000;
-
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
 // it, and each of the twelve windows of the six classes at `ci` and the hidden and shown steps
 // waits for real writes, their frames and the page's refreshes, and runs the page clock past the

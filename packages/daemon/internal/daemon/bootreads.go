@@ -14,9 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -37,7 +39,9 @@ type bootReads struct {
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
-	// (checkOperatorConfig).
+	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
+	// answered or finished, or could not read its self-test helper's /proc entry
+	// (launchProbe.warning).
 	warnings []string
 }
 
@@ -62,8 +66,9 @@ type rolePrompt struct {
 	read   func() ([]byte, error)
 }
 
-// readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
-// and getenv for the OMP invocation) and the files they name, writing nothing: the project key's
+// readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
+// the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
+// the files they name, writing nothing: the project key's
 // shape (config.CheckProjectKey), the project token, the operator bearer's file, operator
 // configuration colliding with Legion's own (checkOperatorConfig, whose warnings it logs on log,
 // each as it reads), the daemon's service token set beside a setting of its own NATS nkey seed
@@ -78,16 +83,20 @@ type rolePrompt struct {
 // file, or under dispatch_token_broker the transition token's file where the configuration names
 // one, and the runtime's own reads (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
-// runtime. prepare runs it first; CheckStart is it for `legion config check`, so the check refuses
-// whatever boot refuses before its first write, with one exception: under dispatch_token_broker,
-// the identity variables boot trades with and its first trade at the secrets broker are boot's
-// alone (dispatchCredential), so a check reads the file and needs no identity
-// (dispatch://INFRA-4425 R1). What boot does after it is not a check's to do: create the state
-// directory, write the instructions and plan guidance copies and the Dispatch token file, read
-// provider keys from secretsd, and run the plugin gate or the image probe.
-func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string, hostOMP bool, log *slog.Logger) (bootReads, error) {
+// runtime, and host the steps readTmux asks this host about the pane user through
+// (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
+// (overrides.paneUser). prepare runs it first; CheckStart is it
+// for `legion config check`, so the check refuses whatever boot refuses before its first write,
+// with one exception: under dispatch_token_broker, the identity variables boot trades with and
+// its first trade at the secrets broker are boot's alone (dispatchCredential), so a check reads
+// the file and needs no identity. What boot does after it is not a
+// check's to do: create the state directory, write the instructions and plan guidance copies and
+// the Dispatch token file, read provider keys from secretsd, and run the plugin gate or the image
+// probe.
+func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
+	lookup := environLookup(environ)
 	if err := config.CheckProjectKey(cfg.Project); err != nil {
 		return bootReads{}, err
 	}
@@ -222,7 +231,7 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
-		r.tmux, err = readTmux(cfg, lookup, getenv, hostOMP)
+		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, log)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
 		// The git origin's CA bundle is the launch secret's bytes, read once (launchSecrets), so a
@@ -236,6 +245,15 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	}
 	if err != nil {
 		return bootReads{}, err
+	}
+	// A boot probe of the pane user that proved nothing, because it ended before it answered or
+	// finished or this daemon could not read its self-test helper's /proc entry, is the one
+	// warning of the runtime's reads: logged here as the boot reads it, and printed by `legion
+	// config check`.
+	if r.tmux.unproven != nil {
+		warning := r.tmux.unproven.warning()
+		log.Warn(warning)
+		r.warnings = append(r.warnings, warning)
 	}
 	return r, nil
 }
@@ -283,50 +301,177 @@ func (c natsConnection) log(log *slog.Logger) {
 }
 
 // tmuxReads is what a daemon on this host needs that readBoot reads: a launch for each harness its
-// roles run on (resolveLaunchers), and the host's git and jj its own provisioning runs
-// (daemonTools), which no pane is told.
+// roles run on (resolveLaunchers), the tmux every pane runs in (resolveTmux), the host's git and
+// jj its own provisioning runs (daemonTools), which no pane is told, and the daemon's own
+// environment these were read from; and, where the deployment names a pane user, that user
+// whole.
 type tmuxReads struct {
 	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
+	tmuxPath string                          // the tmux this daemon's runtime runs (tmux.Options.TmuxPath)
 	tools    map[string]string               // nil without a repository
+	// environ is the daemon's own environment readTmux read (overrides.environment), which the
+	// runtime builds every pane's out of (tmux.Options.Environ).
+	environ []string
+	// pane is the pane user (paneuser.NewDeployment): the account boot looked up, the sudo every
+	// pane's command switches to it through, and the switch every act the daemon may no longer
+	// make in its own process runs through, built over the pane user's own environment and that
+	// sudo. Boot builds it once here and hands it to the runtime, the pane acts, the boot gate and
+	// the capability reads; nil where the deployment names no pane user.
+	pane *paneuser.Deployment
+	// unproven is the probe each launch under the pane user runs again before its pane starts,
+	// where the boot's own ended or was stopped before it answered or finished, or could not read
+	// its self-test helper's /proc entry (probedPaneUser); nil where it answered with no fault,
+	// finished and read that entry, and with no pane user.
+	unproven *launchProbe
 }
 
-// readTmux is tmux's share of readBoot: each backend's launch (resolveLaunchers), Oh My Pi's only
+// readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
+// `runtime.tmux.pane_env` where the operator sets one, each led by the daemon's launcher
+// directory (tmux.CheckLauncherFirst), the pane user's account and the sudo its helpers run
+// through (paneuser.Lookup, resolveSudo), the names the operator gave the panes
+// (tmux.CheckOperatorNames), each backend's launch (resolveLaunchers), Oh My Pi's only
 // when boot runs the host's Oh My Pi (hostOMP), every overlay role_config_files names, which must
 // be a file a pane can read (checkRoleConfigFiles), and, for a configuration with a repository, the
-// host's git and jj Legion runs itself.
-func readTmux(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string, hostOMP bool) (tmuxReads, error) {
-	var r tmuxReads
+// host's git and jj Legion runs itself. environ is the daemon's own environment, the
+// `os.Environ()` form this process was started with (overrides.environment), which every pane
+// inherits less the names Legion owns (tmux.PaneEnvironment).
+//
+// The two PATHs are read first, before any tool is resolved: what the wrappers under the launcher
+// directory answer for — a pane's gh, git and jj — is decided by them, and a daemon whose PATH
+// does not lead with that directory is told so rather than told which tool it is missing. The
+// check runs whatever the configuration's projects are, since every pane of this runtime reads
+// one of those two PATHs.
+//
+// The pane user comes next, where the deployment names one: a pane that runs as a user of its
+// own carries that user's HOME, USER and LOGNAME, so the name rule below is run with the
+// account boot read, and a daemon that cannot act as that user — no sudo, or a daemon outside
+// the user's group — is refused here rather than at the first launch.
+//
+// The names come after that, still before any tool: they are the operator's own file read
+// against that environment, which `legion config check` answers with nothing started. The
+// runtime runs the same rule again when it is built, over the keys it reads from the
+// provider-env directory the daemon wrote; here they are the names `provider_keys` holds, so a
+// check that opens no secret store refuses what boot will.
+//
+// The tools come after the names: the tmux every pane of this runtime runs (resolveTmux),
+// whatever the configuration's projects are, and then, for a configuration with a repository,
+// the host's git, jj and gh (resolveTools). Both are the one rule LEGION_<TOOL>_PATH is read
+// by, so `legion config check` refuses the tmux a start would refuse rather than leaving it to
+// the runtime's first build.
+//
+// The probe comes after the tools, and only under a pane user: the switch is built over the
+// environment that user's helpers run under, and it then runs as that user once to prove the
+// operator's sudo rule works and once to prove the daemon's own keys are unreadable and the
+// panes' overlays readable (paneUserProbe). Under a pane user that second run replaces
+// checkRoleConfigFiles, whose read is the daemon user's own and so answers for the wrong user.
+// A probe a pane ended or stopped before it answered or finished, or whose self-test helper's
+// /proc entry the daemon could not read while that helper ran, refuses nothing: readTmux answers
+// the probe each launch then runs again (tmuxReads.unproven), and readBoot logs that end as one
+// warning (probedPaneUser).
+//
+// Whether there is a pane user is runtime.tmux.pane_user's alone: every step here that reads one,
+// the account the name rule runs with and the skip of checkRoleConfigFiles among them, reads it
+// from that setting. The four that ask this host about that user — its account, its sudo, the
+// daemon's membership of its group, and the pane user whole with its probe — go through host
+// (paneUserHost), which a boot's test stands in for, since they need a second Unix user and the
+// operator's sudo rule.
+//
+// The state directory comes last, under that pane user: a shared clone or an issue's workspace an
+// earlier daemon made as its own user is refused, naming the `chown -R` that puts it right
+// (refuseWhatThePaneUserDoesNotOwn). It writes nothing, so the check makes it
+// too, and it passes what a pane could have left there, logging on log each symlink, file or
+// directory of another user's it meets, which for the check is a logger that drops every line
+// (CheckStart).
+func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (tmuxReads, error) {
+	r := tmuxReads{environ: environ}
 	var err error
+	lookup := environLookup(environ)
+	path, _ := lookup("PATH")
+	if err := tmux.CheckLauncherFirst(path, cfg.StateDir); err != nil {
+		return tmuxReads{}, fmt.Errorf("the daemon's own PATH %w", err)
+	}
+	var paneEnv map[string]string
+	var paneUser string
+	if block := cfg.Runtime.Tmux; block != nil {
+		paneEnv, paneUser = block.PaneEnv, block.PaneUser
+		if paneEnvPath, ok := block.PaneEnv["PATH"]; ok {
+			if err := tmux.CheckLauncherFirst(paneEnvPath, cfg.StateDir); err != nil {
+				return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_env's PATH %w", err)
+			}
+		}
+	}
+	var account paneuser.Account
+	var sudo string
+	if paneUser != "" {
+		if account, err = host.account(paneUser); err != nil {
+			return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user: %w", err)
+		}
+		if sudo, err = host.sudo(lookup, cfg.StateDir, account.Name); err != nil {
+			return tmuxReads{}, err
+		}
+		if err := host.inGroup(account); err != nil {
+			return tmuxReads{}, err
+		}
+	}
+	providerKeys := make([]string, 0, len(cfg.ProviderKeys))
+	for _, key := range cfg.ProviderKeys {
+		providerKeys = append(providerKeys, key.Env)
+	}
+	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+		return tmuxReads{}, err
+	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
 		return tmuxReads{}, err
 	}
-	if err := checkRoleConfigFiles(cfg); err != nil {
+	if paneUser == "" {
+		if err := checkRoleConfigFiles(cfg); err != nil {
+			return tmuxReads{}, err
+		}
+	}
+	if r.tmuxPath, err = resolveTmux(lookup, cfg.StateDir); err != nil {
 		return tmuxReads{}, err
 	}
 	if _, ok := cfg.Projects[cfg.Project]; ok {
-		if r.tools, err = resolveTools(lookup); err != nil {
+		if r.tools, err = resolveTools(lookup, cfg.StateDir); err != nil {
 			return tmuxReads{}, err
 		}
+	}
+	if paneUser != "" {
+		read, err := host.deployment(cfg, environ, lookup, account, sudo)
+		if err != nil {
+			return tmuxReads{}, err
+		}
+		r.pane, r.unproven = read.pane, read.unproven
+	}
+	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, r.pane, log); err != nil {
+		return tmuxReads{}, err
 	}
 	return r, nil
 }
 
-// checkRoleConfigFiles refuses an overlay of role_config_files, or of the project's `memory`
-// block, that is not a file a pane that names it could read, naming the key and the file: a
-// pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane of the daemon
-// runs on this host as this daemon's user. Under kubernetes the files are the pods' mounts',
-// which only the image probe reads. Every declared arm's overlays are read whatever its
-// experiment's mode is: a unit already drawn into an arm names that arm's files under any mode,
-// and only taking the arm out of the file takes them away. The block's own arm
-// (config.Variant.MemoryBlock) is refused in the block's own words, which the documentation
-// quotes, and every arm of the `experiments` key, `experiments.memory` included, in the
-// experiments' words.
-func checkRoleConfigFiles(cfg config.Config) error {
+// roleOverlay is one Oh My Pi settings overlay a role of this deployment names in its
+// PI_CONFIG_FILES after the operator's own: the key the operator wrote it under with its path
+// (KeyFile), and who reads it, as a refusal of the file names the two (`<key> names <path>,
+// which <reader>: <why>`).
+type roleOverlay struct {
+	config.KeyFile
+	reader string
+}
+
+// roleOverlays is every overlay a role names after the operator's own: each role's own
+// (`role_config_files`) and every declared arm's, whatever its experiment's mode is, since a
+// unit already drawn into an arm names that arm's files under any mode. The block's own arm
+// (config.Variant.MemoryBlock) names its reader in the block's own words, which the
+// documentation quotes, and every arm of the `experiments` key, `experiments.memory` included,
+// in the experiments'.
+func roleOverlays(cfg config.Config) []roleOverlay {
+	var overlays []roleOverlay
 	for _, role := range cfg.OverlayRoles() {
 		for _, file := range cfg.RoleConfigFiles[role] {
-			if err := podsafety.CheckOverlay(file); err != nil {
-				return fmt.Errorf("role_config_files.%s names %s, which the %s's Oh My Pi could not read: %w", role, file, role, err)
-			}
+			overlays = append(overlays, roleOverlay{
+				KeyFile: config.KeyFile{Setting: "role_config_files." + string(role), Path: file},
+				reader:  fmt.Sprintf("the %s's Oh My Pi could not read", role),
+			})
 		}
 	}
 	for _, declared := range cfg.ExperimentsDeclared() {
@@ -336,10 +481,27 @@ func checkRoleConfigFiles(cfg config.Config) error {
 				reader = "a memory-group role's Oh My Pi could not read"
 			}
 			for _, file := range variant.ConfigFiles {
-				if err := podsafety.CheckOverlay(file); err != nil {
-					return fmt.Errorf("%s names %s, which %s: %w", variant.ConfigFilesField, file, reader, err)
-				}
+				overlays = append(overlays, roleOverlay{
+					KeyFile: config.KeyFile{Setting: variant.ConfigFilesField, Path: file},
+					reader:  reader,
+				})
 			}
+		}
+	}
+	return overlays
+}
+
+// checkRoleConfigFiles refuses an overlay of role_config_files, or of the project's `memory`
+// block, that is not a file a pane that names it could read, naming the key, the file and the
+// role that reads it (roleOverlays): a pane's Oh My Pi refuses to start on an overlay it cannot
+// read, and every pane of such a deployment runs on this host as this daemon's user. A
+// deployment whose panes run as a Unix user of their own asks that user instead, of these
+// overlays and of the operator's own (paneUserProbe.keys). Under kubernetes the files are the
+// pods' mounts', which only the image probe reads.
+func checkRoleConfigFiles(cfg config.Config) error {
+	for _, overlay := range roleOverlays(cfg) {
+		if err := podsafety.CheckOverlay(overlay.Path); err != nil {
+			return fmt.Errorf("%s names %s, which %s: %w", overlay.Setting, overlay.Path, overlay.reader, err)
 		}
 	}
 	return nil
@@ -355,21 +517,36 @@ type CheckedNATS struct {
 }
 
 // CheckStart is `legion config check`'s reading of what boot reads before it writes
-// anything (readBoot), over the daemon's environment (lookup, and the process's for the OMP
+// anything (readBoot), over the daemon's environment (environ, the `os.Environ()` form of the
+// process the check runs in, which is the daemon's own; and the process's for the OMP
 // invocation), then of postgres_dsn as the store reads it before it opens a connection
 // (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
 // credential, and the warnings boot logs of what the operator configured that the daemon takes
-// and warns of (checkOperatorConfig). The store refuses a postgres_dsn pgx cannot parse, such as a
+// and warns of (checkOperatorConfig) and of a boot probe of the pane user that ended or was
+// stopped before it answered or finished, or could not read its self-test helper's /proc entry,
+// which refuses nothing at boot either (probedPaneUser):
+// the check reads the probe by the boot's rule, refusing where this host's /proc hides the pane
+// user's processes from the daemon, which the probe's run judges from the daemon's own mount
+// before any helper runs (paneUserProbe.run), where sudo refused the rule or where the probe
+// answered a fault. The store refuses a postgres_dsn pgx cannot parse, such as a
 // malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
 // one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
-// leaves unset from the process's own PG* environment variables, whatever lookup holds, as it does
-// at boot. Each such refusal is pgdsn.ConnectError, as store.Open wraps it: a DSN pgx cannot parse
-// is named by its setting alone, with none of pgx's text, since that text quotes the DSN (a
+// leaves unset from the process's own PG* environment variables, whatever environ holds, as it
+// does at boot. Each such refusal is pgdsn.ConnectError, as store.Open wraps it: a DSN pgx cannot
+// parse is named by its setting alone, with none of pgx's text, since that text quotes the DSN (a
 // keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
 // other refusal names the DSN's address and the driver's detail, never the DSN's password.
-func CheckStart(cfg config.Config, lookup func(string) (string, bool)) (CheckedNATS, []string, error) {
-	r, err := readBoot(cfg, lookup, os.Getenv, true, slog.New(slog.DiscardHandler))
+func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, error) {
+	return checkStartWith(cfg, environ, os.Getenv, thisHost())
+}
+
+// checkStartWith is CheckStart over getenv, the environment Oh My Pi is resolved from (readBoot),
+// and host, the steps readTmux asks this host about the pane user through (paneUserHost), which a
+// boot's test stands in for (overrides.paneUser). CheckStart passes os.Getenv and thisHost, which
+// read the process's own and this host's.
+func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost) (CheckedNATS, []string, error) {
+	r, err := readBoot(cfg, environ, getenv, true, host, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}

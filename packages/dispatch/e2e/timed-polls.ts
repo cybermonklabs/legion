@@ -2,17 +2,13 @@ import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pen
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import type { Page } from "./test";
 
-/** The page's two polls: the Inbox's credential list (`credentialPendingQuery`,
- *  `web/src/features/credentials/pending.ts`) and the agent registry (`AgentRegistryPoller`,
- *  `web/src/features/refs/agent-registry.ts`). Each is a TanStack query whose `refetchInterval` is
- *  a `setInterval` of 15 s (`QueryObserver`'s `#updateRefetchInterval`), which TanStack starts
- *  again only when that query's own observer subscribes, changes its options or sees its own query
- *  update. An issue's status write refreshes neither query - `eventRefreshTargets` names no
- *  credential key, and the one `agents` key it names is `["agents", "issue-picker"]`, exactly - so
- *  it neither starts nor resets either timer. A window that spans a tick holds that tick's read,
- *  which no write sent: two runs of the status writes row counted one against the move to done,
- *  the credential list once and the registry once. */
-export const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents"];
+/** Credential and named-agent-state polls can fall inside a write's observation window without
+ *  that write refreshing either query. Identify these polls separately so the window does not
+ *  charge their timer-driven reads to the write. */
+export const TIMED_POLLS: readonly string[] = [
+  "/api/v1/credential-requests",
+  "/api/v1/agents/states",
+];
 
 /** The intervals of `TIMED_POLLS`, which two constants hold apart (`pending.ts` says why). */
 export const POLL_INTERVALS_MS: readonly number[] = [

@@ -5,7 +5,7 @@ import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Subscriber } from "../../api/types";
-import { useAgentText } from "../refs/AgentName";
+import { useCachedAgentText } from "../refs/AgentName";
 import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -36,7 +36,7 @@ export interface IssueSubscribers {
 
 export function useIssueSubscribers(issueKey: string): IssueSubscribers {
   const queryClient = useQueryClient();
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const subscribersKey = ["subscribers", issueKey];
   const subscribers = useQuery({
     queryKey: subscribersKey,

@@ -33,7 +33,6 @@ import {
   focusVisibleRing,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -276,10 +275,10 @@ export function IssuesTable({
   const wantsDone = !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
   // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
-  // filter asks for it: because it is picked, or because its panel is open and counting.
+  // filter asks for it: because it is picked, or because its panel is open and counting. It names
+  // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
-  const registry = useAgentRegistry(readsRegistry);
   const {
     all,
     allItems,
@@ -291,7 +290,8 @@ export function IssuesTable({
     issues,
     listingError,
     missingParents,
-  } = useIssueTableItems(listing, { wantsDone, registry });
+    registry,
+  } = useIssueTableItems(listing, { readsRegistry, wantsDone });
   // A read that failed holding no answer stands failed while it is read again (`standsFailed`):
   // the table goes on saying so, and draws no skeleton in its place.
   const issuesFailed = standsFailed(issues);

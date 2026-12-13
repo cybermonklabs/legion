@@ -15,6 +15,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"A child issue and another issue's node use their own issue's key. A result uses its check's issue. " +
 			"The answer carries the invocation, its findings and its author. An omitted visibility inherits the target's. " +
 			"An unreadable target or trigger is 404 NOT_FOUND; a gone target is 409 NODE_GONE. " +
+			"A deleted document, and a node that stands on it or on one of its blocks, are 410 ARTIFACT_DELETED, " +
+			"naming who deleted the document and when; a lens invoked on the document before its delete stays, " +
+			"and its restore brings it back with the document. " +
 			"No event is appended and no delivery is sent.",
 		Handler: s.invokeLensV2, Resource: "lenses", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: lensInvocationInput{}},
@@ -22,6 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
+			documentDeletedRefusal,
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},

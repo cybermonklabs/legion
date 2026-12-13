@@ -3,9 +3,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { seedChunk } from "../../__tests__/registry-states";
 import { DispatchQueryClient } from "../../api/query-client";
-
 import type { Agent, DeliveryPR } from "../../api/types";
+import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DrillDown } from "./DrillDown";
 
@@ -52,8 +53,7 @@ const helper: Agent = {
 
 function renderDrillDown(sessions: readonly string[], row = pr) {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agent registry, as the shell's poller last read it: only the helper is running.
-  queryClient.setQueryData(["agents"], [helper]);
+  if (sessions.length > 0) seedChunk(queryClient, namesValues({ sessions }), [helper]);
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
