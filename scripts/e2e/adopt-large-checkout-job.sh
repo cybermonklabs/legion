@@ -317,7 +317,7 @@ adopt_fetch() {
 # adopt_pin <file> <arg>: the value of the one `ARG <arg>=<value>` line of file.
 adopt_pin() {
   local lines
-  lines=$(grep -E "^ARG $2=" "$1" || true)
+  lines=$(awk -v arg="$2" '$0 ~ ("^ARG " arg "=")' "$1" || true)
   [ -n "$lines" ] && [ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || { echo "$1 holds no one line ARG $2=…" >&2; return 1; }
   printf '%s\n' "${lines#*=}"
 }
@@ -347,7 +347,7 @@ adopt_work() {
   export CGO_ENABLED=0
   mkdir -p "$HOME" "$TMPDIR" "$GOPATH" "$GOCACHE" "$tools/jj"
   echo "kernel: $(uname -srm); cpus: $(nproc); cpu.max: $(cat /sys/fs/cgroup/cpu.max 2> /dev/null || echo unread)"
-  echo "uid: $(id -u); $(git --version); $(bash --version | head -n 1)"
+  echo "uid: $(id -u); $(git --version); bash $BASH_VERSION"
 
   adopt_step "the clone of $repository at $commit"
   git init --quiet "$legion"
@@ -544,16 +544,16 @@ for pair in "${labels[@]}"; do
   if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
     refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
   fi
-  [ -z "${seen[label:$key]:-}" ] || refuse "the label $key is given twice"
-  seen[label:$key]=1
+  [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
+  seen["label:$key"]=1
 done
 for pair in "${annotations[@]}"; do
   [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
   key=${pair%%=*}
   [[ $key =~ $qualified ]] || refuse "the annotation key $key is no annotation key"
   yaml_quote "${pair#*=}" > /dev/null || refuse "the annotation value of $key holds a control character"
-  [ -z "${seen[annotation:$key]:-}" ] || refuse "the annotation $key is given twice"
-  seen[annotation:$key]=1
+  [ -z "${seen["annotation:$key"]:-}" ] || refuse "the annotation $key is given twice"
+  seen["annotation:$key"]=1
 done
 
 command -v kubectl > /dev/null 2>&1 || refuse "no kubectl on PATH"
@@ -562,7 +562,7 @@ command -v git > /dev/null 2>&1 || refuse "no git on PATH: the commit is fetched
 # The Job's program, each function as bash prints it, checked before anything is created, so a
 # program that is no valid bash is a refusal here and not a Job that starts and reaches no verdict.
 program=$(declare -f make_repository adopt_step adopt_fetch adopt_pin adopt_work adopt_judge adopt_main)
-bash -n <<< "$program" || refuse "the Job's program, as declare -f prints it, is not valid bash"
+bash -n /dev/fd/3 3<<< "$program" || refuse "the Job's program, as declare -f prints it, is not valid bash"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/adopt-large-checkout-job.XXXXXX")
 # Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
@@ -587,13 +587,13 @@ cleanup() {
     setsid -w kubectl -n "$namespace" get job "$workload" --ignore-not-found
   elif [ -n "$run_label" ]; then
     echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run_label"
-    setsid -w kubectl -n "$namespace" delete job -l "$run_label_key=$run_label" --cascade=foreground --ignore-not-found ||
+    setsid -w kubectl -n "$namespace" delete job -l "adopt-large-checkout-run=$run_label" --cascade=foreground --ignore-not-found ||
       { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
     # An empty listing is no proof that none is left: a create the API server stored after this
     # listing leaves a Job this never saw. List it again once this script has ended, and delete it
     # with `kubectl -n <namespace> delete job -l adopt-large-checkout-run=<the printed value>
     # --cascade=foreground`.
-    setsid -w kubectl -n "$namespace" get jobs -l "$run_label_key=$run_label"
+    setsid -w kubectl -n "$namespace" get jobs -l "adopt-large-checkout-run=$run_label"
   fi
   rm -rf "$work"
   [ -z "$out" ] || echo "kept in $out: $(cd "$out" && ls | tr '\n' ' ')"
@@ -625,7 +625,7 @@ metadata:
   # ${run_label_key} is this run's own, on the Job alone: what the clean-up finds a Job by whose
   # name it never read.
   generateName: ${prefix}
-$(map_yaml "  " labels "$run_label_key=$1" "${labels[@]}")
+$(map_yaml "  " labels "adopt-large-checkout-run=$1" "${labels[@]}")
 $(map_yaml "  " annotations "${annotations[@]}")
 spec:
   backoffLimit: 6                          # a pod lost with its machine starts the run again elsewhere
