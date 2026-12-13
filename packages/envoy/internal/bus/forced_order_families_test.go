@@ -217,7 +217,7 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	if fired.Load() == 0 {
 		t.Fatal("control: the kill never reached a create, so the row interrupts nothing")
 	}
-	r.consumers.Close()
+	closeClient(t, r.consumers.client)
 	other := forcedProcess(t, r.urls)
 	recovered, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
 	if err != nil {

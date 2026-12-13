@@ -20,7 +20,7 @@ import (
 // wait fails while the test still holds nats.go's connection lock.
 func TestAStoppedClientsReconnectCallbackLetsItsLockGoBeforeItReadsTheReconnectCount(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t)
+	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	release := hold.HoldWriteLock(t, conn)
 	ids := make(chan uint64, 1)

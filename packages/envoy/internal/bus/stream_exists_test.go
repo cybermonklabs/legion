@@ -168,7 +168,7 @@ func connectForStreamRead(t *testing.T, url string, options ...ConnectOption) *C
 	if err != nil {
 		t.Fatalf("connect the stream reader: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { closeClient(t, client) })
 	return client
 }
 

@@ -31,7 +31,7 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
-	t.Cleanup(owner.Close)
+	t.Cleanup(func() { closeClient(t, owner) })
 	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
-			t.Cleanup(client.Close)
+			t.Cleanup(func() { closeClient(t, client) })
 			name := fmt.Sprintf("adoption-inbox-%d", i)
 			if _, err := js.CreatePushConsumer(ctx, Stream, push(name, c.held)); err != nil {
 				t.Fatalf("create %s delivering to %s: %v", name, c.held, err)

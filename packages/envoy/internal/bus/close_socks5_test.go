@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
@@ -37,7 +38,7 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 
 	failed, err := bus.CallOnDialClock(t, dialClock, "connect through the closed proxy", connect)
 	if failed != nil {
-		failed.Close()
+		bustest.Close(t, failed)
 	}
 	if !errors.Is(err, natsgo.ErrNoServers) {
 		t.Fatalf("proxy dial finding no server answered %v, want errors.Is(nats.ErrNoServers)", err)
@@ -54,7 +55,7 @@ func TestAProxyDialThatFindsNoServerPreservesTheNoServersIdentity(t *testing.T) 
 	if err != nil {
 		t.Fatalf("connect through the opened proxy: %v", err)
 	}
-	t.Cleanup(opened.Close)
+	t.Cleanup(func() { bustest.Close(t, opened) })
 	if proxy.Accepted() == 0 {
 		t.Fatalf("the opened proxy accepted no connection")
 	}

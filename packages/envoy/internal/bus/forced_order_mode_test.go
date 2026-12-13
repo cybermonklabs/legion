@@ -47,7 +47,7 @@ func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
-	t.Cleanup(consumers.Close)
+	t.Cleanup(func() { closeClient(t, consumers.client) })
 	consumers.ackWait = pastTheDeadline(t)
 	return consumers
 }

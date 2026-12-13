@@ -112,7 +112,7 @@ func startForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOp
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
-	t.Cleanup(owner.Close)
+	t.Cleanup(func() { closeClient(t, owner) })
 	r.owner = owner
 	r.conn = testnats.Connect(t, r.URL)
 	t.Cleanup(r.conn.Close)

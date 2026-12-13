@@ -59,7 +59,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(owner.Close)
+			t.Cleanup(func() { closeClient(t, owner) })
 			options := []ConnectOption{WithReconnectWait(shortReconnectWait)}
 			// The row whose gate stays shut holds the client's clock although its server restarts,
 			// because the row steps on that clock the recovery's back-offs between retries of the
@@ -75,7 +75,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(consumers.Close)
+			t.Cleanup(func() { closeClient(t, consumers.client) })
 			converted := make(chan error, 16)
 			if tc.gate {
 				consumers.GateOnMarker(func(err error) { converted <- err })
@@ -195,7 +195,7 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(client.Close)
+			t.Cleanup(func() { closeClient(t, client) })
 			client.GateOnMarker(nil)
 			err = client.ReadMarker(ctx)
 			if tc.jetstream {
@@ -245,12 +245,12 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(owner.Close)
+			t.Cleanup(func() { closeClient(t, owner) })
 			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(consumers.Close)
+			t.Cleanup(func() { closeClient(t, consumers.client) })
 			gated := consumers.client
 			if tc.durable {
 				gated = owner

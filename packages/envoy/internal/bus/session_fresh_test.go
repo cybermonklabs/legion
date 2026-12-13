@@ -44,12 +44,12 @@ func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumer
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
-	t.Cleanup(owner.Close)
+	t.Cleanup(func() { closeClient(t, owner) })
 	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
-	t.Cleanup(consumers.Close)
+	t.Cleanup(func() { closeClient(t, consumers.client) })
 	// Unacked deliveries stay pending until the test's own ack, delete or restart.
 	consumers.ackWait = pastTheDeadline(t)
 	conn := testnats.Connect(t, uri)
@@ -685,14 +685,14 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
-	t.Cleanup(owner.Close)
+	t.Cleanup(func() { closeClient(t, owner) })
 
 	// Control: a read the grant allows sees the conversion and refuses the start.
 	granted, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, admin)...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(granted.Close)
+	t.Cleanup(func() { closeClient(t, granted.client) })
 	if err := granted.ReadMarker(ctx); err == nil || errors.Is(err, ErrConsumerNotGranted) || !strings.Contains(err.Error(), consumernames.ModeEnvVar) {
 		t.Fatalf("a granted read of a converted bucket = %v, want the start refused naming %s", err, consumernames.ModeEnvVar)
 	}
@@ -702,7 +702,7 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(refused.Close)
+	t.Cleanup(func() { closeClient(t, refused.client) })
 	if err := refused.ReadMarker(ctx); !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a read the grant refuses = %v, want ErrConsumerNotGranted, on which the listener warns and starts", err)
 	}
@@ -718,7 +718,7 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(consumers.Close)
+	t.Cleanup(func() { closeClient(t, consumers.client) })
 	converted := make(chan error, 4)
 	consumers.GateOnMarker(func(err error) { converted <- err })
 	// runs counts the reconnect hook runs, each after the marker gate's hook of the same run.

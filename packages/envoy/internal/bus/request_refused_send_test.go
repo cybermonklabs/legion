@@ -80,6 +80,7 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 					proxy := testnats.StartProxy(t, relay.URL())
 
 					responder := testnats.Connect(t, uri)
+					t.Cleanup(responder.Close)
 					if _, err := responder.Subscribe(subject, func(msg *nats.Msg) {
 						_ = msg.Respond([]byte(wantReply))
 					}); err != nil {
@@ -126,7 +127,7 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 					if err != nil {
 						t.Fatalf("connect through the proxy and relay: %v", err)
 					}
-					t.Cleanup(client.Close)
+					t.Cleanup(func() { closeClient(t, client) })
 					conn := client.Connection()
 					if conn == nil {
 						t.Fatalf("client has no NATS connection after Connect")

@@ -55,7 +55,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
-	t.Cleanup(owner.Close)
+	t.Cleanup(func() { closeClient(t, owner) })
 	var stage atomic.Pointer[func(resend bool)]
 	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
@@ -65,7 +65,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
-	t.Cleanup(consumers.Close)
+	t.Cleanup(func() { closeClient(t, consumers.client) })
 	ctx := testwait.Context(t)
 	const session = "ses_resume_closed"
 	agent := contracts.LegacyAgentSubject(session)

@@ -32,8 +32,13 @@ import (
 // that fits beside its other headers is refused with the keep headers beside it; the at-limit rows
 // store the same envelope with no keep, with its Nats-Msg-Id and no keep header. Each refusal names
 // the data with every header against the server's limit.
+//
+// The cancelled and expired rows' verdicts need the publish's reads of the connection's status and
+// its max payload (readWithin) answered after their ctx ended, so the test raises readFloor to the
+// shared give-up (floorAtGiveUp), and its rows run in turn.
 func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
+	floorAtGiveUp(t)
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, answered(t,
 		WithReplicas(1),
@@ -267,15 +272,32 @@ func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 	return data
 }
 
+// floorAtGiveUp sets readFloor, until t ends, to the time left before the shared give-up
+// (testwait.GiveUpAt), or to the longest duration under -timeout 0. A row whose verdict needs a
+// read of readWithin answered after its ctx ended calls it, since the default floor, ConnLockWait
+// (100 ms), is a margin a loaded runner or the race detector can pass: the verdict reads the case,
+// not the machine's speed. readFloor is process-wide, so such a row is not parallel.
+func floorAtGiveUp(t *testing.T) {
+	t.Helper()
+	raised := time.Duration(math.MaxInt64)
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		raised = time.Until(end)
+	}
+	floor := readFloor.Swap(int64(raised))
+	t.Cleanup(func() { readFloor.Store(floor) })
+}
+
 // Only an answered read of the connection's advertised limit refuses an envelope
 // (checkEnvelopePayload). While a write holds nats.go's connection lock, that read under an ended
 // ctx gives up at its floor (readWithin), and the check refuses nothing, leaving the send's own
 // error to the caller. The row calls the check itself: a publish first reads the connection's
 // status within the same ctx (ensureConnWithContext), and a held lock ends that read as a
 // reconnect wait before the check runs. The control: once the lock is free, the same envelope
-// under the same ended ctx is refused as too large.
+// under the same ended ctx is refused as too large. The control's read must answer after its ctx
+// ended, so the row raises readFloor before it (floorAtGiveUp); the held check keeps the default
+// floor, since no floor lets a read answer while the lock is held.
 func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
@@ -292,6 +314,7 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 	if held != nil {
 		t.Fatalf("payload check without an answered limit read = %v, want no refusal", held)
 	}
+	floorAtGiveUp(t)
 	if err := checkEnvelopePayload(past, conn, msg); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("control: payload check once the lock is free = %v, want ErrTooLarge", err)
 	}
@@ -305,9 +328,8 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 // the publish connected over. A disconnect hook holds nats.go's callbacks once the drop's report
 // has cleared the flag, so the reconnect's report waits; every step waits for an event.
 // Under the ended ctx each publish's reads of the connection's status and its max payload
-// (readWithin) are waited for only until readFloor from their start, so the row sets readFloor to
-// the time left before the shared give-up (testwait.GiveUpAt) at the row's start, or the longest
-// duration under -timeout 0: the verdict reads the case, not the machine's speed.
+// (readWithin) are waited for only until readFloor from their start, so the row raises readFloor
+// to the shared give-up (floorAtGiveUp).
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, while the flag
 // reads down; a fitting envelope under the same ended ctx answers that ctx's error without a
@@ -315,13 +337,7 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 // was stored.
 func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T) {
 	// Not parallel: it changes readFloor, which every readWithin in the process reads.
-	end, bounded := testwait.GiveUpAt(t)
-	raised := time.Duration(math.MaxInt64)
-	if bounded {
-		raised = time.Until(end)
-	}
-	floor := readFloor.Swap(int64(raised))
-	t.Cleanup(func() { readFloor.Store(floor) })
+	floorAtGiveUp(t)
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	limit := conn.MaxPayload()
