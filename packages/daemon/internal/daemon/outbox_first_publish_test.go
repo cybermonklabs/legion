@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -258,6 +259,89 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 	if !strings.Contains(string(encoded), `"artifact":"artifact-spec","version":7`) ||
 		strings.Contains(string(encoded), `"version":8`) || strings.Contains(string(encoded), `"version":6`) {
 		t.Fatalf("the copy carries the catch-up %s, want the one the row sent, version 7", encoded)
+	}
+}
+
+// A copy queued from a retry is the notice the row's first publish sent, read into a value of its
+// own: a field the kept bytes do not name is empty in the copy, whatever the row's queued payload
+// holds for it. Here the queued payload names a reason, a decision and a kept approval that the
+// kept bytes do not, and the copy carries none of them.
+func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := newCatchUpDelivery(t)
+	d.putSpecGate(t, "artifact-spec", 7)
+	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
+	listener := &wireListener{maybeStored: 1, receiptTimeoutAt: 2}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	d.runner.notices = notify.New(server.URL, "")
+
+	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	failed := d.runner.notice(ctx, leased, queued)
+	if failed == nil {
+		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
+	}
+	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+	})
+	d.write(t, "make the queued payload name what the kept bytes do not", func(ctx context.Context, tx pgx.Tx) error {
+		var encoded []byte
+		if err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1`, leased.ID).Scan(&encoded); err != nil {
+			return err
+		}
+		var first record.FirstPublish
+		if err := json.Unmarshal(encoded, &first); err != nil {
+			return err
+		}
+		var sent record.Notice
+		if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil || sent.CatchUp == nil {
+			return fmt.Errorf("UNKNOWN: the kept bytes %q hold no catch-up (%v)", first.Payload, err)
+		}
+		sent.Reason, sent.CatchUp.Decided, sent.CatchUp.Kept = "", "", nil
+		payload, err := json.Marshal(sent)
+		if err != nil {
+			return err
+		}
+		first.Payload = string(payload)
+		kept, err := json.Marshal(first)
+		if err != nil {
+			return err
+		}
+		queued.Reason = "the reason the row was queued with"
+		queued.CatchUp.Decided = "the decision the row was queued with"
+		queued.CatchUp.Kept = &record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec",
+			Approved: 6, Latest: 7}}
+		stated, err := json.Marshal(queued)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update outbox set first_publish = $2::jsonb, payload = $3::jsonb where id = $1`, leased.ID, string(kept), string(stated))
+		return err
+	})
+	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	if queued.Reason == "" || queued.CatchUp.Decided == "" || queued.CatchUp.Kept == nil {
+		t.Fatalf("UNKNOWN: the queued payload %+v does not name a reason, a decision and a kept approval", queued)
+	}
+	if err := d.runner.notice(ctx, leased, queued); err != nil {
+		t.Fatalf("retry the catch-up: %v", err)
+	}
+	var copied *record.Notice
+	for _, row := range catchUpRows(t, d.pool, "LEGION-1") {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode catch-up row %d: %v", row.ID, err)
+		}
+		if notice, ok := payload.(record.Notice); ok && notice.ResendOf == leased.ID {
+			copied = &notice
+		}
+	}
+	if copied == nil || copied.CatchUp == nil {
+		t.Fatalf("no copy of row %d was queued after the receipt_timeout: this test proves nothing", leased.ID)
+	}
+	if copied.Reason != "" || copied.CatchUp.Decided != "" || copied.CatchUp.Kept != nil {
+		t.Fatalf("the copy carries reason %q, decided %q and kept %+v from the queued payload, want none: the kept bytes name none",
+			copied.Reason, copied.CatchUp.Decided, copied.CatchUp.Kept)
 	}
 }
 
