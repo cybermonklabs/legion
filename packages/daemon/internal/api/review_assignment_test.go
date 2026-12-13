@@ -31,15 +31,19 @@ const (
 )
 
 // reviewAssignGitHub answers acme/widgets' pull requests 42 and 43 at their heads, and the pull
-// requests the harness's records name (50 and 51) and acme/gadgets' 42 at sideHead, so that only
-// the route's own checks refuse those; each to the review App's token for acme alone
-// (handoffTokens' lease), and every other request with a 404. It runs during, where it is not nil,
-// once, inside the first read it answers: after the route's checks of the record, before its write.
+// requests the harness's records name (50 and 51), acme/gadgets' 42 and the fork pull requests 44
+// (its head in outsider/widgets) and 45 (its head in a fork GitHub no longer has) at sideHead, so
+// that only the route's own checks refuse those; each to the review App's token for acme alone
+// (handoffTokens' lease), and every other request with a 404. Every other head lives in the base
+// repository. It runs during, where it is not nil, once, inside the first read it answers: after
+// the route's checks of the record, before its write.
 func reviewAssignGitHub(t *testing.T, during func()) string {
 	t.Helper()
 	var once sync.Once
 	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead,
-		"/repos/acme/widgets/pulls/50": sideHead, "/repos/acme/widgets/pulls/51": sideHead, "/repos/acme/gadgets/pulls/42": sideHead}
+		"/repos/acme/widgets/pulls/50": sideHead, "/repos/acme/widgets/pulls/51": sideHead, "/repos/acme/gadgets/pulls/42": sideHead,
+		"/repos/acme/widgets/pulls/44": sideHead, "/repos/acme/widgets/pulls/45": sideHead}
+	forks := map[string]string{"/repos/acme/widgets/pulls/44": `{"full_name":"outsider/widgets"}`, "/repos/acme/widgets/pulls/45": "null"}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head, known := heads[r.URL.Path]
 		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -50,8 +54,13 @@ func reviewAssignGitHub(t *testing.T, during func()) string {
 		if during != nil {
 			once.Do(during)
 		}
+		base, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/repos/"), "/pulls/")
+		headRepo, fork := forks[r.URL.Path]
+		if !fork {
+			headRepo = fmt.Sprintf(`{"full_name":%q}`, base)
+		}
 		number := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q},"base":{"ref":"main"}}`, number, head)
+		fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q,"repo":%s},"base":{"ref":"main","repo":{"full_name":%q}}}`, number, head, headRepo, base)
 	}))
 	t.Cleanup(github.Close)
 	return github.URL
@@ -166,6 +175,8 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 		{name: "a head GitHub does not answer", body: map[string]any{"head": movedOnHead}, status: http.StatusConflict, code: "HEAD_NOT_CURRENT"},
 		{name: "a pull request GitHub does not know", body: map[string]any{"pullRequest": 77}, status: http.StatusNotFound, code: "PULL_REQUEST_NOT_FOUND"},
 		{name: "another repository", body: map[string]any{"repo": "acme/gadgets"}, status: http.StatusConflict, code: "REVIEW_REPOSITORY_MISMATCH"},
+		{name: "a pull request from a fork", body: map[string]any{"pullRequest": 44}, status: http.StatusConflict, code: "PULL_REQUEST_FROM_FORK"},
+		{name: "a pull request from a fork GitHub no longer has", body: map[string]any{"pullRequest": 45}, status: http.StatusConflict, code: "PULL_REQUEST_FROM_FORK"},
 		{name: "no pull request", body: map[string]any{"pullRequest": 0}, status: http.StatusBadRequest, code: "INVALID_PULL_REQUEST"},
 		{name: "no head", body: map[string]any{"head": nil}, status: http.StatusBadRequest, code: "MISSING_FIELD"},
 	} {

@@ -50,9 +50,10 @@ const reviewAssignCaller = "review_assign"
 //     reviews that one, which every launch reads first;
 //   - a pull request a record names, an issue's own (pull_requests) or one an issue links
 //     (pull_request_links) (PULL_REQUEST_RECORDED): that one's review is its issue's;
-//   - a pull request GitHub does not know (PULL_REQUEST_NOT_FOUND), one GitHub answers at another
-//     head (HEAD_NOT_CURRENT), and a read of it that fails (GITHUB_UNREAD), which the architect
-//     tries again;
+//   - a pull request GitHub does not know (PULL_REQUEST_NOT_FOUND), one whose head lives in a fork,
+//     which the reviewer would fetch into the issue's workspace (PULL_REQUEST_FROM_FORK), one GitHub
+//     answers at another head (HEAD_NOT_CURRENT), and a read of it that fails (GITHUB_UNREAD), which
+//     the architect tries again;
 //   - an issue that left the generation its architect's authority was read at while the route read
 //     GitHub (REVIEW_ASSIGNMENT_STALE), a next change's among them: an assignment is of the run it
 //     was written in, so the architect of the new run assigns it again.
@@ -184,7 +185,8 @@ func (s *server) assignmentRefused(w http.ResponseWriter, r *http.Request, issue
 
 // pullRequestAt reads pull request number of repository from GitHub, on the review App's
 // installation of the owner GitHub serves the repository under now (serving), and says whether
-// GitHub answers it at head, answering the refusal itself where it does not.
+// GitHub answers it with its head in the repository itself (githubrest.PullRequest.HeadInBase), at
+// head, answering the refusal itself where it does not.
 func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int, head string) bool {
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
@@ -215,6 +217,16 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
 	}
 	if pull.Number != number {
 		return unread(fmt.Errorf("GitHub answered pull request #%d", pull.Number))
+	}
+	if !pull.HeadInBase() {
+		from := pull.HeadRepository()
+		if from == "" {
+			from = "a fork GitHub no longer has"
+		}
+		s.writeFailure(w, r, http.StatusConflict, "PULL_REQUEST_FROM_FORK", fmt.Sprintf(
+			"the head of %s#%d lives in %s, not in %s: its reviewer would fetch an outside repository's commits into the issue's workspace; nothing was recorded",
+			repository, number, from, pull.BaseRepository()))
+		return false
 	}
 	if pull.Head.SHA != head {
 		s.writeFailure(w, r, http.StatusConflict, "HEAD_NOT_CURRENT", fmt.Sprintf(
