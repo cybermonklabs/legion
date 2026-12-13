@@ -1383,6 +1383,17 @@ test("a phone row holds its checkbox, who wrote, the status, the key, the priori
       await page.goto("/?group=none");
       await expect(page.locator("[data-inbox-row]")).toHaveCount(wants.size);
       await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
+      if (size.width === 390) {
+        for (const [id, want] of wants) {
+          if (want.kind !== "reply" && want.kind !== "agent") continue;
+          await expect(
+            inboxList(page)
+              .locator(`[data-inbox-row="${id}"]`)
+              .getByRole("img", { name: "Unread", exact: true }),
+            `${at} the ${want.kind} row exposes its unread state`
+          ).toHaveCount(1);
+        }
+      }
       const drawn = await compactRows(page);
       // Keep the typography beside the width reading: 18.2 gives the urgency 12 px and weight
       // 600; plan v65 widens its fixed column from 56 to 64 px, without changing its font.
