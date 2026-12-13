@@ -764,7 +764,7 @@ func TestFinalizationBoundsShutdownEvidenceAndPublication(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(runDir, "stalled"), []byte("artifact"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cfg := FinalizeConfig{ShutdownEvidence: func(evidenceCtx context.Context, _ []ProcessOutput, _ *ExecutionRecord) []FailureRecord {
+			cfg := FinalizeConfig{ShutdownEvidence: func(evidenceCtx context.Context, _ []ProcessOutput, _ *ExecutionRecord, _ *LoadSections) []FailureRecord {
 				if phase == "shutdown" {
 					entered <- evidenceCtx
 					<-evidenceCtx.Done()
@@ -836,5 +836,61 @@ func TestExpiredReserveBoundsFailurePublication(t *testing.T) {
 	end, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{Bound: -time.Second})
 	if !errors.Is(err, context.DeadlineExceeded) || writes != 1 || !end.Finalization.TimedOut || end.Status != StatusIncomplete {
 		t.Errorf("expired failure publication: error=%v writes=%d status=%s finalization=%+v", err, writes, end.Status, end.Finalization)
+	}
+}
+
+func TestShutdownEvidenceRefreshesLoadBeforeFinalizersWithoutReopeningTheRecorder(t *testing.T) {
+	t.Parallel()
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("broken-%t", broken), func(t *testing.T) {
+			t.Parallel()
+			store := newMemoryStore()
+			rec := startedRecorder(t, store, fmt.Sprintf("shutdown-load-%t", broken), "pod-1", time.Now().UTC(), ExecutorLoad)
+			load := LoadSections{Programs: json.RawMessage(`[{"ended_at":null}]`)}
+			calls, finalizers := 0, 0
+			var lateWrite error
+			rec.Finalizers = []Finalizer{{Name: "shutdown-load", Observer: "core", Run: func(_ context.Context, in *FinalizationInput) (FinalizerResult, error) {
+				finalizers++
+				if in.Load == nil || string(in.Load.Programs) != `[{"ended_at":"stopped"}]` || len(in.Execution.Artifacts) != 1 {
+					return FinalizerResult{}, fmt.Errorf("finalizer got stale shutdown evidence: %+v", in)
+				}
+				in.Load.Programs[0] = '!'
+				return FinalizerResult{Verdict: VerdictPass}, nil
+			}}}
+			cfg := FinalizeConfig{Load: &load, ShutdownEvidence: func(ctx context.Context, _ []ProcessOutput, execution *ExecutionRecord, sections *LoadSections) []FailureRecord {
+				calls++
+				sections.Programs = json.RawMessage(`[{"ended_at":"stopped"}]`)
+				_, lateWrite = rec.WriteEventPart(ctx, 0, []json.RawMessage{workloadRaw(workloadEventLine{At: time.Now().UTC(), Kind: "late_event"})})
+				ref, err := rec.Store.InsertOnce(ctx, "artifacts/shutdown.json", "application/json", []byte(`{"stopped":true}`))
+				if err != nil {
+					return []FailureRecord{{Kind: "artifact", Detail: err.Error()}}
+				}
+				execution.Artifacts = append(execution.Artifacts, ArtifactRef{Path: "shutdown.json", ObjectRef: ref})
+				if broken {
+					return []FailureRecord{{Kind: "shutdown", Detail: "cleanup failed"}}
+				}
+				return nil
+			}}
+			end, _, err := rec.FinalizeAndPublish(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lateWrite == nil || !strings.Contains(lateWrite.Error(), "after the attempt's end began") {
+				t.Errorf("ordinary late event write answered %v, want the recorder's ending refusal", lateWrite)
+			}
+			wantFinalizers, wantStatus := 1, StatusComplete
+			if broken {
+				wantFinalizers, wantStatus = 0, StatusIncomplete
+			}
+			if calls != 1 || finalizers != wantFinalizers || end.Status != wantStatus || string(end.Programs) != `[{"ended_at":"stopped"}]` {
+				t.Errorf("shutdown calls %d, finalizers %d, status %s, programs %s, failures %+v", calls, finalizers, end.Status, end.Programs, end.Failures)
+			}
+			if _, _, err := rec.FinalizeAndPublish(context.Background(), cfg); err == nil || calls != 1 {
+				t.Errorf("repeated finalization answered %v after %d shutdown calls", err, calls)
+			}
+			if stored := storedEnd(t, store, resultsObject); string(stored.Programs) != string(end.Programs) || len(stored.Execution.Artifacts) != 1 {
+				t.Errorf("stored shutdown evidence differs: %+v", stored)
+			}
+		})
 	}
 }

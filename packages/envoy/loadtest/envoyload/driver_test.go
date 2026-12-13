@@ -27,6 +27,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/jsapitap"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -296,6 +297,10 @@ func TestDriverHooksRunOnceAtEachMomentInTheRunsOrder(t *testing.T) {
 				endSettle, settleErrs = s, append(settleErrs, err)
 				return nil
 			})
+			d.On(MomentProgramsStopped, func(_ context.Context, v *DriverView) error {
+				note(driverTestObserver + ":" + string(v.Moment))
+				return nil
+			})
 			return nil
 		},
 		second: func(oc *ObserverContext) error {
@@ -340,6 +345,7 @@ func TestDriverHooksRunOnceAtEachMomentInTheRunsOrder(t *testing.T) {
 		driverTestObserver + ":phase_start:second#0", driverTestObserver + ":phase_start:second#1", driverTestSecond + ":phase_start:second",
 		driverTestObserver + ":producers_stopped", driverTestSecond + ":producers_stopped",
 		driverTestObserver + ":before_end_stop", driverTestSecond + ":before_end_stop",
+		driverTestObserver + ":programs_stopped", driverTestSecond + ":programs_stopped",
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("the hooks ran as\n%v\nwant\n%v", calls, want)
@@ -2688,8 +2694,25 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 		var native *driverTestNativeAuditSink
 		var unknownErr error
 		clients := map[string]OperationClient{}
+		var identities map[string]OperationIdentity
 		connections := map[string][]driverTestConnection{}
 		tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+			oc.Driver.On(MomentServersServe, func(_ context.Context, v *DriverView) error {
+				if len(v.Generations()) != 0 {
+					return errors.New("the operation identities were not read before the first generation")
+				}
+				identities = v.OperationIdentities()
+				if len(identities) != 3 || identities["listener-next"] != (OperationIdentity{NATSUser: "listener-listener-next-operation", InboxPrefix: "_OPERATION.listener-next"}) {
+					return fmt.Errorf("the pre-start operation identities omit an unstarted generation: %+v", identities)
+				}
+				changed := v.OperationIdentities()
+				delete(changed, "listener-0")
+				changed["listener-1"] = OperationIdentity{}
+				if !reflect.DeepEqual(v.OperationIdentities(), identities) {
+					return errors.New("changing operation identities changed the driver's identities")
+				}
+				return nil
+			})
 			oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
 				_, unknownErr = v.OperationClient(ctx, "listener-9")
 				generations := v.Generations()
@@ -2770,6 +2793,9 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 		run.effective.Run.Checks = []string{"h-v-traffic"}
 		run.effective.Builds[0].Tags = []string{observationBuildTag}
 		run.effective.Run.Audit = &RunAudit{PendingLimits: &AuditPendingLimits{Msgs: 4096, Bytes: 1 << 24}}
+		run.effective.Run.Programs[0].Generations = append(run.effective.Run.Programs[0].Generations, RunGeneration{
+			InstanceID: "listener-next", Address: "127.0.0.1:1", InboxPrefix: "_INBOX.listener-next", NATSUser: "listener-listener-next",
+		})
 		driverTestUseRealListeners(t, run, binary)
 		run.options.AuditConnect = func(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, error) {
 			var ok bool
@@ -2798,6 +2824,9 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 			client, givenClient := clients[id]
 			if !givenClient {
 				t.Fatalf("%s was not exercised through its actual listener control", id)
+			}
+			if identity, ok := identities[id]; !ok || identity.NATSUser != client.NATSUser || identity.InboxPrefix != client.InboxPrefix {
+				t.Errorf("%s's pre-start identity %+v (%t) does not identify its actual native operation client", id, identity, ok)
 			}
 			given, err := url.Parse(client.URL)
 			if err != nil || given.User == nil {
@@ -2889,6 +2918,9 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 				var callErr error
 				tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
 					oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
+						if identities := v.OperationIdentities(); len(identities) != 0 {
+							return fmt.Errorf("a run that declares no operation user gave identities %+v", identities)
+						}
 						_, callErr = v.OperationClient(ctx, "listener-0")
 						return nil
 					})
@@ -2925,4 +2957,358 @@ func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *tes
 			t.Errorf("the operation user of an instance id that leaves an empty token answered %v", err)
 		}
 	})
+}
+
+// observerSettled waits until every message the servers routed to conn before the call has reached
+// its subscriptions' handlers: the answer to a ping, then the connection's barrier. It publishes
+// nothing, which the observer user's grant would refuse.
+func observerSettled(ctx context.Context, conn *nats.Conn) error {
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	if err := conn.Barrier(func() { close(done) }); err != nil {
+		return err
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestHarnessIdentitiesAttributeAdminAndClosedCensusRequests(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var tap *jsapitap.Recorder
+	var identities []ObserverIdentity
+	var requests map[string][]string
+	var census CensusRead
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentServersServe, func(ctx context.Context, v *DriverView) error {
+			identities = v.HarnessIdentities()
+			changed := v.HarnessIdentities()
+			changed[0] = ObserverIdentity{}
+			if !slices.Equal(v.HarnessIdentities(), identities) {
+				return errors.New("changing harness identities changed the driver's identities")
+			}
+			conn, err := v.ObserverConn(ctx)
+			if err != nil {
+				return err
+			}
+			prefixes := make([]string, 0, len(identities))
+			for _, identity := range identities {
+				prefixes = append(prefixes, identity.InboxPrefix)
+			}
+			tap, err = jsapitap.New(conn, prefixes...)
+			if err != nil {
+				return err
+			}
+			return nil
+		})
+		oc.Driver.On(MomentProducersStopped, func(ctx context.Context, v *DriverView) error {
+			settle, err := v.Settle(ctx)
+			if err != nil {
+				return err
+			}
+			census = settle.Census
+			for {
+				pages, err := v.Connz(ctx, "nats-0")
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(driverTestConnections(t, pages), func(connection driverTestConnection) bool { return connection.user == HarnessUser }) {
+					break
+				}
+				if err := workloadSleep(ctx, 10*time.Millisecond); err != nil {
+					return fmt.Errorf("the census reader stayed connected after its read: %w", err)
+				}
+			}
+			return nil
+		})
+		oc.Driver.On(MomentProgramsStopped, func(ctx context.Context, v *DriverView) error {
+			conn, err := v.ObserverConn(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := conn.RequestWithContext(ctx, "$JS.API.INFO", nil); err != nil {
+				return err
+			}
+			if _, err := v.w.conn.RequestWithContext(ctx, "$JS.API.INFO", nil); err != nil {
+				return err
+			}
+			if err := v.w.conn.FlushWithContext(ctx); err != nil {
+				return err
+			}
+			if err := observerSettled(ctx, conn); err != nil {
+				return err
+			}
+			requests = tap.Subjects()
+			return tap.Close()
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-harness-identities", []string{ObserverCore, driverTestObserver}, tc, nil)
+	run.options.SetupHooks = []NamedSetupHook{{Name: "census-record", Hook: func(ctx context.Context, s *SetupContext) error {
+		bucket, err := s.JetStream.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.CensusBucket, Storage: jetstream.FileStorage})
+		if err != nil {
+			return err
+		}
+		_, err = bucket.Put(ctx, "census/frontier", []byte(`{"frontier":17}`))
+		return err
+	}}}
+	auth := driverTestCaptureAuth(run)
+	end := run.run(ctx, t, "driver-harness-identities")
+	driverTestComplete(t, end)
+	if len(identities) != 3 {
+		t.Fatalf("the harness identities are %+v, want observer, admin and census reader", identities)
+	}
+	for i, identity := range identities {
+		if identity.Account != AccountENVOY || identity.ConnectionName != identity.User {
+			t.Errorf("the harness identity is %+v, want its real account and connection name", identity)
+		}
+		if !slices.ContainsFunc(auth.users, func(user AuthUserSpec) bool {
+			return user.Name == identity.User && user.InboxPrefix == identity.InboxPrefix
+		}) {
+			t.Errorf("the authorization does not register identity %+v", identity)
+		}
+		calls := requests[identity.InboxPrefix]
+		if len(calls) == 0 {
+			t.Errorf("no actual request was attributed to %+v", identity)
+		}
+		for _, other := range identities[i+1:] {
+			if identity.InboxPrefix == other.InboxPrefix || strings.HasPrefix(identity.InboxPrefix, other.InboxPrefix+".") || strings.HasPrefix(other.InboxPrefix, identity.InboxPrefix+".") {
+				t.Errorf("harness identities overlap: %+v and %+v", identity, other)
+			}
+		}
+	}
+	if !census.Found || census.Error != "" || string(census.Value) != `{"frontier":17}` {
+		t.Errorf("the actual census read is %+v, want its stored record", census)
+	}
+	reader := slices.IndexFunc(identities, func(identity ObserverIdentity) bool { return identity.User == HarnessUser })
+	if reader < 0 {
+		t.Fatal("the closed census reader has no registered identity")
+	}
+	for _, subject := range []string{"$JS.API.STREAM.INFO.KV_envoy_census", "$JS.API.DIRECT.GET.KV_envoy_census"} {
+		if !slices.ContainsFunc(requests[identities[reader].InboxPrefix], func(request string) bool { return strings.HasPrefix(request, subject) }) {
+			t.Errorf("the closed census reader's tap records %+v omit %s", requests[identities[reader].InboxPrefix], subject)
+		}
+	}
+}
+
+func TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{})
+	for _, row := range []struct {
+		name                  string
+		audit, early, refused bool
+	}{
+		{name: "normal"},
+		{name: "audit", audit: true},
+		{name: "early", early: true},
+		{name: "early audit", audit: true, early: true},
+		{name: "cleanup failure", refused: true},
+		{name: "audit cleanup failure", audit: true, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			var view *DriverView
+			var conn *nats.Conn
+			var requests *jsapitap.Recorder
+			var acknowledgements *nats.Subscription
+			var spools []*ProcessSpool
+			var stoppedAt time.Time
+			var calls []string
+			var observedAck string
+			var lateWrite error
+			finalized := false
+			cleanup := func(name string) DriverHook {
+				return func(ctx context.Context, v *DriverView) error {
+					calls = append(calls, name)
+					if name == "second observer" {
+						return errors.Join(requests.Close(), acknowledgements.Unsubscribe())
+					}
+					if name != "first" {
+						if row.refused && name == "same observer" {
+							return errors.New("second cleanup failed")
+						}
+						return nil
+					}
+					stoppedAt = time.Now().UTC()
+					if row.early {
+						if _, err := v.Settle(ctx); err == nil {
+							return errors.New("the early-ended workload unexpectedly has a settle")
+						}
+					}
+					for _, spool := range spools {
+						select {
+						case <-spool.Done():
+						default:
+							return fmt.Errorf("%s was not fully spooled before programs_stopped", spool.InstanceID)
+						}
+						if problems := spool.Output().Problems(); len(problems) != 0 {
+							return fmt.Errorf("%s has unfinished output: %v", spool.InstanceID, problems)
+						}
+					}
+					if _, err := conn.RequestWithContext(ctx, "$JS.API.INFO", nil); err != nil {
+						return fmt.Errorf("the observer could not request after program exit: %w", err)
+					}
+					if _, err := v.w.js.CreateStream(ctx, jetstream.StreamConfig{Name: "DRIVER_SHUTDOWN", Subjects: []string{"driver.shutdown"}}); err != nil {
+						return err
+					}
+					consumer, err := v.w.js.CreateOrUpdateConsumer(ctx, "DRIVER_SHUTDOWN", jetstream.ConsumerConfig{
+						Durable: "driver-shutdown", AckPolicy: jetstream.AckExplicitPolicy,
+					})
+					if err != nil {
+						return err
+					}
+					if _, err := v.w.js.Publish(ctx, "driver.shutdown", []byte("shutdown")); err != nil {
+						return err
+					}
+					batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(5*time.Second))
+					if err != nil {
+						return err
+					}
+					for message := range batch.Messages() {
+						if err := message.DoubleAck(ctx); err != nil {
+							return err
+						}
+					}
+					if err := batch.Error(); err != nil {
+						return err
+					}
+					ack, err := acknowledgements.NextMsgWithContext(ctx)
+					if err != nil {
+						return fmt.Errorf("no actual acknowledgement was observed after program exit: %w", err)
+					}
+					observedAck = ack.Subject
+					if err := observerSettled(ctx, conn); err != nil {
+						return err
+					}
+					if !slices.Contains(requests.Subjects()[observerInboxPrefix], "$JS.API.INFO") {
+						return errors.New("the observer's request after program exit was not recorded")
+					}
+					if !row.audit || row.early {
+						_, lateWrite = v.w.oc.Recorder.WriteEventPart(ctx, 0, []json.RawMessage{
+							workloadRaw(workloadEventLine{At: time.Now().UTC(), Kind: "late_event", Value: nil}),
+						})
+					}
+					if row.refused {
+						v.w.driver().On(MomentProgramsStopped, func(context.Context, *DriverView) error {
+							calls = append(calls, "late")
+							return nil
+						})
+						return errors.New("first cleanup failed")
+					}
+					return nil
+				}
+			}
+			tc := &driverTestCase{
+				prepare: func(oc *ObserverContext) error {
+					oc.Driver.On(MomentServersServe, func(ctx context.Context, v *DriverView) error {
+						view = v
+						var err error
+						conn, err = v.ObserverConn(ctx)
+						if err != nil {
+							return err
+						}
+						requests, err = jsapitap.New(conn, observerInboxPrefix)
+						if err != nil {
+							return err
+						}
+						acknowledgements, err = conn.SubscribeSync("$JS.ACK.DRIVER_SHUTDOWN.driver-shutdown.>")
+						return err
+					})
+					oc.Driver.On(MomentFirstGenerationsReady, func(_ context.Context, v *DriverView) error {
+						for _, generation := range v.Generations() {
+							spools = append(spools, generation.Spool)
+						}
+						if row.early {
+							return errors.New("readiness observer failed")
+						}
+						return nil
+					})
+					oc.Driver.On(MomentProgramsStopped, cleanup("first"))
+					oc.Driver.On(MomentProgramsStopped, cleanup("same observer"))
+					return nil
+				},
+				second: func(oc *ObserverContext) error {
+					oc.Driver.On(MomentProgramsStopped, cleanup("second observer"))
+					return nil
+				},
+				finalize: func(*FinalizationInput) (FinalizerResult, error) {
+					finalized = true
+					if !conn.IsClosed() {
+						return FinalizerResult{}, errors.New("the observer is still open in finalization")
+					}
+					return FinalizerResult{Verdict: VerdictPass}, nil
+				},
+			}
+			runID := "driver-shutdown-" + strings.ReplaceAll(row.name, " ", "-")
+			run := driverTestRun(ctx, t, runID, []string{ObserverCore, driverTestObserver, driverTestSecond}, tc, nil)
+			if !row.early && !row.refused {
+				driverTestUseRealListeners(t, run, binary)
+			}
+			if row.audit {
+				driverTestAudit(run)
+			}
+			serverLog := filepath.Join(t.TempDir(), "nats-0.log")
+			run.options.Servers[0].LogFile = serverLog
+			end := run.run(ctx, t, runID)
+			if !slices.Equal(calls, []string{"first", "same observer", "second observer"}) || len(spools) != 2 || observedAck == "" {
+				t.Fatalf("shutdown ran %v over %d spools and observed ack %q; failures %s", calls, len(spools), observedAck, workloadRaw(end.Failures))
+			}
+			if !conn.IsClosed() {
+				t.Error("the observer remained open after shutdown")
+			}
+			if _, err := view.ObserverConn(ctx); err == nil {
+				t.Error("the observer reopened after shutdown")
+			}
+			if (!row.audit || row.early) && (lateWrite == nil || !strings.Contains(lateWrite.Error(), "after the attempt's end began")) {
+				t.Errorf("an ordinary event write in shutdown answered %v, want the recorder's ending refusal", lateWrite)
+			}
+			if row.early || row.refused {
+				if end.Status != StatusIncomplete || finalized {
+					t.Errorf("failed shutdown status %s, finalizer ran %t; failures %s", end.Status, finalized, workloadRaw(end.Failures))
+				}
+			} else {
+				driverTestComplete(t, end)
+				if !finalized {
+					t.Error("the finalizer did not run after successful shutdown")
+				}
+			}
+			if row.refused {
+				for _, detail := range []string{"first cleanup failed", "second cleanup failed", "outside an observer's Prepare"} {
+					if !slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, detail) }) {
+						t.Errorf("shutdown failure %q is absent from %s", detail, workloadRaw(end.Failures))
+					}
+				}
+			}
+			var shutdown driverHooksRecord
+			var storedLog bool
+			for _, artifact := range end.Execution.Artifacts {
+				if artifact.Path == filepath.Base(serverLog) {
+					storedLog = true
+				}
+				if artifact.Path != "driver-programs-stopped.json" {
+					continue
+				}
+				raw, err := run.store.ReadObject(ctx, artifact.Object, artifact.ObjectGeneration)
+				if err != nil || json.Unmarshal(raw, &shutdown) != nil {
+					t.Fatalf("the shutdown hook artifact is not readable JSON: %v", err)
+				}
+			}
+			if !storedLog || shutdown.Moment != MomentProgramsStopped || len(shutdown.Hooks) != 3 || shutdown.StartedAt.After(stoppedAt) {
+				t.Errorf("shutdown artifact %+v, server log stored %t; want every cleanup hook and the log on every path", shutdown, storedLog)
+			}
+			observer, ok := driverTestProgram(t, end, ProgramObserver)
+			if !ok || observer["ended_at"] == nil {
+				t.Errorf("the final program map does not record the observer's close: %+v", observer)
+			}
+		})
+	}
 }

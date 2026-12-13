@@ -41,7 +41,7 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 | The session driver | `sessions.go`, the interface `Sessions` ("The session driver") | the workload and the events call only it; `sessions_listener.go` is its one implementation |
 | The event catalogue | `events.go` and the catalogue below, between its markers | the events, planted faults and drive events of side A |
 | The probe and its control | `workload.go`, the interface `ProbeControl` and `EventContext.Probe` ("The probe") | the probe the driver starts beside a listener, its settings and identities, and the control through which a maker or a hook reads a generation's output, kills it and starts the next |
-| The observer driver handle | `workload.go`, `LoadDriver` and `DriverView` ("The observer driver handle") | the five moments of a load run at which a registered observer's hooks run, the reads of the running driver, the reader cases' driver-held parts and the operation clients that its hooks get, and the one interposition in a `gauge_binding_expiry` run's listener NATS path |
+| The observer driver handle | `workload.go`, `LoadDriver` and `DriverView` ("The observer driver handle") | the six moments of a load run at which registered hooks run, the driver reads, the reader cases' driver-held parts, operation clients and the interposition in a `gauge_binding_expiry` run's listener NATS path |
 | The results record | `testdata/results-v1.schema.json` and `loadgen envoy-judge` ("Results") | the offered load by axis, the counts, times and reads, the build identities and the verdict records |
 | The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") and the generator's own form ("The generator's corpus") | the deliveries a replay sends: the fixture corpus in version 1, the generator's corpus as the generator writes it |
 | The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
@@ -651,7 +651,7 @@ No two hooks of a run share a name: a registration of a taken name panics, and r
 
 A load run hands each observer its driver in `Prepare` (`ObserverContext.Driver`, a `*LoadDriver`; nil for every other executor).
 An observer registers a hook at a moment with `On(moment, hook)`; a hook is `func(ctx context.Context, v *DriverView) error`.
-A moment that is none of the five, or a nil hook, fails the observer's `Prepare`, naming why, and the attempt ends `failed` before any build.
+A moment that is none of the six, or a nil hook, fails the observer's `Prepare`, naming why, and the attempt ends `failed` before any build.
 A hook registered outside `Prepare` is refused, and the run fails at its next moment, or at its end, naming the refusal.
 
 An observer of a `gauge_binding_expiry` run may also interpose in its listeners' NATS path, once, in its `Prepare`: `InterposeListenerNATS(f)`, where f is a `ListenerNATSInterposer`, `func(ctx context.Context, g DriverGeneration, natsURL string) (string, error)`.
@@ -669,16 +669,21 @@ The moments, in the order a run reaches them:
 | `phase_start` | At each phase's start, once for each phase, before its first step stops or starts a session or offers load; the view names the phase. |
 | `producers_stopped` | The last phase's last step's schedule ended, which stops its producers, and that step settled. |
 | `before_end_stop` | Every program generation, the rule evaluator and the run's sessions still run. The driver records the workload cut once these hooks return, then ends the sessions, stops the evaluator and makes `run_end_stop` ("Finalization"). |
+| `programs_stopped` | Every measured program has its Wait result, output EOFs and spool flush, including after a workload error. NATS and the observer connections still run; those connections close after the hooks. |
 
 Hooks run on the run's own goroutine, so the run waits for each: in the run's observer order, then each observer's registration order, each with a view of its own.
-A hook's error ends the run there, with a `workload` failure that names the observer and the moment, and no later hook runs.
-Each moment with a hook writes a `driver_hooks` line ("Event parts"); a run whose observers are `core` alone runs no hook and writes none.
+A normal moment stops at its first hook error, with a `workload` failure naming the observer and moment.
+At `programs_stopped`, every hook runs despite earlier errors; the joined errors still make the evidence incomplete.
+Normal moments with hooks write `driver_hooks` lines ("Event parts").
+The shutdown moment writes `artifacts/driver-programs-stopped.json`, referenced in `execution.artifacts`, because the recorder already refuses ordinary event writes during finalization.
 A hook may keep its view and call it from goroutines of its own until the run ends; each read answers a copy that shares nothing the run changes.
-Apart from the settle the run makes anyway, the listener NATS interposition above, and the reader cases' parts and the operation clients below, nothing the view gives changes the run's offered load, its events or its faults.
+Apart from the settle, listener NATS interposition, reader-case parts and operation clients described here, nothing the view gives changes the run's offered load, events or faults.
 
 The view (`DriverView`) gives:
 
-- **The cluster as the observer sees it**: `ObserverConn`, the observer connection, as `harness-observer` to the run's servers with the inbox prefix `_OBSERVER`, opened at the first call and closed by the run at its end, before the audit's drain in an audit run; `ObserverIdentity`, its user, account, inbox prefix and connection name; `Servers`, the servers' names; `Connz`, every page of a server's `/connz?subs=1&auth=true`, following the monitor's offset until the pages hold every connection the server counts; and `Varz`.
+- **The cluster as the observer sees it**: `ObserverConn`, the observer connection, as `harness-observer` to the run's servers with inbox prefix `_OBSERVER`, opened at the first call and closed after `programs_stopped`, before the audit's drain; `ObserverIdentity`, its user, account, inbox prefix and connection name; `Servers`; every page of a server's `/connz?subs=1&auth=true` through `Connz`; and `Varz`.
+  `HarnessIdentities` also lists the admin requester (`harness-admin`, `_INBOX.harness-admin`) and the short-lived census reader (`harness`, `_INBOX.harness`), without credentials, before any measured generation starts.
+  Their explicit prefixes identify their requests even after their connections close.
   The observer user subscribes `$JS.API.>`, `$JS.ACK.>`, `$JS.EVENT.ADVISORY.CONSUMER.>`, each generation's `<inbox_prefix>.>` and each operation user's (`_OPERATION.<instance_id>.>`), and `_OBSERVER.>`, and publishes nothing but JetStream API reads (account, stream and consumer info, names and lists, and stored-message gets): the servers refuse it any other publish or subscription.
   The audit's known clients file its connection as the observer's, and each step's tally names its advisories apart ("The API audit record").
 - **Each NATS server's log** (`ServerLogs`): each server's name, its log file (envoy-node's `-log`, `<work dir>/out/<name>.log` in the Job) and the log as the server wrote it up to the read, in whole lines, a line still being written left out; the run stops no server, so a read works through the finalization.
@@ -686,6 +691,7 @@ The view (`DriverView`) gives:
   Each generation of the listener's observation build (`tags: [envoy_observation_test]`) gets `ENVOY_OBSERVATION_ADDR=127.0.0.1:0`, so it binds its control on a free loopback port and names it in its log line `observation control listening`, field `addr` (`cmd/listener/observation_hooks_control.go`), which its spool reads; no other listener gets that setting, and a run of `core` alone sets it on none.
 - **The operation clients** (`OperationClient`), in a run whose checks hold `h-v-traffic` and whose listener build is the observation build: for a running listener generation, what its control route `POST /test/jsapi` takes to open its second client (`action: open`, which calls `bus.NewAPIObservationClient(url, prefix, seed, bank)`): `URL`, the run's observer server with the generation's operation user and its password; `Seed`, empty, since that user signs in with the password the URL carries; `InboxPrefix`, `_OPERATION.<instance_id>`; and `NATSUser`, `<nats_user>-operation`, by which `/connz` (`authorized_user`) and the generation's row of the program map (`operation_client`) name the connection.
   The user holds the generation's own grant, so its connection and its requests are the generation's, under the listener's caller ("Programs and their identities"); every other run declares no such user, and the call fails there, as it does for a generation whose process does not run.
+  `OperationIdentities` gives a detached map from every prepared listener instance, future generations included, to its operation client's `NATSUser` and `InboxPrefix`, without credentials, before any generation starts.
 - **The settle** (`Settle`): the last step's settle, once its producers stopped: the phase and step, when the producers stopped, the fence the settle read the stream to, when the deliveries settled, the live work then (the step's deliveries from storage to receipt, each outstanding one and the intentionally absent sessions, kept apart), its consumer read, and its read of the census bucket's committed record (`census/frontier`) as `harness`.
   Called earlier from an observer's goroutine, it waits for the settle; reading it stops nothing.
 - **The stored stream** (`StoredThrough`): every message the run's own ordered consumer of the notification stream recorded (`OfferedTracker`), in stream order, once it has recorded the stream through the sequence asked for, a copy; it fails where its context ends first, and a call after the run ended, when the consumer records nothing more, waits for a sequence past the last it recorded until then.
@@ -971,9 +977,9 @@ Shutdown-evidence collection, artifact uploads, finalizers and successful end pu
    Keep the NATS servers, the audit subscriptions and the capture of shutdown evidence running.
 3. Collect each listener's Wait result, both of its output EOFs and its spool flush.
 4. Finalize every `process_output` manifest.
-5. Complete the shutdown evidence, then stop each other observer that still sends JetStream API requests the audit counts.
+5. Complete the shutdown evidence: run all `programs_stopped` hooks, then close the observer connections that send JetStream API requests the audit counts.
 6. In the audit run only: the drain, the last reads and the markers of the API audit tally, so that the API calls of the shutdown fall inside both of its totals.
-7. Run each finalizer that an observer registered, in order, on the completed evidence, the recorded workload cut and the load sections among it; each returns its verdict record for `finalizers`.
+7. Run each finalizer in order on the completed evidence, the recorded workload cut and a detached snapshot of the load sections after shutdown evidence refreshed them; each returns its verdict record for `finalizers`.
 8. Write the one `results.json`.
 
 A timeout, a missing Wait result, EOF or flush, or a capture error makes the record `incomplete` or `failed`, and no finalizer's admission runs on incomplete evidence.
@@ -981,6 +987,7 @@ After the bound, the supervisor ends each child it owns by its exact process id.
 An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
 A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
 Load shutdown evidence stores each existing NATS server log byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`.
+The shutdown hook artifact `artifacts/driver-programs-stopped.json` records the moment, phase, start and end, and each hook's observer, start, end and error, for audit and non-audit runs.
 This collection runs under the same finalization bound after child output is final, including when workload preparation or a sample failed; it does not depend on observer-finalizer admission.
 It snapshots the file while the NATS server still runs, so it does not claim to include later server output.
 An unreadable or unstored existing log is a finalization failure, with its path in `execution.missing_artifacts`.
@@ -1175,7 +1182,7 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
 | `step` | at each step's end | the step's `StepRecord`, as `steps[]` holds it ("Step reads") |
 | `r3_summary` | when the workload ends | the `R3Summary` that `SummarizeR3` reads from the record ("R3: counts, times and reads") |
-| `driver_hooks` | at each moment of the driver that has a hook ("The observer driver handle"), once its hooks returned or one failed | `moment`, `phase` (null at every moment but `phase_start`), `started_at`, `ended_at`, and `hooks`, each hook's `observer`, `started_at`, `ended_at` and `error`, null where it passed |
+| `driver_hooks` | at each normal workload moment with a hook, once its hooks returned or one failed; shutdown uses the artifact described above | `moment`, `phase` (null at every moment but `phase_start`), `started_at`, `ended_at`, and `hooks`, each hook's `observer`, `started_at`, `ended_at` and `error`, null where it passed |
 
 Registration answers and frames have no kind of their own: each phase's `registration_transcripts` and `recipient_transcripts` in `results.json` hold them whole, and an `event` line can hold, in its `evidence`, copies scoped to the sessions its event acts on ("The event catalogue").
 A frame record's `ListenerInstance` is the listener the session was assigned to when the frame came, not one read from its `ReplySubject`.

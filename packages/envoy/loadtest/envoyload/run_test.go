@@ -307,6 +307,18 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 			{"a nats user of another generation", `nats_user "listener-machine-0-a" is a duplicate`, func(rf *RunFile) {
 				rf.Programs[1].Generations[0].NATSUser = "listener-machine-0-a"
 			}},
+			{"a generation in the admin inbox", "overlaps the harness inbox", func(rf *RunFile) {
+				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX.harness-admin.child"
+			}},
+			{"a generation in the census reader inbox", "overlaps the harness inbox", func(rf *RunFile) {
+				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX.harness"
+			}},
+			{"a generation containing the harness inboxes", "overlaps the harness inbox", func(rf *RunFile) {
+				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX"
+			}},
+			{"a generation containing another generation inbox", "overlaps inbox_prefix", func(rf *RunFile) {
+				rf.Programs[1].Generations[0].InboxPrefix = rf.Programs[0].Generations[0].InboxPrefix + ".child"
+			}},
 			{"an unknown event", `event "no_such_event" is not in the catalogues`, func(rf *RunFile) {
 				rf.Phases[0].Events[0].Event = "no_such_event"
 			}},
