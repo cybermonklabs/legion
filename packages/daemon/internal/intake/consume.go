@@ -282,6 +282,12 @@ type ConsumerSpec struct {
 	// A higher first id is a confirmed gap. An empty page is retryable, not a confirmed miss.
 	// It has the same AckWait bound as ReadDispatchEvent, and OpenConsumers requires both readers.
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
+	// KeptSweepTicks, when not nil, is the moments the deletion pass of kept facts runs at, one pass
+	// for each moment received and none else (sweepKeptFacts), in place of its ticker: a
+	// whole-daemon test sends one to run one pass when it chooses, on the daemon's clock (Now). With
+	// an unbuffered channel, a send returns once the pass before it has ended. nil, in production,
+	// is the ticker.
+	KeptSweepTicks <-chan time.Time
 }
 
 // RetryLater is an error that asks for the delivery to be nacked with a delay of After, whole, or

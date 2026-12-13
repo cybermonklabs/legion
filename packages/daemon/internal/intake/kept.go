@@ -809,16 +809,21 @@ func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	return deleted, nil
 }
 
-// sweepKeptFacts runs a deletion pass every sweepEvery, the failure sweep's period, until ctx ends.
-// A pass that fails is logged and the next one tries again.
+// sweepKeptFacts runs a deletion pass every sweepEvery, the failure sweep's period, until ctx ends;
+// with ConsumerSpec.KeptSweepTicks set (a test's), one pass for each moment it delivers and none
+// else. A pass that fails is logged and the next one tries again.
 func (c *Consumers) sweepKeptFacts(ctx context.Context) error {
-	ticker := time.NewTicker(c.sweepEvery)
-	defer ticker.Stop()
+	ticks := c.spec.KeptSweepTicks
+	if ticks == nil {
+		ticker := time.NewTicker(c.sweepEvery)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-ticks:
 			if _, err := c.DeleteExpiredKeptFacts(ctx); err != nil && ctx.Err() == nil {
 				c.spec.Logger.Warn("intake: a deletion pass of kept facts failed; the next pass tries again", "error", err)
 			}

@@ -243,6 +243,11 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
+	// keptSweepTicks, when not nil, is the moments the intake's deletion pass of kept facts runs at
+	// (intake.ConsumerSpec.KeptSweepTicks), one pass per moment and none else, in place of its
+	// minute's ticker: a whole-daemon test sends one to run a pass on the daemon's clock (clock).
+	// nil, in production, is the ticker.
+	keptSweepTicks <-chan time.Time
 	// idleTick is how often the daemon decides every pod of its project and fires the backstops
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
@@ -768,6 +773,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
+		workflow.keptSweepTicks = o.keptSweepTicks
 		// The reads of the agents' totals before a fact that can start or end a step run on their
 		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
 		// fact before this line.

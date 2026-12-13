@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +86,67 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 				t.Fatalf("the pass at the bound deleted %d, %v; want the kept close", deleted, err)
 			}
 		})
+	}
+}
+
+// With ConsumerSpec.KeptSweepTicks set, the deletion pass runs once for each moment it delivers,
+// on the consumers' clock, and at no other: an unbuffered send returns once the pass before it has
+// ended. A tick at the bound less one minute deletes nothing; a tick at the bound deletes the kept
+// close.
+//
+// Control: run the pass on its ticker whatever the spec says, and the first tick is never taken
+// (the ticker's period is an hour here); the test fails at its send.
+func TestTheKeptFactsPassRunsOncePerTestTick(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	spec, err := normalizedSpec(consumerSpec(&lockedBuffer{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var now atomic.Pointer[time.Time]
+	now.Store(&kept)
+	spec.Now = func() time.Time { return *now.Load() }
+	ticks := make(chan time.Time)
+	spec.KeptSweepTicks = ticks
+	consumers := &Consumers{spec: spec, pool: pool, maxAge: time.Hour, sweepEvery: time.Hour}
+	ctx := WithStreamPositionForTests(context.Background(), spec.Project, StreamPoint{Created: kept, Seq: 10}, kept)
+	if _, err := ApplyFact(ctx, pool, "github", "closed-8", PullRequestClosed{Repo: "sjawhar/legion", Number: 8, HeadSHA: "head"}); err != nil {
+		t.Fatalf("keep the close: %v", err)
+	}
+	run, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- consumers.sweepKeptFacts(run) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	tick := func(at time.Time) {
+		t.Helper()
+		now.Store(&at)
+		select {
+		case ticks <- at:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the pass did not take the tick at %s", at)
+		}
+	}
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where number = 8`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	tick(kept.Add(time.Hour - time.Minute))
+	tick(kept.Add(time.Hour - time.Minute)) // returns once the first pass ended
+	if got := count(); got != 1 {
+		t.Fatalf("kept facts of #8 after the passes at the bound less one minute = %d, want 1", got)
+	}
+	tick(kept.Add(time.Hour))
+	tick(kept.Add(time.Hour))
+	if got := count(); got != 0 {
+		t.Fatalf("kept facts of #8 after the pass at the bound = %d, want none", got)
 	}
 }
 
