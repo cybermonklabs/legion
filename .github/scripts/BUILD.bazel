@@ -875,6 +875,8 @@ harness_test(
         "dispatch-browser-shard-suite.test.sh",
         "dispatch-browser-wait-for-store.sh",
         "test-lib.sh",
+        "//bazel/sh:checkout.sh",
+        "//bazel/tools:with-tools.sh",
         "//packages/envoy/internal/tests3:one-collection.sh",
         "//scripts/e2e/lib:process-tree.sh",
     ],

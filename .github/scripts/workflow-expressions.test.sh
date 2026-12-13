@@ -785,7 +785,9 @@ class BrowserProducerAdmission(unittest.TestCase):
             binary.chmod(0o755)
             output, environment, calls = (root / name for name in ("output", "environment", "calls"))
             command = interpolate(step["run"], Evaluator(self.context("pull-request", "shard")))
-            result = subprocess.run(["bash", "-euo", "pipefail", "-c", command],
+            shell = step.get("shell", "sh")
+            shell_flags = ["-euo", "pipefail"] if shell == "bash" else ["-eu"]
+            result = subprocess.run([shell, *shell_flags, "-c", command],
                                     env={**os.environ, "RUNNER_TEMP": directory,
                                          "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(environment),
                                          "CALLS": str(calls), "IMAGES": images, "SETTINGS": settings},

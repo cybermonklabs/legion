@@ -419,7 +419,6 @@
       "command": "test",
       "flags": [
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--run_under=//bazel/tools:with_tools",
         "--test_env=DISPATCH_E2E_LEGACY_WEB_DIST",
         "--remote_download_outputs=all",
         "--test_env=GITHUB_WORKSPACE",
@@ -537,7 +536,6 @@
       "command": "test",
       "flags": [
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--run_under=//bazel/tools:with_tools",
         "--remote_download_outputs=all",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
@@ -581,7 +579,6 @@
       "command": "test",
       "flags": [
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--run_under=//bazel/tools:with_tools",
         "--remote_download_outputs=all",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",

@@ -31,7 +31,7 @@ The reference rows are a preview on a pull request that gates nothing; the pull-
 All eighteen shard targets carry `daily-compare`, the shared comparator's registration tag, and `external`.
 The tag registers the targets; it does not prove that a scheduled cached/fresh pair has run.
 Each target stays external until its own matching daily-main pair supports a later eligibility change.
-The configured catalog owns the shard invocation flags, including the shared tool wrapper and output downloads.
+The configured catalog owns the shard invocation flags and output downloads; each public target owns tool activation through `with_tools_test` and the existing checkout runner.
 Before that configured run, the job projects its supplied browser bytes with `runtime-inputs browser <lane>` and writes the existing `services` command's two identity assignments to `GITHUB_ENV`; `.bazelrc` forwards them into each test.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
@@ -423,8 +423,8 @@ container a pid 1 that reaps the browsers' orphans, which four stacks of them ma
 This job runs no `go` command, directly or through a script: the binaries job builds every binary
 the suite's scripts would have built and hands them over in one artifact. This job pins no
 `defaults.run.shell`, so a `run:` that names no `shell:` is executed by `sh -e {0}`, not bash, as
-each step's log shows, and must stay POSIX. The step that tests the shard target by name
-uses `shell: bash` and delegates label construction to `.github/scripts/dispatch-browser-shard-by-name.sh`;
+each step's log shows, and must stay POSIX.
+The runtime-input projection step uses `shell: bash` for its here-string; the by-name shard step also uses `shell: bash` and delegates label construction to `.github/scripts/dispatch-browser-shard-by-name.sh`;
 the alone job's step still builds its label with bash's `${VAR//-/_}`, which `sh` refuses.
 A script a step calls runs in the shell its own first line names, out of reach of that `-e`: the suite's,
 PostgreSQL's, record and readiness scripts carry `#!/usr/bin/env bash`.

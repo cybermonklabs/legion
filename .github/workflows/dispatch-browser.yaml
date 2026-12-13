@@ -248,6 +248,7 @@ jobs:
         run: echo "DISPATCH_E2E_LEGACY_WEB_DIST=$GITHUB_WORKSPACE/packages/dispatch/out/dispatch-e2e-legacy-dashboard-${{ steps.legacy.outcome == 'success' && '1' || '2' }}/web" >> "$GITHUB_ENV"
       - name: Declare the browser runtime inputs
         id: browser-inputs
+        shell: bash
         env:
           CONNECTIONS: &connections ${{ needs.binaries.outputs.connections }}
           BROWSER_IMAGE: *browser_image

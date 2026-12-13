@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Exercise the real shard wrapper, run-identity reader, readiness script and one-collection
-# preparation/check.
+# Exercise the real tool wrapper, checkout runner, shard suite, run-identity reader, readiness
+# script and one-collection preparation/check.
 # Only their executable boundaries are stand-ins: no browser, Postgres, SeaweedFS or network
 # runs here. The stand-in store and browser are real owned processes, so signals and cleanup
 # are exercised rather than inferred from source text. This is not browser/runtime proof.
 # The record/restoration harness runs this companion. Run its entry point from the root:
 # bash .github/scripts/dispatch-browser-shard-record.test.sh
+# Pass --tools-wrapper-only to run the tool activation and wrapped-command boundary cases alone.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -34,13 +35,21 @@ fixture() {
   local dir="$work/$1"
   mkdir -p "$dir/repo/.github/scripts" "$dir/repo/packages/dispatch" \
     "$dir/repo/packages/envoy/internal/tests3" "$dir/repo/scripts/e2e/lib" \
-    "$dir/bin" "$dir/temp" "$dir/outputs" "$dir/control"
+    "$dir/bin" "$dir/temp" "$dir/outputs" "$dir/control" "$dir/testtmp" \
+    "$dir/runfiles/_main/bazel/sh" "$dir/runfiles/_main/bazel/tools" \
+    "$dir/runfiles/declared/bun" "$dir/runfiles/declared/postgresql"
   cp "$script_dir/dispatch-browser-shard-suite.sh" \
     "$script_dir/dispatch-browser-shard-record.sh" \
     "$script_dir/dispatch-browser-wait-for-store.sh" \
     "$script_dir/dispatch-browser-run-identity.sh" "$dir/repo/.github/scripts/"
   cp "$repo/packages/envoy/internal/tests3/one-collection.sh" "$dir/repo/packages/envoy/internal/tests3/"
   cp "$repo/scripts/e2e/lib/process-tree.sh" "$dir/repo/scripts/e2e/lib/"
+  cp "$repo/bazel/tools/with-tools.sh" "$dir/runfiles/_main/bazel/tools/"
+  cp "$repo/bazel/sh/checkout.sh" "$dir/runfiles/_main/bazel/sh/"
+  : > "$dir/repo/.bazelrc"
+  ln -s "$dir/repo/.bazelrc" "$dir/runfiles/_main/.bazelrc"
+  printf '#!/usr/bin/env bash\nexit 93\n' > "$dir/bin/bun"
+  printf '#!/usr/bin/env bash\nexit 94\n' > "$dir/runfiles/declared/postgresql/psql"
   cat > "$dir/repo/.github/scripts/dispatch-browser-samples.sh" <<'STANDIN'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -170,11 +179,13 @@ case "$MODE:$1" in
 esac
 exec "$REAL_SETSID" "$@"
 STANDIN
-  cat > "$dir/bin/bun" <<'STANDIN'
+  cat > "$dir/runfiles/declared/bun/bun" <<'STANDIN'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$1" = x ] && [ "$2" = playwright ] && [ "$3" = test ] || exit 2
 printf '%s\n' "$*" > "$CONTROL/browser.args"
+printf '%s\n' "$(command -v bun)|$(command -v psql)|$PGBIN" > "$CONTROL/browser.tools"
+printf '%s\n' "$PWD|$PWTEST_CACHE_DIR" > "$CONTROL/browser.checkout"
 printf '%s\n' "${GITHUB_RUN_ID-unset}|${GITHUB_RUN_ATTEMPT-unset}|${GITHUB_JOB-unset}|${RUNNER_NAME-unset}|${GITHUB_SHA-unset}|${OTHER-unset}" \
   > "$CONTROL/browser.identity"
 printf '%s\n' "$DISPATCH_E2E_FILE_STORE_BUCKET" > "$CONTROL/bucket"
@@ -230,7 +241,9 @@ if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid"
 fi
 STANDIN
   chmod +x "$dir/bin/"* "$dir/repo/.github/scripts/"*.sh \
-    "$dir/repo/packages/envoy/internal/tests3/one-collection.sh"
+    "$dir/repo/packages/envoy/internal/tests3/one-collection.sh" \
+    "$dir/runfiles/_main/bazel/sh/checkout.sh" "$dir/runfiles/_main/bazel/tools/with-tools.sh" \
+    "$dir/runfiles/declared/bun/bun" "$dir/runfiles/declared/postgresql/psql"
   echo "$dir"
 }
 
@@ -241,17 +254,21 @@ start_suite() {
   case "$mode" in
     preparation-timeout) clock_env=(BASH_ENV="$dir/clock.sh") ;;
   esac
-  # As the target does: Bazel passes none of the five identity fields, and the command starts
-  # with the reader that exports them from the file the job recorded.
+  # Per-run identity comes from the reader, not Bazel's environment or the tool wrapper.
   (
     cd "$dir/repo/packages/dispatch"
     exec env -u DISPATCH_E2E_LEGACY_WEB_DIST -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT -u GITHUB_JOB \
-      -u RUNNER_NAME -u GITHUB_SHA -u OTHER --default-signal=INT,QUIT \
+      -u RUNNER_NAME -u GITHUB_SHA -u OTHER -u LEGION_TOOL_FILES \
+      -u LEGION_BUN_CHECKOUT_INSTALL -u LEGION_BUN_CHECKOUT_TOOL --default-signal=INT,QUIT \
       PATH="$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" LANE="$lane" \
+      TEST_SRCDIR="$dir/runfiles" TEST_TMPDIR="$dir/testtmp" \
+      LEGION_TOOL_PATH="declared/bun/bun declared/postgresql/psql" \
+      LEGION_TOOL_DIRS=PGBIN PGBIN=declared/postgresql/psql \
+      LEGION_WRAPPED_TEST="${4:-_main/bazel/sh/checkout.sh}" DISPATCH_E2E_PG_CONNECTIONS=100 \
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
       RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
       "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
-      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-run-identity.sh" bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" 1 "$LANE" 100 6'
+      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh 1 "$LANE" '\''${DISPATCH_E2E_PG_CONNECTIONS}'\'' 6'
   ) > "$dir/log" 2>&1 &
   wrapper=$!
 }
@@ -287,6 +304,10 @@ for lane in full pull-request references; do
   start_suite "$dir" success "$lane"
   finish_suite "$dir"
   check 'succeeds' "$(is "$status" 0)"
+  check 'activates the declared Bun and PostgreSQL clients before running rows' \
+    "$(is "$(cat "$dir/control/browser.tools")" "$dir/runfiles/declared/bun/bun|$dir/runfiles/declared/postgresql/psql|$dir/runfiles/declared/postgresql")"
+  check 'runs rows from the checkout with a private Playwright transform cache' \
+    "$(is "$(cat "$dir/control/browser.checkout")" "$dir/repo/packages/dispatch|$dir/testtmp/playwright-transform-cache")"
   check 'gives the browser run the identity the job recorded, and no other name' \
     "$(is "$(cat "$dir/control/browser.identity")" "run-$lane|2|shard|GitHub Actions 7|sha-$lane|unset")"
   check 'stops its store' "$(stopped "$dir/control/store.pid")"
@@ -314,6 +335,20 @@ for lane in full pull-request references; do
   check 'retains the volume and Raft settings' "$(contains "$(cat "$dir/control/store.args")" '-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 -master.raftHashicorp -master.raftBootstrap')"
   check 'checks both readiness and completed-suite storage' "$(is "$(grep -c '^collection.list$' "$dir/control/store.commands")" 3)"
 done
+
+echo 'case: a missing wrapped executable fails before starting the store or rows'
+dir=$(fixture missing-wrapped-test)
+start_suite "$dir" success pull-request _main/missing-test
+finish_suite "$dir"
+check 'returns the missing-runfile status' "$(is "$status" 2)"
+check 'names the missing wrapped executable' "$(contains "$out" 'no runfile _main/missing-test')"
+check 'starts no store' "$([ ! -e "$dir/control/store.pid" ] && echo true || echo false)"
+check 'runs no rows' "$([ ! -e "$dir/control/browser.args" ] && echo true || echo false)"
+
+if [ "${1:-}" = --tools-wrapper-only ]; then
+  summary 'dispatch-browser shard tool activation and wrapped execution'
+  exit 0
+fi
 
 for mode in suite-failure growth failed-growth prepare-failure readiness-failure dead-store outside-store store-dies; do
   echo "case: $mode fails without losing the original status or diagnostic log"
@@ -373,17 +408,7 @@ for phase in browser preparation; do
   for signal in TERM HUP INT; do
     echo "case: $signal during $phase stops only this execution and keeps diagnostics"
     dir=$(fixture "$phase-$signal")
-    # Start in the foreground of a fresh shell with default signal dispositions, as Bazel does.
-    # Bash's own asynchronous-list INT ignore must not keep the test from reaching the wrapper.
-    (
-      cd "$dir/repo/packages/dispatch"
-      exec "$real_timeout" --kill-after=5s 50s env --default-signal=INT,QUIT PATH="$dir/bin:$PATH" CONTROL="$dir/control" \
-        MODE="signal-$phase" REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" RUNNER_TEMP="$dir/temp" \
-        GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
-        DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy" \
-        bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" 1 full 100 6'
-    ) > "$dir/log" 2>&1 &
-    wrapper=$!
+    start_suite "$dir" "signal-$phase" full
     await_file "$dir/control/$phase.ready"
     if [ "$phase" = preparation ]; then
       check 'recognizes in-flight preparation as running' "$(is "$(stopped "$dir/control/preparation.pid")" false)"
