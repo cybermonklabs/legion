@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// fixtureCommentInput imports a historical creation. Replies name source identities; anchors use
-// ordinary selection rules. The source event and mention target/mode facts remain, but no current
-// role is resolved and no delivery is owed. Resolution remains a separate ordinary operation.
+// fixtureCommentInput imports a historical comment, including its source resolution metadata.
+// Replies name source identities; anchors use ordinary selection rules. Mention target/mode
+// facts remain, but no current role is resolved and no delivery is owed.
 type fixtureCommentInput struct {
 	Issue    *string                 `json:"issue"`
 	Artifact *string                 `json:"artifact"`
@@ -38,6 +38,9 @@ type fixtureCommentRecord struct {
 	Turn         *string            `json:"turn"`
 	Anchor       *model.AnchorInput `json:"anchor"`
 	HandedBack   bool               `json:"handed_back"`
+	Resolved     bool               `json:"resolved"`
+	ResolvedBy   *model.Actor       `json:"resolved_by"`
+	ResolvedAt   *time.Time         `json:"resolved_at"`
 }
 
 // fixtureCommentWrite is private to the authenticated fixture boundary. Ordinary inputs cannot
@@ -49,6 +52,9 @@ type fixtureCommentWrite struct {
 	CreatedAt                  time.Time
 	ReplyTo, AskID             *string
 	HandedBack                 bool
+	Resolved                   bool
+	ResolvedBy                 *model.Actor
+	ResolvedAt                 *time.Time
 	Allocated                  []string
 	Unresolved                 []docs.ImportedReference
 }
@@ -85,6 +91,28 @@ func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *f
 	item, err := readFixtureItem("comment", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceBody, &row.SourceSHA256)
 	if err != nil {
 		return commentInput{}, nil, err
+	}
+	// Resolution columns were added after resolved, so either historical metadata column may
+	// legitimately be NULL. Never fill it with the importer or its clock.
+	if !row.Resolved && (row.ResolvedBy != nil || row.ResolvedAt != nil) {
+		return commentInput{}, nil, errorf(apicode.ArtifactInput, "an unresolved comment carries no resolved_by or resolved_at")
+	}
+	if row.ResolvedBy != nil {
+		actor, err := validateFixtureActor("comment.resolved_by", *row.ResolvedBy)
+		if err != nil {
+			return commentInput{}, nil, err
+		}
+		row.ResolvedBy = &actor
+	}
+	if row.ResolvedAt != nil {
+		if err := validateFixtureTime("comment.resolved_at", *row.ResolvedAt); err != nil {
+			return commentInput{}, nil, err
+		}
+		if row.ResolvedAt.Before(item.CreatedAt) {
+			return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment.resolved_at must not precede comment.created_at")
+		}
+		at := row.ResolvedAt.UTC()
+		row.ResolvedAt = &at
 	}
 	source, id, digest := item.SourceID, item.ID, item.SourceSHA256
 	preassigned, err := readPreassignedMap(input.IDs)
@@ -138,6 +166,7 @@ func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *f
 	return comment, &fixtureCommentWrite{
 		ID: id, SourceID: source, Author: item.Author, CreatedAt: item.CreatedAt, HandedBack: row.HandedBack,
 		SourceSHA256: digest, ReplyTo: replyTo, AskID: askID, Allocated: preassigned.allocated, Unresolved: unresolved,
+		Resolved: row.Resolved, ResolvedBy: row.ResolvedBy, ResolvedAt: row.ResolvedAt,
 	}, nil
 }
 

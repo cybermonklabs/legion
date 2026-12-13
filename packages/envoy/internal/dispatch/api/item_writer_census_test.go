@@ -107,6 +107,8 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_actions.go": {
 		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
+		"queueCommentResolution": "the comment's owner lock, held by ordinary resolution " +
+			"(commentActionAs, lockedComment) or fixture creation (writeComment, lockCommentOwner)",
 		"recordOrphanedCommentAnchor": "the comment's owner lock, which both its callers hold " +
 			"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
 		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
@@ -120,6 +122,12 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
+	},
+	"internal/dispatch/api/fixture_comment_import.go": {
+		"queueHandBack": "the owner's lock writeComment takes in the reply's transaction " +
+			"(beginCommentWrite, lockCommentOwner). describeAsk admits only an ask whose issue_key " +
+			"and artifact_id are that owner's, so store.OwnerOf names the same lock for the ask, " +
+			"and validateThread holds the hand-back to that ask",
 	},
 	"internal/dispatch/api/fixture_message_import.go": {
 		"writeFixtureMessage": "the issue's owner lock, taken first in the transaction it opens " +
@@ -583,7 +591,13 @@ const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entr
 // it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
 	// Writers whose statements run in a transaction some other writer opened and locked.
-	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
+	"internal/dispatch/api/comment_actions.go": {
+		"recordOrphanedCommentAnchor": itemRowCallersTransaction,
+		"queueCommentResolution":      itemRowCallersTransaction,
+	},
+	"internal/dispatch/api/fixture_comment_import.go": {
+		"queueHandBack": itemRowCallersTransaction,
+	},
 	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},
 	"internal/dispatch/api/post_history.go":    {"queueDeletedPostSettlement": itemRowCallersTransaction},
 	"internal/dispatch/docs/anchor_refresh.go": {"refreshAnchors": itemRowCallersTransaction},

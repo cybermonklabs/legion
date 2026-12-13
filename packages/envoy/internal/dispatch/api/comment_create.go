@@ -1115,6 +1115,17 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
+	if fixture != nil && fixture.Resolved {
+		// Queue the shared resolution mutation after the insert, before projecting the mark or
+		// building comment.created. The creation event records the complete source state:
+		// there is no separate resolution act whose missing actor or time must be invented. An
+		// unresolved source needs no write: the insert leaves resolved false and both metadata
+		// columns null, and request refuses metadata on an unresolved source.
+		if err := queueCommentResolution(ledger, &comment, fixture.ResolvedBy, fixture.ResolvedAt); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	waitingOn := threadTarget.waitingOnAfter(turn)
 	if comment.Anchor != nil {
 		s.registerCommentAnchor(ledger, comment, actor, false)
@@ -1127,11 +1138,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	var reopenedArtifactName string
 	if replyRoot != nil {
 		root := *replyRoot
-		// A reply reopens a resolved root, except a decided suggestion's: accepting or rejecting
-		// it is final, so the reply joins the thread and leaves who decided it, and when, as they
-		// were.
+		// An ordinary reply reopens a resolved root, except a decided suggestion's. A fixture
+		// reply imports history, not a new act: keep the root's own source resolution state.
 		decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
-		if root.Resolved && !decided {
+		if fixture == nil && root.Resolved && !decided {
 			if err := queueExec(ledger, `
 				update comments
 				set resolved = false, resolved_by = null, resolved_at = null
@@ -1291,8 +1301,8 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
 	if fixture != nil {
-		// History, graph causality and local feed/Inbox state are committed. There was no
-		// resolution, pending attempt, fallback, recovery point or immediate sender work.
+		// History, graph causality and local feed/Inbox state are committed. No listener lookup,
+		// pending attempt, fallback, recovery point or immediate sender work was created.
 		WriteJSON(w, http.StatusCreated, fixture.receipt(comment))
 		return
 	}

@@ -241,7 +241,27 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 	requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], approval)
 	comment := fixtureCommentBody(issue.Key, "[@Planner](dispatch://agent/s1) and [@HistoricalRole](dispatch://role/fixture-missing), read the source record.")
 	comment.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("Selected source words.")}
-	created := requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], comment)
+	comment.Comment.Resolved, comment.Comment.ResolvedBy, comment.Comment.ResolvedAt = true, &fixtureAlice, new(importTime(5, 0))
+	// Cancel the import's request once its real HTTP response commits. Subsequent recovery uses
+	// fresh contexts, so the no-send policy cannot depend on a still-live request context.
+	requestCtx, cancelImport := context.WithCancel(t.Context())
+	defer cancelImport()
+	wire, err := json.Marshal(comment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, fixtureCommentPaths[0], strings.NewReader(string(wire))).WithContext(requestCtx)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("Idempotency-Key", uuid.NewString())
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("resolved historical import: %d %s", response.Code, response.Body.String())
+	}
+	created := decodeBody[fixtureCommentReceipt](t, response)
+	cancelImport()
+	requireFixtureCommentResolution(t, created.Comment, comment.Comment)
 	if len(created.Comment.Mentions) != 2 || len(created.Comment.Deliveries) != 0 {
 		t.Fatalf("historical comment lost target facts or invented deliveries: %+v", created.Comment)
 	}
@@ -250,6 +270,10 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 			t.Fatalf("historical target was resolved against today's runtime: %+v", mention)
 		}
 	}
+	nullable := fixtureCommentBody(issue.Key, "[@Planner](dispatch://agent/s1), a resolved source without resolver or time.")
+	nullable.Comment.Resolved = true
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[1], nullable)
+	commentIDs := []string{comment.Comment.ID, nullable.Comment.ID}
 	message := fixtureMessageBody(issue.Key, "[@Planner](dispatch://agent/s1), this is a historical message.")
 	message.Message.Target = new("session:s1")
 	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], message)
@@ -257,7 +281,7 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 	reason := "The source retracted its result."
 	result.Retraction = &fixtureResultRetraction{SourceReason: &reason, SourceSHA256: fixtureDigest([]byte(reason)), Actor: fixtureBob, CreatedAt: importTime(5, 0)}
 	requireFixtureItem[fixtureResultReceipt](t, handler, fixtureResultPaths[0], result)
-	ids := slices.Concat(artifact.IDs, approval.IDs, comment.IDs, message.IDs, result.IDs)
+	ids := slices.Concat(artifact.IDs, approval.IDs, comment.IDs, nullable.IDs, message.IDs, result.IDs)
 	for _, path := range fixtureCompletePaths {
 		response := dispatchRequest(t, handler, http.MethodPost, path, fixtureCompleteInput{IDs: ids}, "alice")
 		if response.Code != http.StatusOK || !decodeBody[fixtureCompleteReceipt](t, response).Complete {
@@ -267,6 +291,10 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 	// Exercise the normal subsequent reconciliation paths too, not just the import response.
 	forceFixtureSettlement(t, database, documents, issue.Key, artifact.Artifact.ID)
 	forceFixtureSettlement(t, database, documents, issue.Key, verification.Artifact.ID)
+	forceFixtureSettlement(t, database, documents, issue.Key, issue.PrimaryArtifactID)
+	if err := documents.ResumeOwedSettlementsForTest(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if _, err := documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
 			t.Fatal(err)
@@ -280,6 +308,7 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 	}
 	// Local event/Inbox derivation and ordinary reads remain intact.
 	read := readThreadComment(t, handler, comment.Comment.ID)
+	requireFixtureCommentResolution(t, read, comment.Comment)
 	if read.Body != *comment.Comment.SourceBody || len(read.Mentions) != 2 || len(read.Deliveries) != 0 {
 		t.Fatalf("historical local comment read = %+v", read)
 	}
@@ -329,14 +358,16 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 		}
 		var deliveries, fallbacks, recoveries, messageDeliveries int
 		if err := database.Pool.QueryRow(t.Context(), `
-			select (select count(*) from comment_deliveries where comment_id = $1::uuid),
-			       (select count(*) from comment_fallback_copies where comment_id = $1::uuid),
-			       (select count(*) from request_keys where recovery->>'comment_id' = $1::text),
+			select (select count(*) from comment_deliveries where comment_id::text = any($1::text[])),
+			       (select count(*) from comment_fallback_copies where comment_id::text = any($1::text[])),
+			       (select count(*) from request_keys where recovery->>'comment_id' = any($1::text[])),
 			       (select count(*) from message_deliveries where message_id = $2::uuid)
-		`, comment.Comment.ID, message.Message.ID).Scan(&deliveries, &fallbacks, &recoveries, &messageDeliveries); err != nil ||
+		`, commentIDs, message.Message.ID).Scan(&deliveries, &fallbacks, &recoveries, &messageDeliveries); err != nil ||
 			deliveries != 0 || fallbacks != 0 || recoveries != 0 || messageDeliveries != 0 {
 			t.Fatalf("%s: historical obligations: comment deliveries=%d fallbacks=%d recoveries=%d message deliveries=%d (%v)", phase, deliveries, fallbacks, recoveries, messageDeliveries, err)
 		}
+		requireFixtureCommentResolution(t, readThreadComment(t, handler, comment.Comment.ID), comment.Comment)
+		requireFixtureCommentResolution(t, readThreadComment(t, handler, nullable.Comment.ID), nullable.Comment)
 	}
 	assertIsolated("after import, completion and document/index reconciliation")
 	ordinary := createThreadComment(t, handler, issue.Key, map[string]any{"body": "[@Planner](dispatch://agent/s1), this ordinary comment must deliver."}, "alice")
@@ -350,8 +381,10 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 	}
 	publisher := &recordingOutboxPublisher{}
 	runOutboxUntilSettled(t, deps, publisher, issue.Key, comment.Comment.ID)
-	if topics := publisher.topicsAbout(t, comment.Comment.ID); len(topics) != 0 {
-		t.Fatalf("outbox sent historical comment to %v", topics)
+	for _, id := range commentIDs {
+		if topics := publisher.topicsAbout(t, id); len(topics) != 0 {
+			t.Fatalf("outbox sent historical comment %s to %v", id, topics)
+		}
 	}
 	if topics := publisher.topicsAbout(t, ordinary.ID); len(topics) == 0 {
 		t.Fatal("ordinary outbox control published nothing")
@@ -360,7 +393,7 @@ func TestFixtureImportIsolationSurvivesCompletionAndDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopMentionSender(t, stop, served.mentions)
-	assertIsolated("after outbox, mention sweep and sender drain")
+	assertIsolated("after request cancellation, settlement recovery, outbox, mention sweep and sender drain")
 	if len(sends()) != 1 {
 		t.Fatalf("completion/drain sent historical work: %v", sends())
 	}

@@ -519,6 +519,28 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	return s.queueEvent(ledger, event)
 }
 
+// queueCommentResolution marks the comment resolved and updates the comment used by the caller's
+// mark projection and event. The caller holds the owner lock and chooses attribution and time:
+// ordinary resolution uses its actor and Ledger.Now; fixture creation keeps source values,
+// including NULLs, on the same ledger as its insert and historical comment.created.
+func queueCommentResolution(ledger *docs.Ledger, comment *model.Comment, by *model.Actor, at *time.Time) error {
+	var resolver any
+	if by != nil {
+		encoded, err := encodeJSON(*by)
+		if err != nil {
+			return err
+		}
+		resolver = encoded
+	}
+	if err := queueExec(ledger, `
+		update comments set resolved = true, resolved_by = $2, resolved_at = $3 where id = $1
+	`, comment.ID, resolver, at); err != nil {
+		return err
+	}
+	comment.Resolved, comment.ResolvedBy, comment.ResolvedAt = true, by, timestampPtr(at)
+	return nil
+}
+
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
@@ -569,11 +591,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	projectionKind := ""
 	eventType := "comment.resolved"
-	resolvedBy, err := encodeJSON(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	// Everything up to Commit is the read phase (Docs.Join): this route and the document operations
 	// queue their writes on the ledger, in the order made, and Commit sends them as one batch.
 	// resolved_at is the transaction's now(), which the queued update writes, read here so the
@@ -596,17 +613,10 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueExec(ledger, `
-			update comments
-			set resolved = true, resolved_by = $2, resolved_at = $3
-			where id = $1
-		`, comment.ID, resolvedBy, resolvedAt); err != nil {
+		if err := queueCommentResolution(ledger, &comment, &actor, &resolvedAt); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		comment.Resolved = true
-		comment.ResolvedBy = &actor
-		comment.ResolvedAt = timestampPtr(&resolvedAt)
 	case "accept", "reject":
 		// Both move the suggestion's replacement text into the document, and the delete cleared
 		// that text with the body, so neither has anything left to move. It is refused before
@@ -697,6 +707,11 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 		resolvedAt, err := ledger.Now(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		resolvedBy, err := encodeJSON(actor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

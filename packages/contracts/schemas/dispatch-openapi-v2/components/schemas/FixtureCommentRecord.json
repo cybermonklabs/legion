@@ -41,6 +41,26 @@
         "string"
       ]
     },
+    "resolved": {
+      "type": "boolean"
+    },
+    "resolved_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "source_body": {
       "type": [
         "null",

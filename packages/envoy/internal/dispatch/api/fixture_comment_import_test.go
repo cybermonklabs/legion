@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -308,7 +309,7 @@ func TestFixtureCommentImportKeepsAnchorsNestedRepliesAndAskTurns(t *testing.T) 
 	if askRead.Code != http.StatusOK || len(thread.Replies) != 2 || thread.Replies[0].ID != underAsk.Comment.ID || thread.Replies[1].ID != clarification.Comment.ID {
 		t.Fatalf("ask thread consumer = %d %s, want both chosen replies", askRead.Code, askRead.Body.String())
 	}
-	// Resolution is intentionally the existing operation, not source-history injection.
+	// A later explicit resolution is an ordinary act, separate from the source state import.
 	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+root.Comment.ID+"/resolve", map[string]any{}, "alice")
 	if resolved.Code != http.StatusOK || !readThreadComment(t, handler, root.Comment.ID).Resolved {
 		t.Fatalf("ordinary resolve of the imported root = %d %s", resolved.Code, resolved.Body.String())
@@ -364,7 +365,33 @@ func TestFixtureCommentImportRefusesInvalidMetadataAndUnknownMembersAtomically(t
 		{"nested target body", func(b map[string]any) { b["comment"].(map[string]any)["body"] = "Caller target text" }, apicode.InvalidJSON},
 		{"nested actor", func(b map[string]any) { b["comment"].(map[string]any)["author"].(map[string]any)["unexpected"] = true }, apicode.InvalidJSON},
 		{"nested map", func(b map[string]any) { b["ids"].([]any)[0].(map[string]any)["unexpected"] = true }, apicode.InvalidJSON},
-		{"resolution", func(b map[string]any) { b["comment"].(map[string]any)["resolved"] = true }, apicode.InvalidJSON},
+		{"resolution type", func(b map[string]any) { b["comment"].(map[string]any)["resolved"] = "true" }, apicode.InvalidJSON},
+		{"unresolved resolver", func(b map[string]any) { b["comment"].(map[string]any)["resolved_by"] = fixtureAlice }, apicode.ArtifactInput},
+		{"unresolved time", func(b map[string]any) { b["comment"].(map[string]any)["resolved_at"] = importTime(5, 0) }, apicode.ArtifactInput},
+		{"resolver kind", func(b map[string]any) {
+			row := b["comment"].(map[string]any)
+			row["resolved"], row["resolved_by"] = true, map[string]any{"kind": "nobody", "id": "resolver"}
+		}, apicode.ArtifactInput},
+		{"resolver id", func(b map[string]any) {
+			row := b["comment"].(map[string]any)
+			row["resolved"], row["resolved_by"] = true, map[string]any{"kind": "user", "id": " "}
+		}, apicode.ArtifactInput},
+		{"nested resolver", func(b map[string]any) {
+			row := b["comment"].(map[string]any)
+			row["resolved"], row["resolved_by"] = true, map[string]any{"kind": "user", "id": "resolver", "quiet": true}
+		}, apicode.InvalidJSON},
+		{"resolution before creation", func(b map[string]any) {
+			row := b["comment"].(map[string]any)
+			row["resolved"], row["resolved_at"] = true, importTime(3, 0)
+		}, apicode.ArtifactInput},
+		{"resolution submicrosecond", func(b map[string]any) {
+			row := b["comment"].(map[string]any)
+			row["resolved"], row["resolved_at"] = true, importTime(5, 0).Add(time.Nanosecond)
+		}, apicode.ArtifactInput},
+		{"resolution zero time", func(b map[string]any) {
+			row := b["comment"].(map[string]any)
+			row["resolved"], row["resolved_at"] = true, time.Time{}
+		}, apicode.ArtifactInput},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			input := fixtureCommentBody(issue.Key, "Strict source text.")
@@ -476,21 +503,43 @@ func TestFixtureCommentImportKeepsBothHookGuardsAndAuthenticationBeforeDecoding(
 // node, row, mark, references and events have all been queued and run, inside the real route.
 func TestFixtureCommentImportRollsBackAllFactsOnCommitFailure(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, documentTestHooks: true, settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "COPY", "Atomic mapped creation", "A selected quote.\n")
-	input := fixtureCommentBody(issue.Key, "This transaction is refused after its writes.")
-	input.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("selected quote")}
-	served.beforeCommentCommit = func(context.Context, []model.Event) error { return errors.New("fixture rollback control") }
-	before := fixtureState(t, database)
-	response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], input, "alice")
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("injected rollback = %d %s, want 500", response.Code, response.Body.String())
+	for _, path := range fixtureCommentPaths {
+		t.Run(path, func(t *testing.T) {
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, documentTestHooks: true, settle: time.Hour})
+			issue := createInteractionIssue(t, handler, "COPY", "Atomic mapped creation", "A selected quote.\n")
+			input := fixtureCommentBody(issue.Key, "This transaction is refused after its writes.")
+			input.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("selected quote")}
+			input.Comment.Resolved, input.Comment.ResolvedBy, input.Comment.ResolvedAt = true, &fixtureAlice, new(importTime(5, 0))
+			served.beforeCommentCommit = func(_ context.Context, events []model.Event) error {
+				seen := false
+				for _, event := range events {
+					if payload, ok := event.Payload.(model.CommentEventPayload); ok && payload.ID == input.Comment.ID {
+						seen = true
+						requireFixtureCommentResolution(t, payload.Comment, input.Comment)
+						if !event.SkipPublication {
+							t.Error("the uncommitted resolved fixture event is dispatchable")
+						}
+					}
+				}
+				if !seen {
+					t.Error("the rollback control reached no resolved historical creation event")
+				}
+				return errors.New("fixture rollback control")
+			}
+			before := fixtureState(t, database)
+			response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+			if response.Code != http.StatusInternalServerError {
+				t.Fatalf("injected rollback = %d %s, want 500", response.Code, response.Body.String())
+			}
+			if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
+				t.Fatalf("rollback left facts: before %v after %v", before, after)
+			}
+			served.beforeCommentCommit = nil
+			receipt := requireFixtureItem[fixtureCommentReceipt](t, handler, path, input)
+			requireFixtureCommentResolution(t, receipt.Comment, input.Comment)
+			requireFixtureCommentResolution(t, readThreadComment(t, handler, input.Comment.ID), input.Comment)
+		})
 	}
-	if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
-		t.Fatalf("rollback left facts: before %v after %v", before, after)
-	}
-	served.beforeCommentCommit = nil
-	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], input)
 }
 
 // Control: use fixture metadata on the ordinary nil branch, or add an id/creation override to
@@ -783,5 +832,177 @@ func TestFixtureHandedBackReplyRequiresItsApprovalThreadAndRollsBackAtomically(t
 	var handedBack, thread string
 	if err := database.Pool.QueryRow(t.Context(), `select a.handed_back_reply_id::text, c.ask_id::text from asks a join comments c on c.id = a.handed_back_reply_id where a.id = $1::uuid`, ask.Ask.ID).Scan(&handedBack, &thread); err != nil || handedBack != receipt.ID || thread != ask.Ask.ID {
 		t.Fatalf("hand-back=%s thread=%s (%v), want reply %s in ask %s", handedBack, thread, err, receipt.ID, ask.Ask.ID)
+	}
+}
+
+func requireFixtureCommentResolution(t *testing.T, got model.Comment, source fixtureCommentRecord) {
+	t.Helper()
+	if got.Resolved != source.Resolved || !reflect.DeepEqual(got.ResolvedBy, source.ResolvedBy) ||
+		deref(got.ResolvedAt) != deref(timestampPtr(source.ResolvedAt)) ||
+		(got.ResolvedAt == nil) != (source.ResolvedAt == nil) {
+		t.Fatalf("resolution = resolved:%t by:%+v at:%v, want source resolved:%t by:%+v at:%v",
+			got.Resolved, got.ResolvedBy, got.ResolvedAt, source.Resolved, source.ResolvedBy, source.ResolvedAt)
+	}
+}
+
+// Controls: omit the shared queued resolution mutation, fill missing metadata from the caller
+// or clock, publish historical events, or create a version while projecting the resolved mark.
+func TestFixtureCommentImportPreservesResolutionStateAndNullableMetadata(t *testing.T) {
+	t.Parallel()
+	resolver := model.Actor{Kind: "user", ID: "historical-resolver", Proven: true,
+		Act: &model.ActorAct{Session: "historical-resolving-session", SessionProven: true}}
+	at := importTime(5, 17)
+	for _, path := range fixtureCommentPaths {
+		for _, state := range []struct {
+			name     string
+			resolved bool
+			by       *model.Actor
+			at       *time.Time
+		}{
+			{"open", false, nil, nil},
+			{"resolved", true, &resolver, &at},
+			{"no metadata", true, nil, nil},
+			{"only resolver", true, &resolver, nil},
+			{"only time", true, nil, &at},
+		} {
+			t.Run(path+"/"+state.name, func(t *testing.T) {
+				handler, database, documents := fixtureImportServer(t)
+				issue := createInteractionIssue(t, handler, "COPY", "Historical comment resolution", "A selected quote.\n")
+				input := fixtureCommentBody(issue.Key, "The resolved source record.")
+				input.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("selected quote")}
+				input.Comment.Resolved, input.Comment.ResolvedBy, input.Comment.ResolvedAt = state.resolved, state.by, state.at
+				before := documentVersions(t, handler, issue.PrimaryArtifactID)
+				eventClock := databaseNow(t, database.Pool)
+				receipt := requireFixtureItem[fixtureCommentReceipt](t, handler, path, input)
+				requireFixtureCommentResolution(t, receipt.Comment, input.Comment)
+				requireFixtureCommentResolution(t, readThreadComment(t, handler, input.Comment.ID), input.Comment)
+				if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, input.Comment.ID); projection["resolved"] != state.resolved {
+					t.Fatalf("imported mark resolution=%v, want source %t", projection["resolved"], state.resolved)
+				}
+				var nullBy, nullAt bool
+				if err := database.Pool.QueryRow(t.Context(), `
+					select resolved_by is null, resolved_at is null from comments where id = $1::uuid
+				`, input.Comment.ID).Scan(&nullBy, &nullAt); err != nil ||
+					nullBy != (state.by == nil) || nullAt != (state.at == nil) {
+					t.Fatalf("SQL NULL resolution metadata = %t/%t (%v), want %t/%t", nullBy, nullAt, err, state.by == nil, state.at == nil)
+				}
+				var payloadJSON []byte
+				var loggedAt time.Time
+				if err := database.Pool.QueryRow(t.Context(), `
+					select payload, created_at from events where type = 'comment.created' and payload->>'id' = $1
+				`, input.Comment.ID).Scan(&payloadJSON, &loggedAt); err != nil {
+					t.Fatal(err)
+				}
+				var payload model.CommentEventPayload
+				if err := json.Unmarshal(payloadJSON, &payload); err != nil {
+					t.Fatal(err)
+				}
+				requireFixtureCommentResolution(t, payload.Comment, input.Comment)
+				if !payload.CreatedAt.Equal(input.Comment.CreatedAt) || loggedAt.Before(eventClock) {
+					t.Fatalf("source creation=%s event clock=%s, want source %s and a local event since %s",
+						payload.CreatedAt, loggedAt, input.Comment.CreatedAt, eventClock)
+				}
+				requireFixtureEventsPublished(t, database, input.Comment.ID, 1)
+				forceFixtureSettlement(t, database, documents, issue.Key, issue.PrimaryArtifactID)
+				requireFixtureCommentResolution(t, readThreadComment(t, handler, input.Comment.ID), input.Comment)
+				if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, input.Comment.ID); projection["resolved"] != state.resolved {
+					t.Fatalf("settled mark resolution=%v, want source %t", projection["resolved"], state.resolved)
+				}
+				if after := documentVersions(t, handler, issue.PrimaryArtifactID); !reflect.DeepEqual(after, before) {
+					t.Fatalf("resolution import/settlement added a version: before=%+v after=%+v", before, after)
+				}
+			})
+		}
+	}
+}
+
+// Controls: replay an imported reply as an ordinary new reply, or stop ordinary replies from
+// reopening their root. No follow-up resolve may be needed to restore the source root's state.
+func TestFixtureCommentImportKeepsResolvedRootsWhenImportingHistoricalReplies(t *testing.T) {
+	t.Parallel()
+	for _, path := range fixtureCommentPaths {
+		t.Run(path, func(t *testing.T) {
+			handler, database, _ := fixtureImportServer(t)
+			issue := createInteractionIssue(t, handler, "COPY", "Historical resolved thread", "A selected quote.\n")
+			root := fixtureCommentBody(issue.Key, "The source's resolved root.")
+			root.Comment.Resolved, root.Comment.ResolvedBy, root.Comment.ResolvedAt = true, &fixtureAlice, new(importTime(5, 0))
+			root.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("selected quote")}
+			requireFixtureItem[fixtureCommentReceipt](t, handler, path, root)
+			reply := fixtureCommentBody(issue.Key, "The source's earlier reply.")
+			reply.Comment.ReplyTo, reply.Comment.Answers = &root.Comment.SourceID, &root.Comment.SourceID
+			reply.Comment.CreatedAt = importTime(4, 1)
+			reply.IDs = append(reply.IDs, root.IDs...)
+			requireFixtureItem[fixtureCommentReceipt](t, handler, path, reply)
+			requireFixtureCommentResolution(t, readThreadComment(t, handler, root.Comment.ID), root.Comment)
+			if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.Comment.ID); projection["resolved"] != true {
+				t.Fatalf("historical reply reopened its source root's mark: %+v", projection)
+			}
+			requireFixtureEventsPublished(t, database, root.Comment.ID, 1)
+			createThreadComment(t, handler, issue.Key, map[string]any{
+				"body": "A later explicit ordinary reply.", "reply_to": root.Comment.ID,
+			}, "alice")
+			root.Comment.Resolved, root.Comment.ResolvedBy, root.Comment.ResolvedAt = false, nil, nil
+			requireFixtureCommentResolution(t, readThreadComment(t, handler, root.Comment.ID), root.Comment)
+			if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.Comment.ID); projection["resolved"] != false {
+				t.Fatalf("ordinary reply did not reopen the imported root's mark: %+v", projection)
+			}
+			if actor := latestEventActor(t, database, issue.Key, "comment.reopened"); !actor.SameAs(fixtureAlice) {
+				t.Fatalf("ordinary reopen actor = %+v, want the explicit replier", actor)
+			}
+		})
+	}
+}
+
+// An import is historical, but a later explicit resolution is an authorized ordinary act.
+// Control: leak the historical policy into it, retain source resolver/time instead of the new
+// act, or remove ordinary routing to the retained source thread author.
+func TestFixtureCommentImportAllowsLaterExplicitResolution(t *testing.T) {
+	t.Parallel()
+	for index, path := range fixtureCommentPaths {
+		t.Run(path, func(t *testing.T) {
+			handler, database, deps := newTestServer(t, testServerOptions{
+				testHooks: true, documentTestHooks: true, settle: time.Hour,
+			})
+			issue := createInteractionIssue(t, handler, "COPY", "Explicit later resolution", "A selected quote.\n")
+			input := fixtureCommentBody(issue.Key, "A historically resolved source thread.")
+			input.Comment.Author = model.Actor{Kind: "session", ID: "s1"}
+			input.Comment.Resolved = true
+			input.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("selected quote")}
+			requireFixtureItem[fixtureCommentReceipt](t, handler, path, input)
+			requireFixtureEventsPublished(t, database, input.Comment.ID, 1)
+			clock := databaseNow(t, database.Pool)
+			method, ordinaryPath := http.MethodPost, "/api/v1/comments/"+input.Comment.ID+"/resolve"
+			body := map[string]any{}
+			if index == 1 {
+				method, ordinaryPath = http.MethodPut, "/api/v2/comments/"+input.Comment.ID+"/state"
+				body["state"] = "resolved"
+			}
+			response := dispatchRequest(t, handler, method, ordinaryPath, body, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("explicit ordinary resolution: %d %s", response.Code, response.Body.String())
+			}
+			stored := readThreadComment(t, handler, input.Comment.ID)
+			if !stored.Resolved || stored.ResolvedBy == nil || !stored.ResolvedBy.SameAs(fixtureAlice) || stored.ResolvedAt == nil {
+				t.Fatalf("explicit resolution lost its actor/time: %+v", stored)
+			}
+			at, err := time.Parse(time.RFC3339Nano, *stored.ResolvedAt)
+			if err != nil || at.Before(clock) || at.After(databaseNow(t, database.Pool)) {
+				t.Fatalf("explicit resolved_at=%v (%v), want the new transaction clock since %s", stored.ResolvedAt, err, clock)
+			}
+			var pending bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select published_at is null from events where type = 'comment.resolved' and payload->>'id' = $1
+			`, input.Comment.ID).Scan(&pending); err != nil || !pending {
+				t.Fatalf("explicit resolution event pending=%t (%v), want ordinary outbox admission", pending, err)
+			}
+			if actor := latestEventActor(t, database, issue.Key, "comment.resolved"); !actor.SameAs(fixtureAlice) {
+				t.Fatalf("explicit resolution event actor=%+v, want its authorized caller", actor)
+			}
+			publisher := &recordingOutboxPublisher{}
+			runOutboxUntilSettled(t, deps, publisher, issue.Key, input.Comment.ID)
+			if topics := publisher.topicsAbout(t, input.Comment.ID); !slices.Contains(topics, contracts.LegacyAgentSubject("s1")) {
+				t.Fatalf("explicit resolution topics=%v, want the retained historical author s1", topics)
+			}
+		})
 	}
 }

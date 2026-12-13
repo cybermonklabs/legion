@@ -18,9 +18,13 @@ body: |-
   retaining comment.created as non-dispatchable history at insertion. Derived mention targets and
   default modes remain, without current-role resolution, pending attempts, fallbacks, recovery
   obligations or immediate sends. Nested artifact/index/settlement events share that policy.
-  Ordinary comments and the issue-create scaffold retain ordinary delivery. Resolution remains a
-  separate ordinary operation. Anchors refuse an omitted current body as absent rather than invalid
-  Proof text. A fixture message-import hook
+  This policy covers fixture imports, not the loader's separate legacy ordinary-write replay.
+  Source resolved state and nullable resolver/time are stored atomically through the shared
+  resolution mutation and included in historical comment.created, without inventing a resolver
+  or event timestamp. Imported replies preserve their root's source resolution state.
+  Ordinary comments, later explicit resolution/replies and the issue-create scaffold retain
+  ordinary authorization and delivery. Anchors refuse an omitted current body as absent rather
+  than invalid Proof text. A fixture message-import hook
   stores issue messages and replies under their preassigned UUIDs with source authors and creation
   times at the initial node and row write, from source bodies checked against their digests, as
   historical records: it appends no event, opens no delivery attempt, keeps no recovery point and
@@ -35,6 +39,7 @@ body: |-
   source digests before deriving references, using historical reference timestamps, adding no
   document version and marking every imported event, including reviews, already published so the
   outbox never delivers it.
+  Prior-approved snapshots keep their source version, carries_version, timestamp and approver.
   Artifact-import events, including block-ask settlement and historical reference publication,
   also start published so the outbox never delivers them. Live event-log subscribers can still
   read committed import events. Block asks preserve source creation and decision times, verify and
