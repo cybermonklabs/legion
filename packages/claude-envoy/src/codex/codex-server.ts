@@ -1386,9 +1386,9 @@ function startCodexThreadRuntime(
         try {
           const bindingCurrent = await Promise.race([
             read(),
-            delay(TRANSCRIPT_CATCH_UP_MS, false, { signal }),
+            delay(TRANSCRIPT_CATCH_UP_MS, undefined, { signal }),
           ])
-          if (!bindingCurrent) {
+          if (bindingCurrent === undefined) {
             throw new Error("the Codex transcript is still being read")
           }
           return bindingCurrent
