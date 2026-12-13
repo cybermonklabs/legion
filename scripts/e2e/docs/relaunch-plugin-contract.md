@@ -46,7 +46,7 @@ The pair the daemon pins is the D pi-legion and the pi-envoy tarballs as the pac
 The pair the daemon's configuration names (`runtime.kubernetes.plugins`), which a stale claim's own launch spec carries and so does the Spawn of a fresh agent in place of a refused Resume, is a copy of the same two tarballs at paths of their own, so the start wrapper's install line says which pair a start installed.
 
 Every role runs Oh My Pi in an Oh My Pi home and profile of the run's own, with one model stand-in that answers every turn.
-Every role's memory overlay turns Hindsight on at a stand-in of the driver's own, which a row has hold the next recall past the daemon's wait for the turn.
+Every role's memory overlay turns Hindsight on at a stand-in of the driver's own, which a row has hold the recall of the next prompt carrying that row's marker past the daemon's wait for the turn.
 Every role's Dispatch URL names a front of the driver's own over the rig's Dispatch board stand-in (`dispatch_board_test.go`): it answers the reads the real plugins make beside the rig's work, `whoami`, open asks, delivered answers and an issue's references, graph and coverage, as Dispatch answers them for a board that holds no ask, answer, document or reference, and hands every other request to the board, which fails the test on a route it does not serve.
 With `prompt_failure_limit` at 1, that one acknowledged prompt that starts no turn retires the process, and the retirement keeps the claim's session, so its relaunch asks the runtime a Resume of that session.
 The rig's NATS comes from `internal/testnats`, which holds the server to nats-server 2.15.3 or later: on a host with Docker it starts `testnats.Image`, and elsewhere both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server of 2.15.3 or later.
@@ -63,6 +63,7 @@ The nats-server [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts 
 | the install | `legion/scratch/state/<slot>/legion-plugins/g<generation>/node_modules/@sjawhar/pi-{envoy,legion}` under the pod root, present with each `package.json` on a row that installs, with the earlier generation's directory the row planted removed by the install block, and absent on every other row |
 | the loaded plugins | the `package.json` each `--extension` root holds, and on a row that installs nothing, the image directory that root resolves to |
 | the registration | every `POST /legion/v1/claims/register`, kept with the daemon's answer by a recorder in front of the daemon's API that every role's `LEGION_DAEMON_URL` names, and `GET /legion/v1/operator/claims?token=` for the claim's `pluginContract`, `generation` and `session`; the first registration of the relaunched generation must be on D, and a later generation on D after a refusal is no pass |
+| the stale registration's refusal | the daemon's own `api: refused a claim request` line for the row's claim, request `register` and contract D-1; the relaunch can stop the registering process before the daemon's answer reaches the recorder |
 | the pod | its uid on the stand-in and its launcher starts |
 
 ## The rows
@@ -110,7 +111,7 @@ Its row in `.github/e2e-scripts.json` gives it 50 minutes, and the driver runs u
 
 ## Negative controls
 
-Each control reverts one part of the decision in a disposable copy of the pushed head and runs the same script; the targeted row fails at its named observation:
+Each control changes one thing in a disposable copy of the pushed head and runs the same script; the targeted row fails at its named observation:
 
 | Control | Row that fails |
 | :--- | :--- |
@@ -121,3 +122,5 @@ Each control reverts one part of the decision in a disposable copy of the pushed
 | keep the pair on a replaced pod | `replaced-pod`: an install directory in the new pod |
 | drop the guard that installs for a Resume alone | `Spawn`: an install directory |
 | install wherever the template records no contract | `no-record/configured-image`: an install directory |
+| return no refusal for a registration on an older contract once the relaunch it raises has run (`staleRegistration`, `internal/supervise/plugin.go`) | `stale-claim/explicit-pair` and `replaced-pod` at `stale`: the daemon writes no `api: refused a claim request` line for the claim on D-1 |
+| let the Hindsight stand-in hold a recall for its whole hold after the client has gone (`hindsightStandin.ServeHTTP`, `internal/daemon/busy_relaunch_live_test.go`) | the six rows a prompt failure retires, at `recall-held`: the recall ran its whole hold, so nothing shows that the retirement cut it off |
