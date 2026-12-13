@@ -142,7 +142,6 @@ func (r *rig) recordNotCaptured() {
 	r.notCaptured("stored-refusal-T28-artifacts-go-276", "T28's artifacts.go:276 form is written fresh by the recovery replay of a keyed upload and is never stored under a key")
 	r.notCaptured("stored-refusal-T30", "deferred to the native/race capture (the plan's approved-packet additions: a W/B stored CLAIM_CONTENDED with a lone-CR holder ID): CLAIM_CONTENDED is answered only when the claim's holder changes twice while one request runs, a race this sequential capture does not drive")
 	r.notCaptured("stored-refusal-T32", "T32 ANSWERED_ASK_KEPT names an ask or block address, a stored slug or an agent document's session id, and no current writer makes such an address with a lone CR; the API row seeds its stored answer")
-	r.notCaptured("stored-refusal-T38", "T38 (`Dispatch cannot read %s version %d of %s`) needs an approved version the form's parser refuses (specform.UnreadableError); every version the warning build writes parses, and no seed here writes markdown outside the Proof schema")
 	r.notCaptured("stored-refusal-T49", "deferred to the native-listener capture (the plan's approved-packet additions: NOT_REMOVABLE with the registered notifications.dispatch.>.<lone-CR-token> topic): the topic is held by a native listener with a verified Dispatch identity, which this capture's registry stand-in is not")
 	r.notCaptured("stored-refusal-T7-s1-retired-name", "T7's stored slot is a retired decisions document's name, which no warning-build writer makes (decisionsAreNodes refuses the upload), and retiredDocumentRefusal prints the write's name or the ASCII slug")
 	for _, id := range []string{"T7", "T10", "T11", "T13"} {
@@ -998,7 +997,30 @@ func (r *rig) captureSpecForm() {
 				merge(notes("slot 1 %s (the stored name of an approved document under the root, spec_terms.go)", form, "POST /api/v1/artifacts/{id}/approval-requests"), map[string]any{"seed": "a person's approval through the warning build, then a direct update of the review's version to one the document does not have", "spec_roots": "SPEC-1"}))
 		})
 	}
+	for _, form := range sForms() {
+		r.run("T38/s1-unread-name-"+form.name, func() {
+			approved := child("Unreadable", "# Spec\n\nAn approved spec.\n")
+			id := verification(approved.Key, within("Unread", form, "verification.md"), "# Verification\n\n:::check{#keeps}\nDispatch keeps each record.\n:::\n")
+			r.seed(http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
+			var stored string
+			if err := r.db.QueryRow(r.ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, id).Scan(&stored); err != nil {
+				r.t.Fatalf("read the approved version: %v", err)
+			}
+			r.exec(`update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, id, strings.Repeat("> ", pmdocMaxNesting+1)+"deep\n")
+			// The unreadable version would answer every later judgment under the root, so it is put back.
+			defer r.exec(`update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, id, stored)
+			judged := child("Judged unread", "# Spec\n\nThe judged spec.\n")
+			judgedID := verification(judged.Key, "verification.md", brokenCheck("run-merge"))
+			r.keyed("T38", "s1-unread-name-"+form.name, "SPEC_FORM", request(judgedID),
+				merge(notes("slot 1 %s of `Dispatch cannot read %s version %d of %s` (the stored name of an approved document under the root whose version the form's parser refuses, spec_terms.go:340-342)", form, "POST /api/v1/artifacts/{id}/approval-requests"),
+					map[string]any{"seed": "a person's approval through the warning build, then a direct update of that version's markdown to blockquotes nested past pmdoc's maxNesting, which ParseRendering refuses (specform.UnreadableError)", "spec_roots": "SPEC-1"}))
+		})
+	}
 }
+
+// pmdocMaxNesting is pmdoc's maxNesting at the warning build (pmdoc/nesting.go:21): markdown that
+// opens a block inside more blocks than this is refused by every parse but a display read.
+const pmdocMaxNesting = 100
 
 // captureMarks captures T40, T41 and T44 from the v2 mark routes.
 func (r *rig) captureMarks() {
