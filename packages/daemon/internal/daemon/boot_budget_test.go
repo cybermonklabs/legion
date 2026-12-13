@@ -225,11 +225,18 @@ func TestBootBudgetAFailingReadOfHeldCatchUpsStillFailsTheBoot(t *testing.T) {
 	unlock := func() { _ = lock.tx.Rollback(context.Background()) }
 	t.Cleanup(unlock)
 	// The read waits on the outbox's lock while pg_locks holds its ungranted request
-	// (lockwaittest.Waiting, whose package comment says why not from the wait event).
+	// (lockwaittest.Waiting, whose package comment says why not from the wait event). The restore's
+	// own bound ends the boot bootTimeout into a read the wait does not find, so a run that returns
+	// first fails the wait at once, with its error, rather than at the binary's deadline.
 	pid := testwait.Until(t, "the boot's read of the held catch-ups to wait on the outbox's lock", func() (int, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("run returned %v before the boot's read of the held catch-ups was observed waiting on the outbox's lock; log:\n%s", err, logs)
+		default:
+		}
 		var pid int
 		err := st.Pool().QueryRow(context.Background(), `select pid from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%next_at > $2 and split_part(issue%'`).Scan(&pid)
+			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%next_at > $1 and project = $2 order by id%'`).Scan(&pid)
 		return pid, err == nil
 	})
 	var cancelled bool
