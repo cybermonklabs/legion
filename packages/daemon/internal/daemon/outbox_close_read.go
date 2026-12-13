@@ -27,10 +27,10 @@ import (
 // count it. That step is not part of the read's time.
 //
 // The read's time is the moment the row begins its first Dispatch call, so a read in flight across
-// an entry into verifying is not taken as one after it. Its generation is captured from the issue
-// before that call, not from the queued payload: a waiting row may predate a next change, but the
-// read it starts now is of the current generation. A generation change during the call never
-// relabels the read. The read is:
+// an entry into verifying is not taken as one after it. Its generation comes from the last issue
+// snapshot read before readAt, after any merge metadata completion, not from the queued payload.
+// A waiting row may predate a next change; a generation change after that snapshot never relabels
+// the read. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
 //     only where a before_merge check has subjects and none is at that head: another attributed

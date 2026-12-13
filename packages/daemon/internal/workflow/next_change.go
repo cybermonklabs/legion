@@ -380,6 +380,30 @@ func waitsInRead(view closeView, check string) bool {
 	return slices.ContainsFunc(view.wait.Checks, func(w record.CheckWait) bool { return w.Check == check })
 }
 
+// productionChecksPass says whether every check a production look runs passes in the read the
+// judge holds (lookRunsCheck, waitsInRead), with at least one such check: a read that names none
+// answers no production reason. The read must be of the change's own generation: the newest read
+// can be one the generation before the change made, kept from before the change started or come
+// back late (closeChecksRead stores a read of any generation, and its freshness counts from the
+// entry into verifying alone), and its passes say nothing of the change.
+func productionChecksPass(view closeView) bool {
+	if view.answer == nil || view.facts.Read == nil || view.facts.Read.Generation != view.facts.Generation {
+		return false
+	}
+	found := false
+	for i := range view.answer.Results.Checks {
+		block := &view.answer.Results.Checks[i]
+		if !lookRunsCheck(block) {
+			continue
+		}
+		found = true
+		if waitsInRead(view, block.BlockID) {
+			return false
+		}
+	}
+	return found
+}
+
 // recordCheckReasons records a reason of the next change for each check the read answers as a
 // fail that the issue holds no reason of yet (D7): its kind is check, it names the check and the
 // deciding result Dispatch gave, and its head is the commit that result was recorded at. A check
@@ -505,17 +529,22 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // A check's reason is resolved by that check passing in that read (waitsInRead: a check with no
 // result or an unknown answer has not passed, so it resolves nothing), a reported defect or a
 // request by a withdrawal that ended it, and a production reason by a fresh production assessment
-// at the retained merge. A results read is not a production assessment.
+// at the retained merge and every check its production look runs passing in that read, with at
+// least one such check (productionChecksPass). A results read is not a production assessment.
+// The other terms of the close are not asked: the open change, the superseded check and the check
+// not yet opened hold nothing here.
 func changeResolved(issue record.Issue, view closeView) bool {
 	if view.wait.Unread || view.facts.Read.Generation != issue.Generation {
 		return false
 	}
+	production := false
 	for _, defect := range view.facts.Defects {
 		if defect.CarriedBy != issue.NextChange || !defect.Open() {
 			continue
 		}
 		switch defect.Kind {
 		case record.DefectKindProduction:
+			production = true
 			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
 				return false
 			}
@@ -527,7 +556,7 @@ func changeResolved(issue record.Issue, view closeView) bool {
 			return false
 		}
 	}
-	return true
+	return !production || productionChecksPass(view)
 }
 
 // productionRecovered reads only the newest assessment bound to this carried failure.
@@ -738,15 +767,18 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.recordCheckReasons(ctx, tx, issue, view); err != nil {
 		return err
 	}
+	if view, err = e.closeWait(ctx, tx, issue); err != nil {
+		return err
+	}
 	if !record.AcceptedPhase(record.StandsAt(issue)) {
 		if joined := changeReasons(issue, view); len(joined) > 0 {
 			if err := e.joinReasons(ctx, tx, issue, joined); err != nil {
 				return err
 			}
+			if view, err = e.closeWait(ctx, tx, issue); err != nil {
+				return err
+			}
 		}
-	}
-	if view, err = e.closeWait(ctx, tx, issue); err != nil {
-		return err
 	}
 	none, err := e.changeOpenedNoPullRequest(ctx, tx, issue)
 	if err != nil {

@@ -20,6 +20,7 @@ go_test(
         "client_redaction_boundary_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
+        "main_test.go",
         "maintain_test.go",
         "method_test.go",
         "worker_test.go",

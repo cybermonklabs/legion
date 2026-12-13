@@ -38,7 +38,7 @@ legion config check --config legion.yaml
 | `worker_backends runs a role on claude, and boot is missing …` | Under tmux, give the daemon's environment what the message names: `LEGION_CLAUDE_PATH` and `LEGION_BUN_PATH` (or `claude` and `bun` on `PATH`), and `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`. A Kubernetes daemon needs none of them: the worker image carries the plugin and Claude Code's pin, and each Claude role's pod installs the pinned Claude Code at launch, so `worker_backends` is accepted there with nothing else set. A launch whose install fails or does not verify fails, printing a `legion claude-code: …` line, so such a pod must reach the npm registry. |
 | `role_config_files.<role> entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | Under Kubernetes a role's overlay must be a file the operator's mounts carry: mount the ConfigMap holding it, or add the item. If the overlay path contains characters outside `a-z`, `0-9`, `.`, `_`, `-` and `/` or a token-shaped run, the message uses `entry <n>` and omits the mount path and the suggested item path. For a projected item path that fails the same check, it uses `item <n>`. A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case. The message names a volume whose name has neither a key's shape nor a role's by its place (`runtime.kubernetes.pod.volumes[<n>]`). |
 | `role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …` | Under tmux the file must exist on the host and be readable by the daemon's user, as every pane is. |
-| `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is not Legion's, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
+| `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is neither Legion's nor one of `roles`, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
 | `worker_stall_backstop_hours.<role> (<bound>) is below the whole stall ladder the <role>'s own plugin runs (<longest call> + <grace> + 2 × <step> = <ladder>, where the first number is …): …` (or, for a bound the message does not print, `worker_stall_backstop_hours.<role> is below the whole stall ladder the <role>'s own plugin runs (<longest call> + <grace> + 2 × <step> = <ladder>, where the first number is …): …`) | Raise that role's bound to the ladder the message names, or set `0` to switch the backstop off for that role. The daemon's backstop is there for a worker whose own stall watch is itself broken, and the daemon cannot see that watch running, so a bound below the ladder would end a turn the plugin it backs up is still recovering. The ladder is the longest one call of that worker can legitimately run, plus the grace over a deadline a call declared for itself (`LEGION_STALL_CALL_GRACE_MS`, 5 minutes), plus the two gaps between the recovery steps (`LEGION_STALL_STEP_MS`, 2 minutes each). The longest call is the larger of two numbers, and the message says which one it took: the bound a tool call no deadline judges gets (`LEGION_STALL_CALL_BOUND_MS`, by default 4 hours for an implementer and a reviewer and 1 hour for every other role and the controller, and that default again where the deployment sets `0`, which switches the worker's watch off rather than bounding its calls at zero), and the hour the host clamps a deadline a call declares for itself to ([legion.yaml](/legion/legion/running-legion/#legionyaml)). The message omits any number whose text contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case. It leaves the bound's `(<bound>)` out, names `LEGION_STALL_CALL_BOUND_MS`, `LEGION_STALL_CALL_GRACE_MS` or `LEGION_STALL_STEP_MS` in place of the number that variable set, and writes `their sum` in place of the ladder. |
 | `projects.<KEY>.memory.mode must be off, on, or random (got "…")` | The mode is one of three words: `off` (the default, and what a project with no `memory` block gets), `on`, or `random`. |
 | `projects.<KEY>.memory is <mode> and names no config_files: …` | A mode other than `off` draws new trees into the memory group, and those trees read their overlays from that key: name at least one, or set `mode: off`. |
@@ -56,7 +56,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME>.mode must be off, on, or random (got "…")` | The mode is one of three words: `off` (the default, and what a block that names no mode gets), `on`, or `random`. |
 | `projects.<KEY>.experiments.<NAME>.unit must be tree or issue (got "…")` | The unit is `tree`, the default, which draws once for a whole tree and gives every issue of it the same arm, or `issue`, which draws for each issue on its own. |
 | `… at line <n> has no key's shape (…): it must be …` | The key takes one of the few words the message lists after `it must be`: a `mode` or a `unit`, an arm's `plan`, a backend of `worker_backends`, a hook's `on`, a role's `github_app`, `production_check` or `runtime.tmux.take_over`. The word at that line is none of them, and it has no key's shape (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits). Such a word can be a token pasted where the word goes, so the message names the key and its line, never the word: open the file at that line and write one of the words the message lists. A word of a key's shape is named as written instead, in the key's own refusal, such as `… must be off, on, or random (got "…")`. |
-| `projects.<KEY>.experiments.<NAME>.roles names "…", which is not a Legion issue role (…)` (or `projects.<KEY>.experiments.<NAME>.roles names no role: …`, `projects.<KEY>.experiments.<NAME>.roles names <role> twice`, `projects.<KEY>.experiments.<NAME>.roles entry <n> is outside the role grammar: …`, or `projects.<KEY>.experiments.<NAME>.roles must be a sequence of Legion issue roles, …`) | `roles` lists the issue roles whose launches load the experiment's arms, each once: `architect`, `planner`, `implementer`, `tester`, `reviewer` or `merger`. The controller runs in no experiment. For every issue role, leave the key out. |
+| `projects.<KEY>.experiments.<NAME>.roles names "…", which is not a Legion issue role (…)` (or `projects.<KEY>.experiments.<NAME>.roles names no role: …`, `projects.<KEY>.experiments.<NAME>.roles names <role> twice`, `projects.<KEY>.experiments.<NAME>.roles entry <n> is outside the role grammar: …`, or `projects.<KEY>.experiments.<NAME>.roles must be a sequence of Legion issue roles, …`) | `roles` lists the issue roles whose launches load the experiment's arms, each once: `architect`, `planner`, `implementer`, `tester`, `reviewer` or `merger`. The controller runs in no experiment. For every issue role, each role of `roles` included, leave the key out. |
 | `… entry <n> is outside the role grammar: …` | A list of roles' names, an experiment's `roles`, a project's `default_steps` (each entry a role, or a role and a key, as `acceptance:owner`) or a hook's `roles`, holds an entry at that place, counted from 1, that is no word of the role grammar: `a-z`, `0-9` and `-`, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits. Such an entry can be a token pasted where a role goes, so the message names the list and the entry's place, never the entry: open the file at that entry and write a role the list takes. |
 | `projects.<KEY>.experiments.<NAME>.variants is required: an experiment draws among the variants its block lists` (or `projects.<KEY>.experiments.<NAME>.variants lists no variant: …`, or `projects.<KEY>.experiments.<NAME> is <mode> and lists one variant: …`) | List the arms the experiment compares. A mode other than `off` needs at least two of them: a draw among one arm measures nothing, so list the arm it is compared against, or set `mode: off`. |
 | `projects.<KEY>.experiments.<NAME> is on and names no on_variant: …` (or `projects.<KEY>.experiments.<NAME>.on_variant names "…", which is no variant of the experiment (…)`, or `projects.<KEY>.experiments.<NAME>.on_variant at line <n> names no variant of the experiment (…)`) | `mode: on` gives every new unit one arm, so name that arm in `on_variant`, and name one this experiment lists. An `on_variant` of no key's shape is named by its line alone. |
@@ -206,6 +206,18 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
     one, and a `legion` from this daemon's release or a later one, or unset `exchange_audience`.
     The Oh My Pi that this release's `.omp-pin` names is that release or a later one, so an image
     built on that pin passes.
+  - `… does not take --resume-in-cwd (omp-resume-in-cwd=absent …)`, `… could not read whether its
+    Oh My Pi … takes --resume-in-cwd …` or `… its legion CLI predates the omp-resume-in-cwd mark …`:
+    every Oh My Pi resume carries `--resume-in-cwd`, so the session runs in the issue workspace and
+    not in the directory it was saved in, and the image's Oh My Pi does not take that flag, or
+    nothing shows that it does. Every deployment needs the flag, since the architect runs on Oh My
+    Pi alone. Use a worker image with an Oh My Pi from the cybermonklabs/oh-my-pi release
+    `v18.18.6-sami.20261203-024609` or a later one, and a `legion` from this daemon's release or a
+    later one. The Oh My Pi that this release's `.omp-pin` names takes the flag, so an image built
+    on that pin passes. Under tmux the boot gate refuses the same Oh My Pi: `boot gate: the
+    configured Oh My Pi invocation <invocation>, version <version>, does not take --resume-in-cwd …`,
+    or `boot gate: the daemon could not read whether …` where its help failed. Point
+    `omp_invocation` or `LEGION_OMP_PATH` at an Oh My Pi that takes it.
   - `… refused role <role>'s Oh My Pi overlays: <file> cannot be read: …` (or `Oh My Pi refuses
     <file>: error: …`, quoting Oh My Pi's own error): a file `role_config_files` names for that
     role is not in the mount you gave it, or Oh My Pi cannot parse it. Add the key to the ConfigMap
@@ -826,8 +838,10 @@ the daemon's: <cause>`, holds the issue under the cause word `provider_error`, a
 plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
 among them, and one whose report carries no status and no code, and logs `supervise: a turn that
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
-every 5 minutes, and the turn counts in the claim's run of provider-error turns below. Nothing is
-sent again for such a turn: it carried no task.
+every 5 minutes, and the turn counts in the claim's run of provider-error turns below, unless its
+report reaches the daemon after the report of a later turn that ended with no provider error: the
+run that refusal was part of ended at that later turn, so it counts in none. Nothing is sent again
+for such a turn: it carried no task.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
@@ -859,17 +873,18 @@ keeps none of the refused decision: it reads the claim again from the store,
 so its memory holds what the store holds, and it asks the agent for its state before it sends the
 agent anything (`supervise: a claim write the store refused` and `supervise: the claim was read
 again from the store after a refused write`, in [A pod does not come up](#a-pod-does-not-come-up)).
-A refusal of a phase worker's claim is told to the architect that owns the issue and to the
-project's controller, a refusal of the tree root's architect's own claim to the controller alone,
-and a refusal of a child's own architect's claim to the architect above that child and the
-controller. A refusal of the controller's own claim is told to nobody, and its log lines are the
-whole record. A second refusal of the same claim at the same generation, with the same SQLSTATE and
-constraint, tells nobody, after a restart too. The notice's reason says what each reader does. The
-architect acts only when the role stays stuck for more than one probe interval
-(`probe_interval_seconds`), and then sends the claim and the notice to the controller in a comment
-that mentions the controller's role. The controller treats the refusal as a defect of the daemon:
-it finds the two log lines of the claim and files the defect with the claim, the SQLSTATE and the
-constraint, as it files a clear defect.
+A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
+of a child's own architect's claim to the architect above that child. Each refusal of an issue's
+claim, including the tree root architect's claim, also produces an alert keyed by its outbox row.
+The daemon [sends it to the alert topic](/legion/legion/running-legion/#alerts).
+The controller never hears it.
+A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
+A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
+tells nobody, even after a restart. The architect acts only when the role stays stuck for more
+than one probe interval (`probe_interval_seconds`).
+The architect sends the claim and notice to the controller with the `legion` tool's `escalate`, as the notice says.
+The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
+The notice tells the operator where to find those lines.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
@@ -1001,12 +1016,13 @@ task) or `children` (a parent waits, after its last step passed, for the issues 
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
-notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, it
-restarts the tree when it finds no cause or the cause is gone, and asks a person whether to park
-it when the cause stays. A child's own architect that failed holds nothing and wakes no controller:
-the architect above it is told with a `worker-died` and takes the child's notices, and the child's
-next phase start starts it again. What brings a root's architect back depends on where its tree
-stands:
+notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
+controller relaunches the architect with `retry`, which keeps its session.
+When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+A child's own architect
+that failed holds nothing and wakes no controller: the architect above it is told with a
+`worker-died` and takes the child's notices, and the child's next phase start starts it again.
+What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** `legion state`'s `claims nothing will wake` line
   names the architect under `failed, retry`. Retry it, as [A tree does not move after a
@@ -1014,10 +1030,10 @@ stands:
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  once the root's claims have stopped, in that turn or at a later walk of the parked roots, as
-  `skills/legion-controller/references/session.md`, "Restarting a root", says): leave the claim as
-  it is. The tree's re-admission retries it at a new generation; a retry by hand would run it
-  outside the admission cap, and it would be sent no catch-up. To restart the tree by hand, write
+  once the root's claims have stopped, in that turn or at a later walk of the parked roots):
+  leave the claim as it is. The tree's re-admission retries
+  it at a new generation; a retry by hand would run it outside the admission cap, and it would be
+  sent no catch-up. To restart the tree by hand, write
   the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
   moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
   `todo`, once `legion state` shows the root's claims stopped.
@@ -1413,7 +1429,8 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   - **`suspendedBy: unknown`** (suspended before this release recorded who did): let the
     workflow start it. Stop the project's daemon, mark the claim as the daemon's, and start the
     daemon again. At boot it queues the workflow's own start for the worker's phase, with the
-    right run and phase:
+    right run and phase (it starts a worker whose current session already completed that phase
+    task without sending the task again):
 
     ```sql
     update claims set suspended_by = 'daemon' where token = 'legion-widgets-widgets-12-implementer' and state = 'suspended';
@@ -1630,9 +1647,9 @@ The daemon adopts only for a task that names a phase, and only for the role that
 - the resume task of the phase owner.
   The daemon sends it in these cases:
 
-  - the owner comes back ready with no task;
+  - the owner comes back ready with no task and no matching completed assignment on its session;
 
-  - a boot resumes an owner that the daemon suspended;
+  - a boot resumes an owner that the daemon suspended and that still needs its assignment;
 
   - a tree is re-admitted in the middle of a phase;
 
@@ -1945,9 +1962,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   repair also carries `droppedReports=` and `droppedStops=`, the reports
   and the project pause's stops that the owed write held, and the line is the only record that they
   were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
-  this line. The issue's architect and the project's controller are told once, in a
-  `claim-write-refused` notice ([An issue is held](#an-issue-is-held)). The line is a defect of the
-  daemon or of its schema to file, not an outage.
+  this line. The refusal is told once, as an alert and in a `claim-write-refused` notice to the
+  architect that [An issue is held](#an-issue-is-held) names. The line is a defect of the daemon or
+  of its schema to file, not an outage.
 - **`supervise: the claim was read again from the store after a refused write`** at Info, with
   `store=` (the refused call), `state=`, `generation=`, `delivery=` (the row's pending task, empty
   for none) and `writesWaitUntil=`, means the daemon built its memory of the claim again over the
@@ -2121,27 +2138,33 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
 
 These arrive as messages on the Dispatch issue:
 
-- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open, which the implementer records on the issue and closes with one final patch.`** The
+- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the planner, the implementer, the tester and the reviewer to revise the plan and finish it together on Envoy, in place of another review round.`** The
   task's counted rounds reached three (on the implementer's phases row where the issue has no plan
-  rows)
-  ([what counts a round](/legion/legion/concepts/#review-signalling)): only a review that requests
-  changes raises the count, and one made while the daemon's request to merge the base forward onto
-  the current head is open and not withdrawn is a conflict round, which the cap leaves out and the
-  message's second number names. A request for changes at a head that only conflicts with its base
-  counts. The daemon posts it,
-  tells the architect and sends each agent of the task's implementation, testing and review steps
-  a prompt on its role topic: talk to each other on Envoy, agree on one list of every finding still
-  open, each with its file, its line and what closes it, and have the agent of the implementation
-  step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
+  rows) ([what counts a round](/legion/legion/concepts/#review-signalling)).
+  A review's request for changes raises the count.
+  So does the fail of a step of the type review whose agent is not the owner.
+  A tester's fail, the fail of a step of another type and a move back raise none.
+  A round counted while the daemon's request to merge the base forward onto the current head is
+  open and not withdrawn is a conflict round, which the cap leaves out and the message's second
+  number names.
+  A round counted at a head that only conflicts with its base counts.
+  The daemon posts it,
+  tells the architect and sends each agent of the task's planning, implementation, testing and
+  review steps a prompt on its role topic: the architect gives its choice of remedy to the planner
+  and the tester, who agree on Envoy a revised plan that answers every finding, and the
+  implementer, the tester and the reviewer finish it together on Envoy in place of another review
+  round. On a task with no planner step, the architect, who writes its plan, revises it with the
+  tester. The prompt is kept for its agent as a hook's words are: it
   wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
   once an hour has passed since the round or that role's last ready, whichever is later, with no
-  session holding its topic. The daemon does all this once for each value the cap holds, so the rounds after it say nothing
-  again until you change `review_round_cap` or the issue runs again as a new generation. The work goes
+  session holding its topic. The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
+  and prompt nothing again until you change `review_round_cap` or the issue runs again as a new generation; the architect's `pr-blocked`
+  notice comes again at each counted round after it. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
   decision that needs your authority. For an issue with a plan, the rounds are one task's: the
   line names that task among the agents it prompted and ends with it:
-  `… the reviewer of task a to agree … one final patch. Task: a.`
+  `… the reviewer of task a to revise the plan … in place of another review round. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words to each role the line names, on that
@@ -2298,7 +2321,7 @@ These arrive as messages on the Dispatch issue:
   role's phases row is on, and then what decided it, which is one of four readings: the
   completion is at another commit than the head the record holds, or the record holds no pull
   request for the issue; it names no commit at all, so it says nothing about any head; the phase
-  ends with no handoff record this role writes — retro and merging — so nothing the completion
+  ends with no handoff record this role writes — retro, merging, and `step`, the phase of a role of the deployment — so nothing the completion
   names says which entry's work it is, and no head it reports on answers for it; or the move
   that handed the phase out again moved the issue back, which asks for this phase's work to be
   done again whatever head the completion names. When the task of that entry already waits on
@@ -2325,7 +2348,16 @@ These arrive as messages on the Dispatch issue:
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
 
-An issue that stays in `testing`, `reviewing`, `accepting`, `retro` or `merging` while its head
+The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
+head from GitHub before judging its merge state.
+A read older than the recorded clock moves nothing, and a synchronize applies nothing if the
+recorded head or its clock changed after the read's lookup.
+A CI settlement of another head asks for a merge-state read in every workflow phase.
+Any merged answer records GitHub's actual merged head, merge commit, base and merge time and
+ends that reader, including a whole GraphQL answer that replaces an earlier open REST answer.
+The merge-queue read remains bound to its head and applies no synchronize.
+
+An issue that stays in `testing`, `reviewing`, `step`, `accepting`, `retro` or `merging` while its head
 conflicts with its base is waiting on a merge forward or on nothing at all. The daemon
 reads the pull request's mergeability twice, at least a minute apart, and acts only on a conflict
 both reads report, and only when the next step needs a mergeable head. That is so in four cases.
@@ -2348,10 +2380,18 @@ GitHub answered before the newest read the record holds of the same head is drop
 `workflow: GitHub's merge state answered before the read the record holds; the read is dropped`,
 so an answer that waited behind a newer one never releases a first read or clears a conflict. A merge
 forward keeps the phase: the role asked — the implementer, or in `merging` the merger — merges in
-the issue workspace and pushes with no handoff and no completion, the reviewer, where the merge
-follows its technical review, is told to stop writing the workspace and not to complete its phase at
-the old head, and is then told the new head, and `workflow: the merge forward landed`
-names both heads. A completion of the phase the issue stands in that names a head a merge
+the issue workspace and pushes with no handoff and no completion, the phase's worker, when that is
+the reviewer, where the merge follows its technical review, or, at `step`, the role of the
+deployment whose step runs, is told to stop writing the workspace and not to complete its phase at
+the old head, and is then told the new head, and `workflow: the merge forward landed` names both
+heads.
+At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until the role is defined again.
+A hold or a landed queued for such a role before the restart that dropped it is not sent either: the
+restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
+delivers it` with `why` naming `the deployment no longer defines the role <role>`, and the role's
+released claim is not woken.
+A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue stands in (`retro`
+only on a run from before the retro moved beside the merge), that names a head a merge
 forward replaced, the head an earlier merge forward replaced included, or that names no head once
 a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
@@ -2359,6 +2399,21 @@ completion is made again at the new head. A completion of a phase the issue has 
 recorded or refused as a completion behind its phase entry is
 ([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
 approval asks no new review. A red check sends nothing back from anywhere.
+
+That refusal compares heads by name, so one completion at `step` escapes it. A role the deployment
+defines reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
+top of the head a merge forward replaced, its completion names that commit, which is neither the
+replaced head nor the new one, and the daemon takes it: it keeps the heads each merge forward
+replaced and left, not a commit graph, and a commit the role did not push is on no remote. To find
+such a pass, read the commit the role reported:
+
+```sh
+legion state --config legion.yaml --json | jq -r '.issues["<KEY>"].workers["<role>"].handoffCommit'
+```
+
+In the issue's workspace, `git log -1 --format=%P <commit>` prints that commit's parents.
+If a parent is the `head` named by `workflow: the merge forward landed`, the step judged the code before the merge.
+The current phase's worker sends the task back to that step with `request_backward_move` and sets `return_to` to the step's place.
 
 The pull request's state as the daemon sees it:
 
@@ -2686,8 +2741,7 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
    Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
    cleared. A defect in the daemon needs a fix that runs in the daemon:
-   hand the defect over as an issue for Legion. The controller
-   hands over a clear defect as its skill says.
+   hand the defect over as an issue for Legion.
 4. **Replay once the fix runs in the daemon.** A replay applies the stored message through the
    handling a live delivery takes, and publishes nothing to the stream. It judges the fact against
    the records as they stand now: however late the replay comes, a fact older than what an issue
@@ -2888,6 +2942,23 @@ tells nothing: that completion decides the issue.
   GitHub lists, applies a lost head, review or approval-carrying push, and tells an architect
   `pull-request-missing`, so an issue whose next handoff lands does not wait for the backlog to
   drain.
+- **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
+  One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
+  A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.
+  An ordinary fact that wrote records the pass reads, the release of a boot catch-up hold, and a task confirmation (`intake.TaskConfirmed`, whatever it wrote), owe a pass and run none.
+  The daemon then applies one owed pass as a fact of its own, which writes this line with `fact` `intake.OwedPass` and `owed` true, once the rest since the last pass of any kind ended has passed: twice the summed `duration` of every pass that began since the last rest ran out, owed or not, and never less than two seconds.
+  So an issue that a fact made ready is admitted within one rest and one pass of the fact.
+  A fact that keeps its own pass, such as the controller tick, the boot or a rank read, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`, `intake.RankDecisionRead`) and `owed` false.
+  Boot listing reconciliation and repository recovery also write the line, with `fact` `admit.Reconcile` or `admit.Recover` and `owed` false.
+  Both listing passes contribute their committed duration and end to the timer's rest, just as a fact's pass does.
+  `began` is when the pass began, under the fact lock, and `duration` runs from then to its commit (integer nanoseconds in the JSON log).
+  `paid` is the count of passes owed since the daemon started, as the pass read it when it began: the pass pays every owe up to that count, whatever its `fact`, so no owed pass follows it until a fact owes again.
+  `reads` counts the reads of the project's live records the pass's fact or listing made, never a read outside the applied operation such as the state route's, `paused` is true where the project's pause stopped the pass before its promotion (such a pass reads the project only to judge the admission block, where it pays the owe of a fact that wrote records), and `admitted` and `released` count the issues it admitted and the slots it released.
+  A pass whose transaction rolled back writes no line.
+- **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
+  The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
+  The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
+  While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
 - **A head got no `CI settled` message.** The Envoy listener and the daemon each write a line
   that says where the settlement stopped. Each line names the head and the generation, and the
   publish line and the drop lines also name the snapshot, so a drop line matches the publish line
@@ -3022,72 +3093,14 @@ tells nothing: that completion decides the issue.
   a rollout. The limit is one acknowledgement window for each of a review's three bounded reads
   and one more for the fact's transaction and its wait on the apply lock, never below ten
   minutes, so `worker_rpc_timeout_seconds` is the key that changes it.
-- **`intake: fact stage timing`** is a temporary, bounded diagnostic of the three live intake
-  consumers, including facts that finish inside their acknowledgement window.
-  Each consumer gets its first 1,000 decoded fact handlings during the first ten minutes of intake.
-  Separate allowances prevent a busy consumer from taking another consumer's sample.
-  There are at most 3,000 fact lines, three start lines and three end lines per daemon intake.
-  Replays, API and supervision facts, undecodable messages, and messages with no fact are not sampled.
-  Sampling changes no consumer filter, transaction, retry or lock rule.
-
-  `intake: stage timing sample started` names each `consumer`, `facts_per_consumer` and `window`.
-  Each fact line names its `consumer`, `subject_class`, concrete `fact` type, `event_key`,
-  `delivered`, and, when metadata parsed, `stream_seq` and `delivery_seq`.
-  `event_key` is the SHA-256 of the event ID after the store's text normalization.
-  The raw ID, subject, payload and error text are not included.
-  Classes are `push`, `pr`, `review`, `checks`, `wake`, or a concrete Dispatch fact type.
-  `outcome` is `applied` (including committed refusals), `duplicate`, `no_transaction`, `waiting`,
-  `retry`, or `commit_unknown`.
-  An unknown commit remains unknown even if the store confirms it later.
-
-  The six durations and `total` measure only the sampled `handleMessage` call.
-  Work before that call is not timed: decoding, and the transaction that notes a repeated delivery.
-  Work after it is not timed either: the acknowledgement, nak or termination,
-  and any write or deletion of the message's failure record.
-  All six duration fields are present, in this order:
-
-  - `prepare`: the call's work before it asks for the pool's turn, including preparation and handler reads.
-  - `turn_wait`: waiting for the in-process fact turn.
-  - `lock_wait`: acquiring a connection, beginning the transaction and taking the advisory lock.
-  - `handler`: the transaction body after the lock, including deduplication, handlers and settlers.
-  - `commit`: the return from that body through the commit and first hook's turn release.
-    On failure it includes rollback or commit-outcome settlement instead.
-  - `after_commit`: the remaining commit hooks and return from the handling.
-
-  `total` is their sum.
-  Text logs show duration strings, and JSON logs show nanoseconds.
-  `last_stage` names the last stage entered.
-  If handling stops early, that stage includes the time until return, and later fields are zero.
-  `commit_observed` says whether the first commit hook ran before the handling returned.
-  For a known commit, the handling returns after all hooks.
-  An unresolved commit line times only the return, not any hooks the outcome watcher runs later.
-  Timestamps stay in memory, and the timing line is written once after the handling returns.
-  No timing log or extra database statement runs under the fact lock.
-
-  The window closes at ten minutes or when intake stops, whichever comes first.
-  Its end lines wait for sampled handlings already in progress to return.
-  `intake: stage timing sample ended` reports `sampled`, `excluded` and `reason` for each consumer.
-  `excluded` counts decoded fact handlings left out by that consumer's count limit during the window.
-  Facts after the window closes are neither timed nor counted.
-  Quiet consumers can therefore end with fewer than 1,000 samples, including none.
-  Read the stage durations rather than treating filtering or a shared lock as a measured cause.
-  The pull request that corrects the measured cause also removes this diagnostic.
 
 - <a id="a-handling-that-outlives-its-window"></a>**`an intake fact outlived its acknowledgement window and was held in progress while it ran`**
   (an info line with `consumer`, `event_id`, `delivered` and `took`). The handling took longer
   than the consumer's acknowledgement window (`worker_rpc_timeout_seconds`), and intake reported
   the delivery in progress for `took`. The fact was applied: this is a fact that is slow, not one
-  that failed.
+  that failed, and this is the only line that says how long a fact took.
   One of them asks nothing of an operator.
-  If `took` approaches the handler limit, or many slow facts occur, inspect their stage records when available.
-  When metadata is available, match a slow fact to its stage record by `consumer`, `stream_seq` and `delivery_seq`.
-  The sequence fields are present only when the delivery's metadata parsed.
-  `delivery_seq` distinguishes separate deliveries of the same event.
-  Only a selected handling has an `intake: fact stage timing` record.
-  The sample selects each consumer's first 1,000 decoded fact handlings that start during its first ten minutes.
-  A selected handling can finish after that window.
-  Slow-fact logging continues after sampling stops.
-  A delivery outside the sample has no stage timing record.
+  A `took` creeping towards the handler limit, or many at once, names where to look for the slow read behind them.
 
   The three entries above link here rather than say this again. Four things decide whether a
   second delivery of one event follows.
@@ -3150,18 +3163,23 @@ tells nothing: that completion decides the issue.
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record
   names. With `Dispatch's GitHub App is not installed on <repo>: …`, GitHub sends Legion none of
-  that repository's events and nothing redelivers them. The repository is worked. The daemon's
-  read of an issue's pull request, at the daemon's start and after every handoff
+  that repository's events and nothing redelivers them.
+  The repository is worked.
+  The daemon's read of an issue's pull request, at the daemon's start and after every handoff
   ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head,
-  the head's mergeability and merge state, and a deciding review. Nothing brings in a merge or a CI
-  settlement, so an issue that waits on one of those does not move. An operator installs
-  Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
+  the head's mergeability and merge state, a merge and a deciding review.
+  Those reads do not replace missing CI settlement events, so an issue waiting on one still needs it.
+  An operator installs Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
   the daemon asks Dispatch again on its own, 30 s doubling to 10 min, and the line goes at the
   first answer that the App is installed.
   `the webhook App check failed: GITHUB_APP_UNCONFIGURED: …` is a Dispatch that holds no App key
   (`DISPATCH_APP_CLIENT_ID`, `DISPATCH_APP_PEM_B64`); `GITHUB_UNREADABLE` is Dispatch's read of
   GitHub failing; `this Dispatch does not answer the webhook App check` is a Dispatch older than
   the check: upgrade it. None of these leaves the repository out or stops the daemon.
+  For a linked pull request, a failed lookup, including `BROKER_UNAVAILABLE`, leaves its read incomplete rather than refusing it as unserved.
+  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and failed outbox attempts stay queued on the existing retry backoff.
+  Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
+  Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
   with `consumer` and `start`). One of the daemon's durable consumers was gone when the daemon
   opened it, at boot or when the project's repositories changed (deleted by hand, or its stream

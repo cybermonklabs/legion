@@ -85,8 +85,7 @@ func OutOfWorkflow(status string) bool {
 //
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals and notices over children still in the workflow, and api's refusals of close_root on a
-// child and of the removed child route. The architect prompts carry the same rules whole
-// (prompts/go/architect-common.md). The legion tool's description carries these words
+// child and of the removed child route. The legion tool's description carries these words
 // (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
 // TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
 // packages/contracts/fixtures/daemon-api/end-child-rule.json, and
@@ -180,7 +179,9 @@ func OnNextChange(issue Issue) bool {
 // always holds, whatever generation the issue stands at since. The change that carried such a
 // reason answered it: by its corrective merge, by its end with no pull request after a check's
 // pass or a fresh retained-merge production assessment (workflow's changeResolved), or, where a
-// re-admission ended it, by the re-run, whose merge the checks read again. A check that fails
+// re-admission ended it, by the re-run, whose merge the checks read again. Production recovery also
+// requires a fresh read passing every check in the nonempty set the production look runs; a pass
+// outside that set cannot replace the assessment bound to the carried failure. A check that fails
 // again is a reason of its own, by its new deciding result (workflow's recordCheckReasons).
 // A corrective merge gets its own production check and replaces only the retained assessment.
 // Such carried reasons never become reasons again.

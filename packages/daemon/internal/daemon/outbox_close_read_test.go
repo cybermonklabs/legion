@@ -33,7 +33,8 @@ import (
 // closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
 // results at one commit, each commit asked kept in askedAt), its children, and its Verification
 // document's approval and blocks at each version. resultsErr is what the results read answers in
-// place of all that. resultsGate, where set, holds the first Dispatch call at the existing gate.
+// place of all that. resultsGate holds the first Dispatch call at the existing gate. onResults
+// runs during that call, after the executor captured its issue snapshot.
 type closeReadBoard struct {
 	*outboxDispatch
 	mu         sync.Mutex
@@ -44,6 +45,7 @@ type closeReadBoard struct {
 	approved   int
 	blocks     map[int][]dispatch.DocumentBlock
 	resultsErr error
+	onResults  func()
 
 	resultsGate *gate
 }
@@ -51,6 +53,9 @@ type closeReadBoard struct {
 func (d *closeReadBoard) IssueResults(context.Context, string) (dispatch.IssueResults, error) {
 	if d.resultsGate != nil {
 		d.resultsGate.enter()
+	}
+	if d.onResults != nil {
+		d.onResults()
 	}
 	return d.results, d.resultsErr
 }
@@ -82,10 +87,11 @@ func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, vers
 // merge's final head where a before_merge check has no subject at that head, the issue's children,
 // and the Verification document's approved and current check blocks. It also collects directed
 // ancestry for a different selected after_merge basis. It carries one CloseChecksRead fact of the
-// issue: the generation captured before the first Dispatch call, the moment that call began, and
-// the answer in the close's stored layout (record.CheckReadAnswer). A check with a subject at the
-// merge head is read once. A Dispatch or comparison error fails the row, so the outbox retries it,
-// and the fact says why the read failed. An upstream error page is cut to its start.
+// issue: the generation from the last issue snapshot before its first Dispatch call, the moment
+// that call began, and the answer in the close's stored layout (record.CheckReadAnswer). A check
+// with a subject at the merge head is read once. A Dispatch or comparison error fails the row, so
+// the outbox retries it, and the fact says why the read failed. An upstream error page is cut to
+// its start.
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"
@@ -126,7 +132,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		now: func() time.Time { return readAt }}
 	run := func(id int64) error {
 		t.Helper()
-		row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, time.Now())
+		row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
 		row.ID = id
 		return runner.execute(context.Background(), row)
 	}
@@ -153,7 +159,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 
 	board.resultsErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, time.Now())
+	row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
 	row.ID = 83
 	err := runner.execute(context.Background(), row)
 	var refusal *dispatch.Error
@@ -168,7 +174,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 
 	page := "<html><body>" + strings.Repeat("<p>502 Bad Gateway</p>", 400) + "</body></html>"
 	board.resultsErr = &dispatch.Error{Status: http.StatusBadGateway, Message: page}
-	row = mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, time.Now())
+	row = mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
 	row.ID = 84
 	if err := runner.execute(context.Background(), row); err == nil {
 		t.Fatal("a read Dispatch answered with an error page succeeded, want a failure the row runs again on")
@@ -300,7 +306,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			if tc.noTokens {
 				executor.tokens = nil
 			}
-			row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 3}, readAt)
+			row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, readAt)
 			row.ID = int64(100 + index)
 			err = executor.execute(t.Context(), row)
 			if (err != nil) != tc.fails || err != nil && permanentRefusal(row, err) {
@@ -466,6 +472,203 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 			if after.Generation != issue.Generation || after.Phase != wantPhase || after.NextChange != wantChange || after.NextChanges != 1 {
 				t.Fatalf("read-start change fence: got generation %d phase %s next change %d count %d, want %d %s %d count 1",
 					after.Generation, after.Phase, after.NextChange, after.NextChanges, issue.Generation, wantPhase, wantChange)
+			}
+		})
+	}
+}
+
+// A backoff row queued before a production change reads the change's current generation when
+// its recovery event expedites that same row. A fresh bound assessment and all production-look
+// checks passing then end the change without a pull request. A read already in flight when the
+// change starts keeps its older snapshot's generation and cannot end that change, even when the
+// assessment passes before Dispatch returns the same passes.
+func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		inFlight bool
+	}{
+		{name: "queued_before_change"},
+		{name: "in_flight_when_change_starts", inFlight: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+			now := since.Add(time.Minute)
+			clock := func() time.Time { return now }
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			merge := record.Merge{Repo: issue.Repo, Number: 42, Base: "main", MergedAt: since,
+				Head: "1111111111111111111111111111111111111111", SHA: "4444444444444444444444444444444444444444"}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
+				return err
+			}); err != nil {
+				t.Fatalf("store the complete merge snapshot: %v", err)
+			}
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories,
+				ProductionCheckRole: claim.RoleTester, Linger: time.Hour, Clock: clock}, quietLogger())
+			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
+				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{
+					BlockID: "c-after", When: dispatch.CheckAfterMerge,
+					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: merge.Repo, Branch: merge.Base, MergeCommit: merge.SHA}},
+					PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsUnknown, Reason: dispatch.PassStandsReasonReadFailed},
+				}}}}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
+				handlers: []intake.Handler{engine}, now: clock}
+			execute := func(row record.OutboxRow) {
+				t.Helper()
+				if err := runner.execute(ctx, row); err != nil {
+					t.Fatalf("execute close read %d: %v", row.ID, err)
+				}
+				if err := runner.finish(ctx, row); err != nil {
+					t.Fatalf("finish close read %d: %v", row.ID, err)
+				}
+			}
+			waiting := func() record.OutboxRow {
+				t.Helper()
+				var row record.OutboxRow
+				var found bool
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					row, found, err = records.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+					return err
+				}); err != nil || !found {
+					t.Fatalf("read the waiting close read = %+v, found %t: %v", row, found, err)
+				}
+				var count int
+				if err := pool.QueryRow(ctx, "select count(*) from outbox where issue = $1 and kind = $2",
+					issue.Key, string(record.OutboxKindCloseRead)).Scan(&count); err != nil || count != 1 {
+					t.Fatalf("waiting close reads = %d, %v; want only row %d", count, err, row.ID)
+				}
+				return row
+			}
+			apply := func(id string, fact intake.Fact) {
+				t.Helper()
+				result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine)
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("apply %s = %+v, %v", id, result, err)
+				}
+			}
+
+			// The unknown answer counts for the complete merge, opens the production check,
+			// and queues its next read on the workflow's real backoff while this row is leased.
+			execute(leasedOutboxRow(t, pool, records,
+				mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)))
+			backoff := waiting()
+			payload, err := record.DecodeOutboxPayload(backoff)
+			if err != nil || payload != (record.CloseRead{Generation: issue.Generation}) || !backoff.NextAt.After(now) {
+				t.Fatalf("the backoff row = %+v, payload %+v, %v; want generation %d due later", backoff, payload, err, issue.Generation)
+			}
+			check := readProductionCheck(t, pool, records, issue.Key)
+			if !check.Open() || check.Generation != issue.Generation || check.Looks != 1 ||
+				check.Number != merge.Number || check.MergeSHA != merge.SHA {
+				t.Fatalf("the production check = %+v, want the predecessor's first look at its recorded merge", check)
+			}
+			startChange := func() {
+				t.Helper()
+				now = now.Add(time.Second)
+				apply("production-failed", intake.CheckReport{Issue: issue.Key, Look: check.Looks, OpenedAt: check.OpenedAt,
+					Verdict: "fail", Summary: "The widget cache serves stale pages in production."})
+				current := readIssue(t, pool, issue.Key)
+				if current == nil || current.Generation != issue.Generation+1 || current.NextChange != current.Generation ||
+					current.Phase != phase.Admitted {
+					t.Fatalf("the production failure left %+v, want the next generation's admitted change", current)
+				}
+				var reasons []record.Defect
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					reasons, err = records.Defects(ctx, tx, issue.Key)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if len(reasons) != 1 || reasons[0].Kind != record.DefectKindProduction ||
+					reasons[0].CarriedBy != current.Generation {
+					t.Fatalf("the change's reasons = %+v, want only the carried production failure", reasons)
+				}
+			}
+			assessRecovery := func() {
+				t.Helper()
+				assessment := readProductionCheck(t, pool, records, issue.Key)
+				current := readIssue(t, pool, issue.Key)
+				if current == nil || !assessment.Open() || !assessment.Reassesses(*current) ||
+					assessment.Generation != issue.Generation+1 || !assessment.OpenedAt.After(check.OpenedAt) {
+					t.Fatalf("the recovery result opened %+v for %+v, want the change's bound retained-merge assessment", assessment, current)
+				}
+				now = now.Add(time.Second)
+				apply("production-assessed", intake.CheckReport{Issue: issue.Key, Look: assessment.Looks, OpenedAt: assessment.OpenedAt,
+					Verdict: "pass", Summary: "The widget cache serves current pages again at the retained merge."})
+			}
+			if !tc.inFlight {
+				startChange()
+				if row := waiting(); row.ID != backoff.ID || !row.NextAt.Equal(backoff.NextAt) {
+					t.Fatalf("starting the change replaced or expedited the backoff row: before %+v, after %+v", backoff, row)
+				}
+			}
+			board.results.Checks[0].PassStands = dispatch.PassStands{Answer: dispatch.PassStandsYes}
+			now = now.Add(time.Second)
+			apply("production-recovered", intake.DispatchResultChanged{Key: issue.Key, Seq: 50, ResultID: "result-pass",
+				Check: "c-after", Verdict: "pass", Commit: merge.SHA})
+			row := waiting()
+			if row.ID != backoff.ID || !reflect.DeepEqual(row.Payload, backoff.Payload) ||
+				!row.NextAt.Equal(now) || !row.NextAt.Before(backoff.NextAt) {
+				t.Fatalf("the recovery event queued %+v, want the same older-generation row %d expedited to %s", row, backoff.ID, now)
+			}
+			if !tc.inFlight {
+				assessRecovery()
+			}
+			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+			if tc.inFlight {
+				// Both the production failure and its recovery assessment commit during
+				// IssueResults. The captured read still belongs to the preceding generation.
+				board.onResults = func() {
+					startChange()
+					now = now.Add(time.Second)
+					apply("production-recovered-during-read", intake.DispatchResultChanged{Key: issue.Key, Seq: 51, ResultID: "result-later-pass",
+						Check: "c-after", Verdict: "pass", Commit: merge.SHA})
+					assessRecovery()
+				}
+			}
+			readAt := now
+			execute(row)
+
+			current := readIssue(t, pool, issue.Key)
+			if current == nil {
+				t.Fatal("the read lost the issue")
+			}
+			var wait record.StoredWait
+			if err := json.Unmarshal(current.CloseWait, &wait); err != nil {
+				t.Fatalf("decode the consumer's stored wait: %v", err)
+			}
+			if tc.inFlight {
+				if current.Generation != issue.Generation+1 || current.NextChange != current.Generation ||
+					current.Phase != phase.Admitted || wait.Ended != nil || wait.Unread != nil {
+					t.Fatalf("the in-flight read resolved or moved the later production change: issue %+v, wait %+v", current, wait)
+				}
+			} else if current.Generation != issue.Generation+1 || current.NextChange != 0 ||
+				current.Phase != phase.Verifying || wait.Ended == nil ||
+				wait.Ended.Generation != current.Generation || wait.Ended.PullRequest != 0 {
+				t.Fatalf("the current-generation all-pass read did not end the production change without a pull request: issue %+v, wait %+v", current, wait)
+			}
+
+			// Check the stored producer fact only after the real consumer's decision above.
+			var read *record.CheckRead
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				read, err = records.NewestCheckRead(ctx, tx, issue.Key)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			generation := current.Generation
+			if tc.inFlight {
+				generation = issue.Generation
+			}
+			if read == nil || read.Generation != generation || !read.ReadAt.Equal(readAt) {
+				t.Fatalf("the stored read = %+v, want captured generation %d and ReadAt %s", read, generation, readAt)
 			}
 		})
 	}

@@ -1187,12 +1187,11 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// ancestor's basis, which go with `gatedSteps` itself for a caller this far back
 			// (withoutGateBasis), with `dispatchCredential` gone, the key dispatchCredentialContract
 			// added (withoutDispatchCredential), with `daemon.stateSeq`, `daemon.stateId` and
-			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), and with the
+			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), with the
 			// roles of the deployment taken out, an issue at step served as implementing and no claim of
-			// such a role, which deploymentRolesContract added (servedWithoutDeploymentRoles). Every row
-			// that reaches here is below all of them, so every one of them goes whatever the row is;
-			// contract 132's strip takes a word of the line's `kind` and no key, and this fixture stands
-			// no member of that kind.
+			// such a role, which deploymentRolesContract added (servedWithoutDeploymentRoles). Every row that reaches here is below all of them, so
+			// every one of them goes whatever the row is; contract 132's strip takes a word of the
+			// line's `kind` and no key, and this fixture stands no member of that kind.
 			var want, got map[string]any
 			if err := json.Unmarshal(withRepositoriesAt152(t, full), &want); err != nil {
 				t.Fatal(err)
@@ -1367,7 +1366,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), a caller below
 // p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start), and a caller
 // below pullRequestsContract each issue without `pullRequests` (withoutPullRequests): every row of
-// those tables but the three served this daemon's own body is below both. A caller below the
+// those tables but the three served this daemon's own body is below both. A caller below
+// launchProfileContract is served each claim view without `launchProfile` (withoutLaunchProfile),
+// which is every row of those tables but the ones served this daemon's own body. A caller below the
 // production-checks entry is served no `productionChecks` on an issue and none in its close wait
 // (withoutProductionChecks). Every other key of the settings block is
 // served as this contract writes it, since no reader types it (answers.go's typedSettings). One
@@ -1434,6 +1435,9 @@ func servedShape(want map[string]any, contract int) {
 			}
 			if contract < stateMachineContract {
 				deleteTurnRecord(view)
+			}
+			if contract < entryNumber(launchProfileContract) {
+				delete(view, "launchProfile")
 			}
 		}
 		if contract >= stateMachineContract {

@@ -251,7 +251,8 @@ test("replies: an issue's new title shows on the open Inbox's Reply row within 2
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Replies page is the Inbox narrowed to its Reply rows now (`/replies` lands here).
+    // A saved address naming `type=reply` opens the Inbox narrowed to Comment and Message, where
+    // this comment thread's row is.
     await openLive(page, "/?type=reply");
     const row = page.locator(`[data-inbox-row="reply:${root.id}"]`);
     await expect(row).toContainText("Release train");

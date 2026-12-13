@@ -40,6 +40,16 @@ var secondPrefixRows = map[string]secondPrefixRow{
 		env:    map[string]string{"BROKER_MEMORY_SECRETS_FILE": "/run/agent-secrets/memory-secrets.json"},
 		second: "example/old-agent-secrets/",
 	},
+	"onepassword": {
+		prefix: "cipher-",
+		env: map[string]string{
+			"BROKER_ONEPASSWORD_VAULT":          "vault0000000000000000000aa",
+			"BROKER_ONEPASSWORD_TOKEN_FILE":     "/run/agent-secrets/onepassword-token",
+			"BROKER_ONEPASSWORD_DAILY_REQUESTS": "900",
+		},
+		second:  "old-cipher-",
+		refuses: true,
+	},
 }
 
 // TestEachStoreTakesAStandOnTheSecondPrefix: every store the registry holds takes a stand on
