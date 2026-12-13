@@ -452,9 +452,9 @@ test("compare retains known byte totals and prints UNKNOWN sizes instead of sile
   );
 });
 
-test("a line's settle times change no total, and a line an earlier run wrote, which holds no settle times, reads and compares as before", () => {
+test("a line's settle times change no total: a line with no settle times reads and compares as the same line with them", () => {
   const page = pageLine("issue");
-  // JSON leaves out a field whose value is undefined, as a line written before the field was.
+  // JSON leaves out a field whose value is undefined.
   const earlier = `${LINE_PREFIX}${JSON.stringify({
     ...page,
     classes: page.classes.map((window) => ({ ...window, settles: undefined })),
