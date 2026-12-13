@@ -104,7 +104,7 @@ func rowsINFRA7053(inputs Inputs) []Store {
 				Bucket:   KnownSessionBucket,
 				History:  1,
 				TTL:      knownSessionRetention,
-				MaxBytes: 417 << 20, // the larger of ⌈10 × 15,202,377 B ÷ 0.7⌉ (208 MiB) and ⌈knownSessionSizing ÷ 0.7⌉ (417 MiB)
+				MaxBytes: 626 << 20, // the larger of ⌈10 × 15,202,377 B ÷ 0.7⌉ (208 MiB) and ⌈knownSessionSizing ÷ 0.7⌉ (626 MiB)
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
@@ -156,17 +156,9 @@ func sessionRegistrySizing() *Sizing {
 	}
 }
 
-// knownSessionSizing is KnownSessionBucket's input, which states both parts its byte limit holds:
-// the known-session records the fixture measured, at ten times, and the absence census's keys at
-// ten times the same session count. A held row takes the larger of its measured ten times and its
-// stated input, so the stated input repeats the measured part rather than adding to it.
+// knownSessionSizing also counts census rows that outlive their known-session records: a row
+// written during its record's lifetime can remain for another bucket age.
 func knownSessionSizing() *Sizing {
-	sessions := Number{
-		Value:       "354130",
-		Source:      "testdata/measured-2026-12-10.json: KV_envoy_known_sessions held at most 35,413 subjects in the 7 days, at ten times; the subjects count chunk keys too, so this bounds the known sessions from above",
-		Query:       `max by (stream_name) (max_over_time(nats_stream_subject_count{namespace="envoy"}[7d]))`,
-		EvaluatedAt: subjectsReadAt,
-	}
 	// The census sends Nats-Expected-Stream, and Nats-Expected-Last-Subject-Sequence with its
 	// subject, the clock key, on every state write (jetstream.WithExpectStream and
 	// WithExpectLastSequenceForSubject in nats.go v1.55.0's applyPublishHeaders).
@@ -194,8 +186,10 @@ func knownSessionSizing() *Sizing {
 					Source: "INFRA-8633's census (internal/census/records.go sessionKey: census.s. and the 64-hex SHA-256 of the session id; store.go put; TestCensusEncodedBounds: a state value of at most 100 bytes), in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw)",
 				},
 				Count: &Number{
-					Value:  sessions.Value,
-					Source: "one census record per session known within the bucket's 30-day age, never more and never deleted (dispatch://INFRA-8633/comment/5502ec64-02a7-4931-b931-2ca80ac59659 point 1), bounded by the known sessions at ten times above",
+					Value:       "708260",
+					Source:      "2 × 10 × 35,413 subjects from testdata/measured-2026-12-10.json, read before any census key existed: census rows at T are at most K(T − 30d) + K(T), where K counts known-session records, chunk keys and delete markers but no census key (dispatch://INFRA-8633/comment/df211b71-456a-486e-89f5-caffb26a8a28). The census writes or refreshes a row only for a session that internal/session KnownSessions.EachKnown yields, which applies the same KnownSessionRetention cutoff as KnownSessions.Get, so no row follows a record the bucket aged out. The factor 2 bounds the retained union, not just the current known population; future readings must exclude census. keys",
+					Query:       `max by (stream_name) (max_over_time(nats_stream_subject_count{namespace="envoy"}[7d]))`,
+					EvaluatedAt: subjectsReadAt,
 				},
 				History: oneRecordPerKey(),
 			},
@@ -209,6 +203,6 @@ func knownSessionSizing() *Sizing {
 				History: oneRecordPerKey(),
 			},
 		},
-		Source: "dispatch://INFRA-7052/comment/5fc7578f-7fa4-4a34-869b-5a9bef27574c: both terms, the measured known-session term and the census term at the census record's tested maximum, with the clock",
+		Source: "dispatch://INFRA-7052/comment/5fc7578f-7fa4-4a34-869b-5a9bef27574c: the measured known-session term, and the census term at the census record's tested maximum for twice the ten-times known-session subjects (dispatch://INFRA-8633/comment/df211b71-456a-486e-89f5-caffb26a8a28), with the clock",
 	}
 }
