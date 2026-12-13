@@ -3,8 +3,6 @@
 The derivations and the history of `.github/workflows/ci-job-lint.yaml` and of the checks its steps run.
 Each `# why:` line that points into this file names the section below that holds the derivation or the record its rule rests on.
 A value's own arithmetic stays beside the value.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
-The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Which steps run in the pool, and in which group
 
@@ -80,7 +78,6 @@ and `.github/scripts/harness-pool.sh` holds no entry behind another.
 
 The boundary step, "Dispatch reaches Envoy through public packages", and the quality report share the compatible cache key `golangci-lint-<version>-<goversion>` under `$RUNNER_TEMP/quality-cache`, so the report finds the binary the step left and builds none (`tools/quality/internal/run/env.go#DefaultCache` and `tools/quality/internal/tools/golangci.go#golangciInstall`).
 A version-only directory, or one for another Go version, would not be reused.
-The [boundary check's note](ci.md#dispatch-reaches-envoy-through-public-packages) describes the atomic install and Go settings.
 
 Atomic installation prevents a partial binary: both installers rename a staging directory into place only after the build succeeds.
 If the two ran at once, either could still replace that directory before the other starts its binary, and golangci-lint does not allow concurrent runs without `--allow-parallel-runners`.
@@ -94,6 +91,12 @@ On a pull request, the report starts later by the boundary step's duration.
 The step took 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
 Those timings measure the boundary step only, not the quality report.
 A merge group runs no report, so there the boundary step only overlaps the pool.
+
+## Dispatch boundary lint prerequisites
+
+The blocking `Dispatch reaches Envoy through public packages` step in `.github/workflows/ci-job-lint.yaml` reads both the pinned `GolangciVersion` and `go env GOVERSION` before installing the linter.
+A missing version, a failed installation, or a failure of `dispatch-modules-mode.sh` stops the step immediately.
+Failures from the module checks, their refusal proof, package-pattern selection, and boundary lint are collected and fail the step at its end.
 
 ## Why every buildx step skips the builder's teardown
 
