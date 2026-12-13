@@ -42,6 +42,7 @@ import {
   jetstreamManager,
   type MsgRequest,
   type PubAck,
+  PubHeaders,
   type StoredMsg,
   type StreamConfig,
 } from "@nats-io/jetstream";
@@ -161,6 +162,15 @@ const CONTAINER_MONITOR_PORT = 8222;
 const STARTING_REFUSAL =
   /temporarily unavailable|insufficient resources|no suitable peers|no responders|timeout/i;
 
+/** nats-server's refusal of a write whose `Nats-Expected-Stream` names another stream
+ *  (JSStreamNotMatchErr): the leader answers it before it stores anything. */
+const STREAM_NOT_MATCH = 10060;
+
+/** The part of a JetStream answer that names its refusal. */
+interface JetStreamRefusal {
+  readonly error?: { readonly err_code: number };
+}
+
 /** One session context the cluster has a user for. */
 export interface NativeSessionUser {
   readonly sid: string;
@@ -194,9 +204,9 @@ export interface NativeCluster {
    * Writes each server's configuration, starts the three servers, waits until each answers its
    * monitor's /healthz, and creates ENVOY_MAILBOXES (R3, a new identity), ENVOY_NOTIFICATIONS
    * and the position and presence buckets in the store account. It returns once each of them
-   * serves: a leader elected, every replica current, and the position bucket answering a direct
-   * get through the session account's import on every server. A start that fails leaves what it
-   * got to for `stop`.
+   * serves: a leader elected, every replica current, writes routed from every server, and the
+   * position bucket answering a direct get through the session account's import on every server.
+   * A start that fails leaves what it got to for `stop`.
    */
   start(deadline: number): Promise<void>;
   /**
@@ -296,6 +306,14 @@ function kvSubject(bucket: string, key: string): string {
 /** The stream that holds KV bucket `bucket`: NATS's `KV_<bucket>`. */
 export function kvStream(bucket: string): string {
   return `KV_${bucket}`;
+}
+
+/** A subject that `stream`, one the cluster creates, captures, for a write its readiness sends. */
+function capturedSubject(stream: string): string {
+  if (stream === ENVOY_MAILBOXES_STREAM) return `${ENVOY_MAILBOX_FENCE_PREFIX}readiness`;
+  if (stream === NOTIFICATIONS_STREAM) return `${AGENT_TOPIC_PREFIX}readiness`;
+  if (stream.startsWith("KV_")) return kvSubject(stream.slice("KV_".length), "readiness");
+  throw new Error(`no readiness subject of stream ${stream}`);
 }
 
 /**
@@ -919,9 +937,13 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
   }
 
   /**
-   * Waits until `stream` serves: its info names a leader and each of its other replicas current.
-   * A stream a create has just made, or made again, answers a publish or a read with no responder
-   * until then, which a slow host's cluster shows for a while (a CPU-capped container).
+   * Waits until `stream` serves: its info names a leader and each of its other replicas current,
+   * and a write sent on each server reaches the leader. Only a clustered stream's leader
+   * subscribes to its subjects, and a server learns that interest over its route to the leader's
+   * server, so a leader the info names can still leave a writer on another server with no
+   * responder for a while after a start, a create or a change of leader. A stream a create has
+   * just made, or made again, answers a publish or a read with no responder until then, which a
+   * slow host's cluster shows for a while (a CPU-capped container).
    */
   async function serving(stream: string, deadline: number): Promise<void> {
     const jsm = await manager(remaining(deadline));
@@ -936,6 +958,37 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       }
       return true;
     });
+    for (const index of SERVER_INDEXES) await writesReachLeader(stream, index, deadline);
+  }
+
+  /**
+   * Waits until a write on a subject `stream` captures, sent on server `index`, reaches the
+   * stream's leader. The write expects a stream of another name, which the leader refuses before
+   * it stores anything, so no stream a row reads gains an item.
+   */
+  async function writesReachLeader(stream: string, index: number, deadline: number) {
+    const connection = await connect({
+      ...storeOptions("harness"),
+      servers: [urls()[index] as string],
+      noRandomize: true,
+      timeout: remaining(deadline),
+      name: "native-write-readiness",
+    });
+    try {
+      const block = headers();
+      block.set(PubHeaders.ExpectedStreamHdr, `${stream}-readiness`);
+      const subject = capturedSubject(stream);
+      await poll(`${label(index)} reaching stream ${stream}'s leader`, deadline, async () => {
+        const answer = await connection.request(subject, "", {
+          headers: block,
+          timeout: remaining(deadline),
+        });
+        if (answer.json<JetStreamRefusal>().error?.err_code === STREAM_NOT_MATCH) return true;
+        throw new Abandoned(`the write to ${subject} was answered ${answer.string()}`);
+      });
+    } finally {
+      await connection.close();
+    }
   }
 
   /** A STORE read alone does not confirm that a session on another server can read through its
