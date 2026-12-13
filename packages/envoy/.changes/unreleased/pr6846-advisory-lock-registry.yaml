@@ -8,6 +8,8 @@ body: |-
   `pg_advisory`/`pg_try_advisory` call outside the registry.
   The search-index builder has its own session-lock row, held until its build ends even when the
   build outlives its caller's cancellation.
+  Observation-history seeds and admission measurements wait for their observation lock under the
+  registry's timeout policy.
   A take of the registry that waits for its lock lifts the session's default `statement_timeout`
   for its wait alone and keeps a bound its transaction set of its own, as the server's other lock
   waits do: it goes out between the statements that save the bound in force, lift the default

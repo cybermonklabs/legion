@@ -612,6 +612,93 @@ check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
 
+echo "case: shared memory workflow preserves measured PR holds, caller isolation and unit selection"
+memory_placement=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$work" <<'PY'
+import json, sys, yaml
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ci_ok_classes import Unreadable, pull_request_held_back
+from workflow_conditions import condition_text
+from workflow_expressions import Evaluator
+
+root = Path(sys.argv[1]).resolve().parent.parent
+relative = Path(".github/workflows/ci-job-dispatch-memory.yaml")
+source = (root / relative).read_text()
+jobs = yaml.safe_load(source)["jobs"]
+inventory = {"dispatch-memory": {"dispatch-memory": [1], "cistore": [1]},
+             "dispatch-lock-order": {"dispatch-lock-order": [1]}}
+raw = {"bazel_units": json.dumps(inventory), "dispatch_memory": "true", "dispatch_lock_order": "true"}
+projection = pull_request_held_back(root, {"event_name": "pull_request"}, raw)
+results = {
+    "held_back": projection["held_back"],
+    "callers": [projection["outputs"]["dispatch_memory"], projection["outputs"]["dispatch_lock_order"]],
+}
+
+def admitted(caller, event, units):
+    context = {"github": {"event_name": event}, "inputs": {
+        "job": caller, "ci-ok-changes": json.dumps({"outputs": {"bazel_units": json.dumps(units)}})}}
+    return sorted(name for name, job in jobs.items()
+                  if Evaluator(context).evaluate(condition_text(job["if"])))
+
+results["admission_errors"] = []
+for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
+    expected_memory = ["dispatch-memory-cistore"] if event == "pull_request" else [
+        "dispatch-memory", "dispatch-memory-cistore"]
+    for caller, units, expected in (
+        ("dispatch-memory", inventory, expected_memory),
+        ("dispatch-lock-order", inventory, ["dispatch-lock-order"]),
+        ("other", inventory, []),
+        ("dispatch-memory", {}, []),
+        ("dispatch-memory", {"dispatch-memory": {"cistore": [1]}}, ["dispatch-memory-cistore"]),
+        ("dispatch-memory", {"dispatch-memory": {"dispatch-memory": [1]}},
+         [] if event == "pull_request" else ["dispatch-memory"]),
+    ):
+        actual = admitted(caller, event, units)
+        if actual != expected:
+            results["admission_errors"].append([event, caller, units, actual, expected])
+    if event != "pull_request":
+        full = pull_request_held_back(root, {"event_name": event}, raw)
+        results[event] = full["outputs"] == raw and full["held_back"] == {} and full["pull_request_legs"] == {}
+
+fixture = Path(sys.argv[2]) / "memory-placement"
+workflows = fixture / ".github/workflows"
+workflows.mkdir(parents=True)
+(fixture / ".github/ci").symlink_to(root / ".github/ci", target_is_directory=True)
+for path in (root / ".github/workflows").iterdir():
+    if path.name != relative.name:
+        (workflows / path.name).symlink_to(path)
+guard = "(inputs.job != 'dispatch-memory' || github.event_name != 'pull_request')"
+for name, replacement in (
+    ("missing_guard", "true"),
+    ("unqualified_guard", "github.event_name != 'pull_request'"),
+    ("wrong_caller_guard", "(inputs.job != 'dispatch-lock-order' || github.event_name != 'pull_request')"),
+    ("widened_guard", "(inputs.job != 'dispatch-memory' || github.event_name != 'pull_request' || true)"),
+):
+    (fixture / relative).write_text(source.replace(guard, replacement))
+    try:
+        pull_request_held_back(fixture, {"event_name": "merge_group"}, {})
+    except Unreadable as error:
+        results[name] = "job dispatch-memory (caller dispatch-memory)" in str(error) and "guard" in str(error)
+    else:
+        results[name] = False
+print(json.dumps(results))
+PY
+)
+check "PR placement holds only the server memory producer" \
+  "$(is "$(jq -c '.held_back["dispatch-memory"]' <<<"$memory_placement")" '{"dispatch-memory":null}')"
+check "PR placement does not hold the lock-order caller" \
+  "$(jq -r '.held_back | has("dispatch-lock-order") | not' <<<"$memory_placement")"
+check "the cistore sibling and lock-order caller stay selected" \
+  "$(is "$(jq -c .callers <<<"$memory_placement")" '["true","true"]')"
+check "all event, caller and unit admission cases agree: $(jq -c .admission_errors <<<"$memory_placement")" \
+  "$(is "$(jq -c .admission_errors <<<"$memory_placement")" '[]')"
+for event in merge_group schedule workflow_dispatch; do
+  check "$event retains full reach without PR holds" "$(jq -r --arg event "$event" '.[$event]' <<<"$memory_placement")"
+done
+for control in missing_guard unqualified_guard wrong_caller_guard widened_guard; do
+  check "the exact placement policy refuses $control" "$(jq -r --arg control "$control" '.[$control]' <<<"$memory_placement")"
+done
+
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
 gate_facts() {
