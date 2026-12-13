@@ -14,6 +14,12 @@ type Config interface {
 	Store() string
 	// Prefix is BROKER_SECRETS_PREFIX, the namespace every agent secret's name starts with.
 	Prefix() string
+	// KeySelection is the agent-secrets key the store was configured with, its name or ARN as the
+	// store's setting gives it, or, for 1Password, which encrypts each item with its vault's key,
+	// the vault's id; "" for a store with no key of its own. It is a static policy input
+	// (policy.Configuration's key_selection): it names a key, holds no credential and reads no
+	// value.
+	KeySelection() string
 	// Settings is the store's own fields of GET /v1/settings, by JSON name, each "" left out:
 	// settingsfields.Of of the store's SettingsFields struct.
 	Settings() map[string]string
@@ -122,18 +128,29 @@ type Backend interface {
 	// RereadBudget is the whole fleet's budget of rereads on this store (DefaultRereadBudget, or a
 	// budget the store's own quota sets).
 	RereadBudget() ratelimit.Limit
-	// Variables are the BROKER_* variables only this store reads; config.Load refuses each with
-	// another store.
+	// Variables are the BROKER_* variables only this store reads that ParseConfig reads: each is a
+	// policy setting, which the policy parse reads and `cipherd policy-config settings` prints, and
+	// config.Load refuses each with another store.
 	Variables() []string
+	// OpenVariables are the BROKER_* variables only this store reads that are no policy input: a
+	// credential's file, a runtime budget. ParseConfig reads none of them, so neither the policy
+	// parse nor a settings file names one; ParseOpen reads them, and config.Load refuses each with
+	// another store. A store with no such variable answers none.
+	OpenVariables() []string
 	// ParseConfig reads the store's configuration from getenv, prefix being
 	// BROKER_SECRETS_PREFIX, and refuses one the store cannot read with, naming the variable. It
 	// takes a stand on SecondPrefixVariable too: a store whose sources a move to another prefix
 	// keeps reads a set value, held to its prefix form where it has one, and answers it as
 	// Config.SecondPrefix; a store whose sources such a move changes refuses every value.
 	ParseConfig(prefix string, getenv func(string) string) (Config, error)
-	// OpenStore opens the store cfg, a Config this Backend parsed, describes, with env what the
-	// broker lends it: its logger, the database every replica shares and its clock. A store that
-	// needs none of them reads none, and opens as well for a caller that lends nothing.
+	// ParseOpen reads the store's OpenVariables from getenv into cfg, a Config this Backend's
+	// ParseConfig answered, and answers the Config OpenStore opens, refusing a missing or malformed
+	// one and naming it; config.Load runs it at boot, after the policy parse. A store with no
+	// OpenVariables answers cfg as it is.
+	ParseOpen(cfg Config, getenv func(string) string) (Config, error)
+	// OpenStore opens the store cfg, a Config this Backend's ParseOpen answered, describes, with
+	// env what the broker lends it: its logger, the database every replica shares and its clock. A
+	// store that needs none of them reads none, and opens as well for a caller that lends nothing.
 	OpenStore(ctx context.Context, cfg Config, env OpenEnv) (Opened, error)
 
 	// Kind is the store's kind as the agent-secrets CLI's lines name it ("AWS Secrets Manager").
