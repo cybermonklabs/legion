@@ -1161,9 +1161,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if plan.beforeSettleStep != nil {
 				plan.beforeSettleStep(settling, settleLaunches)
 			}
-			if err := workflow.replayLaunches(settling, bounds); err != nil {
-				return err
-			}
 			if plan.beforeSettleStep != nil {
 				plan.beforeSettleStep(settling, settleTerminal)
 			}
