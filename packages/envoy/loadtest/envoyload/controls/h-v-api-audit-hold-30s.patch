@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -105,7 +105,7 @@
+ // auditHoldDelay is how long the harness's own receive path holds a server's seq-th advisory
+ // before the tally takes it; later messages of that connection, its marker among them, wait
+ // behind it. h-v-api-audit-hold-30s.patch and h-v-api-audit-hold-3s.patch hold some.
+-func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return 0 }
++func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return map[bool]time.Duration{true: 30 * time.Second}[server == "nats-1" && seq%100 < 3] }
+ 
+ // auditCloseOnSilenceTimeout, above 0, closes a server's tally after that long with no advisory
+ // instead of at its marker. 0 waits for the marker alone. h-v-api-audit-close-after-10s.patch

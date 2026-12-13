@@ -23,7 +23,7 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 		{
 			name: "requestConfirmed",
 			call: func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
-				return client.requestConfirmed(ctx, subject, []byte("{}"))
+				return client.requestConfirmed(ctx, CallerOther, subject, []byte("{}"))
 			},
 		},
 		{

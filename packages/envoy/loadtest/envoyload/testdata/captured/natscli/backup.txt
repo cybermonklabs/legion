@@ -1,0 +1,5 @@
+Starting backup of Stream "CAPTURE_BACKUP" with 168 B
+
+ done! [330 B in 1ms; 415 KiB/s]
+
+Received 269 B compressed data in 1 chunks for stream "CAPTURE_BACKUP" in 1ms, 330 B uncompressed 

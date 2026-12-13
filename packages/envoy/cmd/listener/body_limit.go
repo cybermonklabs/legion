@@ -36,11 +36,14 @@ var apiBodyTooLarge = bodybudget.BodyTooLarge(apiBodyLimit)
 // read, so a decode the limit stopped meets the limit again in that read. A body that did not
 // decode, or whose rest could not be read, and is not past the limit is answered 400
 // "invalid json"; an empty body is such a body. The status is 0 when the body decoded.
+// http.MaxBytesReader is given the native writer under the census records' registration wrapper
+// (nativeWriter), as beginMessageRoute gives it under the request record's: it tells the server
+// through a private interface of net/http not to reuse the connection of a body past the limit.
 func readAPIBody(w http.ResponseWriter, r *http.Request, into any) (status int, message string) {
 	if r.ContentLength > apiBodyLimit {
 		return http.StatusRequestEntityTooLarge, apiBodyTooLarge
 	}
-	body := http.MaxBytesReader(w, r.Body, apiBodyLimit)
+	body := http.MaxBytesReader(nativeWriter(w), r.Body, apiBodyLimit)
 	decodeErr := json.NewDecoder(body).Decode(into)
 	_, drainErr := io.Copy(io.Discard, body)
 	var tooLarge *http.MaxBytesError
@@ -62,4 +65,20 @@ func decodeAPIBody(w http.ResponseWriter, r *http.Request, into any) bool {
 		return false
 	}
 	return true
+}
+
+// decodeRegistrationBody is decodeAPIBody for the registration route, whose refusals of its body
+// are counted by cause (registrationRefusals): body_too_large for a body past apiBodyLimit, and
+// invalid_json for one that is not JSON.
+func decodeRegistrationBody(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, into any) bool {
+	status, message := readAPIBody(w, r, into)
+	switch status {
+	case 0:
+		return true
+	case http.StatusRequestEntityTooLarge:
+		refusals.writeError(w, r, refusedBodyTooLarge, status, message)
+	default:
+		refusals.writeError(w, r, refusedInvalidJSON, status, message)
+	}
+	return false
 }

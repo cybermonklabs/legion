@@ -1,0 +1,1 @@
+{"status":"success","data":{"alerts":[{"labels":{"alertname":"SpikePending"},"annotations":{},"state":"pending","activeAt":"2026-12-09T23:59:27.171820975Z","value":"1e+00"},{"labels":{"alertname":"SpikeFiring"},"annotations":{},"state":"firing","activeAt":"2026-12-09T23:59:27.171820975Z","value":"1e+00"}]}}

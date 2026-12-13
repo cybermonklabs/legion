@@ -86,6 +86,12 @@ type Proxy struct {
 	pullRequests   []PullRequest
 	keptDeliveries []KeptDelivery
 	changed        chan struct{}
+	// subs records each client SUB subject parsed by clientOperations, in wire order.
+	subs []string
+	// clientEOFs counts client-to-server readers that have finished reading their client side to
+	// EOF or error, and clientEOFCh is closed and replaced on each increment.
+	clientEOFs  int
+	clientEOFCh chan struct{}
 }
 
 // ProxyOption configures a Proxy.
@@ -138,15 +144,16 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	proxied.Host = listener.Addr().String()
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Proxy{
-		listener: listener,
-		target:   server.Host,
-		url:      proxied.String(),
-		clock:    clock.Real(),
-		ctx:      ctx,
-		stop:     stop,
-		conns:    map[net.Conn]struct{}{},
-		atGate:   map[string]bool{},
-		changed:  make(chan struct{}),
+		listener:    listener,
+		target:      server.Host,
+		url:         proxied.String(),
+		clock:       clock.Real(),
+		ctx:         ctx,
+		stop:        stop,
+		conns:       map[net.Conn]struct{}{},
+		clientEOFCh: make(chan struct{}),
+		atGate:      map[string]bool{},
+		changed:     make(chan struct{}),
 	}
 	for _, option := range options {
 		option(p)
@@ -210,6 +217,53 @@ func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 		return p.delay, p.replies
 	}
 	return p.delay, p.withholds
+}
+
+// Subscriptions returns every SUB subject clients have sent through the proxy, in wire order.
+func (p *Proxy) Subscriptions() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.subs)
+}
+
+// ClientEOFs returns how many client-to-server connections have reached EOF or read error.
+func (p *Proxy) ClientEOFs() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clientEOFs
+}
+
+// WaitClientEOF waits until at least want client-to-server connections have reached EOF or error,
+// or ctx ends. Every byte flushed before Close has been parsed by clientOperations before it returns.
+func (p *Proxy) WaitClientEOF(ctx context.Context, want int) error {
+	for {
+		p.mu.Lock()
+		if p.clientEOFs >= want {
+			p.mu.Unlock()
+			return nil
+		}
+		ch := p.clientEOFCh
+		p.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Proxy) recordSub(subject string) {
+	p.mu.Lock()
+	p.subs = append(p.subs, subject)
+	p.mu.Unlock()
+}
+
+func (p *Proxy) recordClientEOF() {
+	p.mu.Lock()
+	p.clientEOFs++
+	close(p.clientEOFCh)
+	p.clientEOFCh = make(chan struct{})
+	p.mu.Unlock()
 }
 
 // Cut closes every connection the proxy is relaying and every one it accepts until Restore, as a
@@ -672,9 +726,13 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		if p.recordSubjects {
 			operations.record = p.recordSubject
 		}
+		operations.onSub = p.recordSub
 	}
 	go func() {
 		defer queue.close()
+		if !serverToClient {
+			defer p.recordClientEOF()
+		}
 		buffer := make([]byte, proxyReadBuffer)
 		for {
 			p.pass(serverToClient, reader)
@@ -770,6 +828,7 @@ type clientOperations struct {
 	// record is given the subject of each message line of a client's stream as the line is read
 	// whole, or is nil when nothing records them (ProxyRecordSubjects).
 	record func(subject string)
+	onSub func(subject string)
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -893,7 +952,12 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	}
 	if !s.server && !s.notSub {
 		if sid, subject, ok := subscription(s.sub); ok {
-			s.subscribed(sid, subject)
+			if s.subscribed != nil {
+				s.subscribed(sid, subject)
+			}
+			if s.onSub != nil {
+				s.onSub(string(subject))
+			}
 		}
 	}
 	s.sub, s.notSub = s.sub[:0], false
@@ -973,6 +1037,7 @@ func mayBeLineOf(kept, next []byte, names ...string) bool {
 	}
 	return false
 }
+
 
 // mayBeOperation reports whether line, or the start of it read so far, can name the operation
 // name, in upper case, followed by a space or a tab: the server reads an operation's name in any

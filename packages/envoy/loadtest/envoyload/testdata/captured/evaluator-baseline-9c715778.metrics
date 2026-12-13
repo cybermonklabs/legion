@@ -1,0 +1,63 @@
+# HELP envoy_messages_received_total Total messages received by the listener
+# TYPE envoy_messages_received_total counter
+# HELP envoy_messages_delivered_total Total message delivery attempts
+# TYPE envoy_messages_delivered_total counter
+# HELP envoy_messages_naked_total Total messages NAK'd for retry
+# TYPE envoy_messages_naked_total counter
+# HELP envoy_sessions_reaped_total Session records deleted at the gone horizon with no clean stop
+# TYPE envoy_sessions_reaped_total counter
+# HELP envoy_session_messages_stored_after_last_seen_total Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt
+# TYPE envoy_session_messages_stored_after_last_seen_total counter
+# HELP envoy_sends_unresponsive_total Sends accepted and stored for a recipient past the live window
+# TYPE envoy_sends_unresponsive_total counter
+# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)
+# TYPE envoy_listener_legacy_subjects_total counter
+# HELP envoy_fanout_unresponsive_skipped_total Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way
+# TYPE envoy_fanout_unresponsive_skipped_total counter
+# HELP envoy_role_kept_expired_total Kept role copies a walk dropped at the end of their hour, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route among them, or dispatch_outbox) and whether the hour had ended more than an hour before the drop with no walk's claim on the copy (stale)
+# TYPE envoy_role_kept_expired_total counter
+# HELP envoy_role_kept_expired_unaccounted_total Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict
+# TYPE envoy_role_kept_expired_unaccounted_total counter
+# HELP envoy_role_dead_letters_total Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again
+# TYPE envoy_role_dead_letters_total counter
+# HELP envoy_role_kept_expiry_notices_total Expiry notices sent to Dispatch for a kept role copy Dispatch answers for that a walk dropped at the end of its hour, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again
+# TYPE envoy_role_kept_expiry_notices_total counter
+# HELP envoy_role_kept_undecodable_total Kept role copies a walk ended because no read can decode them
+# TYPE envoy_role_kept_undecodable_total counter
+# HELP envoy_role_kept_sweep_walked_total Kept role copies the kept-role sweep's walks read, one stream read each, from where its last completed pass left off to the stream's end
+# TYPE envoy_role_kept_sweep_walked_total counter
+# HELP envoy_webhook_body_refused_total Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path
+# TYPE envoy_webhook_body_refused_total counter
+# HELP envoy_listener_requests_total Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker) and the route it reached
+# TYPE envoy_listener_requests_total counter
+# HELP envoy_delivery_duration_seconds Duration of message delivery attempts
+# TYPE envoy_delivery_duration_seconds histogram
+# HELP envoy_role_kept_sweep_hold_age_seconds Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass
+# TYPE envoy_role_kept_sweep_hold_age_seconds gauge
+envoy_role_kept_sweep_hold_age_seconds 0
+# HELP envoy_active_sessions Number of active sessions
+# TYPE envoy_active_sessions gauge
+envoy_active_sessions 0
+# HELP envoy_active_interests Number of active interest subscriptions
+# TYPE envoy_active_interests gauge
+envoy_active_interests 0
+# HELP envoy_role_claim_repair_completed_timestamp_seconds Unix time the last whole read of the role claims completed, which repairs the listener's copy of them
+# TYPE envoy_role_claim_repair_completed_timestamp_seconds gauge
+envoy_role_claim_repair_completed_timestamp_seconds 1796893860
+# HELP envoy_role_claim_repair_put_back Role claims the last whole read of the role claims put back into the listener's copy
+# TYPE envoy_role_claim_repair_put_back gauge
+envoy_role_claim_repair_put_back 0
+# HELP envoy_role_claim_repair_took_out Role claims the last whole read of the role claims took out of the listener's copy
+# TYPE envoy_role_claim_repair_took_out gauge
+envoy_role_claim_repair_took_out 0
+# HELP envoy_role_lane_slow_consumers Slow-consumer errors the role lane's connection has reported
+# TYPE envoy_role_lane_slow_consumers gauge
+envoy_role_lane_slow_consumers 0
+# HELP envoy_role_forwards_outstanding Role forwards queued behind their holder or waiting for their outcome
+# TYPE envoy_role_forwards_outstanding gauge
+envoy_role_forwards_outstanding 0
+# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment
+# TYPE envoy_listener_start_time_seconds gauge
+envoy_listener_start_time_seconds{machine="cap-baseline"} 1796893860
+# HELP envoy_listener_oidc_issuer_discovered 1 once the listener has read the identity token issuer's discovery document, 0 while it has not and answers that issuer's tokens 503, by issuer (cluster, google)
+# TYPE envoy_listener_oidc_issuer_discovered gauge

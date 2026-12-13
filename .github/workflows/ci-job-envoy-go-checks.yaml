@@ -93,6 +93,9 @@ jobs:
       # took 40.6 s, 60.0 s and 52.1 s that way in three jobs. It is a step before Bazel's, whose
       # tests take the PATH the steps before them left (.bazelrc's --test_env=PATH).
       - uses: ./.github/actions/install-helm
+      # The alert rules harness, packages/envoy/alerts/test-rules.sh, runs this promtool, the
+      # version its PROMTOOL_VERSION= line pins, rather than fetching the release archive itself.
+      - uses: ./.github/actions/install-promtool
       # The deploy tests' URL cases run under en_US.UTF-8, where bash's [[ =~ ]] ranges reach past
       # ASCII, to hold the deployer's URL grammar to ASCII; their groups refuse to run without that
       # locale.
@@ -114,7 +117,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
-      # infra/scripts, scripts) and the approve-check scan Bun suite.
+      # infra/scripts, alerts, scripts) and the approve-check scan Bun suite.
       - name: Run the reached envoy script harnesses with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -122,7 +125,7 @@ jobs:
           job: envoy-go-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-checks
-      # The usage line alone: this job runs no go test, and has no Postgres to read.
+      # The usage line alone: the alerts harness runs Go tests, but this job has no Postgres to read.
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Report the CPU time of each test binary
         if: always()

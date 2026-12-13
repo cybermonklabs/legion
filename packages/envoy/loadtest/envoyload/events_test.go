@@ -1,0 +1,972 @@
+package envoyload
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type eventTestClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *eventTestClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.at }
+func (c *eventTestClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.at = c.at.Add(max(0, d))
+	c.mu.Unlock()
+	return nil
+}
+
+type eventTestSessions struct {
+	now                func() time.Time
+	calls              []string
+	specs              map[string]SessionSpec
+	frames             []FrameTranscript
+	registrations      []RegistrationTranscript
+	stops              []StopTranscript
+	unanswered         string
+	unansweredListener string
+}
+
+func (s *eventTestSessions) StartSession(_ context.Context, spec SessionSpec) error {
+	if s.specs[spec.ID].ID != "" {
+		return errors.New("duplicate session")
+	}
+	s.calls = append(s.calls, "start "+spec.ID+" "+spec.Listener)
+	s.specs[spec.ID] = spec
+	s.answer(spec)
+	return nil
+}
+func (s *eventTestSessions) answer(spec SessionSpec) {
+	if spec.ID == s.unanswered && spec.Listener == s.unansweredListener {
+		return
+	}
+	s.registrations = append(s.registrations, RegistrationTranscript{SessionID: spec.ID, ListenerInstance: spec.Listener, ListenerAddr: "http://" + spec.Listener + ".example", At: s.now(), Status: 200, Topics: spec.Topics})
+}
+func (s *eventTestSessions) StopSession(_ context.Context, id string) error {
+	if _, ok := s.specs[id]; !ok {
+		return errors.New("unknown session")
+	}
+	s.calls = append(s.calls, "stop "+id)
+	s.stops = append(s.stops, StopTranscript{SessionID: id, ListenerInstance: s.specs[id].Listener,
+		StartedAt: s.now(), Delete: StopAnswer{Status: 200, AnsweredAt: s.now()}})
+	delete(s.specs, id)
+	return nil
+}
+func (s *eventTestSessions) DisconnectSession(_ context.Context, id string) error {
+	s.calls = append(s.calls, "disconnect "+id)
+	return nil
+}
+func (s *eventTestSessions) ReconnectSession(ctx context.Context, id string) error {
+	s.calls = append(s.calls, "reconnect "+id)
+	return s.MoveSession(ctx, id, s.specs[id].Listener)
+}
+func (s *eventTestSessions) MoveSession(_ context.Context, id, listener string) error {
+	spec, ok := s.specs[id]
+	if !ok {
+		return errors.New("unknown moved session")
+	}
+	s.calls = append(s.calls, "move "+id+" "+listener)
+	spec.Listener = listener
+	s.specs[id] = spec
+	s.answer(spec)
+	return nil
+}
+func (s *eventTestSessions) RegisterListener(id, address, previousInstanceID string) error {
+	s.calls = append(s.calls, "listener "+id+" "+address)
+	return nil
+}
+func (s *eventTestSessions) FollowTopics(_ context.Context, id string, topics []string) error {
+	s.calls = append(s.calls, "follow "+id+" "+fmt.Sprint(len(topics)))
+	spec := s.specs[id]
+	spec.Topics = topics
+	s.specs[id] = spec
+	s.answer(spec)
+	return nil
+}
+func (s *eventTestSessions) SendDirect(_ context.Context, from, to, text string) error {
+	s.calls = append(s.calls, "direct "+from+" "+to)
+	return nil
+}
+func (s *eventTestSessions) SendRole(_ context.Context, from, role, text string) error {
+	s.calls = append(s.calls, "role "+from+" "+role)
+	return nil
+}
+func (s *eventTestSessions) PublishTopic(_ context.Context, from, topic, text string) error {
+	s.calls = append(s.calls, "publish "+from+" "+topic)
+	return nil
+}
+func (s *eventTestSessions) SetAnswerPolicy(id string, p AnswerPolicy) error {
+	spec, ok := s.specs[id]
+	if !ok {
+		return errors.New("unknown policy session")
+	}
+	spec.Policy = p
+	s.specs[id] = spec
+	s.calls = append(s.calls, fmt.Sprintf("policy %s slow=%s absent=%t", id, p.SlowInterval, p.Absent))
+	return nil
+}
+func (s *eventTestSessions) Transcripts() []FrameTranscript { return slices.Clone(s.frames) }
+func (s *eventTestSessions) Registrations() []RegistrationTranscript {
+	return slices.Clone(s.registrations)
+}
+func (s *eventTestSessions) Close() error { s.calls = append(s.calls, "close"); return nil }
+
+type eventTestReplicas struct {
+	s       *eventTestSessions
+	running map[string]bool
+	killed  map[string]bool
+	starts  int
+}
+
+func (r *eventTestReplicas) StartReplacement(_ context.Context, old ReplicaProcess, id string) (ReplicaProcess, error) {
+	if !r.running[old.InstanceID] || r.killed[id] {
+		return ReplicaProcess{}, errors.New("old process is not running alongside replacement")
+	}
+	r.s.calls = append(r.s.calls, "start-process "+id+" alongside "+old.InstanceID)
+	r.starts++
+	r.running[id] = true
+	return ReplicaProcess{MachineID: old.MachineID, InstanceID: id, Address: "http://" + id + ".example", InboxPrefix: "inbox." + id}, nil
+}
+func (r *eventTestReplicas) WaitReady(_ context.Context, p ReplicaProcess) error {
+	if !r.running[p.InstanceID] {
+		return errors.New("ready process is not running")
+	}
+	r.s.calls = append(r.s.calls, "ready-v1 "+p.InstanceID)
+	return nil
+}
+func (r *eventTestReplicas) SIGKILL(_ context.Context, p ReplicaProcess) error {
+	r.s.calls = append(r.s.calls, "SIGKILL "+p.InstanceID)
+	r.running[p.InstanceID] = false
+	r.killed[p.InstanceID] = true
+	return nil
+}
+func (r *eventTestReplicas) SIGTERM(_ context.Context, p ReplicaProcess) error {
+	r.s.calls = append(r.s.calls, "SIGTERM "+p.InstanceID)
+	r.running[p.InstanceID] = false
+	return nil
+}
+func (r *eventTestReplicas) Wait(_ context.Context, p ReplicaProcess) (ReplicaWaitResult, error) {
+	r.s.calls = append(r.s.calls, "wait "+p.InstanceID)
+	if r.running[p.InstanceID] {
+		return ReplicaWaitResult{}, errors.New("process still running")
+	}
+	return ReplicaWaitResult{InstanceID: p.InstanceID, StdoutEOF: true, StderrEOF: true}, nil
+}
+func (r *eventTestReplicas) AssignedSessions(_ context.Context, p ReplicaProcess) ([]string, error) {
+	var ids []string
+	for id, spec := range r.s.specs {
+		if spec.Listener == p.InstanceID {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+type eventTestNATS struct{ calls *[]string }
+
+func (n eventTestNATS) KillServer(_ context.Context, name string) error {
+	*n.calls = append(*n.calls, "kill-nats "+name)
+	return nil
+}
+func (n eventTestNATS) RestartServer(_ context.Context, name string) error {
+	*n.calls = append(*n.calls, "restart-nats "+name)
+	return nil
+}
+func (n eventTestNATS) WaitStreamAccepts(context.Context) error {
+	*n.calls = append(*n.calls, "stream-accepts")
+	return nil
+}
+
+func newEventTestContext(t *testing.T, population int) (*EventContext, *eventTestSessions, *eventTestReplicas) {
+	t.Helper()
+	clock := &eventTestClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	s := &eventTestSessions{now: clock.Now, specs: map[string]SessionSpec{}}
+	r := &eventTestReplicas{s: s, running: map[string]bool{"r0": true, "r1": true, "r2": true}, killed: map[string]bool{}}
+	e := &EventContext{Sessions: s, ReplicaController: r, ObserverServer: "nats-2", Now: clock.Now, Sleep: clock.Sleep, SettleBound: 40 * time.Millisecond}
+	for i := range 3 {
+		e.Replicas = append(e.Replicas, ReplicaProcess{MachineID: fmt.Sprintf("m%d", i), InstanceID: fmt.Sprintf("r%d", i), Address: fmt.Sprintf("http://r%d.example", i), InboxPrefix: fmt.Sprintf("inbox.r%d", i)})
+	}
+	for i := range population {
+		spec := SessionSpec{ID: fmt.Sprintf("s%d", i), Listener: fmt.Sprintf("r%d", i%3), Policy: AnswerPolicy{ReceivedShare: 1}}
+		if err := s.StartSession(context.Background(), spec); err != nil {
+			t.Fatal(err)
+		}
+		e.SessionSpecs = append(e.SessionSpecs, spec)
+	}
+	e.StoreMessages = func(_ context.Context, ids []string, count int) ([]MovedMessage, error) {
+		s.calls = append(s.calls, "store-after-move")
+		stored := make([]MovedMessage, count)
+		for i := range count {
+			id := ids[i%len(ids)]
+			spec := s.specs[id]
+			stored[i] = MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: uint64(i + 1), Subject: "notifications.agent." + id, StoredAt: clock.Now()}}
+			s.frames = append(s.frames, FrameTranscript{SessionID: id, ListenerInstance: spec.Listener, StreamSeq: uint64(i + 1), StoredAt: clock.Now(), ReceivedAt: clock.Now(), ReplyInbox: "inbox." + spec.Listener, AnswerWord: "received"})
+		}
+		return stored, nil
+	}
+	s.calls = nil
+	return e, s, r
+}
+
+func TestTheMoveEventsMoveEachSessionAsTheirRunFileSays(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		unanswered bool
+	}{{"kill_delivering_replica", false}, {"reconnect_all", false}, {"rolling_restart", false}, {"rolling_restart", true}} {
+		t.Run(fmt.Sprintf("%s/unanswered=%t", row.name, row.unanswered), func(t *testing.T) {
+			t.Parallel()
+			e, s, replicas := newEventTestContext(t, 6)
+			e.PreKillHooks = []PreKillHook{func(_ context.Context, _ *EventContext, p ReplicaProcess) error {
+				if !replicas.running[p.InstanceID] {
+					return errors.New("hook ran after kill")
+				}
+				s.calls = append(s.calls, "pre-kill "+p.InstanceID)
+				return nil
+			}}
+			e.PreSIGTERMHooks = []PreSIGTERMHook{func(_ context.Context, _ *EventContext, p ReplicaProcess) error {
+				if !replicas.running[p.InstanceID] || !replicas.running["r3"] {
+					return errors.New("hook did not run between readiness and termination")
+				}
+				s.calls = append(s.calls, "pre-SIGTERM "+p.InstanceID)
+				return nil
+			}}
+			if row.unanswered {
+				s.unanswered, s.unansweredListener = "s3", "r3"
+			}
+			event := ScheduledEvent{Name: row.name, Params: map[string]any{"machine_id": "m0", "new_instance_id": "r3", "messages_after_move": 4}}
+			record, err := RunEvent(context.Background(), e, event)
+			if row.unanswered {
+				if err == nil || record.Outcome != "failed" || record.Fields["unanswered_within_bound"] != 1 || slices.Contains(s.calls, "store-after-move") {
+					t.Fatalf("unanswered registration must fail before storing: %+v %v %v", record, err, s.calls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Outcome != "made" || record.EndedAt == nil || len(record.Evidence) == 0 {
+				t.Fatalf("event has no outside evidence: %+v", record)
+			}
+			if _, err := json.Marshal(record); err != nil {
+				t.Fatal(err)
+			}
+			if row.name == "reconnect_all" {
+				want := []string{"disconnect s0", "disconnect s1", "disconnect s2", "disconnect s3", "disconnect s4", "disconnect s5", "move s0 r1", "move s1 r2", "move s2 r0", "move s3 r1", "move s4 r2", "move s5 r0"}
+				if !slices.Equal(s.calls, want) {
+					t.Fatalf("fixed-order reconnect calls: %v, want %v", s.calls, want)
+				}
+				if record.Fields["sessions"] != 6 || record.Fields["not_current"] != 0 {
+					t.Fatalf("reconnect record: %+v", record.Fields)
+				}
+				return
+			}
+			if record.Fields["moved_sessions"] != 2 || record.Fields["messages_after_move"] != 4 || record.Fields["no_delivery"] != 0 || len(s.frames) != 4 {
+				t.Fatalf("move/storage evidence: %+v frames=%+v", record.Fields, s.frames)
+			}
+			for _, id := range []string{"s1", "s2", "s4", "s5"} {
+				if s.specs[id].Listener != fmt.Sprintf("r%d", int(id[1]-'0')%3) {
+					t.Fatalf("unaffected session moved: %s", id)
+				}
+			}
+			if row.name == "kill_delivering_replica" {
+				want := []string{"pre-kill r0", "SIGKILL r0", "wait r0", "move s0 r1", "move s3 r2", "store-after-move"}
+				if !slices.Equal(s.calls, want) || replicas.starts != 0 || !replicas.killed["r0"] || replicas.running["r0"] {
+					t.Fatalf("kill sequence or permanent retirement: %v", s.calls)
+				}
+				if _, err := RunEvent(context.Background(), e, event); err == nil {
+					t.Fatal("killed victim became eligible again")
+				}
+			} else {
+				want := []string{"start-process r3 alongside r0", "listener r3 http://r3.example", "ready-v1 r3", "pre-SIGTERM r0", "SIGTERM r0", "move s0 r3", "move s3 r3", "store-after-move", "wait r0"}
+				if !slices.Equal(s.calls, want) || replicas.starts != 1 || record.Fields["unanswered_within_bound"] != 0 {
+					t.Fatalf("rolling sequence: %v, fields=%+v", s.calls, record.Fields)
+				}
+				for _, frame := range s.frames {
+					if frame.ListenerInstance != "r3" || frame.ReplyInbox != "inbox.r3" {
+						t.Fatalf("frame came from old process: %+v", frame)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTheWorkloadAndTheEventsRunOnAFakeSessionsDriver(t *testing.T) {
+	t.Parallel()
+	e, s, _ := newEventTestContext(t, 0)
+	e.NATSController = eventTestNATS{calls: &s.calls}
+	e.RevokeCredential = func(_ context.Context, id string) ([]EventEvidence, error) {
+		s.calls = append(s.calls, "revoke "+id)
+		return []EventEvidence{{Kind: "authorization_reload", At: e.now(), Detail: "accepted"}}, nil
+	}
+	sched := Schedule{
+		Seed:          71,
+		Duration:      time.Second,
+		Sessions:      []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "received"}, {ID: 1, Topics: 2, AnswerPolicy: "done"}},
+		Roles:         []ProfileRole{{ID: 0, Session: 1}},
+		Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 3}},
+		Messages: []ProfileMessage{
+			{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}},
+			{At: 30 * time.Millisecond, Family: "github"},
+		},
+		RoleSends:    []ProfileRoleSend{{At: 40 * time.Millisecond, Role: 0}},
+		Churn:        []ProfileChurn{{At: 50 * time.Millisecond, Session: 1}},
+		Webhooks:     []ProfileWebhook{{At: 60 * time.Millisecond, Route: "github", Event: "push"}},
+		QuestionMaps: []time.Duration{70 * time.Millisecond},
+	}
+	events := []ScheduledEvent{
+		{Name: "register", At: 100 * time.Millisecond, Params: map[string]any{"sessions": 1}},
+		{Name: "new_delivery_epoch", At: 200 * time.Millisecond, Params: map[string]any{"sessions": 1}},
+		{Name: "reconnect", At: 300 * time.Millisecond, Params: map[string]any{"sessions": 1}},
+		{Name: "slow_recipients", At: 400 * time.Millisecond, Params: map[string]any{"share": 0.25}},
+		{Name: "absent_recipients", At: 500 * time.Millisecond, Params: map[string]any{"share": 0.25}},
+		{Name: "kill_nats_server", At: 600 * time.Millisecond, Params: map[string]any{"server": "nats-0", "down_for": "1ms"}},
+		{Name: "revoke_credential", At: 700 * time.Millisecond, Params: map[string]any{"sessions": 1}},
+		{Name: "clean_stop", At: 800 * time.Millisecond, Params: map[string]any{"sessions": 1}},
+		{Name: "run_end_stop", At: 900 * time.Millisecond},
+	}
+	records, err := RunScheduleOnSessions(context.Background(), sched, s, events, ScheduleRunOptions{
+		Events: e,
+		BindRole: func(_ context.Context, role, session string) error {
+			s.calls = append(s.calls, "bind "+role+" "+session)
+			return nil
+		},
+		Webhook: func(_ context.Context, hook ProfileWebhook) error {
+			s.calls = append(s.calls, "webhook "+hook.Route+" "+hook.Event)
+			return nil
+		},
+		QuestionMap: func(context.Context) error { s.calls = append(s.calls, "question-map"); return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001", "follow load-session-00000000 3",
+		"direct load-session-00000000 load-session-00000001", "publish load-session-00000000 notifications.github.load", "role load-session-00000000 load-role-0",
+		"stop load-session-00000001", "start load-session-00000001 r1", "webhook github push", "question-map",
+		"start load-event-00000001 r0", "stop load-session-00000000", "start load-session-00000000 r0",
+		"reconnect load-session-00000000", "move load-session-00000000 r0", "policy load-session-00000000 slow=10s absent=false", "policy load-session-00000000 slow=10s absent=true",
+		"kill-nats nats-0", "restart-nats nats-0", "stream-accepts", "revoke load-session-00000000", "stop load-session-00000000",
+		"SIGTERM r0", "wait r0", "SIGTERM r1", "wait r1", "SIGTERM r2", "wait r2",
+	}
+	if !reflect.DeepEqual(s.calls, want) {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(s.calls, "\n"), strings.Join(want, "\n"))
+	}
+	if len(records) != len(events) {
+		t.Fatalf("records=%d want %d", len(records), len(events))
+	}
+	for i, record := range records {
+		if record.Name != events[i].Name || record.Outcome != "made" || record.Error != nil || len(record.Evidence) == 0 {
+			t.Errorf("event %d: %+v", i, record)
+		}
+	}
+	refused, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_nats_server", Params: map[string]any{"server": "nats-2", "down_for": "1s"}})
+	if err == nil || refused.Outcome != "refused" {
+		t.Fatalf("observer kill was allowed: %+v %v", refused, err)
+	}
+}
+
+// failingRestartNATS is a NATS cluster controller that refuses to start a server again, so
+// kill_nats_server fails after its kill, with that kill's evidence.
+type failingRestartNATS struct{ eventTestNATS }
+
+func (n failingRestartNATS) RestartServer(_ context.Context, name string) error {
+	*n.calls = append(*n.calls, "restart-nats refused "+name)
+	return errors.New("restart refused")
+}
+
+// bracketTestReadings is a bracket hook named name. It notes in calls each time it starts and
+// ends, and reads how many servers the controller has killed: once before run, a reading it keeps
+// with its own time in a record of its own, and once after. A millisecond passes on the context's
+// clock on each side of run, so each reading's time tells which side of the maker it was taken.
+func bracketTestReadings(name string, calls *[]string) EventBracketHook {
+	kills := func() int {
+		n := 0
+		for _, call := range *calls {
+			if strings.HasPrefix(call, "kill-nats ") {
+				n++
+			}
+		}
+		return n
+	}
+	return func(ctx context.Context, e *EventContext, _ ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+		*calls = append(*calls, name+" before")
+		var before EventRecord
+		e.AddEvidence(&before, name+"_before", kills())
+		if err := e.sleep(ctx, time.Millisecond); err != nil {
+			return before, err
+		}
+		record, err := run(ctx)
+		if sleepErr := e.sleep(ctx, time.Millisecond); sleepErr != nil {
+			return record, errors.Join(err, sleepErr)
+		}
+		*calls = append(*calls, name+" after")
+		record.Evidence = append(record.Evidence, before.Evidence...)
+		e.AddEvidence(&record, name+"_after", kills())
+		return record, err
+	}
+}
+
+// evidenceKinds is the kind of each entry of record's evidence, in order.
+func evidenceKinds(record EventRecord) []string {
+	kinds := make([]string, 0, len(record.Evidence))
+	for _, evidence := range record.Evidence {
+		kinds = append(kinds, evidence.Kind)
+	}
+	return kinds
+}
+
+// RunEvent runs side A's kill_nats_server inside the context's bracket hooks, the first
+// outermost: each hook reads the kills before the maker and after it, and both readings land in
+// the maker's record with their times. A failed maker keeps its partial evidence and its error
+// with the readings; a hook's own error fails a made event, and joins a failed maker's error,
+// which the hook cannot drop. A hook that never calls run fails the event with no kill made; run
+// kills once, however often a hook calls it; and a hook that returns another record has the
+// maker's kept. A planted fault's own call of a maker as it arms (count_at_send's
+// absent_recipients) runs no hook. A nil hook's registration panics and registers nothing.
+func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
+	t.Parallel()
+	kill := ScheduledEvent{Name: "kill_nats_server", Params: map[string]any{"server": "nats-0", "down_for": "1s"}}
+	makerKinds := []string{"nats_kill", "nats_start", "stream_publish_accepted", "registration_transcripts", "recipient_transcripts"}
+	t.Run("readings nest outermost first around the maker", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		e.BracketHooks = []EventBracketHook{bracketTestReadings("outer", &s.calls), bracketTestReadings("inner", &s.calls)}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err != nil || record.Outcome != "made" || record.Error != nil || record.EndedAt == nil {
+			t.Fatalf("the bracketed kill was %s (%v), want it made", record.Outcome, err)
+		}
+		if want := []string{"outer before", "inner before", "kill-nats nats-0", "restart-nats nats-0", "stream-accepts", "inner after", "outer after"}; !slices.Equal(s.calls, want) {
+			t.Fatalf("calls %v, want %v", s.calls, want)
+		}
+		if want := append(slices.Clone(makerKinds), "inner_before", "inner_after", "outer_before", "outer_after"); !slices.Equal(evidenceKinds(record), want) {
+			t.Fatalf("evidence %v, want the maker's and then each hook's readings, inner first: %v", evidenceKinds(record), want)
+		}
+		readings := record.Evidence[len(makerKinds):]
+		outerBefore, innerBefore, innerAfter, outerAfter := readings[2], readings[0], readings[1], readings[3]
+		for _, reading := range []EventEvidence{outerBefore, innerBefore} {
+			if reading.Detail != "0" {
+				t.Errorf("%s read %s kills, want none before the maker", reading.Kind, reading.Detail)
+			}
+		}
+		for _, reading := range []EventEvidence{innerAfter, outerAfter} {
+			if reading.Detail != "1" {
+				t.Errorf("%s read %s kills, want the maker's one", reading.Kind, reading.Detail)
+			}
+		}
+		if !outerBefore.At.Before(innerBefore.At) || !innerBefore.At.Before(record.StartedAt) {
+			t.Errorf("the readings before were at %v (outer) and %v (inner), want both before the maker's start %v, outer first", outerBefore.At, innerBefore.At, record.StartedAt)
+		}
+		if !record.EndedAt.Before(innerAfter.At) || !innerAfter.At.Before(outerAfter.At) {
+			t.Errorf("the readings after were at %v (inner) and %v (outer), want both after the maker's end %v, inner first", innerAfter.At, outerAfter.At, *record.EndedAt)
+		}
+	})
+	t.Run("a failed maker keeps its partial evidence and error with the readings", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = failingRestartNATS{eventTestNATS{calls: &s.calls}}
+		e.BracketHooks = []EventBracketHook{bracketTestReadings("bracket", &s.calls)}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err == nil || err.Error() != "restart refused" || record.Outcome != "failed" || record.Error == nil || *record.Error != "restart refused" {
+			t.Fatalf("the kill was %s with error %v (record %v), want it failed with the maker's error alone", record.Outcome, err, record.Error)
+		}
+		if want := []string{"nats_kill", "bracket_before", "bracket_after"}; !slices.Equal(evidenceKinds(record), want) {
+			t.Fatalf("evidence %v, want the maker's partial evidence and the readings: %v", evidenceKinds(record), want)
+		}
+		if before, after := record.Evidence[1].Detail, record.Evidence[2].Detail; before != "0" || after != "1" {
+			t.Errorf("the readings were %s and %s kills, want 0 and 1", before, after)
+		}
+	})
+	t.Run("a hook cannot drop the maker's error, and its own fails the event", func(t *testing.T) {
+		t.Parallel()
+		refused := errors.New("reading refused")
+		// dropping returns its own error, or none, in place of the error run answered.
+		dropping := func(own error) EventBracketHook {
+			return func(ctx context.Context, _ *EventContext, _ ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+				record, _ := run(ctx)
+				return record, own
+			}
+		}
+		for _, row := range []struct {
+			name  string
+			fails bool
+			own   error
+			want  string
+			kinds []string
+		}{
+			{"a made maker and the hook's error", false, refused, "reading refused", makerKinds},
+			{"a failed maker and the hook's error", true, refused, "restart refused\nreading refused", []string{"nats_kill"}},
+			{"a failed maker and no error from the hook", true, nil, "restart refused", []string{"nats_kill"}},
+		} {
+			e, s, _ := newEventTestContext(t, 0)
+			e.NATSController = eventTestNATS{calls: &s.calls}
+			if row.fails {
+				e.NATSController = failingRestartNATS{eventTestNATS{calls: &s.calls}}
+			}
+			e.BracketHooks = []EventBracketHook{dropping(row.own)}
+			record, err := RunEvent(context.Background(), e, kill)
+			if err == nil || err.Error() != row.want || (row.own != nil && !errors.Is(err, row.own)) || record.Outcome != "failed" || record.Error == nil || *record.Error != row.want {
+				t.Errorf("%s: the kill was %s with error %q (record %v), want it failed with %q", row.name, record.Outcome, err, record.Error, row.want)
+			}
+			if !slices.Equal(evidenceKinds(record), row.kinds) {
+				t.Errorf("%s: evidence %v, want the maker's %v", row.name, evidenceKinds(record), row.kinds)
+			}
+		}
+	})
+	t.Run("a hook that never calls run fails the event", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		e.BracketHooks = []EventBracketHook{func(context.Context, *EventContext, ScheduledEvent, func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			return EventRecord{}, nil
+		}}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err == nil || !strings.Contains(err.Error(), "never ran") || record.Outcome != "failed" || record.Error == nil || *record.Error != err.Error() {
+			t.Fatalf("the kill was %s with error %v (record %v), want it failed saying the maker never ran", record.Outcome, err, record.Error)
+		}
+		if record.Name != kill.Name || record.EndedAt == nil || len(s.calls) != 0 {
+			t.Errorf("record %+v after calls %v, want the event's record, ended, and no kill", record, s.calls)
+		}
+	})
+	t.Run("a second run does not run the maker again", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		var again EventRecord
+		var againErr error
+		e.BracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, _ ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			record, err := run(ctx)
+			again, againErr = run(ctx)
+			return record, err
+		}}
+		record, err := RunEvent(context.Background(), e, kill)
+		if want := []string{"kill-nats nats-0", "restart-nats nats-0", "stream-accepts"}; !slices.Equal(s.calls, want) {
+			t.Fatalf("calls %v, want the maker's once: %v", s.calls, want)
+		}
+		if againErr == nil || !again.StartedAt.Equal(record.StartedAt) || !slices.Equal(evidenceKinds(again), makerKinds) {
+			t.Errorf("the second run answered %+v with error %v, want the first run's record and an error", again, againErr)
+		}
+		if !errors.Is(err, againErr) || record.Outcome != "failed" {
+			t.Errorf("the kill was %s with error %v, want it failed with the second run's error", record.Outcome, err)
+		}
+	})
+	t.Run("a hook that returns another record has the maker's kept", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		e.BracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			_, err := run(ctx)
+			return EventRecord{Name: event.Name, Outcome: "made"}, err
+		}}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err == nil || !strings.Contains(err.Error(), "a record other than its maker's") || record.Outcome != "failed" {
+			t.Fatalf("the kill was %s with error %v, want it failed naming the other record", record.Outcome, err)
+		}
+		if !slices.Equal(evidenceKinds(record), makerKinds) || record.EndedAt == nil {
+			t.Errorf("record %+v, want the maker's, with its evidence %v", record, makerKinds)
+		}
+	})
+	t.Run("a planted fault's own maker call runs no hook", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 2)
+		e.Faults = &FaultContext{
+			CountAtSendBuild: func() (any, error) { return map[string]any{"tags": []string{faultBuildTag}}, nil },
+			ReadListenerMetrics: func(context.Context, string) ([]ListenerMetricsRead, error) {
+				body := faultTestMetrics(10)
+				return []ListenerMetricsRead{{InstanceID: "r1", At: e.now(), Body: body, Object: faultTestRef("r1-before", body)}}, nil
+			},
+		}
+		// The hook notes each event it runs around and fails it, so a hook around the fault's
+		// absent_recipients would also fail the arming.
+		var hooked []string
+		e.BracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			hooked = append(hooked, event.Name)
+			record, err := run(ctx)
+			return record, errors.Join(err, errors.New("hook refused"))
+		}}
+		fault, err := startPlantedFault(e, ScheduledEvent{Name: "count_at_send", Params: map[string]any{"absent_share": 0.5}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		armErr := fault.arm(context.Background())
+		if err := errors.Join(armErr, fault.disarm()); err != nil || len(hooked) != 0 || !s.specs["s0"].Policy.Absent {
+			t.Errorf("arming answered %v, ran the context's hook around %v and made the sessions %+v absent; want it armed with s0 absent and no hook run", err, hooked, s.specs)
+		}
+	})
+	t.Run("a nil hook's registration panics and registers nothing", func(t *testing.T) {
+		t.Parallel()
+		eventMakers.RLock()
+		before := len(eventMakers.bracket)
+		eventMakers.RUnlock()
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("RegisterEventBracketHook(nil) did not panic")
+				}
+			}()
+			RegisterEventBracketHook(nil)
+		}()
+		eventMakers.RLock()
+		after := len(eventMakers.bracket)
+		eventMakers.RUnlock()
+		if after != before {
+			t.Errorf("the registry holds %d bracket hooks after a nil registration, want %d", after, before)
+		}
+	})
+}
+
+// BeforeClock runs once every session has started and every role is bound, before the schedule's
+// clock starts and before its first operation; its error ends the schedule with no operation run.
+// An act runs at its offset among the schedule's other operations, and an act at or past the
+// schedule's duration is refused.
+func TestBeforeClockRunsBeforeTheFirstOperationAndAnActRunsAtItsOffset(t *testing.T) {
+	t.Parallel()
+	sched := Schedule{
+		Seed:          71,
+		Duration:      100 * time.Millisecond,
+		Sessions:      []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
+		Roles:         []ProfileRole{{ID: 0, Session: 1}},
+		Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 2}},
+		Messages:      []ProfileMessage{{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}}},
+	}
+	run := func(t *testing.T, beforeClock func(*EventContext, *eventTestSessions) func(context.Context) error, acts func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct) (*eventTestSessions, []EventRecord, error) {
+		t.Helper()
+		e, s, _ := newEventTestContext(t, 0)
+		var start time.Time
+		records, err := RunScheduleOnSessions(context.Background(), sched, s, nil, ScheduleRunOptions{
+			Events: e,
+			BindRole: func(_ context.Context, role, session string) error {
+				s.calls = append(s.calls, "bind "+role+" "+session)
+				return nil
+			},
+			ScheduleStarted: func(at time.Time) { start = at },
+			BeforeClock:     beforeClock(e, s),
+			Acts:            acts(e, s, &start),
+		})
+		return s, records, err
+	}
+	t.Run("before the clock and an act at its offset", func(t *testing.T) {
+		t.Parallel()
+		var beforeClockAt time.Time
+		var actOffset time.Duration
+		s, _, err := run(t, func(e *EventContext, s *eventTestSessions) func(context.Context) error {
+			return func(context.Context) error {
+				s.calls = append(s.calls, "before-clock")
+				beforeClockAt = e.now()
+				return nil
+			}
+		}, func(e *EventContext, s *eventTestSessions, start *time.Time) []ScheduleAct {
+			return []ScheduleAct{{At: 15 * time.Millisecond, Run: func(context.Context) error {
+				s.calls = append(s.calls, "act")
+				actOffset = e.now().Sub(*start)
+				return nil
+			}}}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001",
+			"before-clock", "follow load-session-00000000 2", "act", "direct load-session-00000000 load-session-00000001",
+		}
+		if !slices.Equal(s.calls, want) {
+			t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(s.calls, "\n"), strings.Join(want, "\n"))
+		}
+		if actOffset != 15*time.Millisecond {
+			t.Errorf("the act ran %s after the clock started, want 15ms", actOffset)
+		}
+		if beforeClockAt.IsZero() {
+			t.Error("BeforeClock did not run")
+		}
+	})
+	t.Run("an error before the clock runs no operation", func(t *testing.T) {
+		t.Parallel()
+		refused := errors.New("the fault could not be armed")
+		actRan := false
+		s, records, err := run(t, func(*EventContext, *eventTestSessions) func(context.Context) error {
+			return func(context.Context) error { return refused }
+		}, func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct {
+			return []ScheduleAct{{At: 0, Run: func(context.Context) error { actRan = true; return nil }}}
+		})
+		if err != refused {
+			t.Fatalf("the schedule returned %v, want BeforeClock's error as it is", err)
+		}
+		want := []string{"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001"}
+		if !slices.Equal(s.calls, want) || actRan || len(records) != 0 {
+			t.Fatalf("calls %v, act ran %t, records %v; want only the starts and the bind", s.calls, actRan, records)
+		}
+	})
+	t.Run("an act at the schedule's duration is refused", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := run(t, func(*EventContext, *eventTestSessions) func(context.Context) error { return nil },
+			func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct {
+				return []ScheduleAct{{At: sched.Duration, Run: func(context.Context) error { return nil }}}
+			})
+		if err == nil || !strings.Contains(err.Error(), "outside duration") {
+			t.Fatalf("an act at the schedule's duration ran: %v", err)
+		}
+	})
+}
+
+// An event's evidence fields hold the registrations and frames of its own sessions alone, from the
+// step's start, those before the event too: an event over two of three sessions and a move of two
+// of four sessions record only those two sessions' records. A reconnect_all acts on every session,
+// so it records all three.
+func TestAnEventRecordsTheTranscriptsOfItsOwnSessionsFromTheStepsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		event      ScheduledEvent
+		population int
+		want       []string
+		moveKinds  bool
+	}{
+		{event: ScheduledEvent{Name: "new_delivery_epoch", Params: map[string]any{"sessions": 2}}, population: 3, want: []string{"s0", "s1"}},
+		{event: ScheduledEvent{Name: "kill_delivering_replica", Params: map[string]any{"machine_id": "m0", "messages_after_move": 2}}, population: 4, want: []string{"s0", "s3"}, moveKinds: true},
+		{event: ScheduledEvent{Name: "reconnect_all"}, population: 3, want: []string{"s0", "s1", "s2"}},
+	} {
+		t.Run(row.event.Name, func(t *testing.T) {
+			t.Parallel()
+			e, s, _ := newEventTestContext(t, row.population)
+			stepStart := e.now()
+			for i, spec := range e.SessionSpecs {
+				s.frames = append(s.frames, FrameTranscript{SessionID: spec.ID, ListenerInstance: spec.Listener, StreamSeq: uint64(100 + i), StoredAt: stepStart, ReceivedAt: stepStart})
+			}
+			if err := e.sleep(context.Background(), time.Second); err != nil {
+				t.Fatal(err)
+			}
+			record, err := RunEvent(context.Background(), e, row.event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kinds := []string{"registration_transcripts", "recipient_transcripts"}
+			if row.moveKinds {
+				kinds = append(kinds, "moved_registration_transcripts", "post_move_recipient_transcripts")
+			}
+			for _, kind := range kinds {
+				i := slices.IndexFunc(record.Evidence, func(ev EventEvidence) bool { return ev.Kind == kind })
+				if i < 0 {
+					t.Fatalf("the record holds no %s evidence", kind)
+				}
+				earliest := map[string]time.Time{}
+				note := func(id string, at time.Time) {
+					if first, ok := earliest[id]; !ok || at.Before(first) {
+						earliest[id] = at
+					}
+				}
+				if strings.HasSuffix(kind, "registration_transcripts") {
+					var answers []RegistrationTranscript
+					if err := json.Unmarshal([]byte(record.Evidence[i].Detail), &answers); err != nil {
+						t.Fatalf("%s: %v", kind, err)
+					}
+					for _, answer := range answers {
+						note(answer.SessionID, answer.At)
+					}
+				} else {
+					var frames []FrameTranscript
+					if err := json.Unmarshal([]byte(record.Evidence[i].Detail), &frames); err != nil {
+						t.Fatalf("%s: %v", kind, err)
+					}
+					for _, frame := range frames {
+						note(frame.SessionID, frame.ReceivedAt)
+					}
+				}
+				if got := slices.Sorted(maps.Keys(earliest)); !slices.Equal(got, row.want) {
+					t.Errorf("%s holds the records of sessions %v, want %v", kind, got, row.want)
+				}
+				for id, first := range earliest {
+					if !first.Equal(stepStart) {
+						t.Errorf("%s keeps session %s's records from %s, want from the step's start %s", kind, id, first, stepStart)
+					}
+				}
+			}
+		})
+	}
+}
+
+// timingTestRecoveries uses the same fake session protocol and RunEvent path as the move tests;
+// its written parts are usable by the timing reader, rather than summaries invented by a fixture.
+func timingTestRecoveries(t *testing.T, w *loadWorkload, phase map[string]any) {
+	t.Helper()
+	e, s, _ := newEventTestContext(t, 6)
+	clock := &eventTestClock{at: phase["started_at"].(time.Time).Add(time.Nanosecond)}
+	e.Now, e.Sleep = clock.Now, clock.Sleep
+	s.now = func() time.Time {
+		if err := clock.Sleep(context.Background(), time.Nanosecond); err != nil {
+			t.Fatal(err)
+		}
+		return clock.Now()
+	}
+	for i := range s.registrations {
+		s.registrations[i].At = clock.Now().Add(-time.Nanosecond)
+	}
+	timingTestRecoveryEvents(t, w, phase, e, s)
+}
+
+func timingTestRecoveryEvents(t *testing.T, w *loadWorkload, phase map[string]any, e *EventContext, s *eventTestSessions) {
+	t.Helper()
+	e.StoreMessages = func(ctx context.Context, ids []string, count int) ([]MovedMessage, error) {
+		if err := e.sleep(ctx, 2*time.Millisecond); err != nil {
+			return nil, err
+		}
+		var messages []MovedMessage
+		for i := range count {
+			id := ids[i%len(ids)]
+			message := MovedMessage{SessionID: id, Stored: StoredMessage{StreamSeq: uint64(i + 1), StoredAt: e.now()}}
+			messages = append(messages, message)
+			if err := e.sleep(ctx, time.Millisecond); err != nil {
+				return messages, err
+			}
+			s.frames = append(s.frames, FrameTranscript{SessionID: id, ListenerInstance: s.specs[id].Listener,
+				StreamSeq: message.Stored.StreamSeq, StoredAt: message.Stored.StoredAt, ReceivedAt: e.now(), ReplySubject: "_INBOX.opaque.receipt"})
+		}
+		return messages, nil
+	}
+	name, step := phase["name"].(string), phase["step"].(int)
+	for _, event := range []ScheduledEvent{
+		{Name: "reconnect_all", Phase: name},
+		{Name: "kill_delivering_replica", Phase: name, Params: map[string]any{"machine_id": "m0", "messages_after_move": 4}},
+	} {
+		if err := e.sleep(context.Background(), time.Nanosecond); err != nil {
+			t.Fatal(err)
+		}
+		record, err := RunEvent(context.Background(), e, event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		completeKillTimings(&record, s.Transcripts(), phase["ended_at"].(time.Time))
+		if err := w.writeEventRecord(context.Background(), &record, step); err != nil {
+			t.Fatal(err)
+		}
+		w.events[event.Name] = append(w.events[event.Name], record)
+	}
+	phase["events"] = []string{"reconnect_all", "kill_delivering_replica"}
+	phase["registration_transcripts"], phase["recipient_transcripts"] = s.Registrations(), s.Transcripts()
+	phase["session_stops"] = append([]StopTranscript{}, s.stops...)
+}
+
+func TestRecoveryTimesRetainEachSessionAndUseTheKillTime(t *testing.T) {
+	t.Parallel()
+	t.Run("each reconnect including an unanswered session", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 3)
+		s.now = func() time.Time {
+			if err := e.sleep(context.Background(), 3*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			return e.now()
+		}
+		s.unanswered, s.unansweredListener = "s2", "r0"
+		record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "reconnect_all", Phase: "recovery"})
+		if err == nil || record.Outcome != "failed" {
+			t.Fatalf("the unanswered reconnect did not keep the failure policy: %+v %v", record, err)
+		}
+		w, store := timingTestWorkload(t)
+		if err := w.writeEventRecord(context.Background(), &record, 0); err != nil {
+			t.Fatal(err)
+		}
+		parts := record.Fields["timing_observations"].(*ObservationParts)
+		observed := map[string]SessionTiming{}
+		var samples []float64
+		for _, line := range timingTestLines(t, store, parts.Parts) {
+			var observation SessionTiming
+			if line.Kind != "current_again" || json.Unmarshal(line.Value, &observation) != nil {
+				t.Fatalf("no reconnect observation: %+v", line)
+			}
+			observed[observation.SessionID] = observation
+			if observation.MS != nil {
+				samples = append(samples, *observation.MS)
+			}
+		}
+		if len(observed) != 3 || parts.Count != 3 || observed["s0"].MS == nil || *observed["s0"].MS != 3 ||
+			observed["s1"].MS == nil || *observed["s1"].MS != 6 || observed["s2"].MS != nil || observed["s2"].ObservedAt != nil ||
+			!sameLatency(latencySummary(samples), record.Fields["current_again"].(LatencySummary)) || record.Fields["not_current"] != 1 {
+			t.Fatalf("the reconnect lost a session or its own timing: %+v, %+v", observed, record.Fields)
+		}
+	})
+	t.Run("kill to the first frame for every recipient through step end", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 9)
+		origin := e.now()
+		e.StoreMessages = func(_ context.Context, ids []string, count int) ([]MovedMessage, error) {
+			if len(ids) != 3 || count != 1 {
+				t.Fatalf("post-move storage changed: %v %d", ids, count)
+			}
+			if err := e.sleep(context.Background(), 15*time.Millisecond); err != nil {
+				return nil, err
+			}
+			stored := StoredMessage{StreamSeq: 11, StoredAt: e.now()}
+			// Later frames are deliberately appended first. s3 is not in the post-move
+			// stored subset; s6 has no frame until after the step's boundary.
+			for _, frame := range []struct {
+				id         string
+				seq        uint64
+				at, stored time.Duration
+			}{{"s0", 11, 17 * time.Millisecond, 15 * time.Millisecond},
+				{"s0", 19, 4 * time.Millisecond, -2 * time.Millisecond},
+				{"s0", 1, -time.Millisecond, -3 * time.Millisecond},
+				{"s3", 20, 25 * time.Millisecond, 22 * time.Millisecond},
+				{"s6", 21, 35 * time.Millisecond, 32 * time.Millisecond}} {
+				s.frames = append(s.frames, FrameTranscript{SessionID: frame.id, ListenerInstance: s.specs[frame.id].Listener,
+					StreamSeq: frame.seq, ReceivedAt: origin.Add(frame.at), StoredAt: origin.Add(frame.stored), ReplySubject: "_INBOX.opaque.receipt"})
+			}
+			return []MovedMessage{{SessionID: "s0", Stored: stored}}, nil
+		}
+		record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_delivering_replica", Phase: "recovery",
+			Params: map[string]any{"machine_id": "m0", "messages_after_move": 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !record.Fields["killed_at"].(time.Time).Equal(origin) {
+			t.Fatalf("kill origin moved to storage: %+v", record.Fields)
+		}
+		through := origin.Add(30 * time.Millisecond)
+		completeKillTimings(&record, s.Transcripts(), through)
+		w, store := timingTestWorkload(t)
+		if err := w.writeEventRecord(context.Background(), &record, 1); err != nil {
+			t.Fatal(err)
+		}
+		parts := record.Fields["timing_observations"].(*ObservationParts)
+		observed := map[string]SessionTiming{}
+		var samples []float64
+		for _, line := range timingTestLines(t, store, parts.Parts) {
+			var observation SessionTiming
+			if line.Kind != "next_delivery" || json.Unmarshal(line.Value, &observation) != nil {
+				t.Fatalf("no next-delivery observation: %+v", line)
+			}
+			observed[observation.SessionID] = observation
+			if observation.MS != nil {
+				samples = append(samples, *observation.MS)
+			}
+			if observation.OriginAt == nil || !observation.OriginAt.Equal(origin) || !observation.ThroughAt.Equal(through) {
+				t.Fatalf("delivery has a storage origin or an early observation boundary: %+v", observation)
+			}
+		}
+		if len(observed) != 3 || parts.Count != 3 || observed["s0"].MS == nil || *observed["s0"].MS != 4 ||
+			observed["s3"].MS == nil || *observed["s3"].MS != 25 || observed["s6"].MS != nil || observed["s6"].ObservedAt != nil ||
+			observed["s0"].StreamSeq == nil || *observed["s0"].StreamSeq != 19 ||
+			!sameLatency(latencySummary(samples), record.Fields["next_delivery"].(LatencySummary)) || record.Fields["no_delivery"] != 1 {
+			t.Fatalf("kill timings lost identities, measured storage time, or chose a later frame: %+v, %+v", observed, record.Fields)
+		}
+		data, err := json.Marshal(record)
+		if err != nil || strings.Contains(string(data), "\"origin_at\"") || strings.Contains(string(data), "\"session_id\"") {
+			t.Fatalf("the aggregate event duplicates individual observations: %s %v", data, err)
+		}
+	})
+}

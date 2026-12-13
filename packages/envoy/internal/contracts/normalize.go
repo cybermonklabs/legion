@@ -586,7 +586,7 @@ func SlackEnvelope(input SlackEnvelopeInput) Envelope {
 		EventID:        input.EventID,
 		Source:         "slack",
 		SourceEventID:  stringValue(input.Body["event_id"]),
-		Topic:          SlackSubject(team, channel, slackKind(input.Body)),
+		Topic:          SlackSubject(team, channel, SlackKind(input.Body)),
 		DedupeKey:      "slack." + stringValue(input.Body["event_id"]),
 		IssuedAt:       NowMillis(),
 		PayloadSummary: slackSummary(input.Body, text),
@@ -605,7 +605,7 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 		channel := stringValue(event["channel"])
 		if team != "" && channel != "" {
 			threaded := item
-			threaded.Topic = SlackThreadSubject(team, channel, thread, slackKind(input.Body))
+			threaded.Topic = SlackThreadSubject(team, channel, thread, SlackKind(input.Body))
 			// Thread copy FIRST, sharing the base dedupe key: per-(key, session)
 			// dedupe + publish-order delivery means a dual-subscribed session gets
 			// one push labeled with the most specific topic, while thread-only and
@@ -1388,7 +1388,10 @@ func mentionWord(ch rune) bool {
 	return false
 }
 
-func slackKind(body map[string]any) string {
+// SlackKind is a Slack event's kind: `mention` for an app_mention, and `message` for every other
+// event. Its subjects end in it (SlackSubject), its payload names it, and the webhook handler
+// counts a delivery's event by it (internal/webhook), so all three read one function.
+func SlackKind(body map[string]any) string {
 	event := mapValue(body["event"])
 	if stringValue(event["type"]) == "app_mention" {
 		return "mention"
@@ -1458,7 +1461,7 @@ func slackPayload(body map[string]any, text string) string {
 	event := mapValue(body["event"])
 	message := slackMessage(event)
 	subtype := stringValue(event["subtype"])
-	data := map[string]string{"kind": slackKind(body)}
+	data := map[string]string{"kind": SlackKind(body)}
 	data["event_type"] = stringValue(event["type"])
 	data["subtype"] = subtype
 	data["team_id"] = stringValue(body["team_id"])

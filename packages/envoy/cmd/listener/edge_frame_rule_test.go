@@ -157,8 +157,8 @@ func takeScopeFrames(t *testing.T, client *relaySocketClient, n int, within time
 			}
 			_ = json.Unmarshal(frame.data(t), &read.item)
 			if strings.HasPrefix(frame.Reply, bus.RelayReplyPrefix) {
-				client.pub(frame.Reply, relayReplyReceived)
-				client.pub(frame.Reply, relayReplyDone)
+				client.pub(frame.Reply, bus.RelayReplyReceived)
+				client.pub(frame.Reply, bus.RelayReplyDone)
 			}
 			frames = append(frames, read)
 		case err := <-client.closed:

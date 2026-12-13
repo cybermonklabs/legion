@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func main() {
@@ -73,7 +74,15 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	if count <= 0 {
 		return fmt.Errorf("count must be positive")
 	}
-	client, err := bus.Connect(urls)
+	met, apiBank := newTailMetrics()
+	server, err := metrics.Serve(met, os.Getenv("ENVOY_METRICS_ADDR"))
+	if err != nil {
+		return err
+	}
+	if server != nil {
+		defer server.Close()
+	}
+	client, err := bus.Connect(urls, bus.WithJetStreamAPIBank(apiBank), bus.WithInboxPrefix(os.Getenv("ENVOY_INBOX_PREFIX")))
 	if err != nil {
 		return fmt.Errorf("connect NATS: %w", err)
 	}
@@ -111,4 +120,14 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 		}
 	}
 	return nil
+}
+
+// newTailMetrics makes the process's one lifetime and bank before Connect can send a request.
+func newTailMetrics() (*metrics.Registry, *bus.JetStreamAPIBank) {
+	process := metrics.NewProcessIdentity()
+	met := metrics.New()
+	metrics.RegisterProcessLifetime(met, process)
+	bank := bus.NewJetStreamAPIBank(process)
+	bank.Register(met)
+	return met, bank
 }

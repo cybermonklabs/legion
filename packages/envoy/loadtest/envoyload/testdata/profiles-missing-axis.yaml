@@ -1,0 +1,52 @@
+schema: 1
+rules:
+  ten_times:
+    multiplier: 10
+    keep: [recipients_per_message_by_kind, topics_per_session]
+  stress:
+    fanout:
+      axis: recipients_per_message_by_kind
+      multiplier: 5
+    topics:
+      axis: topics_per_session
+      multiplier: 5
+versions:
+  - name: provisional-measure-2026-12-01
+    provisional: true
+    built_from: "2026-12-01 production measurement (measure-md)"
+    axes:
+      live_sessions:
+        value: 2169
+        source: "measure-md 3.1 (now)"
+      session_starts_and_ends_per_min:
+        value: 12
+        assumed: "steady turnover from 0.20/s session relay stops in measure-md 9.2 (no direct start/end counter)"
+      stored_per_s_by_family:
+        value: {github: 3.24, legion: 2.81, dispatch: 2.08, envoy_kept: 1.58, agent: 0.48, other: 4.12}
+        source: "measure-md 1.4, 1.9 (peak hour)"
+      recipients_per_message_by_kind:
+        value:
+          session: [{recipients: 0, share: 0.85}, {recipients: 1, share: 0.12}, {recipients: 2, share: 0.03}]
+          role: [{recipients: 1, share: 1.0}]
+          service_durable: [{recipients: 4, share: 0.5}, {recipients: 5, share: 0.5}]
+        source: "measure-md 2.2, 2.3, 2.5"
+      registrations_per_s:
+        value: 21.9
+        source: "measure-md 6.4 (W24)"
+      topics_per_session:
+        value: [{topics: 1, share: 0.20}, {topics: 2, share: 0.55}, {topics: 3, share: 0.20}, {topics: 21, share: 0.045}, {topics: 141, share: 0.005}]
+        source: "measure-md 3.6 (now)"
+      roles_held:
+        value: 2008
+        source: "measure-md 3.5 (now)"
+      role_sends_per_s:
+        value: 1.06
+        source: "measure-md 6.6 (W24)"
+      webhook_deliveries_per_s:
+        value:
+          github: {workflow_run: 9.19, check_run: 8.57, pull_request: 3.98, push: 3.06, pull_request_review_comment: 2.45, pull_request_review: 1.84, issue_comment: 1.53}
+          slack: {event_callback: 0.0042}
+        source: "measure-md 7.1, 7.2, 7.5 (peak hour)"
+      burst:
+        value: 1798
+        source: "measure-md 1.5 (busiest minute)"

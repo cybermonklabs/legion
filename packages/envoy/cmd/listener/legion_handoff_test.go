@@ -50,7 +50,15 @@ type handoffRig struct {
 // startGuardAtGiveUp), which keeps its own clock.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	return newHandoffRigOn(t, testnats.URL(t), liveWindow)
+}
+
+// newHandoffRigOn is newHandoffRig over a chosen NATS URL, such as a relay in front of the test
+// server, with any extra bus options appended after the rig's defaults.
+func newHandoffRigOn(t *testing.T, url string, liveWindow time.Duration, connectOptions ...bus.ConnectOption) *handoffRig {
+	t.Helper()
+	opts := append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t)}, connectOptions...)
+	client, err := bus.ConnectOwningStream([]string{url}, opts...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

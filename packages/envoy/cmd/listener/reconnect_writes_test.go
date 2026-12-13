@@ -430,7 +430,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
 	t.Cleanup(observer.Close)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		waitConsumerConnectionEvent(t, rig, from, "envoy nats disconnected")
 		// The session's done for the first frame, handed to the relay as its reply subscription
 		// hands one on: with the listener's connections cut, no reply reaches it any other way.
-		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(relayReplyDone)})
+		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(bus.RelayReplyDone)})
 		relays.setOwned(false)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/sjawhar/envoy/loadtest/envoyload"
 )
 
 const usage = `usage: loadgen <command> [flags]
@@ -91,6 +93,40 @@ commands:
                    write a replay seed's documents and comments with every uuid and timestamp masked
   replay-plan      print, without a stack, the actions and requests a replay run would send (run's
                    -replay-* flags and -rng-seed), as JSON counts
+  envoy-capture    scrub -in <raw dir> -out <new dir> -rules <file>: copy a spike Job's raw captures
+                   with each private host, bucket, domain and identity the rules file declares
+                   replaced by one placeholder everywhere and every credential removed; refuses,
+                   writing nothing, a file it cannot clean (envoyload/capture_scrub.go)
+  envoy-broker-standin
+                   -config <identities.json> -bearer-file <file> [-addr 127.0.0.1:0]: answer the
+                   listener's POST /v1/oauth/introspect, and an edge's GET /v1/project-repositories,
+                   for each identity of a run as the secrets broker answers it; prints the address
+                   it serves on (envoyload/brokerstandin.go)
+  envoy-profiles   show -version <v> [-scale <1|10|fanout|topics>], or compare -version <v>
+                   -traffic <file> [-profiles <path>]: resolve or compare the versioned load profiles
+  envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
+                   -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, refusing
+                   an unset private input; prints the run id (envoyload/job.go)
+  envoy-run        -run <run file> [-dry-run] [-observers <a,b>] ...: the driver of one attempt of a run
+                   in its Job: check the run file, write started.json, prepare the observers, fetch or
+                   build each program, run the executor and write the one end record; -dry-run prints
+                   the run as the driver applies it (envoyload/run.go)
+  envoy-node       -name <server> -config <nats.conf> -control-dir <dir>: run one NATS server of the
+                   harness Job's cluster and answer the driver's control requests (envoyload/node.go)
+  envoy-corpus     -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]:
+                   build a byte-for-byte corpus from the committed GitHub and Slack fixtures; or
+                   reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>: verify a corpus
+                   webhook-corpus wrote, then copy of each route, event and action its delivery with
+                   the smallest body of at most n bytes into a corpus of the same form; -out may hold
+                   one README.md, which stays; prints the new manifest.json's SHA-256 last
+                   (envoyload/corpus_generator.go)
+  envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>,
+                   or corpus -dir <dir> -bucket <bucket> -results-folder <folder> -name <name>:
+                   verify and stage a run input, written once (envoyload/stage.go)
+  envoy-judge      -check <check id> (-record <results.json> | -bucket <bucket> -results-folder <folder>
+                   -run <run id> -job-record <job.json>) [-copy <kind>] [-json]: judge each clause of a
+                   check from a run's end record, read once the saved manager Job record shows the Job
+                   ended; exit 1 unless the check passed (envoyload/judge.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -184,6 +220,24 @@ func main() {
 		err = runReplayLogicalDump(os.Args[2:])
 	case "replay-plan":
 		err = runReplayPlan(os.Args[2:])
+	case "envoy-capture":
+		err = envoyload.Capture(os.Args[2:], os.Stdout)
+	case "envoy-broker-standin":
+		err = envoyload.RunBrokerStandInCommand(os.Args[2:])
+	case "envoy-profiles":
+		err = envoyload.RunProfilesCommand(os.Args[2:])
+	case "envoy-job":
+		err = envoyload.RunJobCommand(os.Args[2:])
+	case "envoy-run":
+		err = envoyload.RunCommand(os.Args[2:])
+	case "envoy-node":
+		err = envoyload.RunNodeCommand(os.Args[2:])
+	case "envoy-corpus":
+		err = envoyload.RunCorpusCommand(os.Args[2:])
+	case "envoy-stage":
+		err = envoyload.RunStageCommand(os.Args[2:])
+	case "envoy-judge":
+		err = envoyload.RunJudgeCommand(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":

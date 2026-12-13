@@ -250,13 +250,14 @@ func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 	}
 }
 
-// loadWith runs Load with ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and ENVOY_SESSION_MAX_AGE
-// as values says: a variable values lacks is unset.
+// loadWith runs Load with ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES, ENVOY_SESSION_MAX_AGE,
+// ENVOY_PROFILE_PORT, ENVOY_STREAM_CENSUS_LIST_INTERVAL, ENVOY_RELAY_LOG and ENVOY_LISTEN_HOST as
+// values says: a variable values lacks is unset.
 func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", ProfilePortEnvVar, StreamCensusListIntervalEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -301,18 +302,108 @@ func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testin
 	}
 }
 
-// Load refuses a replica count, a byte limit or a session maximum age its parser refuses, naming
-// the variable and the value.
+// ENVOY_PROFILE_PORT is the profile server's port on ENVOY_LISTEN_HOST, so a loopback listener's
+// profile server stays on loopback and one on every interface is reached there too; 0 is a port
+// the kernel chooses. Unset or empty is no profile server: the address is empty.
+func TestLoadReadsTheProfilePortOnTheListenHost(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   string
+	}{
+		{"unset", nil, ""},
+		{"empty", map[string]string{ProfilePortEnvVar: " "}, ""},
+		{"the kernel's choice", map[string]string{ProfilePortEnvVar: "0"}, "127.0.0.1:0"},
+		{"the cluster's port on every interface", map[string]string{ProfilePortEnvVar: " 6060 ", "ENVOY_LISTEN_HOST": "0.0.0.0"}, "0.0.0.0:6060"},
+		{"the highest port", map[string]string{ProfilePortEnvVar: "65535"}, "127.0.0.1:65535"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if service.ProfileAddress != tc.want {
+				t.Fatalf("ProfileAddress = %q, want %q", service.ProfileAddress, tc.want)
+			}
+		})
+	}
+}
+
+// ENVOY_STREAM_CENSUS_LIST_INTERVAL is how often the stream census reads the stream's consumer
+// list: 5 minutes when it is unset or empty, and the Go duration it holds otherwise.
+func TestLoadReadsTheStreamCensusListInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   time.Duration
+	}{
+		{"unset", nil, 5 * time.Minute},
+		{"empty", map[string]string{StreamCensusListIntervalEnvVar: " "}, 5 * time.Minute},
+		{"a minute and a half", map[string]string{StreamCensusListIntervalEnvVar: " 90s "}, 90 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if service.StreamCensusListInterval != tc.want {
+				t.Fatalf("StreamCensusListInterval = %s, want %s", service.StreamCensusListInterval, tc.want)
+			}
+		})
+	}
+}
+
+// Load refuses a replica count, a byte limit, a session maximum age, a profile port or a census
+// list interval its parser refuses, naming the variable and the value.
 func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"ENVOY_NATS_REPLICAS", "6"},
 		{"ENVOY_STREAM_MAX_BYTES", "10GB"},
 		{"ENVOY_SESSION_MAX_AGE", "90"},
+		{ProfilePortEnvVar, "65536"},
+		{ProfilePortEnvVar, "-1"},
+		{ProfilePortEnvVar, "not-a-port"},
+		{ProfilePortEnvVar, "127.0.0.1:6060"},
+		{StreamCensusListIntervalEnvVar, "0s"},
+		{StreamCensusListIntervalEnvVar, "-5m"},
+		{StreamCensusListIntervalEnvVar, "5"},
+		{StreamCensusListIntervalEnvVar, "five minutes"},
 	} {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
 			_, err := loadWith(t, map[string]string{tc.name: tc.value})
 			if want := fmt.Sprintf("invalid %s %q", tc.name, tc.value); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, tc.name, tc.value)
+			}
+		})
+	}
+}
+
+// ENVOY_RELAY_LOG is 1 for the relay log records and unset, empty or 0 for none, the default; any
+// other value refuses the start, naming the variable and the value.
+func TestARelayLogSettingOutsideItsValuesRefusesStart(t *testing.T) {
+	// Not parallel: loadWith changes the process environment with t.Setenv.
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   bool
+	}{
+		{"unset", nil, false},
+		{"empty", map[string]string{RelayLogEnvVar: ""}, false},
+		{"off", map[string]string{RelayLogEnvVar: "0"}, false},
+		{"on", map[string]string{RelayLogEnvVar: " 1 "}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil || service.RelayLog != tc.want {
+				t.Fatalf("Load = RelayLog %t, error %v; want %t and no error", service.RelayLog, err, tc.want)
+			}
+		})
+	}
+	for _, value := range []string{"true", "yes", "on", "2", "-1", "01", "1,0"} {
+		t.Run(RelayLogEnvVar+"="+value, func(t *testing.T) {
+			_, err := loadWith(t, map[string]string{RelayLogEnvVar: value})
+			if want := fmt.Sprintf("invalid %s %q", RelayLogEnvVar, value); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, RelayLogEnvVar, value)
 			}
 		})
 	}

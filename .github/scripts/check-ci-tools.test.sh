@@ -674,6 +674,90 @@ check "fails" "$(is "$status" 1)"
 check "names the file and the line it lacks" \
   "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
 
+promtool_row() {
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: promtool
+    version: $2
+    digest: $SOLO
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: https://github.com/example/prometheus/releases/download/v$2/prometheus-$2.linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/prometheus/releases/download/v$2/prometheus-$2.linux-amd64.tar.gz
+    mirror_member: ""
+YAML
+}
+
+# test_rules <root> [version line] [digest line]: writes packages/envoy/alerts/test-rules.sh
+# holding those two lines, by default the PROMTOOL_VERSION= and PROMTOOL_SHA256= lines a promtool
+# row at 3.3.3 with the digest SOLO agrees with. The green fixture writes no such file and holds
+# no promtool row, which is the tree in which the gate does not read it.
+test_rules() {
+  mkdir -p "$1/packages/envoy/alerts"
+  printf '#!/usr/bin/env bash\n%s\n%s\n' "${2-PROMTOOL_VERSION=3.3.3}" "${3-PROMTOOL_SHA256=$SOLO}" \
+    > "$1/packages/envoy/alerts/test-rules.sh"
+}
+
+echo "case: rule 2 — the promtool row at the version and digest test-rules.sh pins"
+root=$(fixture pin-promtool-agrees)
+promtool_row "$root" 3.3.3
+test_rules "$root"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts the promtool row with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 2 — the promtool row and test-rules.sh's PROMTOOL_VERSION= line disagree"
+# The script runs an installed promtool only where it answers the version that line names, so a
+# row at another version installs a promtool the script passes over for the archive it fetches.
+root=$(fixture pin-promtool-version)
+promtool_row "$root" 3.3.3
+test_rules "$root" PROMTOOL_VERSION=3.4.0
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the promtool row's version is 3.3.3 and packages/envoy/alerts/test-rules.sh pins PROMTOOL_VERSION=3.4.0.")"
+check "and says which of the two to move" \
+  "$(contains "$out" "move this row to the script's version, or that line to the row's.$")"
+
+echo "case: rule 2 — the promtool row and test-rules.sh's PROMTOOL_SHA256= line disagree"
+# The two digests check one release archive, so a row and a script apart admit different bytes.
+root=$(fixture pin-promtool-digest)
+promtool_row "$root" 3.3.3
+test_rules "$root" PROMTOOL_VERSION=3.3.3 "PROMTOOL_SHA256=$TOOL"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the promtool row's digest is $SOLO and packages/envoy/alerts/test-rules.sh pins PROMTOOL_SHA256=$TOOL.")"
+check "and says which of the two to move" \
+  "$(contains "$out" "move this row's digest to the script's, or that line to the row's.$")"
+
+echo "case: rule 2 — a promtool row and no test-rules.sh"
+root=$(fixture pin-promtool-no-script)
+promtool_row "$root" 3.3.3
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the row that answers to it" \
+  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh${colon}1: this file is missing or is not readable as text, and the promtool row of .github/ci-tools.yaml carries the version and digest its PROMTOOL_VERSION= and PROMTOOL_SHA256= lines pin\$")"
+
+echo "case: rule 2 — a promtool row and a test-rules.sh with neither line"
+# A comment that names the pin is no pin: the lines the gate reads are the assignments the script
+# runs.
+root=$(fixture pin-promtool-no-lines)
+promtool_row "$root" 3.3.3
+test_rules "$root" '# PROMTOOL_VERSION=3.3.3' "# PROMTOOL_SHA256=$SOLO"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the version line it lacks" \
+  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh${colon}1: this file declares no PROMTOOL_VERSION=<version> line, and the promtool row of .github/ci-tools.yaml carries what it pins\$")"
+check "and the digest line it lacks" \
+  "$(contains "$out" "^packages/envoy/alerts/test-rules.sh${colon}1: this file declares no PROMTOOL_SHA256=<sha256> line, and the promtool row of .github/ci-tools.yaml carries what it pins\$")"
+
 quint_row() {
   local root=$1 name=$2 version=$3 digest=$4
   local url="https://github.com/example/models/releases/download/v$version/$name-$version.tar.gz"

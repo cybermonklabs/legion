@@ -52,7 +52,7 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	var subjects map[string]uint64
 	var err error
 	for {
-		subjects, err = cfg.client.KeptRoleForLaneSubjects(readCtx, role)
+		subjects, err = cfg.client.KeptRoleForLaneSubjectsBy(readCtx, bus.CallerKeptLane, role)
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) || readCtx.Err() != nil {
 			break
 		}

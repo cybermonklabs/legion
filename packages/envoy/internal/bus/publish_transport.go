@@ -155,6 +155,13 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 }
 
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
+	if observer := publishObserver(ctx); observer != nil {
+		transport := TransportCore
+		if jetStream {
+			transport = TransportJetStream
+		}
+		observer(PublishObservation{EventID: item.EventID, Subject: item.Topic, Transport: transport})
+	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}

@@ -45,6 +45,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -403,14 +404,30 @@ type apiError struct {
 }
 
 // request asks subject with body through nc within requestTimeout, and decodes the answer into out,
-// returning its error when it carries one.
-func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (*apiError, error) {
+// returning its error when it carries one. It is a raw request of the caller kv, counted at its
+// send and answer in the bank of the client that owns nc (bus.JetStreamAPIBankOn), and its outcome
+// one operation of that caller; a connection no counting client owns counts nothing.
+func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (refused *apiError, err error) {
+	bank := bus.JetStreamAPIBankOn(nc)
+	defer func() {
+		switch {
+		case refused != nil:
+			bank.OperationCodedError(bus.CallerKV, bus.OperationAPI, refused.ErrCode)
+		case err != nil:
+			bank.OperationReturnedError(bus.CallerKV, bus.OperationAPI)
+		default:
+			bank.OperationSucceeded(bus.CallerKV, bus.OperationAPI)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	attempt := bank.RawAttempt(bus.CallerKV, subject)
 	msg, err := nc.RequestWithContext(ctx, subject, body)
 	if err != nil {
+		attempt.Refused(err)
 		return nil, fmt.Errorf("kvrecords: %s: %w", subject, err)
 	}
+	attempt.Answered(msg.Data, msg.Header)
 	var answer struct {
 		Error *apiError `json:"error"`
 	}

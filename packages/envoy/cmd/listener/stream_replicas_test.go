@@ -96,7 +96,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	// found". The start waits that out, so the test does, trying again within milliseconds rather
 	// than main's 2 s; with nothing lagging it binds on the first attempt.
 	if _, err := bindListenerDurable(testwait.Context(t), clock.Real(), client, durable, func(*natsgo.Msg) {},
-		listenerRigLogger(t, "durable bind"), 10*time.Millisecond, durableBindDeadline); err != nil {
+		listenerRigLogger(t, "durable bind"), 10*time.Millisecond, durableBindDeadline, nil); err != nil {
 		t.Fatalf("create and bind the listener's durable: %v", err)
 	}
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 1 || testnats.Copies(info.Cluster) != 1 {
@@ -112,22 +112,25 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 }
 
 // On a single server with the default settings, the listener binary creates the stream and its
-// seven buckets (interests, role claims, sessions, known sessions, the Legion agent registry, CI
-// state, the spent-proof bucket; every listener opens the spent-proof bucket, and the GitHub route
-// opens CI state) at one copy, and its next start creates and updates
-// nothing.
+// eight buckets (interests, role claims, sessions, known sessions, the Legion agent registry, CI
+// state, the spent-proof bucket and the census bucket; every listener opens the spent-proof
+// bucket, the GitHub route opens CI state, and a listener that gives consumer delivery, as one on
+// a server with no users does once it lists the session consumers, opens the census bucket) at one
+// copy, and its next start creates and updates nothing. The census store opens in the background,
+// so each start waits for its line before it stops the listener.
 func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing(t *testing.T) {
 	t.Parallel()
 	const machineID = "replicas-default"
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	streams := []string{bus.Stream, "KV_" + bus.InterestBucket, "KV_" + bus.RoleClaimBucket, "KV_" + bus.SessionBucket, "KV_" + bus.KnownSessionBucket, "KV_" + bus.LegionAgentBucket, "KV_" + bus.CIStateBucket, "KV_" + bus.DPoPProofBucket}
+	streams := []string{bus.Stream, "KV_" + bus.InterestBucket, "KV_" + bus.RoleClaimBucket, "KV_" + bus.SessionBucket, "KV_" + bus.KnownSessionBucket, "KV_" + bus.LegionAgentBucket, "KV_" + bus.CIStateBucket, "KV_" + bus.DPoPProofBucket, "KV_" + bus.CensusBucket}
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {
 		t.Helper()
 		listener := startListenerProcess(t, binary, uri, machineID,
 			"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=replicas-secret", "ENVOY_REVIEWER_APP_ID=1")
 		listener.waitHealthy(t)
+		listener.WaitForOutput(t, "the census bucket is open")
 		listener.Terminate(t)
 		listener.WaitExit(t, "SIGTERM")
 	})

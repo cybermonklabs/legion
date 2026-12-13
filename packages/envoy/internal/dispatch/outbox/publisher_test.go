@@ -47,6 +47,10 @@ func answered(err error) <-chan error {
 // connection never changes. A test publisher that takes role forwards serves Request itself.
 type publishOnly struct{}
 
+// These stand-ins have no native acknowledgement to observe. In particular, their nil error
+// is not storage evidence; the publication accounting tests use a real bus window.
+func (publishOnly) ObservePublishes(bus.PublishObserver) {}
+
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
 }

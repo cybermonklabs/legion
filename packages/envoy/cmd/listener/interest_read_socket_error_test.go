@@ -76,7 +76,7 @@ func TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering(t *testing
 	client := setupPublishTestClient(t)
 	registry, sessions := openRouteTestRegistries(t, client, store.WithReplicas(1))
 	ctx := testwait.Context(t)
-	if err := sessions.PutWithin(ctx, missed, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Dir: "/test/" + missed}); err != nil {
+	if _, err := sessions.PutWithin(ctx, missed, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Dir: "/test/" + missed}); err != nil {
 		t.Fatalf("register %s before breaking the interest reads: %v", missed, err)
 	}
 	state := &listenerDeps{registry: registry, sessions: sessions}

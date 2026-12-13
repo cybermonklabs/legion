@@ -19,7 +19,7 @@ func newInterestCopy(r *Registry) kvwatch.Copy[storedRow] {
 // indexInterestLocked and unindexInterestLocked keep the subject index in step with the copy: the
 // index is what Match walks, so every interest the copy stores is set in it and every
 // one it removes is taken out. The copy calls each under r.mu, held for writing.
-func (r *Registry) indexInterestLocked(sessionID string, item storedRow) {
+func (r *Registry) indexInterestLocked(sessionID string, item, _ storedRow, _ bool) {
 	if r.index == nil {
 		r.index = newSubjectIndex()
 	}

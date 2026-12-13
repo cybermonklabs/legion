@@ -88,6 +88,8 @@ func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ strin
 
 func (r *recorder) Probe(time.Duration) error { return nil }
 
+func (*recorder) ObservePublishes(bus.PublishObserver) {}
+
 func (r *recorder) sent(eventID string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

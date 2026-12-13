@@ -1218,6 +1218,7 @@
           "from": "envoy-go-build/services",
           "patterns": [
             "//packages/envoy/cmd/dispatch:dispatch",
+            "//packages/envoy/cmd/envoy-probe:envoy-probe",
             "//packages/envoy/cmd/listener:listener",
             "//packages/envoy/internal/cipher/wake:wake",
             "//packages/envoy/internal/dispatch/envoy:envoy",
@@ -1267,6 +1268,7 @@
             "//packages/envoy/loadtest:vm_test",
             "//packages/envoy/deploy/scripts:all",
             "//packages/envoy/infra/scripts:operator_token_minters_test",
+            "//packages/envoy/alerts:test_rules",
             "//packages/envoy/scripts/approve:bun_test",
             "//packages/envoy/scripts:all",
             "-//packages/envoy/scripts:callout_check_stack_test",

@@ -107,7 +107,7 @@ func rebuildFilter(t *testing.T, rig *relayRig, sessionID string) {
 		})
 	}
 	unlock := locks.lock(sessionID)
-	rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
+	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	usersReach(2)
 	unlock()
 	usersReach(0)

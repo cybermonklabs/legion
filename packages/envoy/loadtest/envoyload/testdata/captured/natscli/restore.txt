@@ -1,0 +1,55 @@
+Starting restore of Stream "CAPTURE_BACKUP" from file "/work/capture/natscli/backup"
+
+ done! [65.54KB in 2ms; 35.93MB/s]
+
+Restored stream "CAPTURE_BACKUP" in 0s
+
+Information for Stream  created 2026-12-09 23:58:39
+
+                     Subjects: capture.backup
+                     Replicas: 3
+                      Storage: File
+
+Options:
+
+                    Retention: Limits
+              Acknowledgments: true
+               Discard Policy: Old
+             Duplicate Window: 2m0s
+  Allows Atomic Batch Publish: false
+    Allows Fast Batch Publish: false
+              Allows Counters: false
+            Allows Msg Delete: true
+       Allows Per-Message TTL: false
+                 Allows Purge: true
+             Allows Schedules: false
+               Allows Rollups: false
+
+Limits:
+
+             Maximum Messages: unlimited
+          Maximum Per Subject: unlimited
+                Maximum Bytes: unlimited
+                  Maximum Age: unlimited
+         Maximum Message Size: unlimited
+            Maximum Consumers: unlimited
+
+Cluster Information:
+
+                         Name: envoy-spike
+      Cluster Traffic Account: System Account
+                Cluster Group: S-R3F-PW9qZ0OV
+                       Leader: nats-0 (303ms)
+                      Replica: nats-1, current, seen 296ms ago
+                      Replica: nats-2, current, seen 296ms ago
+
+State:
+
+                 Host Version: 2.15.3
+           Required API Level: 0 hosted at level 5
+                     Messages: 3
+                        Bytes: 168 B
+               First Sequence: 1 @ 2026-12-09 23:58:33
+                Last Sequence: 3 @ 2026-12-09 23:58:37
+             Active Consumers: 0
+           Number of Subjects: 1

@@ -1507,7 +1507,7 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	naks := func() int {
 		count := 0
 		for _, line := range edgeLogLines(logs.String(), "INFO", "listener: the relay socket") {
-			if line["answer"] == relayReplyNak {
+			if line["answer"] == bus.RelayReplyNak {
 				count++
 			}
 		}

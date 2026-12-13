@@ -1,0 +1,175 @@
+// Package jsapitap records delivered JetStream API requests for tests and load harnesses.
+// It observes a caller's NATS account without changing the programs that send the requests.
+package jsapitap
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+)
+
+// Unattributed is the entry for requests whose reply belongs to none of the named inbox prefixes.
+const Unattributed = "unattributed"
+
+// Recorder keeps API request subjects by the sending program's inbox prefix.
+// Pull requests are excluded because delivery counters measure them separately.
+// Its methods can run concurrently. The caller owns the connection and closes it after Close.
+// The record grows with the number of requests; the recorder keeps no separate request index.
+// Use a connection in the same account as the programs, with permission to subscribe to $JS.API.>
+// and to publish the private flush sentinels under that subject.
+type Recorder struct {
+	conn     *nats.Conn
+	sub      *nats.Subscription
+	prefixes []string
+	sentinel string
+	flushing chan struct{}
+	mu       sync.Mutex
+	subjects map[string][]string
+	waiting  string
+	received chan struct{}
+	closed   chan struct{}
+	isClosed bool
+}
+
+// New subscribes before returning, so programs started afterward cannot outrun the recorder.
+// A reply belongs to prefix P only when it starts with P followed by a dot.
+// When prefixes overlap, the longest matching prefix owns the request.
+func New(conn *nats.Conn, prefixes ...string) (*Recorder, error) {
+	r := &Recorder{
+		conn: conn, prefixes: slices.Clone(prefixes),
+		sentinel: "$JS.API._TAP." + nats.NewInbox() + ".",
+		subjects: make(map[string][]string, len(prefixes)+1),
+		flushing: make(chan struct{}, 1), closed: make(chan struct{}),
+	}
+	for _, prefix := range prefixes {
+		r.subjects[prefix] = []string{}
+	}
+	r.subjects[Unattributed] = []string{}
+	slices.SortFunc(r.prefixes, func(a, b string) int { return len(b) - len(a) })
+	sub, err := conn.Subscribe("$JS.API.>", r.record)
+	if err != nil {
+		return nil, err
+	}
+	r.sub = sub
+	// The record itself is unbounded. A separate pending limit would silently omit requests.
+	if err := sub.SetPendingLimits(-1, -1); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, err
+	}
+	if err := conn.Flush(); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, err
+	}
+	return r, nil
+}
+
+func (r *Recorder) record(msg *nats.Msg) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isClosed {
+		return
+	}
+	if strings.HasPrefix(msg.Subject, r.sentinel) {
+		if msg.Subject == r.waiting {
+			close(r.received)
+			r.waiting = ""
+		}
+		return
+	}
+	if strings.HasPrefix(msg.Subject, "$JS.API.CONSUMER.MSG.NEXT.") {
+		return
+	}
+	owner := Unattributed
+	for _, prefix := range r.prefixes {
+		if strings.HasPrefix(msg.Reply, prefix) && len(msg.Reply) > len(prefix) && msg.Reply[len(prefix)] == '.' {
+			owner = prefix
+			break
+		}
+	}
+	r.subjects[owner] = append(r.subjects[owner], msg.Subject)
+}
+
+// Counts returns a detached count of the requests recorded under each prefix, including zeroes.
+func (r *Recorder) Counts() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	counts := make(map[string]int, len(r.subjects))
+	for prefix, subjects := range r.subjects {
+		counts[prefix] = len(subjects)
+	}
+	return counts
+}
+
+// Subjects returns a detached copy of the recorded subjects in receive order for each prefix.
+func (r *Recorder) Subjects() map[string][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	subjects := make(map[string][]string, len(r.subjects))
+	for prefix, recorded := range r.subjects {
+		subjects[prefix] = slices.Clone(recorded)
+	}
+	return subjects
+}
+
+// Flush waits until the recorder receives its own sentinel on the API subscription.
+// On one server this records every request the server received before Flush began.
+// It does not flush other clients' outbound buffers: complete their operations or flush
+// those connections first. In a cluster it orders only this connection's server and proves
+// neither delivery from other members nor cluster-wide quiescence.
+// A caller must allow sentinel publishes and must not reconnect across the observation window.
+// Flushes run one at a time; one queued behind another still ends at its own context or at Close.
+func (r *Recorder) Flush(ctx context.Context) error {
+	select {
+	case r.flushing <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.closed:
+		return nats.ErrBadSubscription
+	}
+	defer func() { <-r.flushing }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	subject := r.sentinel + nats.NewInbox()
+	received := make(chan struct{})
+	r.mu.Lock()
+	if r.isClosed {
+		r.mu.Unlock()
+		return nats.ErrBadSubscription
+	}
+	r.waiting, r.received = subject, received
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if r.waiting == subject {
+			r.waiting, r.received = "", nil
+		}
+		r.mu.Unlock()
+	}()
+	if err := r.conn.Publish(subject, nil); err != nil {
+		return err
+	}
+	select {
+	case <-received:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.closed:
+		return nats.ErrBadSubscription
+	}
+}
+
+// Close stops recording without closing the caller's connection. Repeated calls do nothing.
+func (r *Recorder) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isClosed {
+		return nil
+	}
+	r.isClosed = true
+	close(r.closed)
+	return r.sub.Unsubscribe()
+}

@@ -468,7 +468,7 @@ func TestAServerThatAnswersEveryReadLateKeepsALimitAboveItsDelay(t *testing.T) {
 	}
 }
 
-// The steps of one start share one run of reads (withReadLimit), so a delay the first step's reads
+// The steps of one start share one run of reads (WithReadLimit), so a delay the first step's reads
 // measured holds for the next step's first read: here a server answers every read 3 s late, a read
 // sent again until it is answered (readAgain) learns the delay over three cut reads, and the leader
 // wait after it (awaitStreamLeader) waits for its first read at three times that delay and finds the

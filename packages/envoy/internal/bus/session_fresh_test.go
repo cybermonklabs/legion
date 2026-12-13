@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -214,9 +215,9 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	}
 	pull.Stop()
 	waitForAckFloor(t, consumers, session, first)
-	floor, err := consumers.Delete(ctx, session, nil)
-	if err != nil || floor != first {
-		t.Fatalf("Delete = %d, %v; want floor %d", floor, err, first)
+	deleted, err := consumers.Delete(ctx, session, nil)
+	if err != nil || deleted.Floor != first || !deleted.Deleted || deleted.Owed != 0 {
+		t.Fatalf("Delete = %+v, %v; want floor %d, the consumer deleted owing nothing", deleted, err, first)
 	}
 	if record := selectionRecord(t, store, session); record.Current != "" || record.Start != first+1 {
 		t.Fatalf("record after the delete %+v, want no current and start %d", record, first+1)
@@ -944,4 +945,238 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	if msg := next(t, again); msg.StreamSeq != first {
 		t.Fatalf("the replacement %s first delivered %d, want the unacknowledged %d", restarted.Name, msg.StreamSeq, first)
 	}
+}
+
+// A fresh create answers what the fixed mode's create answers beside its fresh name: the consumer
+// it created, by the server's time of its creation (ConsumerCreated), and the stream's last
+// sequence as the read its start was held to read it (LastSeq). A second Ensure, which finds that
+// current and updates it in place as the fixed mode's Ensure does, reads no stream, so it marks no
+// point in it, and names the current as Names read it as its prior consumer. A fresh mode that
+// dropped this evidence answers both with those fields zero.
+func TestAFreshCreateReportsTheConsumerItCreatedAndTheStreamsLastSequence(t *testing.T) {
+	t.Parallel()
+	owner, consumers, _ := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_fresh_create_evidence"
+	agent := contracts.LegacyAgentSubject(session)
+	filters := []string{agent}
+	first := publishStored(t, owner, agent, "one")
+	last := publishStored(t, owner, "notifications.github.o.r.push", "a message of no subject of the session's, after its own")
+	created, err := consumers.Ensure(ctx, session, filters, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := consumerInfo(t, consumers, session)
+	want := SessionConsumerStart{Name: info.Name, Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1, LastSeq: last, ConsumerCreated: info.Created}
+	if created != want || !strings.HasPrefix(created.Name, SessionConsumerNamePrefix+"~") {
+		t.Fatalf("the fresh create = %+v, want %+v: a fresh name created at %d, the stream's last sequence %d and the consumer as the server created it", created, want, first, last)
+	}
+	if info.Created.IsZero() {
+		t.Fatalf("control: the server reports no creation time for %s, so the row cannot tell a reported one from none", info.Name)
+	}
+	again, err := consumers.Ensure(ctx, session, filters, 0)
+	wantAgain := SessionConsumerStart{Name: info.Name, StartSeq: first, AckFloor: first - 1,
+		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, ConsumerCreated: info.Created}
+	if err != nil || again != wantAgain {
+		t.Fatalf("a second Ensure of the fresh current = %+v, %v; want %+v: updated in place with no LastSeq, the current its prior consumer", again, err, wantAgain)
+	}
+}
+
+// A fresh restart that replaces a consumer whose delivered message awaits an acknowledgement
+// answers what the fixed mode's recreate answers (RestartAtFloor): Redeliver, since the replacement
+// delivers that message again; the predecessor, as the restart read it before the replace, as its
+// prior consumer (PriorDelivered, PriorCreated, PriorSent); the replacement as the server created
+// it; and the stream's last sequence as the replacement's create read it. The replacement then
+// delivers the message again. A fresh mode that dropped this evidence answers Redeliver unset and
+// the prior counts zero.
+func TestAFreshReplaceOfAConsumerWithAMessageAwaitingAnAckReportsTheRedeliveryAndThePriorConsumer(t *testing.T) {
+	t.Parallel()
+	owner, consumers, _ := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_fresh_replace_evidence"
+	agent := contracts.LegacyAgentSubject(session)
+	filters := []string{agent}
+	held := publishStored(t, owner, agent, "held")
+	created, err := consumers.Ensure(ctx, session, filters, 0)
+	if err != nil || !created.Created {
+		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
+	}
+	pull := pullSessionNamed(t, consumers, session, created.Name)
+	if msg := next(t, pull); msg.StreamSeq != held {
+		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, held)
+	}
+	pull.Stop()
+	before := waitForAckPending(t, consumers, session, 1)
+	if before.Delivered.Stream != held || before.Delivered.Consumer == 0 {
+		t.Fatalf("control: the predecessor reports its last delivery at %d after %d deliveries, want %d after at least one", before.Delivered.Stream, before.Delivered.Consumer, held)
+	}
+
+	restarted, err := consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil {
+		t.Fatalf("restart at floor: %v", err)
+	}
+	after := consumerInfo(t, consumers, session)
+	want := SessionConsumerStart{Name: after.Name, Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, LastSeq: held,
+		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, ConsumerCreated: after.Created}
+	if restarted != want || restarted.Name == created.Name {
+		t.Fatalf("the fresh replace with a message awaiting an ack = %+v, want %+v: a fresh name in place of %s, reported as a redelivery with the predecessor as its prior consumer", restarted, want, created.Name)
+	}
+	again := pullSessionNamed(t, consumers, session, restarted.Name)
+	if msg := next(t, again); msg.StreamSeq != held {
+		t.Fatalf("the replacement %s first delivered %d, want the unacknowledged %d again", restarted.Name, msg.StreamSeq, held)
+	}
+}
+
+// A fresh restart that keeps its current, and a KeepListed of the listed current, answer what the
+// fixed mode's keep answers (keepAtFloor, KeepListed): the current as the call read it as both the
+// prior consumer and the one it left standing, and the stream's last sequence as its read.
+func TestAFreshKeepReportsTheCurrentItKeptAndTheStreamsLastSequence(t *testing.T) {
+	t.Parallel()
+	owner, consumers, _ := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_fresh_keep_evidence"
+	agent := contracts.LegacyAgentSubject(session)
+	filters := []string{agent}
+	created, err := consumers.Ensure(ctx, session, filters, 0)
+	if err != nil || !created.Created {
+		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
+	}
+	written := publishStored(t, owner, agent, "written")
+	pull := pullSessionNamed(t, consumers, session, created.Name)
+	msg := next(t, pull)
+	if msg.StreamSeq != written {
+		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, written)
+	}
+	if err := msg.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	pull.Stop()
+	waitForAckFloor(t, consumers, session, written)
+	before := consumerInfo(t, consumers, session)
+	kept := SessionConsumerStart{Name: created.Name, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: written,
+		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, ConsumerCreated: before.Created}
+
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil || start != kept {
+		t.Fatalf("the fresh restart with nothing awaiting an ack = %+v, %v; want %+v, the current kept at %d", start, err, kept, written+1)
+	}
+	listed, err := consumers.ListSessionConsumers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed[session] == nil || listed[session].Name != created.Name {
+		t.Fatalf("the list holds %v for %s, want its current %s", listed[session], session, created.Name)
+	}
+	keptListed, ok, err := consumers.KeepListed(ctx, session, filters, listed[session])
+	wantListed := SessionConsumerStart{Name: created.Name, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: written,
+		PriorDelivered: listed[session].Delivered.Stream, PriorCreated: listed[session].Created, PriorSent: listed[session].Delivered.Consumer, ConsumerCreated: listed[session].Created}
+	if err != nil || !ok || keptListed != wantListed {
+		t.Fatalf("KeepListed of the fresh current = %+v, %t, %v; want %+v kept", keptListed, ok, err, wantListed)
+	}
+}
+
+// A fresh Delete of a consumer that still owes its session messages answers what the fixed mode's
+// Delete answers: the floor it recorded, that it deleted the consumer, and what the consumer owed,
+// the messages it delivered that await an acknowledgement and those it had yet to deliver, from
+// the info its floor was read from: the delete's own read, or the caller's listed info. The listener
+// counts those messages expired, session_gone, only on that answer (cmd/listener deleteConsumer).
+// A Delete that then finds no current answers no deletion and nothing owed. A Delete whose own
+// delete went unanswered leaves its operation open, and the next Delete, whose Step 0 deletes the
+// consumer, answers that delete as its own, as the fixed mode's next Delete deletes a consumer the
+// failed one left. A fresh mode that dropped this evidence answers Deleted unset and nothing owed
+// for the delete that took them.
+func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	// owing creates session's consumer, has a pull take the two messages stored for it and
+	// acknowledge none, and stores one more, so the consumer owes all three: the two delivered,
+	// awaiting an ack, and the third, yet to be delivered or awaiting an ack too where the stopped
+	// pull's request was still open. It answers the consumer's name and its info once it counts
+	// all three.
+	owing := func(t *testing.T, session string) (string, *jetstream.ConsumerInfo) {
+		t.Helper()
+		agent := contracts.LegacyAgentSubject(session)
+		created, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		if err != nil || !created.Created {
+			t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
+		}
+		stored := []uint64{publishStored(t, owner, agent, "owed 1"), publishStored(t, owner, agent, "owed 2")}
+		pull := pullSessionNamed(t, consumers, session, created.Name)
+		if msg := next(t, pull); msg.StreamSeq != stored[0] {
+			t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, stored[0])
+		}
+		pull.Stop()
+		waitForAckPending(t, consumers, session, len(stored))
+		publishStored(t, owner, agent, "owed 3")
+		var info *jetstream.ConsumerInfo
+		waitUntil(t, "the consumer of "+session+" to owe all three messages", func() (bool, string) {
+			info = consumerInfo(t, consumers, session)
+			return info.NumPending+uint64(info.NumAckPending) == 3, fmt.Sprintf("it owes %d pending and %d awaiting an ack", info.NumPending, info.NumAckPending)
+		})
+		return created.Name, info
+	}
+
+	t.Run("its own read", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses_fresh_delete_owed_read"
+		name, _ := owing(t, session)
+		deleted, err := consumers.Delete(ctx, session, nil)
+		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || deleted != want {
+			t.Fatalf("the fresh Delete of a consumer that acked nothing and owes three messages = %+v, %v; want %+v", deleted, err, want)
+		}
+		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
+		}
+		if record := selectionRecord(t, store, session); record.Current != "" || record.Op != nil {
+			t.Fatalf("record after the delete %+v, want no current and no op", record)
+		}
+		if deleted, err := consumers.Delete(ctx, session, nil); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("a second fresh Delete, with no current = %+v, %v; want nothing deleted, nothing owed and no error", deleted, err)
+		}
+	})
+
+	t.Run("the caller's listed info", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses_fresh_delete_owed_listed"
+		name, listed := owing(t, session)
+		deleted, err := consumers.Delete(ctx, session, listed)
+		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || deleted != want {
+			t.Fatalf("the fresh Delete handed the listed info of a consumer that owes three messages = %+v, %v; want %+v", deleted, err, want)
+		}
+		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
+		}
+		if deleted, err := consumers.Delete(ctx, session, listed); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("a fresh Delete handed the info of a consumer since deleted = %+v, %v; want nothing deleted, nothing owed and no error", deleted, err)
+		}
+	})
+
+	t.Run("an earlier delete left open", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses_fresh_delete_owed_open"
+		name, _ := owing(t, session)
+		// The fault is this consumer's alone: the other rows share the handle.
+		consumers.SetDeleteSendFault(func(consumer string) error {
+			if consumer == name {
+				return errors.New("the delete's request was lost")
+			}
+			return nil
+		})
+		_, err := consumers.Delete(ctx, session, nil)
+		consumers.SetDeleteSendFault(nil)
+		if !errors.Is(err, errDeleteUnanswered) {
+			t.Fatalf("the fresh Delete whose request was lost = %v, want %v", err, errDeleteUnanswered)
+		}
+		if record := selectionRecord(t, store, session); record.Op == nil || record.Op.Kind != consumernames.OpDelete || record.Op.Old != name {
+			t.Fatalf("record after the lost delete %+v, want the delete of %s open", record, name)
+		}
+		deleted, err := consumers.Delete(ctx, session, nil)
+		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || deleted != want {
+			t.Fatalf("the next fresh Delete, whose Step 0 deletes the consumer the lost delete left = %+v, %v; want %+v", deleted, err, want)
+		}
+		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
+		}
+	})
 }

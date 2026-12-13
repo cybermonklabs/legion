@@ -390,15 +390,19 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 // A registration whose compare-and-swap loses to another registration of the same session
 // filters the session's consumer again for the plan it stores, so the filter and the row still
 // name one set (store.InterestPlan). The case is two registrations planned at one revision: the
-// second (S) plans, filters on {T, C} and stores them while the first (H) is between its plan
-// and its own consumer call, so H's filter call lands after S's and sets the filter back to
-// {T}; H's write is then refused the revision S took, H plans again from the row S stored, and
-// the route filters on that new plan before writing it. Without that second filter the
-// registration S was answered 200 for leaves C out of the consumer until the session's next
-// heartbeat, and every message published on C in that window is skipped.
+// second (S), made on another listener, plans, filters on {T, C} and stores them while the first
+// (H) is between its plan and its own consumer call, so H's filter call lands after S's and sets
+// the filter back to {T}; H's write is then refused the revision S took, H plans again from the
+// row S stored, and the route filters on that new plan before writing it. Without that second
+// filter the registration S was answered 200 for leaves C out of the consumer until the
+// session's next heartbeat, and every message published on C in that window is skipped. S is
+// made on another listener because a listener takes one session's registrations in turn under
+// its registration lock (sessionDelivery.registrationLocks), so only a registration on another
+// listener, which shares the buckets and the consumer but not that lock, can land in H's window.
 func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	other := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_cas_refilter"
 		followed  = "notifications.dispatch.issue.CAS-1.>"
@@ -409,20 +413,18 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	subscribe := `{"session_id":"` + sessionID + `","self_subscribed":true,
 		"topics":["` + followed + `","` + added + `"],"delivery":{"consumer":true,"epoch":"e"}}`
 	rig.subscribe(t, heartbeat)
-	freezeRegistrationBudgets(rig.deps)
+	freezeRegistrationBudgets(rig.deps, other.deps)
 
 	// S runs whole inside H's window, between H's plan and H's own consumer call: it plans at the
 	// revision H planned at, filters on {T, C} and stores them. Once only, so H's second pass
 	// through the window runs against a settled row.
-	// A plain flag, not sync.Once: the inner registration runs this hook too, and a Once whose
-	// Do is re-entered from inside its own call never returns.
 	fired := false
 	rig.deps.consumers.beforeRegister = func() {
 		if fired {
 			return
 		}
 		fired = true
-		rig.subscribe(t, subscribe)
+		other.subscribe(t, subscribe)
 	}
 	rig.subscribe(t, heartbeat)
 	rig.deps.consumers.beforeRegister = nil
@@ -983,7 +985,7 @@ type recordingRelay struct {
 	calls []string
 }
 
-func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64) {
+func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64, _ relayConsumerFloor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	call := sessionID + " same epoch"

@@ -1,0 +1,39 @@
+name: Install promtool
+description: >-
+  Installs promtool, which packages/envoy/alerts/test-rules.sh checks and tests the alert rules
+  with, and puts it on PATH for the job's later steps.
+
+  The `promtool` row of .github/ci-tools.yaml names the version, the one sha256 of the whole
+  Prometheus release tarball that both sources are checked against, and the second source this
+  install reads when GitHub's release assets do not serve the bytes: the copy of that tarball in
+  ghcr.io/cybermonklabs/legion/ci. .github/scripts/check-ci-tools.sh holds the row's version and
+  digest to the PROMTOOL_VERSION= and PROMTOOL_SHA256= lines of test-rules.sh, and the script runs
+  an installed promtool only where it answers that version, so the script runs this promtool
+  rather than fetching the archive itself. The manifest holds no promtool row for any machine but
+  x86_64, so this action refuses any other machine by name.
+runs:
+  using: composite
+  steps:
+    - name: Install promtool
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) row=promtool ;;
+          *)
+            echo "::error::install-promtool: .github/ci-tools.yaml holds no promtool row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"
+        ci_tools_fetch "$row" "$tarball"
+        mkdir -p "$RUNNER_TEMP/promtool"
+        # The tarball holds the binary in the directory it is named for, beside the prometheus
+        # server; the version is the row's, so the path moves with a raise of the row.
+        version=$(ci_tools_field "$row" version)
+        tar -xzf "$tarball" -C "$RUNNER_TEMP/promtool" --strip-components=1 "prometheus-$version.linux-amd64/promtool"
+        echo "$RUNNER_TEMP/promtool" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/promtool/promtool" --version

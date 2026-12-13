@@ -65,6 +65,10 @@ var ErrWindowDeadline = errors.New("the window's deadline has passed")
 
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
+	// ObservePublishes installs the observer before the window's first send. Each native
+	// acknowledgement or refusal is reported before the error-only completion, so a producer
+	// can retain storage evidence even when its later delivery judgement fails.
+	ObservePublishes(PublishObserver)
 	// PublishAsync sends item to the stream and returns a channel that receives the outcome
 	// exactly once: nil once the stream acknowledged item, or why it did not. A topic the stream
 	// does not capture answers ErrNotCaptured.
@@ -150,6 +154,7 @@ type window struct {
 	client *Client
 	// deadline, when not nil, is the moment the window's sends stop writing (WindowUntil).
 	deadline func() time.Time
+	observer PublishObserver
 
 	// pinning guards conn, js and life, which the first send sets (pinFirst) and nothing changes
 	// after. It is held only to read and to set them: no wait for a connection and no read of
@@ -183,27 +188,39 @@ type window struct {
 	requestWaitBegins atomic.Pointer[func(replies <-chan *nats.Msg)]
 }
 
+func (w *window) ObservePublishes(observer PublishObserver) {
+	w.observer = observer
+}
+
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 	msgID := ""
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
 		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
 	}
-	return outcomeOf(w.send(item.Topic, item, msgID))
+	return w.outcomeOf(w.send(item.Topic, item, msgID))
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return outcomeOf(w.send(subject, item, msgID))
+	return w.outcomeOf(w.send(subject, item, msgID))
 }
 
 // outcomeOf is the channel a send's outcome comes in: err at once when the send failed before
-// anything waits, otherwise answer's result once it returns.
-func outcomeOf(answer func() error, err error) <-chan error {
+// anything waits, otherwise answer's result once it returns. Each outcome is one operation of the
+// caller async_publish, kind publish, in the bank of the window's client, counted as it is decided:
+// a window's publish is no JetStream API request, so it counts no attempt.
+func (w *window) outcomeOf(answer func() error, err error) <-chan error {
 	outcome := make(chan error, 1)
+	bank := w.client.apiBank()
 	if err != nil {
+		bank.operationReturned(CallerAsyncPublish, OperationPublish, err)
 		outcome <- err
 		return outcome
 	}
-	go func() { outcome <- answer() }()
+	go func() {
+		err := answer()
+		bank.operationReturned(CallerAsyncPublish, OperationPublish, err)
+		outcome <- err
+	}()
 	return outcome
 }
 
@@ -227,7 +244,7 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err := w.pinToSend(); err != nil {
 		return nil, err
 	}
-	return w.sendJetStream(subject, msgID, data)
+	return w.sendJetStream(item.EventID, subject, msgID, data)
 }
 
 // pin pins the window to the client's connection at its first send, waiting up to wait for the
@@ -401,7 +418,7 @@ var (
 // and notes the send time, so acknowledged can identify a denial of this send alone. A lost
 // connection answers ErrUnavailable. On a current connection, an acknowledgement timeout,
 // no responders, or a refusal of the expected stream answers ErrNotAcknowledged.
-func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
+func (w *window) sendJetStream(eventID, subject, msgID string, data []byte) (func() error, error) {
 	options := noMsgIDSendOptions
 	if msgID != "" {
 		options = []nats.PubOpt{expectNotificationStream, nats.MsgId(msgID)}
@@ -417,7 +434,15 @@ func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error
 	if err != nil {
 		return nil, w.unsent(err, msg)
 	}
-	return func() error { return w.acknowledged(future, subject, sentAt, signal) }, nil
+	return func() error {
+		var ack StoredAck
+		err := w.acknowledged(future, subject, sentAt, signal, &ack)
+		if w.observer != nil {
+			w.observer(PublishObservation{EventID: eventID, Subject: subject, MsgID: msgID, Transport: TransportJetStream,
+				Ack: ack, Acknowledged: ack.Sequence != 0, Refused: serverPublishRefusal(err), Sent: true, Err: err})
+		}
+		return err
+	}, nil
 }
 
 // requestReplies is how many replies to one Request wait to be read: it expects the stream's
@@ -460,7 +485,7 @@ const requestReplies = 4
 //
 // Its inbox is unsubscribed once the outcome is decided.
 func (w *window) Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
-	return outcomeOf(w.request(subject, item, opts))
+	return w.outcomeOf(w.request(subject, item, opts))
 }
 
 // request sends item as Request describes and returns what waits for its answer.
@@ -522,7 +547,15 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		endReplies(inboxSub, false)
 		return nil, w.unsent(err, msg)
 	}
-	return func() error {
+	return func() (err error) {
+		observation := PublishObservation{EventID: item.EventID, Subject: subject, MsgID: opts.MsgID, Transport: TransportCore, Sent: true}
+		defer func() {
+			if w.observer != nil {
+				observation.Err = err
+				observation.Refused = observation.Refused || serverPublishRefusal(err)
+				w.observer(observation)
+			}
+		}()
 		// The inbox ends with the wait, on this goroutine only once the wait took a reply that
 		// answered the request as it arrived, on a connection still current (endReplies). A wait
 		// that ends at the connection's loss, a refusal or the timeout - even with an answer found
@@ -598,7 +631,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// loss or the deadline still counts.
 		drained := func() (bool, error) {
 			for len(replies) > 0 {
-				if settled, err := requestOutcome(subject, <-replies); settled {
+				if settled, err := requestOutcome(subject, <-replies, &observation); settled {
 					return true, err
 				}
 			}
@@ -669,7 +702,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					flushSettled()
 				}
 			case reply := <-replies:
-				if settled, err := requestOutcome(subject, reply); settled {
+				if settled, err := requestOutcome(subject, reply, &observation); settled {
 					replied = true
 					return err
 				}
@@ -745,13 +778,15 @@ func acknowledgement(reply *nats.Msg) (replyAck, bool) {
 
 // requestOutcome settles only on JetStream replies. A successful acknowledgement must name
 // Stream and a sequence, a duplicate's included. A refusal settles the request with its error;
-// nats-server 2.15.1 records no id for a message its stream refused.
-func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
+// nats-server 2.15.1 records no id for a message its stream refused. It records what settled the
+// request in observation: the stream's refusal, or the copy it acknowledged.
+func requestOutcome(subject string, reply *nats.Msg, observation *PublishObservation) (bool, error) {
 	ack, ok := acknowledgement(reply)
 	if !ok || (ack.Error == nil && ack.Sequence == 0) {
 		return false, nil
 	}
 	if ack.Error != nil {
+		observation.Refused, observation.Err = true, ack.Error
 		if errors.Is(ack.Error, expectedStreamMismatch) {
 			return true, fmt.Errorf("bus: request to %q: expected stream %q: %w", subject, Stream, ack.Error)
 		}
@@ -760,6 +795,8 @@ func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
 	if ack.Stream != Stream {
 		return true, fmt.Errorf("bus: request to %q: expected stream %q, acknowledged by %q", subject, Stream, ack.Stream)
 	}
+	observation.Ack = StoredAck{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate}
+	observation.Acknowledged = true
 	return true, nil
 }
 
@@ -806,7 +843,7 @@ var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 // message on the wire (refusalSignal), so any violation recorded since closes it, and the record is
 // read only then and on the error arm. A publish the stream acknowledges reads no record, as at
 // main.
-func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
+func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}, stored *StoredAck) error {
 	var expired <-chan struct{}
 	if w.client.customAcknowledgementClock() {
 		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
@@ -833,14 +870,16 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 	}
 	for {
 		select {
-		case <-ok:
+		case ack := <-ok:
+			*stored = StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}
 			return nil
 		case err := <-failed:
 			return failure(err)
 		case <-expired:
 			// As with Request, do not lose an answer ready at the deadline.
 			select {
-			case <-ok:
+			case ack := <-ok:
+				*stored = StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}
 				return nil
 			case err := <-failed:
 				return failure(err)
