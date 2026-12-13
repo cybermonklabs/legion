@@ -431,6 +431,15 @@
 #                                 as each owner-cases turn's bound too (owner_cases_session)
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
+#   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS
+#                                 `batch-scored`: a whole number from 1 to 30000, the
+#                                 controller's ENVOY_STARTUP_TURN_CAP_MS (controller_launch):
+#                                 pi-envoy's cap on its sent start-turn mark, which holds the kept
+#                                 tick's card until it passes, since the daemon stand-in sends no
+#                                 start; unset, the pane names none and the plugin waits its default,
+#                                 30 s (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
+#                                 Production never sets this; controller-p0-run.test.ts's T36 sets
+#                                 3000
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -3278,6 +3287,8 @@ controller_launch_request() {
 
 # controller_launch FIXTURE DAEMON_URL uses the label's composer as owner_launch does. No
 # start task or worker claim goes in the request; the instructions come from the seeded world.
+# The pane names ENVOY_STARTUP_TURN_CAP_MS only when SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is set
+# (the header); otherwise pi-envoy holds the tick's card for its default cap.
 controller_launch() {
   bun "$here/controller-p0.ts" instructions "$1" "$R/instructions.md" ||
     fail "controller-p0.ts instructions failed"
@@ -3288,6 +3299,8 @@ controller_launch() {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
+  [ -z "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ] ||
+    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
 }
 
 # pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
@@ -4532,11 +4545,12 @@ batch_case_cell() {
 # pack leaves out every other entry (a symlink, a FIFO, a socket), and names them. It leaves out,
 # by name, the places the run's credentials can be, without reading what is in them: every
 # directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
-# configuration), every directory named home (the label's HOME, copied, and the owner's
-# state/home), pane.env and the launch's texts/launch-request.json and texts/launch-answer.json,
-# which can carry the batch's NATS URL with its credential. The scorer reads none of them. The
-# pack keeps daemon-request.json, which the scorer reads: it names neither the batch's NATS nor
-# its Postgres, which the label's entry gets in its environment alone (daemon_request).
+# configuration), every directory named home (the label's HOME, copied, which every pane of the
+# run runs under, since the daemon moves no pane's home or XDG directory), pane.env and the
+# launch's texts/launch-request.json and texts/launch-answer.json, which can carry the batch's NATS
+# URL with its credential. The scorer reads none of them. The pack keeps daemon-request.json,
+# which the scorer reads: it names neither the batch's NATS nor its Postgres, which the label's
+# entry gets in its environment alone (daemon_request).
 
 # store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
 # to the run's directory under $work/runs (map_run). The pack keeps that directory and its service
@@ -5170,6 +5184,13 @@ cmd_batch_scored() {
   # the cap above, for the same reason.
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
+  # pi-envoy reads a cap that is no whole number from 1 to its 30 s default as that default, with
+  # only a log line, so a misspelt cap would wait the clock it was set to cut. It is refused here,
+  # before any service starts, in the same range pi-envoy takes (STARTUP_TURN_CAP_MS).
+  if ! [[ ${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1} =~ ^[1-9][0-9]{0,4}$ ]] ||
+    [ "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1}" -gt 30000 ]; then
+    fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS '${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS}' is not a whole number from 1 to 30000"
+  fi
   case=$("$case_reader") || exit 1
   shift 2
   for label in "$@"; do

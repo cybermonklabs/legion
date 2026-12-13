@@ -131,6 +131,10 @@
         // The bun tests that packages/envoy/scripts/BUILD.bazel runs, for the job envoy-go-checks.
         "../../../packages/dispatch/e2e/acceptance/*.test.ts",
         "fake-github.ts",
+        // writer-refusals.sh.
+        "writer-refusals-broker.ts",
+        "writer-refusals-dpop-pem.ts",
+        "writer-refusals-session.ts",
         // visual-run.sh.
         "harness-up.ts",
         "visual-seed.ts",

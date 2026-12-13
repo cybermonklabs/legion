@@ -35,8 +35,9 @@ import { harnessPorts } from "./harness-ports";
 // secret request's row carries the `approve_url` of its page on the broker that the Inbox links
 // to (an absolute URL, which e2e/broker-approval.e2e.ts points at a record on the real broker,
 // e2e/run-broker.sh), a machine login's row none. It also answers `POST /v1/oauth/introspect`,
-// the RFC 7662 introspection Dispatch asks about every token presented under the DPoP scheme,
-// with every token inactive. It verifies no caller: the token the server presents,
+// the RFC 7662 introspection Dispatch asks about every token presented under the DPoP scheme:
+// a fixture token is live with the answer it carries (introspection, below), and every other
+// token is not. It verifies no caller: the token the server presents,
 // e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
 // A box-approve request seeded through /__fixture/machine-logins names its sign-in by id.
 // /__fixture/decisions exposes the received decision scopes and browser header beside each id.
@@ -134,6 +135,28 @@ function brokerError(status: number, code: string, error: string): Response {
 /** A listed row's state as the broker names it: a row seeded with none is pending. */
 function rowState(row: FakePendingRequest): NonNullable<FakePendingRequest["state"]> {
   return awaitsDecision(row) ? "pending" : "expired";
+}
+
+/** What starts every fixture token the introspection route answers live. The writer-refusals
+ *  driver's e2e/writer-refusals-token.ts mints tokens of this same format. */
+const fixtureTokenPrefix = "fake-broker-token.";
+
+/** What the introspection route answers for `token`: the answer a fixture token carries as
+ *  base64url JSON after fixtureTokenPrefix, or not live for a token of any other shape, as a
+ *  token the broker never issued is. */
+function introspection(token: string): object {
+  if (!token.startsWith(fixtureTokenPrefix)) return { active: false };
+  try {
+    const answer: unknown = JSON.parse(
+      Buffer.from(token.slice(fixtureTokenPrefix.length), "base64url").toString("utf8")
+    );
+    if (typeof answer === "object" && answer !== null && !Array.isArray(answer)) {
+      return answer;
+    }
+  } catch {
+    // A token that does not decode was never a fixture token.
+  }
+  return { active: false };
 }
 
 /** The browser proof Dispatch relays on lookup and on decisions for a box sign-in. */
@@ -361,9 +384,10 @@ const server = Bun.serve({
       });
     }
     // The answer Dispatch reads a DPoP-presented token back through (internal/ciphertoken's
-    // introspect): the fake answers every token inactive, as a token the broker never issued is.
+    // introspect): a form carrying `token`, answered with what that token says of itself.
     if (request.method === "POST" && url.pathname === "/v1/oauth/introspect") {
-      return Response.json({ active: false });
+      const form = new URLSearchParams(await request.text());
+      return Response.json(introspection(form.get("token") ?? ""));
     }
     // One person's sign-ins, as internal/cipher/api/handlers_ui_personsignin.go lists them: the
     // person the caller names and nobody else, since that is what keeps one person off another's.

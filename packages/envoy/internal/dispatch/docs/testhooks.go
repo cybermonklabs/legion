@@ -488,7 +488,7 @@ func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 // resident.
 func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	var notes [][]byte
-	if live, rendering := s.residentRoom(artifactID); rendering != nil {
+	if live, rendering, err := s.residentRendering(context.Background(), artifactID); err == nil && rendering != nil {
 		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes) })
 	}
 	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
@@ -497,7 +497,10 @@ func (s *Service) CommitNotesForTest(artifactID string) []byte {
 // CommitPositionForTest is the commit position of artifactID's resident room (roomRendering.seq),
 // read inside one read of the room's document, or an error where no room is resident.
 func (s *Service) CommitPositionForTest(artifactID string) (uint64, error) {
-	live, rendering := s.residentRoom(artifactID)
+	live, rendering, err := s.residentRendering(context.Background(), artifactID)
+	if err != nil {
+		return 0, err
+	}
 	if live == nil {
 		return 0, fmt.Errorf("%s: no room is resident", artifactID)
 	}
@@ -547,8 +550,8 @@ func (s *Service) NoteReusedForTest() int64 {
 // ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
 // keeps a document tree, and whether that entry records holdsAsk.
 func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
-	_, rendering := s.residentRoom(artifactID)
-	if rendering == nil {
+	_, rendering, err := s.residentRendering(context.Background(), artifactID)
+	if err != nil || rendering == nil {
 		return false, false
 	}
 	rendering.resident.mu.Lock()
@@ -563,7 +566,10 @@ func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, h
 // RoomLogHoldsBaseForTest runs artifactID's resident room's own drain of its update log under
 // deliver and answers whether that drain handed over a base.
 func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
-	live, rendering := s.residentRoom(artifactID)
+	live, rendering, err := s.residentRendering(context.Background(), artifactID)
+	if err != nil {
+		return false, err
+	}
 	if live == nil {
 		return false, fmt.Errorf("%s: no room is resident", artifactID)
 	}

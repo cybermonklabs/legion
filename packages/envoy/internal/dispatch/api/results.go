@@ -274,9 +274,9 @@ type resultRole struct {
 // session that holds none and for a person, whose actor names no session. It reads the by-session
 // table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
-// session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
-// architect's, so a credential that proves no session, such as the shared token, records with no
-// role whatever session it names. It is the recording issue's role, not the check's issue's: a
+// session (model.Actor.Proven), as refuseNewChildP0WithoutScope takes an architect's, so a
+// credential that proves no session, such as the shared token, records with no role whatever
+// session it names. It is the recording issue's role, not the check's issue's: a
 // Legion session holds its role on the issue it works, and a child's run of a parent's check is
 // recorded on the child. The request's own role never enters it (dispatch://INFRA-3994).
 func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.Actor) (resultRole, error) {
@@ -970,7 +970,7 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // request's second document.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts
+		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
 		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
 		limit 1
 	`, issueKey, slug))
