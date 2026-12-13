@@ -49,6 +49,7 @@ import {
   selectToQuote,
   sharedAnswerBoxes,
   sharedDraftKeys,
+  stagedAnswerBox,
   TWO_ITEMS,
   triggerBeforeText,
 } from "./undo-boxes";
@@ -1223,6 +1224,60 @@ for (const focus of ["another control", "none"] as const) {
     }
   });
 }
+
+// An attachment's reference that lands in an ask's answer box drawn in a row's document editor
+// moves no focus, as at `main`, and where the box holds the focus one undo and one redo take the
+// append back and give it back, moving none either (R2). The row's editor puts its caret back in
+// its block at each move of the page's selection, which WebKit reports for a box's own native
+// edit, so such a box takes its host's write (`textarea-edit.ts`'s `HOST_WRITES_ATTRIBUTE`): the
+// focus leaving the box at all, even to come back, is the fault, so the row records every focus
+// move. A press on the box leaves the focus in it in Firefox and WebKit; in Chromium the row's
+// editor takes the focus back from the press, as at `main`, and the box holds none to undo in.
+// Native textarea editing and undo.
+// SLOW(>=2s): opens a requirement row's editor in the outline and uploads a real file into it.
+test("staged row's ask answer: an attachment append after a press on the box moves no focus @webkit @firefox", async ({
+  browserName,
+  page,
+}) => {
+  const field = await stagedAnswerBox(page);
+  const holds = browserName !== "chromium";
+  if (holds) await expect(field).toBeFocused();
+  const { redo, undo } = await chords(page);
+  const held = await holdPosts(page, "**/api/v1/issues/CORE-1/artifacts");
+  try {
+    await pasteFile(field, "staged-notes.md", "Notes for the review.\n");
+    await expect.poll(held.posts).toBe(1);
+    const focus = await page.evaluateHandle(() => {
+      const seen = { active: document.activeElement, moves: [] as string[] };
+      for (const type of ["focusin", "focusout"]) {
+        const record = (event: Event) =>
+          seen.moves.push(`${type} ${(event.target as Element).tagName}`);
+        document.addEventListener(type, record, true);
+      }
+      return seen;
+    });
+    const unmoved = () =>
+      focus.evaluate((seen) => ({
+        moves: seen.moves,
+        same: seen.active === document.activeElement,
+      }));
+    held.release();
+    const reference = "dispatch://CORE-1/artifact/staged-notes-md";
+    await expect(field).toHaveValue(reference);
+    expect(await unmoved()).toEqual({ moves: [], same: true });
+    if (holds) {
+      expect(await reading(field)).toEqual(at(reference));
+      await page.keyboard.press(undo);
+      expect(await reading(field)).toEqual(at(""));
+      await page.keyboard.press(redo);
+      expect(await reading(field)).toEqual(at(reference));
+      expect(await unmoved()).toEqual({ moves: [], same: true });
+    }
+    await focus.dispose();
+  } finally {
+    held.release();
+  }
+});
 
 for (const box of ["comment reply", "ask reply", "message reply", "ask answer"] as const) {
   // A Quote reply after typed words moves the focus to the box and is a step of its own (R2),

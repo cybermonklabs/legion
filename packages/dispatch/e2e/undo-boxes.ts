@@ -1,15 +1,25 @@
 /** The boxes `textarea-undo.e2e.ts` opens and the state each row starts its keys from: a box whose
- *  send was refused, an ask's answer drawn twice beside the margin, a box Quote reply writes into,
- *  a list item selected for its Tab, a trigger typed before text, and a decision block's answer
- *  beside its Other. */
+ *  send was refused, an ask's answer drawn twice beside the margin, an ask's answer drawn in a
+ *  row's document editor, a box Quote reply writes into, a list item selected for its Tab, a
+ *  trigger typed before text, and a decision block's answer beside its Other. */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { createAsk, createIssue, createProject, requestApproval } from "./api";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  getArtifact,
+  patchIssue,
+  requestApproval,
+} from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import { selectWords } from "./ask-card";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane } from "./inbox-pane";
 import { asSession, holdReadMarks, openThread, seedAskThread } from "./inbox-threads";
+import { OPEN_QUESTION_BLOCK_ID, requirementBlockId, specDocument } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
+import { focusRow, openIssue } from "./issue-page-g";
 import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { highlightedRow, refPicker } from "./ref-picker";
@@ -179,6 +189,34 @@ export async function sharedAnswerBoxes(
     await expect(box).toHaveValue("");
   }
   return { other, typed };
+}
+
+/** Opens the editor of a requirement's row in the outline (Enter), which draws the spec's open
+ *  question with its ask's answer box, presses the box and answers it, empty. The box stands in
+ *  the editor's editable, outside the row's own block. */
+export async function stagedAnswerBox(page: Page): Promise<Locator> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: specDocument({ openQuestion: true, requirements: 3, summary: false }),
+    title: "Staged answer",
+  });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const ask = (await indexedBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID)).id;
+  const { slug } = await getArtifact(issue.primary_artifact_id);
+  await withIssuePage(page.context(), "alice");
+  await openIssue(page, issue.key);
+  const row = await focusRow(page, blockNodeId(slug, requirementBlockId(3)));
+  await page.keyboard.press("Enter");
+  const editable = row.locator('[contenteditable="true"]').first();
+  await expect(editable).toBeVisible();
+  const field = editable
+    .locator(`[data-dispatch-ask-block="${OPEN_QUESTION_BLOCK_ID}"]`)
+    .getByTestId(`ask-${ask}`)
+    .locator("[data-ask-answer]");
+  await expect(field).toHaveValue("");
+  await field.click();
+  return field;
 }
 
 /** The typed runs of the shared draft's key-by-key row, each by its first and last keys: `abc`,
