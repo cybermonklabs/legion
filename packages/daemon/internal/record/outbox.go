@@ -1855,9 +1855,9 @@ type SuperviseRequest struct {
 	// a role message's wake that names its detail and carries no phase, no task, no entry, and is
 	// neither news, nor held for a slot, nor a fresh session, nor a retro's wake, nor the merger's
 	// start after a sign-off (firstMessageStart). A release before this key refuses a row that
-	// carries it (DisallowUnknownFields), so the way back takes the key off every supervise row
-	// first: update outbox set payload = payload - 'firstMessage' where kind = 'supervise' and
-	// payload ? 'firstMessage'.
+	// carries it (DisallowUnknownFields), so a rollback takes the key off every queued supervise row
+	// of the project first, with store's first_message_way_back.sql
+	// (docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md).
 	FirstMessage bool `json:"firstMessage,omitempty"`
 }
 
