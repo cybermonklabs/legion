@@ -87,7 +87,7 @@ const ERROR_PACKAGES = new Set(["pmdoc", "errors", "fmt", "json", "strconv", "te
 const SENTINEL = /^Err[A-Z][A-Za-z0-9]*$/;
 const GO_TYPE = /^\*?([a-z][a-z0-9]*)\.[A-Za-z_][A-Za-z0-9_]*$/;
 const SPELLING_PART =
-  /^[+-]?(escape|reference|literal|whitespace|mixed|rewritten)(\/(escape|reference|literal))?$/;
+  /^[+-]?(escape|reference|literal|empty-link|whitespace|mixed|rewritten)(\/(escape|reference|literal|empty-link))?$/;
 
 export interface RefusalKindSource {
   classes?: string[];

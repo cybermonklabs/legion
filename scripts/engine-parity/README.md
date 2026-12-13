@@ -268,7 +268,7 @@ A failed statement prints its SQLSTATE alone.
   | `attribute code_block.language` | declared attributes of a declared node type |
   | `refusal none→ErrBlockHTML+ErrSchema` | the refusal's kind before and after: `pmdoc`'s sentinel errors, else the Go error type of a listed package (`*pmdoc.MarkNotAllowedError`), else `panic` or `refusal`, or `none`; never a message |
   | `fact field Headings.Start` | the field of a source fact that changed, from the fact types' own field names |
-  | `spelling escape/literal` | the kinds of a writing's differing places, for bytes whose read-backs are equal |
+  | `spelling escape/literal`, `spelling +empty-link` | the kinds of a writing's differing places, for bytes whose read-backs are equal: an escape, a reference or a character as it is, or an empty link `[]()` the writer adds or drops |
   | `rule R3`, `rule R2 U+FFFD`, `rule R7` | the requirement of a kind (b) rule |
   | `text changed`, `value changed`, `tree changed`, `bytes changed, read-backs changed`, `encoding changed, trees equal`, `no display JSON at the base`, `writing refused at the candidate` and the other fixed labels of `closed.ts` | what their words say |
   | `other` | anything else |

@@ -61,6 +61,9 @@ describe("the closed vocabulary", () => {
     expect(
       closedLabel("spelling, read-backs equal: escape/literal,+literal", "c", vocabulary)
     ).toBe("spelling escape/literal,+literal");
+    expect(closedLabel("spelling, read-backs equal: +empty-link", "c", vocabulary)).toBe(
+      "spelling +empty-link"
+    );
     expect(
       closedLabel(
         "writer keeps what the base loses: R3 U+0009, U+00A0, U+3000 or U+FEFF at a mark's edge",

@@ -394,8 +394,12 @@ const NAMED: Record<string, string> = {
 };
 const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/;
 
+/** A place of a writing: a backslash escape, a character reference or a character as it is, each
+ *  standing for one character (`char`), or an empty link `[]()`, which stands for none: the writer
+ *  puts one between two characters that must read apart (packages/proof-editor/src/empty-links.ts),
+ *  and escapes every bracket of its text. */
 interface Token {
-  kind: "escape" | "reference" | "literal";
+  kind: "escape" | "reference" | "literal" | "empty-link";
   char: string;
   text: string;
 }
@@ -407,6 +411,11 @@ function tokens(markdown: string): Token[] {
   while (at < markdown.length) {
     const char = markdown[at] as string;
     const next = markdown[at + 1];
+    if (markdown.startsWith("[]()", at)) {
+      out.push({ kind: "empty-link", char: "", text: "[]()" });
+      at += 4;
+      continue;
+    }
     if (char === "\\" && next !== undefined && ASCII_PUNCTUATION.test(next)) {
       out.push({ kind: "escape", char: next, text: `\\${next}` });
       at += 2;
