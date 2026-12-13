@@ -3,6 +3,7 @@
 import argparse
 import errno
 import ctypes
+from collections import deque
 import fcntl
 import hashlib
 import ipaddress
@@ -54,6 +55,7 @@ SOURCE_PATHS = {
     "namespace-executable": "/usr/bin/nsenter",
     "self-mountinfo": "/proc/self/mountinfo",
     "self-cgroup": "/proc/self/cgroup",
+    "docker-root": "/proc/1/root",
     "docker-socket": "/proc/1/root/var/run/docker.sock",
     "source-bind": "/source",
     "host-source-bind": "/proc/1/root/<bound-host-workspace>",
@@ -131,13 +133,111 @@ def self_observation(diagnostic):
     return result, runner
 
 
-def docker_surface(diagnostic):
-    path = Path(SOURCE_PATHS["docker-socket"])
-    current, evidence = diagnostic.optional("docker-socket-presence", "docker-socket", path.lstat)
-    if current is None:
-        return None, {"present": False if evidence["failure"]["errno"] == errno.ENOENT else None, **evidence}
-    is_socket = stat.S_ISSOCK(current.st_mode)
-    return path if is_socket else None, {"available": is_socket, "present": True, "is_socket": is_socket}
+def object_identity(current):
+    return probe.hashed([current.st_dev, current.st_ino, stat.S_IFMT(current.st_mode)])
+
+
+class RootedSocket:
+    def __init__(self, descriptor):
+        self.descriptor = descriptor
+
+    def __str__(self):
+        if self.descriptor is None:
+            raise OSError(errno.EBADF, "rooted socket closed")
+        # A pathname reconnect could follow a replaced link or socket.
+        return "/proc/self/fd/" + str(self.descriptor)
+
+    def close(self):
+        descriptor, self.descriptor = self.descriptor, None
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def docker_surface(diagnostic, *, root_path=SOURCE_PATHS["docker-root"]):
+    evidence = {"available": False, "present": None, "is_socket": None, "outcome": "error",
+                "links": [], "parent_clamps": 0, "transport": "/proc/self/fd/<pinned-socket-fd>"}
+    directories, names = [], []
+    opened, terminal, terminal_name = None, None, None
+    def refuse(number):
+        raise OSError(number, "rooted socket resolution refused")
+    try:
+        directories.append(diagnostic.run("docker-root-open", "docker-root",
+                                          lambda: os.open(root_path, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)))
+        evidence["root_identity_sha256"] = object_identity(
+            diagnostic.run("docker-root-identity", "docker-root", os.fstat, directories[0]))
+        pending = deque("var/run/docker.sock".split("/"))
+        while pending:
+            component = pending.popleft()
+            if isinstance(component, dict):
+                component["target_identity_sha256"] = object_identity(diagnostic.run(
+                    "docker-socket-link-target-identity", "docker-socket", os.fstat,
+                    terminal if terminal is not None else directories[-1]))
+                component["target_path_sha256"] = probe.hashed("/" + "/".join(
+                    names + ([terminal_name] if terminal is not None else [])))
+                continue
+            if terminal is not None:
+                diagnostic.run("docker-socket-component-open", "docker-socket", refuse, errno.ENOTDIR)
+            if component in ("", "."):
+                continue
+            if component == "..":
+                if len(directories) > 1:
+                    os.close(directories.pop())
+                    names.pop()
+                else:
+                    evidence["parent_clamps"] += 1
+                continue
+            opened = diagnostic.run("docker-socket-component-open", "docker-socket", os.open, component,
+                                    os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directories[-1])
+            current = diagnostic.run("docker-socket-component-identity", "docker-socket", os.fstat, opened)
+            if stat.S_ISLNK(current.st_mode):
+                link = {"path_sha256": probe.hashed("/" + "/".join([*names, component])),
+                        "identity_sha256": object_identity(current), "target_sha256": None, "relation": None,
+                        "followed": False, "target_identity_sha256": None, "target_path_sha256": None}
+                evidence["links"].append(link)
+                target = diagnostic.run("docker-socket-link-read", "docker-socket", os.readlink, "", dir_fd=opened)
+                link.update(target_sha256=probe.hashed(target), relation="absolute" if target.startswith("/") else "relative")
+                os.close(opened)
+                opened = None
+                # Linux follows at most 40 links in one lookup.
+                if len(evidence["links"]) > 40:
+                    diagnostic.run("docker-socket-link-bound", "docker-socket", refuse, errno.ELOOP)
+                if target.startswith("/"):
+                    while len(directories) > 1:
+                        os.close(directories.pop())
+                    names.clear()
+                link["followed"] = True
+                # Reopening a link target by name could observe a replacement.
+                pending.extendleft(reversed([*target.split("/"), link]))
+            elif stat.S_ISDIR(current.st_mode):
+                directories.append(opened)
+                opened = None
+                names.append(component)
+            else:
+                terminal, opened, terminal_name = opened, None, component
+        current = diagnostic.run("docker-socket-final-identity", "docker-socket", os.fstat,
+                                 terminal if terminal is not None else directories[-1])
+        is_socket = stat.S_ISSOCK(current.st_mode)
+        evidence.update(available=is_socket, present=True, is_socket=is_socket,
+                        outcome="socket" if is_socket else "non-socket")
+        if not is_socket:
+            return None, evidence
+        evidence["socket"] = {"identity_sha256": object_identity(current),
+                              "path_sha256": probe.hashed("/" + "/".join([*names, terminal_name]))}
+        endpoint, terminal = RootedSocket(terminal), None
+        return endpoint, evidence
+    except Exception as error:
+        failure = diagnostic.describe(error)
+        evidence["failure"] = failure
+        if failure["stage"] == "docker-socket-component-open" and failure["errno"] == errno.ENOENT:
+            evidence.update(present=False, outcome="absent")
+        return None, evidence
+    finally:
+        if opened is not None:
+            os.close(opened)
+        if terminal is not None:
+            os.close(terminal)
+        while directories:
+            os.close(directories.pop())
 
 
 def enter_pid1_network(diagnostic):
@@ -184,22 +284,27 @@ def forward_observation(diagnostic, phase="before"):
 
 def read_only_preflight(diagnostic, facts, self_evidence):
     docker_socket, facts["docker_socket"] = docker_surface(diagnostic)
-    before, target = enter_pid1_network(diagnostic)
-    facts["pid1_network_entered"] = True
-    facts["network_namespaces"] = {"controller_before_sha256": probe.hashed(before),
-                                   "controller_during_sha256": probe.hashed(namespace("self")),
-                                   "pid1_sha256": probe.hashed(target)}
-    facts["forward_before"] = forward_observation(diagnostic)
-    diagnostic.run("forward-preflight", "forward-both",
-                   lambda: require(all(row.get("available") is True for row in facts["forward_before"].values()), "forward-preflight-unavailable"))
-    diagnostic.run("host-init-relation", "pid1-pid",
-                   lambda: require(self_evidence["host_init_relation_verified"], "host-init-relation-unavailable"))
-    facts["controller_host_netns_equal"] = True
-    diagnostic.run("controller-network-placement", "self-net",
-                   lambda: require(before != target, "controller-network-not-distinct"))
-    diagnostic.run("job-identity", "docker-socket",
-                   lambda: require(docker_socket is not None, "job-identity-unavailable-without-docker-api"))
-    return docker_socket, before
+    try:
+        before, target = enter_pid1_network(diagnostic)
+        facts["pid1_network_entered"] = True
+        facts["network_namespaces"] = {"controller_before_sha256": probe.hashed(before),
+                                       "controller_during_sha256": probe.hashed(namespace("self")),
+                                       "pid1_sha256": probe.hashed(target)}
+        facts["forward_before"] = forward_observation(diagnostic)
+        diagnostic.run("forward-preflight", "forward-both",
+                       lambda: require(all(row.get("available") is True for row in facts["forward_before"].values()), "forward-preflight-unavailable"))
+        diagnostic.run("host-init-relation", "pid1-pid",
+                       lambda: require(self_evidence["host_init_relation_verified"], "host-init-relation-unavailable"))
+        facts["controller_host_netns_equal"] = True
+        diagnostic.run("controller-network-placement", "self-net",
+                       lambda: require(before != target, "controller-network-not-distinct"))
+        diagnostic.run("job-identity", "docker-socket",
+                       lambda: require(docker_socket is not None, "job-identity-unavailable-without-docker-api"))
+        return docker_socket, before
+    except BaseException:
+        if docker_socket is not None:
+            docker_socket.close()
+        raise
 
 
 def public_rules(snapshot):
@@ -675,7 +780,7 @@ def same_forward_configuration(before, after):
 
 def service(started, sources):
     diagnostic = Diagnostics()
-    box, owned, binding, baseline_runner, verify_identity = None, None, None, None, None
+    box, owned, binding, baseline_runner, verify_identity, docker_socket = None, None, None, None, None, None
     channel_path = "mailbox"
     removed = False
     facts = {"schema": 1, "native_invoked": False, "cleanup_complete": False, "restoration_verified": False,
@@ -867,6 +972,11 @@ def service(started, sources):
                 facts["runner_unchanged"] = current_runner == baseline_runner
             except Exception as error:
                 facts["runner_after_failure"] = diagnostic.describe(error)
+        if docker_socket is not None:
+            try:
+                diagnostic.run("docker-socket-close", "docker-socket", docker_socket.close)
+            except Exception as error:
+                facts["docker_socket_close_failure"] = diagnostic.describe(error)
         facts["cleanup_complete"] = bool(removed and facts.get("forward_configuration_unchanged") is True)
         facts["restoration_verified"] = facts["cleanup_complete"]
         facts["stages"] = dict(diagnostic.stages)

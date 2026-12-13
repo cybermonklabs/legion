@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 import shlex
+import socketserver
+import threading
 from unittest import mock
 
 import yaml
@@ -213,6 +215,310 @@ class MailboxControls(unittest.TestCase):
                 box.close()
 
 
+class UnixHTTPServer:
+    def __init__(self, path, identity):
+        self.requests, self.errors = [], []
+        owner = self
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                try:
+                    self.request.settimeout(2)
+                    request = b""
+                    while b"\r\n\r\n" not in request and len(request) < 4096:
+                        part = self.request.recv(4096 - len(request))
+                        if not part:
+                            break
+                        request += part
+                    owner.requests.append(request)
+                    accepted = request.startswith(b"GET /identity HTTP/1.1\r\n")
+                    body = json.dumps({"server": identity} if accepted else {"error": "wrong-endpoint"}).encode()
+                    status = b"200 OK" if accepted else b"404 Not Found"
+                    self.request.sendall(b"HTTP/1.1 " + status + b"\r\nContent-Length: "
+                                         + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+                except Exception as error:
+                    owner.errors.append(error)
+        self.server = socketserver.UnixStreamServer(str(path), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(2)
+        if kind is None and (self.thread.is_alive() or self.errors):
+            raise AssertionError("Unix HTTP fixture did not finish cleanly")
+
+
+class RootedSocketControls(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.root = self.base / "root"
+        (self.root / "var").mkdir(parents=True)
+        (self.root / "run").mkdir()
+
+    def resolve(self):
+        endpoint, evidence = tiny.docker_surface(tiny.Diagnostics(), root_path=self.root)
+        if endpoint is not None:
+            self.addCleanup(endpoint.close)
+        return endpoint, evidence
+
+    def test_relative_link_reaches_a_real_unix_http_server_with_hashed_inventory(self):
+        (self.root / "var/run").symlink_to("../run")
+        with UnixHTTPServer(self.root / "run/docker.sock", "inside") as server:
+            endpoint, evidence = self.resolve()
+            self.assertIsNotNone(endpoint)
+            self.assertEqual(tiny.probe.docker_get(endpoint, "/identity"), {"server": "inside"})
+            self.assertEqual(len(server.requests), 1)
+            self.assertTrue(evidence["available"])
+            self.assertEqual(evidence["outcome"], "socket")
+            self.assertEqual(len(evidence["links"]), 1)
+            link = evidence["links"][0]
+            self.assertEqual(link["path_sha256"], tiny.probe.hashed("/var/run"))
+            self.assertEqual(link["target_sha256"], tiny.probe.hashed("../run"))
+            self.assertEqual(link["relation"], "relative")
+            self.assertEqual(link["target_path_sha256"], tiny.probe.hashed("/run"))
+            target = (self.root / "run").stat()
+            self.assertEqual(link["target_identity_sha256"],
+                             tiny.probe.hashed([target.st_dev, target.st_ino, tiny.stat.S_IFDIR]))
+            self.assertRegex(link["identity_sha256"], r"^[0-9a-f]{64}$")
+            self.assertRegex(evidence["socket"]["identity_sha256"], r"^[0-9a-f]{64}$")
+            encoded = json.dumps(evidence)
+            for value in (str(self.base), "../run", "/var/run", "/run/docker.sock"):
+                self.assertNotIn(value, encoded)
+
+    def test_final_socket_link_records_the_selected_target_identity(self):
+        (self.root / "var/run").symlink_to("../run")
+        (self.root / "run/docker.sock").symlink_to("selected.sock")
+        with UnixHTTPServer(self.root / "run/selected.sock", "inside"):
+            endpoint, evidence = self.resolve()
+            self.assertIsNotNone(endpoint)
+            self.assertEqual(tiny.probe.docker_get(endpoint, "/identity"), {"server": "inside"})
+            self.assertEqual(len(evidence["links"]), 2)
+            link = evidence["links"][1]
+            self.assertEqual(link["path_sha256"], tiny.probe.hashed("/run/docker.sock"))
+            self.assertEqual(link["target_sha256"], tiny.probe.hashed("selected.sock"))
+            self.assertEqual(link["target_identity_sha256"], evidence["socket"]["identity_sha256"])
+            self.assertEqual(link["target_path_sha256"], tiny.probe.hashed("/run/selected.sock"))
+
+    def test_absolute_link_uses_fd_root_despite_a_conflicting_process_root_socket(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        inside = self.root / str(outside).lstrip("/")
+        inside.mkdir(parents=True)
+        (self.root / "var/run").symlink_to(outside)
+        with UnixHTTPServer(inside / "docker.sock", "inside") as selected, \
+                UnixHTTPServer(outside / "docker.sock", "outside") as rejected:
+            endpoint, evidence = self.resolve()
+            self.assertIsNotNone(endpoint)
+            self.assertEqual(tiny.probe.docker_get(endpoint, "/identity"), {"server": "inside"})
+            self.assertEqual(len(selected.requests), 1)
+            self.assertEqual(rejected.requests, [])
+            self.assertEqual(evidence["links"][0]["relation"], "absolute")
+            self.assertEqual(evidence["links"][0]["target_sha256"], tiny.probe.hashed(str(outside)))
+            self.assertNotIn(str(outside), json.dumps(evidence))
+
+    def test_parent_traversal_clamps_at_root_instead_of_connecting_outside(self):
+        outside = self.base / "run"
+        outside.mkdir()
+        (self.root / "var/run").symlink_to("../../run")
+        with UnixHTTPServer(self.root / "run/docker.sock", "inside") as selected, \
+                UnixHTTPServer(outside / "docker.sock", "outside") as rejected:
+            endpoint, evidence = self.resolve()
+            self.assertIsNotNone(endpoint)
+            self.assertEqual(tiny.probe.docker_get(endpoint, "/identity"), {"server": "inside"})
+            self.assertEqual(len(selected.requests), 1)
+            self.assertEqual(rejected.requests, [])
+            self.assertEqual(evidence["parent_clamps"], 1)
+
+    def test_link_cycle_stops_with_errno_and_bounded_hashed_inventory(self):
+        (self.root / "var/run").symlink_to("run")
+        endpoint, evidence = self.resolve()
+        self.assertIsNone(endpoint)
+        self.assertIsNone(evidence["present"])
+        self.assertEqual(evidence["outcome"], "error")
+        self.assertEqual(evidence["failure"]["errno"], errno.ELOOP)
+        self.assertEqual(evidence["failure"]["stage"], "docker-socket-link-bound")
+        self.assertEqual(evidence["failure"]["source_path"], "/proc/1/root/var/run/docker.sock")
+        self.assertEqual(len(evidence["links"]), 41)
+        self.assertNotIn(str(self.base), json.dumps(evidence))
+
+    def test_forty_links_reach_the_selected_socket(self):
+        (self.root / "var/run").symlink_to("link0")
+        for index in range(39):
+            target = "link" + str(index + 1) if index < 38 else "../run"
+            (self.root / "var" / ("link" + str(index))).symlink_to(target)
+        with UnixHTTPServer(self.root / "run/docker.sock", "inside"):
+            endpoint, evidence = self.resolve()
+            self.assertIsNotNone(endpoint)
+            self.assertEqual(tiny.probe.docker_get(endpoint, "/identity"), {"server": "inside"})
+            self.assertEqual(len(evidence["links"]), 40)
+
+    def test_forty_first_link_is_observed_but_not_followed(self):
+        (self.root / "var/run").symlink_to("link0")
+        for index in range(40):
+            target = "link" + str(index + 1) if index < 39 else "../run"
+            (self.root / "var" / ("link" + str(index))).symlink_to(target)
+        with UnixHTTPServer(self.root / "run/docker.sock", "inside") as server:
+            endpoint, evidence = self.resolve()
+            self.assertIsNone(endpoint)
+            self.assertEqual(evidence["failure"]["errno"], errno.ELOOP)
+            self.assertEqual(len(evidence["links"]), 41)
+            self.assertFalse(evidence["links"][-1]["followed"])
+            self.assertIsNone(evidence["links"][-1]["target_identity_sha256"])
+            self.assertEqual(server.requests, [])
+
+    def test_missing_and_non_socket_endpoints_are_distinct_and_never_used(self):
+        (self.root / "var/run").symlink_to("../run")
+        with mock.patch.object(tiny.probe, "docker_get", side_effect=AssertionError("invalid endpoint used")):
+            endpoint, missing = self.resolve()
+            self.assertIsNone(endpoint)
+            self.assertFalse(missing["present"])
+            self.assertEqual(missing["outcome"], "absent")
+            self.assertEqual(missing["failure"]["errno"], errno.ENOENT)
+            self.assertEqual(missing["failure"]["stage"], "docker-socket-component-open")
+            self.assertEqual(len(missing["links"]), 1)
+            (self.root / "run/docker.sock").write_text("not a socket")
+            endpoint, regular = self.resolve()
+            self.assertIsNone(endpoint)
+            self.assertTrue(regular["present"])
+            self.assertFalse(regular["is_socket"])
+            self.assertEqual(regular["outcome"], "non-socket")
+            (self.root / "run/docker.sock").unlink()
+            (self.root / "run/docker.sock").mkdir()
+            endpoint, directory = self.resolve()
+            self.assertIsNone(endpoint)
+            self.assertTrue(directory["present"])
+            self.assertFalse(directory["is_socket"])
+            self.assertEqual(directory["outcome"], "non-socket")
+            (self.root / "var/run").unlink()
+            (self.root / "var/run").write_text("not a directory")
+            endpoint, intermediate = self.resolve()
+            self.assertIsNone(endpoint)
+            self.assertIsNone(intermediate["present"])
+            self.assertEqual(intermediate["outcome"], "error")
+            self.assertEqual(intermediate["failure"]["errno"], errno.ENOTDIR)
+
+    def test_missing_root_does_not_claim_the_socket_is_absent(self):
+        endpoint, evidence = tiny.docker_surface(tiny.Diagnostics(), root_path=self.base / "missing-root")
+        self.assertIsNone(endpoint)
+        self.assertIsNone(evidence["present"])
+        self.assertEqual(evidence["outcome"], "error")
+        self.assertEqual(evidence["failure"]["errno"], errno.ENOENT)
+        self.assertEqual(evidence["failure"]["stage"], "docker-root-open")
+        self.assertEqual(evidence["failure"]["source_path"], "/proc/1/root")
+        self.assertNotIn(str(self.base), json.dumps(evidence))
+
+    def test_socket_and_root_remain_pinned_after_paths_are_replaced(self):
+        link = self.root / "var/run"
+        link.symlink_to("../run")
+        original = self.root / "run/docker.sock"
+        outside = self.base / "outside"
+        outside.mkdir()
+        with UnixHTTPServer(original, "selected") as selected, \
+                UnixHTTPServer(outside / "docker.sock", "outside") as rejected:
+            endpoint, evidence = self.resolve()
+            self.assertIsNotNone(endpoint)
+            original.rename(self.root / "run/retained.sock")
+            link.unlink()
+            link.symlink_to(outside)
+            with UnixHTTPServer(original, "replacement") as replacement:
+                self.root.rename(self.base / "moved-root")
+                self.assertEqual(tiny.probe.docker_get(endpoint, "/identity"), {"server": "selected"})
+                self.assertEqual(len(selected.requests), 1)
+                self.assertEqual(rejected.requests, [])
+                self.assertEqual(replacement.requests, [])
+                self.assertTrue(evidence["available"])
+
+    def test_owned_descriptors_close_after_success_absence_cycle_and_readlink_error(self):
+        link = self.root / "var/run"
+        link.symlink_to("../run")
+        opened = set()
+        real_open, real_close, real_readlink = os.open, os.close, os.readlink
+        def track_open(*args, **kwargs):
+            descriptor = real_open(*args, **kwargs)
+            opened.add(descriptor)
+            return descriptor
+        def track_close(descriptor):
+            real_close(descriptor)
+            opened.discard(descriptor)
+        with UnixHTTPServer(self.root / "run/docker.sock", "inside"), \
+                mock.patch.object(tiny.os, "open", side_effect=track_open), \
+                mock.patch.object(tiny.os, "close", side_effect=track_close):
+            endpoint, evidence = self.resolve()
+            self.assertIsNotNone(endpoint)
+            self.assertEqual(len(opened), 1)
+            descriptors = tuple(opened)
+            endpoint.close()
+            endpoint.close()
+            self.assertEqual(opened, set())
+            for descriptor in descriptors:
+                with self.assertRaises(OSError) as closed:
+                    os.fstat(descriptor)
+                self.assertEqual(closed.exception.errno, errno.EBADF)
+            with self.assertRaises(OSError) as closed:
+                str(endpoint)
+            self.assertEqual(closed.exception.errno, errno.EBADF)
+            (self.root / "run/docker.sock").unlink()
+            for target in ("../missing", "run"):
+                link.unlink()
+                link.symlink_to(target)
+                endpoint, evidence = self.resolve()
+                self.assertIsNone(endpoint)
+                self.assertEqual(opened, set())
+            link.unlink()
+            link.symlink_to("../run")
+            def unsupported(path, *args, **kwargs):
+                if path == "":
+                    raise OSError(errno.EOPNOTSUPP, "unsupported fixture readlinkat")
+                return real_readlink(path, *args, **kwargs)
+            with mock.patch.object(tiny.os, "readlink", side_effect=unsupported):
+                endpoint, evidence = self.resolve()
+            self.assertIsNone(endpoint)
+            self.assertIsNone(evidence["present"])
+            self.assertEqual(evidence["failure"]["errno"], errno.EOPNOTSUPP)
+            self.assertEqual(evidence["failure"]["stage"], "docker-socket-link-read")
+            self.assertEqual(len(evidence["links"]), 1)
+            self.assertIsNone(evidence["links"][0]["target_sha256"])
+            self.assertIsNone(evidence["links"][0]["relation"])
+            self.assertEqual(opened, set())
+
+    def test_pid1_preflight_refusal_closes_an_already_resolved_socket(self):
+        (self.root / "var/run").symlink_to("../run")
+        diagnostic, facts, resolved = tiny.Diagnostics(), {}, []
+        surface = tiny.docker_surface
+        def resolve(current):
+            endpoint, evidence = surface(current, root_path=self.root)
+            resolved.append(endpoint)
+            return endpoint, evidence
+        namespace_file = mock.mock_open()
+        namespace_file.return_value.fileno.return_value = 17
+        libc = mock.Mock()
+        libc.setns.return_value = -1
+        with UnixHTTPServer(self.root / "run/docker.sock", "inside") as server, \
+                mock.patch.object(tiny, "docker_surface", side_effect=resolve), \
+                mock.patch("builtins.open", namespace_file), \
+                mock.patch.object(tiny.ctypes, "CDLL", return_value=libc), \
+                mock.patch.object(tiny.ctypes, "get_errno", return_value=errno.EPERM), \
+                mock.patch.object(tiny, "namespace", side_effect=lambda pid, kind="net": [5, 8 if pid == "self" else 9]), \
+                mock.patch.object(tiny, "firewall", side_effect=AssertionError("unentered namespace read")), \
+                mock.patch.object(tiny.OwnedRules, "install", side_effect=AssertionError("unentered namespace mutated")):
+            with self.assertRaises(OSError) as refused:
+                tiny.read_only_preflight(diagnostic, facts, {"host_init_relation_verified": True})
+            self.assertEqual(diagnostic.describe(refused.exception)["stage"], "pid1-network-entry")
+            self.assertTrue(facts["docker_socket"]["available"])
+            self.assertEqual(len(resolved), 1)
+            with self.assertRaises(OSError) as closed:
+                str(resolved[0])
+            self.assertEqual(closed.exception.errno, errno.EBADF)
+            self.assertEqual(server.requests, [])
+            self.assertNotIn("forward_before", facts)
+
+
 class DiagnosticControls(unittest.TestCase):
     def test_failure_retains_stage_errno_and_source_template_not_host_values(self):
         diagnostic = tiny.Diagnostics()
@@ -269,7 +575,9 @@ class DiagnosticControls(unittest.TestCase):
             if arguments == ["-L", "FORWARD", "-n", "-v", "-x", "--line-numbers"]:
                 return "Chain FORWARD (policy DROP 0 packets, 0 bytes)\nnum pkts bytes target\n1 13 170 private-chain all -- * * 0.0.0.0/0 0.0.0.0/0\n"
             self.fail("preflight attempted a mutation")
-        with mock.patch.object(Path, "lstat", side_effect=FileNotFoundError(errno.ENOENT, "private")), \
+        surface = tiny.docker_surface
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.object(tiny, "docker_surface", side_effect=lambda current: surface(current, root_path=temporary)), \
                 mock.patch("builtins.open", namespace_file), \
                 mock.patch.object(tiny.ctypes, "CDLL", return_value=libc), \
                 mock.patch.object(tiny, "namespace", side_effect=ns), \
@@ -293,7 +601,9 @@ class DiagnosticControls(unittest.TestCase):
         namespace_file.return_value.fileno.return_value = 17
         libc = mock.Mock()
         libc.setns.return_value = -1
-        with mock.patch.object(Path, "lstat", side_effect=FileNotFoundError(errno.ENOENT, "private")), \
+        surface = tiny.docker_surface
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.object(tiny, "docker_surface", side_effect=lambda current: surface(current, root_path=temporary)), \
                 mock.patch("builtins.open", namespace_file), \
                 mock.patch.object(tiny.ctypes, "CDLL", return_value=libc), \
                 mock.patch.object(tiny.ctypes, "get_errno", return_value=errno.EPERM), \
