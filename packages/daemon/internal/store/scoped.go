@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -38,8 +41,12 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	for attempt := 1; ; attempt++ {
-		err := scopedAttempt(ctx, pool, what, scope, write)
+		var refusal string
+		err := scopedAttempt(ctx, pool, what, scope, write, &refusal)
 		if err == nil {
+			if scope.Kind != treelock.KindExclusive {
+				censusLine("DESIGN_SHARED_LOG", what)
+			}
 			return nil
 		}
 		if errors.Is(err, pg.ErrCommitOutcomeUnknown) {
@@ -49,13 +56,30 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 		if !retry {
 			return err
 		}
+		censusLine("DESIGN_FALLBACK_LOG", what+"\t"+string(reason)+"\t"+strings.ReplaceAll(err.Error(), "\t", " ")+"\t"+refusal)
 		treelock.NoteFallback(what, reason)
 		scope = next
 	}
 }
 
+var censusMu sync.Mutex
+
+// censusLine (DESIGN census probe) appends line to the file the environment variable names.
+func censusLine(env, line string) {
+	path := os.Getenv(env)
+	if path == "" {
+		return
+	}
+	censusMu.Lock()
+	defer censusMu.Unlock()
+	if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		_, _ = f.WriteString(strings.ReplaceAll(line, "\n", " ") + "\n")
+		_ = f.Close()
+	}
+}
+
 // scopedAttempt is one attempt of TransactScoped: the gate, then one transaction.
-func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
+func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, refusal *string) error {
 	release := func() {}
 	if gate, ok := pool.(factGated); ok {
 		var err error
@@ -64,7 +88,11 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 		}
 	}
 	defer release()
-	return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, release))
+	return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		err := scopedWrite(what, scope, write, release)(ctx, tx)
+		*refusal = treelock.HeldOf(ctx).Refusal()
+		return err
+	})
 }
 
 // scopedWrite is the body of a transaction under the runner: the take of scope, then write. In an

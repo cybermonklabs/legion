@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,6 +184,42 @@ type Held struct {
 	runner  bool
 	taken   *hold
 	ended   bool
+	// refused is the first refusal the transaction met (DESIGN census probe), with the daemon
+	// frames that reached it.
+	refused string
+}
+
+// noteRefusal (DESIGN census probe) records the first refusal of the record's transaction.
+func (h *Held) noteRefusal(why string) {
+	if h == nil || h.refused != "" {
+		return
+	}
+	pcs := make([]uintptr, 32)
+	n := runtime.Callers(3, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	var names []string
+	for {
+		frame, more := frames.Next()
+		name := frame.Function
+		if i := strings.Index(name, "daemon/internal/"); i >= 0 {
+			short := name[i+len("daemon/internal/"):]
+			if !strings.HasPrefix(short, "treelock.") && !strings.HasPrefix(short, "platform/pg.") && !strings.HasPrefix(short, "store.") && !strings.Contains(short, ".func") {
+				names = append(names, short)
+			}
+		}
+		if !more || len(names) >= 4 {
+			break
+		}
+	}
+	h.refused = why + " @ " + strings.Join(names, " < ")
+}
+
+// Refusal (DESIGN census probe) is the first refusal noteRefusal recorded, "" for none.
+func (h *Held) Refusal() string {
+	if h == nil {
+		return ""
+	}
+	return h.refused
 }
 
 // WithHeld is ctx carrying a fresh held record of one transaction of project, opened at iso. The
@@ -266,6 +303,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return runAfterTake(ctx, scope, current.roots)
 		}
 		if scope.Kind == KindExclusive {
+			h.noteRefusal("Take exclusive under shared")
 			return ErrNeedsExclusive
 		}
 		if current.unfenced {
@@ -278,6 +316,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			}
 		}
 		if !current.covers(roots) {
+			h.noteRefusal(fmt.Sprintf("Take %v not covered by %v", roots, current.roots))
 			return ErrNeedsExclusive
 		}
 		return runAfterTake(ctx, scope, current.roots)
@@ -367,6 +406,7 @@ func RequireTrees(ctx context.Context, tx pgx.Tx, roots ...string) error {
 	if h.taken.kind == KindExclusive || h.taken.unfenced || h.taken.covers(roots) {
 		return nil
 	}
+	h.noteRefusal(fmt.Sprintf("RequireTrees %v not covered by %v", roots, h.taken.roots))
 	return ErrNeedsExclusive
 }
 
@@ -404,6 +444,7 @@ func ProjectRead(ctx context.Context) error {
 		return nil
 	}
 	if h := HeldOf(ctx); h != nil && h.taken != nil && h.taken.kind != KindExclusive && !h.taken.unfenced {
+		h.noteRefusal("ProjectRead")
 		return ErrNeedsExclusive
 	}
 	return nil
