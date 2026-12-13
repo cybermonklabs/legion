@@ -248,6 +248,22 @@ func privateNamesBaseAt(base privateNamesBase, pass time.Time) (string, error) {
 	return base.BaseRefName, nil
 }
 
+func privateNamesRecentDeparture(base privateNamesBase, defaultBranch string, pass time.Time) bool {
+	for _, event := range base.Events {
+		old := ""
+		switch event.Type {
+		case "BaseRefChangedEvent":
+			old = event.PreviousRefName
+		case "AutomaticBaseChangeSucceededEvent":
+			old = event.OldBase
+		}
+		if old == defaultBranch && !event.CreatedAt.Before(pass.Add(-delivery.WindowReconcileInterval)) && event.CreatedAt.Before(pass.Truncate(time.Second)) {
+			return true
+		}
+	}
+	return false
+}
+
 func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time) (bool, error) {
 	var deciding *privateNamesCheckRun
 	for i := range runs {
@@ -367,6 +383,11 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				continue
 			}
 			if base != r.DefaultBranch {
+				if privateNamesRecentDeparture(r.Bases[strconv.Itoa(row.Number)], r.DefaultBranch, group.PassAt) {
+					mainUnknown++
+					out.unread("group %s left-out #%d: base changed from default branch within the observation margin", group.ID, row.Number)
+					continue
+				}
 				stackedWrong++
 				out.fail("group %s stacked #%d was left out for private-names", group.ID, row.Number)
 				continue

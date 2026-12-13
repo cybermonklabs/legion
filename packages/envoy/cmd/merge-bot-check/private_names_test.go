@@ -43,6 +43,8 @@ func TestPrivateNamesFromFile(t *testing.T) {
 		{"static-group-should-admit", 1, []string{"main-based #101"}},
 		{"head-changed-in-interval", 0, []string{"1 read, 0 wrong"}},
 		{"empty-day", 3, []string{"UNKNOWN: no private-names row or stacked member to judge"}},
+		{"base-change-inside-margin", 3, []string{"UNKNOWN", "101"}},
+		{"retarget-to-main-inside-margin", 0, []string{"1 read, 0 wrong, 0 UNKNOWN", "0 staged, 0 left out for private-names, 0 UNKNOWN"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
