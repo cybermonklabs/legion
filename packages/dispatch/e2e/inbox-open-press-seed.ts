@@ -127,7 +127,7 @@ const SHAPES: Readonly<Record<SeedSize, Shape>> = {
     issueComments: { decoded: 46_619_145, items: 2_593, roots: 902, wire: 9_233_450 },
     longConversation: 91,
     longThread: 84,
-    messages: { decoded: 3_189_897, items: 1_022, plain: 1_473_161, wire: 633_116 },
+    messages: { decoded: 3_189_897, items: 1_022, plain: 1_473_161, roots: 1_022, wire: 633_116 },
     sections: 120,
   },
   small: {
