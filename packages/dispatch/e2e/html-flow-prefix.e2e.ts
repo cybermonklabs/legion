@@ -21,6 +21,7 @@ import {
   compose,
   dependencyHistoryScenario,
   editorEvents,
+  expectFlow,
   FlowEvidence,
   type FlowFixture,
   flowEditorSnapshot,
@@ -51,6 +52,7 @@ import {
   withoutBlockIds,
 } from "./html-flow-scenarios";
 import { pauseClock } from "./page-clock";
+import { engineReadBack } from "./read-back";
 import {
   type Browser,
   type BrowserContext,
@@ -537,6 +539,48 @@ for (const reported of reportedCases)
       const run = await openDocument(browser, `reported-${reported.id}-${adapter}`, info);
       try {
         const fixture = { ...flowFixtures[0], depth: reported.depth };
+        const assertReportedWriters = async (when: string, words?: string) => {
+          if (reported.key !== "Shift+Tab")
+            return assertWriters(run.editor, fixture, run.evidence, when, words);
+          const state = await run.evidence.capture(run.editor, when);
+          const written = bothWriters(state);
+          run.evidence.add(`${when}:writers`, written);
+          expectFlow(state.doc, fixture, words);
+          expectFlow(written.liveReading, fixture, words);
+          expectFlow(written.headlessReading, fixture, words);
+          const outerItem = state.doc.content?.[0]?.content?.[1];
+          if (outerItem?.type !== "list_item")
+            throw new Error("the reported outer item is absent at $.content[0].content[1]");
+          expect(outerItem.attrs?.spread, "the live outer item remains spread").toBe(true);
+          const expected = {
+            ...state.doc,
+            content: state.doc.content?.map((list, listIndex) =>
+              listIndex !== 0
+                ? list
+                : {
+                    ...list,
+                    content: list.content?.map((item, itemIndex) =>
+                      itemIndex !== 1 ? item : { ...item, attrs: { ...item.attrs, spread: false } }
+                    ),
+                  }
+            ),
+          };
+          const [liveExpected, liveRead] = engineReadBack(expected, state.markdown);
+          const [headlessExpected, headlessRead] = engineReadBack(expected, written.headless);
+          run.evidence.add(`${when}:canonical comparison`, {
+            liveExpected,
+            liveRead,
+            headlessExpected,
+            headlessRead,
+          });
+          expect(liveRead, "the complete reported Shift-Tab live-writer comparison").toEqual(
+            liveExpected
+          );
+          expect(
+            headlessRead,
+            "the complete reported Shift-Tab headless-writer comparison"
+          ).toEqual(headlessExpected);
+        };
         await loadFixture(run.page, run.editor, flowFixtures[0]);
         await selectHTML(run.editor, fixture.html);
         run.evidence.add("original pre-key case", {
@@ -584,11 +628,11 @@ for (const reported of reportedCases)
                 ? "shared handleTextInput adapter, not native composition"
                 : "shared clipboard adapter, not native pointer drop",
         });
-        await assertWriters(run.editor, fixture, run.evidence, "reported after Zed", "Zed");
+        await assertReportedWriters("reported after Zed", "Zed");
         await run.page.keyboard.press("ControlOrMeta+z");
-        await assertWriters(run.editor, fixture, run.evidence, "reported Undo");
+        await assertReportedWriters("reported Undo");
         await run.page.keyboard.press("ControlOrMeta+Shift+z");
-        await assertWriters(run.editor, fixture, run.evidence, "reported Redo", "Zed");
+        await assertReportedWriters("reported Redo", "Zed");
       } finally {
         await run.evidence.finish();
         await run.context.close();

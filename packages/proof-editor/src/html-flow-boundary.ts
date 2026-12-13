@@ -1,5 +1,5 @@
 import { isHistoryTransaction } from "@milkdown/kit/prose/history";
-import type { Node, ResolvedPos } from "@milkdown/kit/prose/model";
+import { type Node, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import {
   EditorState,
   Plugin,
@@ -273,25 +273,52 @@ export function removeNewEmptyPrefix(
   for (const paragraph of changedParagraphs(before, root)) {
     if (paragraph.node.content.size === 0) continue;
     const $before = before.doc.resolve(paragraph.pos);
-    if ($before.parent.type.name !== "list_item" || $before.index() !== 0) continue;
-    const html = $before.parent.maybeChild(1);
+    if ($before.parent.type.name !== "list_item") continue;
+    const index = $before.index();
+    const html = $before.parent.maybeChild(index + 1);
     if (!htmlOnly(html)) continue;
     const oldAtomPos = paragraph.pos + paragraph.node.nodeSize + 1;
     const atomPos = survivingAtom(root, oldAtomPos, html.firstChild!);
     if (atomPos === undefined) continue;
     const $atom = root.doc.resolve(atomPos);
     const item = $atom.node(-1);
+    const empty = item.maybeChild(index);
     if (
       !htmlOnly($atom.parent) ||
       item.type.name !== "list_item" ||
-      $atom.index(-1) !== 1 ||
-      item.firstChild?.type.name !== "paragraph" ||
-      item.firstChild.content.size !== 0
+      $atom.index(-1) !== index + 1 ||
+      empty?.type.name !== "paragraph" ||
+      empty.content.size !== 0
     )
       continue;
-    if (!textWasDeleted(root, paragraph) && !splitAtWordsEnd(before, root, paragraph)) continue;
+    const deleted = textWasDeleted(root, paragraph);
+    if (!deleted && !splitAtWordsEnd(before, root, paragraph)) continue;
+    if (index > 0) {
+      if (!deleted || !keptParagraphBoundary(root, paragraph)) continue;
+      let authoredEmpties = true;
+      for (let preceding = 0; preceding < index; preceding++) {
+        const original = $before.parent.child(preceding);
+        if (
+          original.type.name !== "paragraph" ||
+          original.content.size !== 0 ||
+          !original.eq(item.child(preceding))
+        ) {
+          authoredEmpties = false;
+          break;
+        }
+      }
+      if (!authoredEmpties) continue;
+    }
     const role = facts.roleAt(before, oldAtomPos);
     if (read(before.doc, oldAtomPos - 1, role).role !== "flow") continue;
+    const emptyEnd = $atom.before();
+    const emptyPos = emptyEnd - empty.nodeSize;
+    if (index > 0) {
+      // A second blank can end a bare-marker item; its authored blanks are not ours to remove.
+      if (read(root.doc, emptyEnd, role).role === "flow") continue;
+      const withoutEmpty = root.doc.replace(emptyPos, emptyEnd, Slice.empty);
+      if (read(withoutEmpty, emptyPos, role).role !== "flow") continue;
+    }
     repair ??= EditorState.create({
       schema: before.schema,
       doc: root.doc,
@@ -299,8 +326,6 @@ export function removeNewEmptyPrefix(
       storedMarks: root.storedMarks,
     }).tr;
     if (role === "unknown") seedHtmlRole(repair, atomPos, "flow");
-    const emptyPos = $atom.start(-1);
-    const emptyEnd = emptyPos + item.firstChild.nodeSize;
     if (root.selection.from > emptyPos && root.selection.to < emptyEnd) {
       removedCaret = true;
       caretAt = atomPos;

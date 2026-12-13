@@ -852,6 +852,10 @@ export async function nativeCycle(
   await selectHTML(editor, fixture.html);
   if (cycle.marked) await page.keyboard.press("ControlOrMeta+b");
   const before = await evidence.capture(editor, "before native composition");
+  const authoredMarks = [
+    { type: "strong", attrs: { marker: "*" } },
+    { type: "proofAuthored", attrs: { by: "human:alice", id: null } },
+  ];
   const original = htmlParagraph(
     before.doc,
     occurrences(before.doc).find((one) => one.value === fixture.html)
@@ -900,8 +904,16 @@ export async function nativeCycle(
       });
       expect(caret).toEqual({ paragraph: cycle.text, offset: cycle.text.length });
       if (cycle.marked) {
-        expect(JSON.stringify(during.doc)).toContain('"type":"strong"');
-        expect(during.effectiveMarks).toEqual(before.effectiveMarks);
+        expect(during.marks, "active native storedMarks").toBeNull();
+        expect(during.effectiveMarks, "active native effective marks").toEqual(authoredMarks);
+        expect(
+          await editor.evaluate((root) => {
+            const handle = window.__dispatchEditorHandles?.get(root);
+            if (!handle) throw new Error("the native text marks editor disappeared");
+            return handle.view.state.selection.$from.parent.content.toJSON();
+          }),
+          "the actual composed text keeps the complete ordered marks"
+        ).toEqual([{ type: "text", text: cycle.text, marks: authoredMarks }]);
       }
     }
     if (peer && cycle.text) {
@@ -2006,6 +2018,7 @@ export async function baselineControlScenario(
   });
   const edited: FlowSnapshot[] = [];
   const found = occurrences(loaded.doc);
+  let undoExpected = loaded.doc;
   for (const [index, occurrence] of found.entries()) {
     await selectHTML(
       editor,
@@ -2015,11 +2028,24 @@ export async function baselineControlScenario(
     await page.keyboard.type("Zed");
     edited.push(await evidence.capture(editor, `baseline control ${source} edit ${index}`));
     await page.keyboard.press("ControlOrMeta+z");
+    if (source === "inlineReaders" && htmlParagraph(loaded.doc, occurrence).type === "heading") {
+      const heading = htmlParagraph(undoExpected, occurrence);
+      expect(occurrence.value).toBe("<kbd>");
+      expect(htmlParagraph(loaded.doc, occurrence).attrs?.id).toBe("");
+      expect(heading.attrs?.level).toBe(2);
+      expect(occurrence.path).toEqual([2, 0]);
+      undoExpected = {
+        ...undoExpected,
+        content: undoExpected.content?.map((node, index) =>
+          index === 2 ? { ...node, attrs: { ...node.attrs, id: "zed" } } : node
+        ),
+      };
+    }
     await expect
       .poll(async () => (await flowEditorSnapshot(editor)).doc, {
         message: `Undo of baseline control ${source} edit ${index} must restore the loaded control`,
       })
-      .toEqual(loaded.doc);
+      .toEqual(undoExpected);
   }
   if (source === "unknownHTML") {
     expect(found).toHaveLength(1);

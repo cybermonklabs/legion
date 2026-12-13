@@ -3,8 +3,9 @@ body: |-
   Dispatch's document editor keeps words typed, pasted or dropped before an HTML block in their own
   paragraph beside the unchanged HTML block, in the same list item. Native composition, Undo and
   Redo, peer updates and priority description saves keep that boundary, while genuinely inline
-  multiline HTML stays inline. The editor's local history also maps a correction appended to Undo or
-  Redo across the remaining history.
+  multiline HTML stays inline. Emptying inserted words preserves an earlier authored blank, and
+  composed text keeps its authorship and chosen formatting. The editor's local history also maps a
+  correction appended to Undo or Redo across the remaining history.
 time: 2026-12-13T12:40:00Z
 custom:
     Issue: html-block-prefix

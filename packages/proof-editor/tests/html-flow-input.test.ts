@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { joinBackward } from "@milkdown/kit/prose/commands";
+import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
 import { NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -1193,7 +1194,7 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
             spread: true,
             sublist,
           });
-          expect(alice.state.storedMarks).toEqual([strong]);
+          expect(alice.state.storedMarks ?? alice.state.selection.$from.marks()).toEqual([strong]);
         },
         { ...mode, proofMarks: false }
       );
@@ -2427,6 +2428,79 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
     );
   });
 
+  for (const context of ["ordinary", "prepared HTML"] as const) {
+    for (const ending of ["compositionend", "settle-now"] as const) {
+      test(`composition lifecycle: ${context} composition keeps authorship on following inserted text (${mode.undo}, ${ending})`, async () => {
+        await withMarksEditor(
+          context === "ordinary" ? "" : COMPOSITION_SEED,
+          async ({ handle, view, ydoc }) => {
+            const before = view.state.doc;
+            const original = context === "prepared HTML" ? htmlAt(before) : undefined;
+            if (original) select(view, original.pos);
+            const strong = view.state.schema.marks.strong!.create({ marker: "*" });
+            const marks = [
+              { type: "strong", attrs: { marker: "*" } },
+              { type: "proofAuthored", attrs: { by: "human:alice", id: null } },
+            ];
+            view.dispatch(view.state.tr.setStoredMarks([strong]));
+            theReaderComposes(view);
+            const pending = handle.whenCompositionEnds();
+            expect(pending).toBeDefined();
+            if (original) expect(handle.whenEmptyPreparationEnds()).toBeDefined();
+            else expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+            typeText(view, "Zed");
+            expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+            expect(
+              (view.state.storedMarks ?? view.state.selection.$from.marks()).map((mark) =>
+                mark.toJSON()
+              )
+            ).toEqual(marks);
+            if (ending === "compositionend") await finishComposition(handle);
+            else handle.settleCompositionNow();
+            await pending;
+            expect(handle.whenCompositionEnds()).toBeUndefined();
+            expect(view.composing).toBe(false);
+            expect(view.state.selection.$from.parentOffset).toBe(3);
+            expect(
+              (view.state.storedMarks ?? view.state.selection.$from.marks()).map((mark) =>
+                mark.toJSON()
+              )
+            ).toEqual(marks);
+
+            view.dispatch(view.state.tr.insertText("!"));
+            const paragraph = original
+              ? view.state.doc.firstChild!.firstChild!.firstChild!
+              : view.state.doc.firstChild!;
+            expect(paragraph.textContent).toBe("Zed!");
+            expect(paragraph.childCount).toBe(1);
+            expect(paragraph.firstChild!.marks.map((mark) => mark.toJSON())).toEqual(marks);
+            if (original) {
+              const list = view.state.doc.firstChild!;
+              const item = list.firstChild!;
+              expect(list.attrs).toEqual(before.firstChild!.attrs);
+              expect(item.attrs).toEqual({
+                ...before.firstChild!.firstChild!.attrs,
+                spread: true,
+              });
+              expect(item.childCount).toBe(2);
+              expect(item.child(1).toJSON()).toEqual(original.paragraph.toJSON());
+              expect(list.children.slice(1).map((node) => node.toJSON())).toEqual(
+                before.firstChild!.children.slice(1).map((node) => node.toJSON())
+              );
+            }
+            expect(
+              yXmlFragmentToProseMirrorRootNode(
+                ydoc.getXmlFragment("prosemirror"),
+                view.state.schema
+              ).toJSON()
+            ).toEqual(view.state.doc.toJSON());
+          },
+          { undo: mode.undo, proofMarks: true }
+        );
+      });
+    }
+  }
+
   test(`composition lifecycle: a composition in another item is tracked until it ends (${mode.undo})`, async () => {
     await withTwoEditors(
       COMPOSITION_SEED,
@@ -2484,4 +2558,267 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
       { ...mode, proofMarks: false }
     );
   });
+}
+
+const AUTHORED_PREFIX_HTML = "<pre>\nsame\n</pre>";
+const AUTHORED_PREFIX_SEED = "- <pre>\n  same\n  </pre>\n- Other\n- Later";
+
+function storeAuthoredPrefix(server: Y.Doc, prefix: "" | "x"): void {
+  const list = server.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+  const item = list.get(0) as Y.XmlElement<Record<string, string | boolean>>;
+  item.setAttribute("spread", false);
+  const paragraph = new Y.XmlElement("paragraph");
+  item.insert(0, [paragraph]);
+  paragraph.setAttribute(BLOCK_ID_ATTR, "authored-prefix");
+  if (prefix) {
+    const text = new Y.XmlText();
+    paragraph.insert(0, [text]);
+    text.insert(0, prefix);
+  }
+}
+
+function assertAuthoredFlowItem(
+  room: Room,
+  engine: Engine,
+  originalItem: Node,
+  prefix: "" | "x",
+  expectedSpread: boolean,
+  words?: string
+): void {
+  for (const markdown of writersOf(room, engine)) {
+    const read = fromMarkdown(markdown);
+    expect(read.children.map((node) => node.type)).toEqual(["list"]);
+    const list = read.children[0]!;
+    if (list.type !== "list") throw new Error("The authored-prefix item left its list");
+    expect(list.children).toHaveLength(3);
+    const blocks = list.children[0]!.children;
+    expect(blocks.map((block) => block.type)).toEqual([
+      ...(prefix ? ["paragraph" as const] : []),
+      ...(words === undefined ? [] : ["paragraph" as const]),
+      "html" as const,
+    ]);
+    if (prefix) {
+      expect(blocks[0]).toMatchObject({
+        type: "paragraph",
+        children: [{ type: "text", value: "x" }],
+      });
+    }
+    if (words !== undefined) {
+      expect(blocks[prefix ? 1 : 0]).toMatchObject({
+        type: "paragraph",
+        children: [{ type: "strong", children: [{ type: "text", value: words }] }],
+      });
+    }
+    expect(blocks.at(-1)).toMatchObject({ type: "html", value: AUTHORED_PREFIX_HTML });
+    const reread = engine.parseMarkdown(markdown);
+    const html = htmlAt(reread);
+    expect(html.node.attrs.value).toBe(AUTHORED_PREFIX_HTML);
+    expect(reread.resolve(html.pos).node(-1)).toBe(reread.firstChild!.firstChild!);
+  }
+  const { alice, bob, server } = room;
+  const item = alice.state.doc.firstChild!.firstChild!;
+  const html = htmlAt(alice.state.doc);
+  expect(item.attrs).toEqual({ ...originalItem.attrs, spread: expectedSpread });
+  expect(item.firstChild!.toJSON()).toEqual(originalItem.firstChild!.toJSON());
+  expect(item.lastChild!.toJSON()).toEqual(originalItem.lastChild!.toJSON());
+  expect(alice.state.doc.resolve(html.pos).node(-1)).toBe(item);
+  const middle = item.children.slice(1, -1);
+  if (words === undefined) {
+    for (const paragraph of middle) {
+      expect(paragraph.type.name).toBe("paragraph");
+      expect(paragraph.content.size).toBe(0);
+    }
+  } else {
+    expect(middle).toHaveLength(1);
+    expect(middle[0]!.type.name).toBe("paragraph");
+    expect(middle[0]!.textContent).toBe(words);
+    expect(middle[0]!.firstChild!.marks.map((mark) => mark.toJSON())).toEqual([
+      { type: "strong", attrs: { marker: "*" } },
+    ]);
+  }
+  expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+  expect(
+    yXmlFragmentToProseMirrorRootNode(
+      server.getXmlFragment("prosemirror"),
+      alice.state.schema
+    ).toJSON()
+  ).toEqual(alice.state.doc.toJSON());
+}
+
+for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
+  for (const prefix of ["", "x"] as const) {
+    for (const input of ["typing", "composition"] as const) {
+      test(`holder9 lifecycle: delete-to-empty keeps the authored ${prefix ? "x control" : "blank"} and exact HTML holder (${mode.undo}, ${input})`, async () => {
+        const engine = await createHeadlessProof();
+        await withTwoEditors(
+          AUTHORED_PREFIX_SEED,
+          async (room) => {
+            const { alice, aliceHandle, sync } = room;
+            sync();
+            const originalItem = alice.state.doc.firstChild!.firstChild!;
+            expect(originalItem.attrs.spread).toBe(false);
+            expect(originalItem.firstChild!.textContent).toBe(prefix);
+            expect(originalItem.childCount).toBe(2);
+            assertAuthoredFlowItem(room, engine, originalItem, prefix, false);
+            select(alice, htmlAt(alice.state.doc).pos);
+            sync();
+            expect(alice.state.doc.firstChild!.firstChild!.toJSON()).toEqual(originalItem.toJSON());
+            alice.dispatch(alice.state.tr.insertText("F", endOfText(alice.state.doc, "Other")));
+            separateUndoStep(alice);
+            sync();
+            const beforeInput = alice.state.doc;
+            assertAuthoredFlowItem(room, engine, originalItem, prefix, false);
+            select(alice, htmlAt(alice.state.doc).pos);
+            const strong = alice.state.schema.marks.strong!.create({ marker: "*" });
+            alice.dispatch(alice.state.tr.setStoredMarks([strong]));
+            if (input === "composition") {
+              theReaderComposes(alice);
+              compositionWords(alice, "Words");
+              await finishComposition(aliceHandle);
+            } else {
+              typeText(alice, "Words");
+            }
+            separateUndoStep(alice);
+            sync();
+            const committed = alice.state.doc;
+            assertAuthoredFlowItem(room, engine, originalItem, prefix, true, "Words");
+            const words = committed.firstChild!.firstChild!.child(1);
+            const from = htmlAt(committed).paragraphPos - words.nodeSize + 1;
+            expect(alice.state.selection.toJSON()).toEqual({
+              type: "text",
+              anchor: from + "Words".length,
+              head: from + "Words".length,
+            });
+            expect(alice.state.storedMarks ?? alice.state.selection.$from.marks()).toEqual([
+              strong,
+            ]);
+            select(alice, from, from + "Words".length);
+            alice.dispatch(alice.state.tr.deleteSelection());
+            separateUndoStep(alice);
+            sync();
+            const emptied = alice.state.doc;
+            assertAuthoredFlowItem(room, engine, originalItem, prefix, true);
+            const item = emptied.firstChild!.firstChild!;
+            if (prefix) {
+              expect(item.children.map((node) => node.toJSON())).toEqual([
+                originalItem.firstChild!.toJSON(),
+                words.copy().toJSON(),
+                originalItem.lastChild!.toJSON(),
+              ]);
+            }
+            const caret = item.childCount === 2 ? htmlAt(emptied).pos : from;
+            expect(alice.state.selection.toJSON()).toEqual({
+              type: "text",
+              anchor: caret,
+              head: caret,
+            });
+            for (const [redo, expected, text] of [
+              [false, committed, "Words"],
+              [true, emptied, undefined],
+              [false, committed, "Words"],
+              [false, beforeInput, undefined],
+              [true, committed, "Words"],
+              [true, emptied, undefined],
+            ] as const) {
+              historyKey(alice, redo);
+              sync();
+              assertAuthoredFlowItem(
+                room,
+                engine,
+                originalItem,
+                prefix,
+                expected.firstChild!.firstChild!.attrs.spread,
+                text
+              );
+              expect(alice.state.doc.toJSON()).toEqual(expected.toJSON());
+              expect(itemText(alice, 1)).toBe("OtherF");
+              expect(itemText(alice, 2)).toBe("Later");
+            }
+          },
+          { ...mode, proofMarks: false, store: (server) => storeAuthoredPrefix(server, prefix) }
+        );
+      });
+    }
+  }
+
+  for (const ending of ["cancel", "empty-commit", "cancel-peer", "empty-commit-peer"] as const) {
+    test(`holder9 lifecycle: ${ending} retains the authored blank through existing history entries (${mode.undo})`, async () => {
+      const engine = await createHeadlessProof();
+      await withTwoEditors(
+        AUTHORED_PREFIX_SEED,
+        async (room) => {
+          const { alice, bob, aliceHandle, sync } = room;
+          sync();
+          const originalItem = alice.state.doc.firstChild!.firstChild!;
+          const manager = zeroCaptureTimeout(alice);
+          const peer = ending.endsWith("-peer");
+          const depth = (redo = false) =>
+            mode.undo === "local"
+              ? redo
+                ? redoDepth(alice.state)
+                : undoDepth(alice.state)
+              : redo
+                ? manager.redoStack.length
+                : manager.undoStack.length;
+          alice.dispatch(alice.state.tr.insertText("F", endOfText(alice.state.doc, "Other")));
+          separateUndoStep(alice);
+          sync();
+          const expected = alice.state.doc.toJSON();
+          if (peer) expected.content[0].content[2].content[0].content[0].text = "LaterPeer";
+          select(alice, htmlAt(alice.state.doc).pos);
+          alice.dispatch(
+            alice.state.tr.setStoredMarks([
+              alice.state.schema.marks.strong!.create({ marker: "*" }),
+            ])
+          );
+          theReaderComposes(alice);
+          expect(alice.state.doc.firstChild!.firstChild!.firstChild!.toJSON()).toEqual(
+            originalItem.firstChild!.toJSON()
+          );
+          if (ending.startsWith("empty-commit")) {
+            laterInput(() => compositionWords(alice, "Words"));
+            laterInput(() => compositionWords(alice, ""));
+          }
+          if (peer) {
+            sync();
+            bob.dispatch(bob.state.tr.insertText("Peer", endOfText(bob.state.doc, "Later")));
+            sync();
+          }
+          await finishComposition(aliceHandle);
+          sync();
+          assertAuthoredFlowItem(room, engine, originalItem, "", false);
+          expect(alice.state.doc.toJSON()).toEqual(expected);
+          expect(alice.state.selection.$from.parent.inlineContent).toBe(true);
+          if (peer && mode.undo === "local") {
+            for (const redo of [false, true, false, false, true]) {
+              historyKey(alice, redo);
+              sync();
+              assertAuthoredFlowItem(room, engine, originalItem, "", false);
+              expect(alice.state.doc.toJSON()).toEqual(expected);
+            }
+            return;
+          }
+          const undos = depth();
+          expect(undos).toBeGreaterThan(0);
+          for (let action = 0; action < undos; action++) {
+            historyKey(alice);
+            sync();
+            assertAuthoredFlowItem(room, engine, originalItem, "", false);
+            expect(itemText(alice, 2)).toBe(peer ? "LaterPeer" : "Later");
+          }
+          expect(depth()).toBe(0);
+          expect(itemText(alice, 1)).toBe("Other");
+          const redos = depth(true);
+          expect(redos).toBeGreaterThan(0);
+          for (let action = 0; action < redos; action++) {
+            historyKey(alice, true);
+            sync();
+            assertAuthoredFlowItem(room, engine, originalItem, "", false);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(expected);
+        },
+        { ...mode, proofMarks: false, store: (server) => storeAuthoredPrefix(server, "") }
+      );
+    });
+  }
 }

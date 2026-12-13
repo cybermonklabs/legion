@@ -367,8 +367,8 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
       current.phase = "settling";
       finishPendingCompositionInput(view);
       const witness = current.preparation;
+      const preparation = witness && preparationOf(view.state.doc, witness);
       if (witness) {
-        const preparation = preparationOf(view.state.doc, witness);
         if (preparation?.node.content.size === 0) {
           witness.dependency.needed = dependencyNeeded(view.state.doc, witness, context);
           if (current.capture) current.capture.cancelEmpty(witness.dependency.needed);
@@ -392,7 +392,7 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
       current.empty = undefined;
       host.session = undefined;
       const tr = closeHistory(view.state.tr);
-      tr.setStoredMarks(current.marks);
+      if (preparation?.node.content.size === 0) tr.setStoredMarks(current.marks);
       view.dispatch(tr);
       separateUndoStep(view);
       current.resolve();

@@ -235,8 +235,7 @@ test("the flow read identifies the actual holder without changing the editor", a
           type: "bullet_list",
           content: [{ type: "list_item", attrs: { checked: true }, content: [htmlParagraph] }],
         },
-        // An item opening with an empty paragraph before the value: its bare marker before a
-        // blank line ends the item, so the value reads back outside it.
+        // An omitted authored paragraph must not shift the HTML's semantic holder.
         {
           type: "bullet_list",
           content: [
@@ -265,7 +264,7 @@ test("the flow read identifies the actual holder without changing the editor", a
     const targets = candidates(view.state.doc);
     expect(targets.map((target) => target.value)).toEqual(Array(10).fill(html));
     for (const [index, target] of targets.entries()) {
-      const expected = index < 8 ? "flow" : "unknown";
+      const expected = index === 8 ? "unknown" : "flow";
       expect(
         classifyHtmlOccurrence(view.state.doc, target.paragraphPos, { context, role: "unknown" })
           .role,
