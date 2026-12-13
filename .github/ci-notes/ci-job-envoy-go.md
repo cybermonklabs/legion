@@ -2,9 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
 ## What the unit step counts and skips
 
@@ -155,3 +153,12 @@ first of them (ci-budgets.md's Retries note; the retried unit is the download, n
 build and never the test). 180 s per attempt, as that note derives. Each other job of this file
 downloads it the same way, before the first of the steps that test and build it, as
 envoy-go-legs' step of this name says (ci-budgets.md's Retries note).
+
+## Why a lane's sizing step comes after its retried module download
+
+The step "Check the service allows this lane's Dispatch processes" runs
+`.github/scripts/pg-connection-ceiling.sh`.
+Its `go run` builds Envoy's `internal/dispatch/store/cmd/connections`, so the step comes after
+the lane's module-cache restore, where it has one, and its retried `go mod download`.
+The sizing program then builds from those modules instead of fetching any without a retry.
+The same ordering applies to the other host-Go lanes that run this service check.

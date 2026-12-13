@@ -130,8 +130,8 @@ jobs:
         # The compare route, read when GitHub's GraphQL comparison comes back short, is one.
         # The issue-key rule's (main's #4256) are the pull request's files, one, the releases'
         # loop, two reads at 650 s, and the new commits' files loop, 24 reads at 7800 s.
-        # .github/ci-budgets.md#the-budgets-note prices each ladder; the counts are derived in
-        # .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts.
+        # .github/ci-budgets.md#the-budgets-note prices each ladder: three GraphQL reads,
+        # comparison, files, two release reads and 24 commit-file reads.
         # 975 + 325 + 325 + 650 + 7800 = 10075 s -> 168 min.
         # Cut to fit: other work 26 s (run 47242417155) leaves 9 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).

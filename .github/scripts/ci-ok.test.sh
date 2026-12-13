@@ -453,7 +453,7 @@ selected_by=$saved_selected_by pull_request_only=$saved_pull_request_only merge_
 echo "case: the fault-lane outputs and the four jobs' gates turn on only in a run started by hand with download-retry=true"
 # ci.yaml's changes job writes download_retry, download_retry_sites, download_retry_images and
 # download_retry_scope from the dispatch's own inputs and from nothing the planner answers
-# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run):
+# (.github/ci-notes/ci-job-download-retry.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run):
 # download-retry=true turns on download_retry and download_retry_images, download_retry_sites also
 # needs the scope all, and download_retry_scope is the scope given, all by default. The default
 # scope runs all four jobs of ci-job-download-retry.yaml, images the three image jobs and not the
@@ -921,7 +921,6 @@ check "and no warning says it stopped" "$(is "$(contains "$kills_err" 'stopped r
 # The memory-guard case-proof consumer waits for its producer, but reads its artifacts through the
 # shared evaluator rather than running tests again or only forwarding a result; its gate on its
 # producer's plan, with its evaluator, proof and dependency identity, is checked below.
-# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml

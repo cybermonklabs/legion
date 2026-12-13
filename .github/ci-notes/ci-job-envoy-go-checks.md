@@ -5,54 +5,38 @@ into this file with `# why:` lines, as `.github/ci-notes/README.md` says. Each v
 arithmetic and fit stay beside its key in the workflow file. `envoy-go-checks` and `envoy-go-build`
 share this file because `ci.yaml` calls 45 unique reusable workflows (including
 `ci-job-download-retry.yaml`), against `.github/scripts/check-workflow-files.sh#CALL_LIMIT` (46);
-a separate file for `envoy-go-build` would spend the last call that limit leaves
-(`.github/ci-notes/ci.md#two-jobs-that-call-one-file`).
+a separate file for `envoy-go-build` would spend the last call that limit leaves.
 
 <a id="the-two-steps-whose-scripts-the-gate-does-not-read"></a>
 
 ## The two steps whose scripts retry a download of their own
 
-Two steps of this file start a download retried inside a script outside `.github/scripts/`, and
-each budget is derived by hand.
-Each budget is the script's retry arithmetic beside the time its own work is given, and the next
-whole minute above that sum (the Budgets note of `.github/ci-budgets.md`). For the pack step that
-time is its measured duration, the slowest of its 53 runs in the 60 successful ci.yaml runs
-created from 2026-11-21T06:57Z to 08:12Z, when both steps were the one envoy-go-checks job's and
-each ran its script itself; for the cluster harness it is the bound its part has in the harness
-pool, below.
+Two scripts reached by this workflow retry a download outside `.github/scripts/`.
+Their download ladders are priced by hand under the Budgets note of `.github/ci-budgets.md`.
 
-- `Test loadtest/cluster/cluster.sh … and compare nats.yaml with a fresh render`, a step of the
-  envoy-go-checks job, queues the part of `packages/envoy/loadtest/cluster/cluster.test.sh` named
-  `units` in the harness pool (.github/ci-notes/ci.md#the-harness-pool): the step returns at once, the
-  part runs beside the job's other entries, and the step "Wait for the script harnesses and
-  judge them" waits for it. Main's #6104 split that harness into twelve parts, each a pool entry
-  of its own, and `units` is the part that renders nats.yaml: it runs
+- `//packages/envoy/loadtest:cluster_test`, in the envoy-go-checks unit, runs the parts of
+  `packages/envoy/loadtest/cluster/cluster.test.sh` over four Bazel shards. The `units` part runs
   `packages/envoy/loadtest/cluster/render-nats.sh` twice. Its refused-chart case stops before
-  any fetch, and its fresh render runs the helm the job's install-helm step put on PATH; only
-  where that helm does not answer the version that render-nats.sh pins in `HELM` does it make the
-  script's one retried fetch, `go install` of helm through `.github/scripts/ci-retry.sh` at the
-  180 s module bound plus five-second kill grace, 5 x (180 + 5) + 150 = 1075 s, which this budget prices as the part's worst
-  case; the chart is the vendored archive and the images are pinned from the committed render,
-  so nothing else of it reaches the network. Main's #5040 gave the whole harness 15 minutes,
-  above the 525.0 s it took at most beside the job's other harnesses in the 8 newest green
-  merge-group jobs of 2026-11-26 (139990699341 to 140036455206, as main's #5040 read them), and
-  main's #6104 keeps those 15 minutes, 900 s, for each part to end a hang; the cases of `units`
-  took 36.3 s at most and 16.4 s at the median in the four green merge-group runs of 2026-11-27
-  that change read. The fetch's ladder alone, 1075 s, would overrun those 900 s, so
-  900 + 1075 = 1975 s -> 33 min, which the step hands the pool as the part's own bound,
-  `start --minutes 33`: the pool bounds an entry from its own start as a step's timeout-minutes
-  bounded the step, and a timeout-minutes on a step that only queues would bound the queueing
-  alone. The step keeps main's command, which passes the pool's HARNESS_POOL_DEADLINE_MS, the
-  part's start plus its bound less 30 s, on to the suite as LEGION_PROOF_DEADLINE_MS, so the
-  suite's waits give up 30 s before the pool stops it.
-- `Pack envoy binaries`, a step of the envoy-go-build job, runs `scripts/go-third-party-notices.sh`
+  any fetch, and its fresh render uses the pinned helm that the job's install-helm step puts on
+  PATH. Only when that helm does not answer the version pinned in `HELM` does the script run
+  its retried `go install` through `.github/scripts/ci-retry.sh` at the 180 s module bound:
+  5 x (180 + 5) + 150 = 1075 s. The chart is the vendored archive and the images are pinned
+  from the committed render, so nothing else of that render reaches the network.
+  The setting in `packages/envoy/loadtest/BUILD.bazel` remains `timeout = "long"`.
+  `bazel/sh/harness.sh` gives the parts of each shard one `LEGION_PROOF_DEADLINE_MS`, the shard's
+  timeout less 30 s; there is no harness-pool entry or separate 33-minute limit for `units`.
+  The optional download's full 1075 s ladder exceeds that 900 s target timeout and can be cut
+  short by the target's deadline.
+- `Pack envoy binaries`, a pooled step of envoy-go-build, runs `scripts/go-third-party-notices.sh`
   once per release architecture. The script installs go-licenses through the same helper at the
-  same bound, 1075 s, and only where `$tool` is not already executable; the tool's directory is
+  same bound, 1075 s, only when `$tool` is not already executable. The tool's directory is
   named by the go-licenses version and the host's Go version, not by the GOOS or GOARCH the
-  packages target, so the second call finds the first call's build and fetches nothing, and the
-  step waits for one ladder. That step measured 37 s at most (the same job), so
-  37 + 1075 = 1112 s -> 19 min. Main's #7133 queues the step's script in the harness pool, so its
-  limit is the entry's own bound, `start --minutes`, as the `units` part's is.
+  packages target, so the second call finds the first call's build and fetches nothing.
+  The step measured 37 s at most over its 53 runs in the 60 successful ci.yaml runs created
+  from 2026-11-21T06:57Z to 08:12Z, when it ran its script directly in envoy-go-checks.
+  37 + 1075 = 1112 s -> 19 min. The pool bounds the entry from its own start through
+  `start --minutes`; the entry takes 8 minutes after fitting that arithmetic inside
+  envoy-go-build's unchanged 24-minute limit less its other work of up to 927 s.
 
 Both jobs keep `main`'s limits (`envoy-go-checks`: 33 minutes; `envoy-go-build`: 24 minutes;
 `.github/ci-budgets.md#the-budgets-note`), and each retried step takes its limit by that note's step
@@ -64,11 +48,12 @@ run).
 
 ## Why the services build comes before the listenerwire step
 
-envoy-go-build's step "Build envoy services". The services, and the four envoy packages whose
-listener calls listenerwire's clients test type-checks (its //ci:builds line): the test's go list
--deps -export reads the export data of their closure, so this build writes that data into the
-build cache first, for this target and these flags, and the test step after it reads it rather
-than compiling it.
+The `envoy-go-build/services` Bazel unit builds cmd/dispatch, cmd/listener and the four Envoy
+packages whose listener calls listenerwire's clients test type-checks: internal/cipher/wake,
+internal/dispatch/envoy, loadtest/listenerclient and internal/testnats/cmd/refillrig.
+The test's host `go list -deps -export` reads their export data, but Bazel's service build writes
+none into the host Go build cache.
+The test therefore compiles whatever export data the restored go-envoy entry lacks.
 
 ## The base the edited-migrations check compares with
 
@@ -85,8 +70,7 @@ run's tree lands onto, and .github/scripts/edited-migrations-base.sh picks it, f
 this checkout, which is one commit deep, and prints it. On a pull request it is the first parent
 of the commit the run checked out, the pull request's merge commit. In the merge queue it is
 main's commit under the group, the merge base of the group's head with main, and not the head of
-the group ahead, so a group checks the migrations of every entry ahead of it too
-(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+the group ahead, so a group checks the migrations of every entry ahead of it too.
 On the bypass check's dispatch at main's tip after a push the queue never tested, which can carry
 several commits, it is the commit main pointed at before that push (migration-base), and a
 dispatch on main that names none fails here rather than compare the tip with its parent alone. On

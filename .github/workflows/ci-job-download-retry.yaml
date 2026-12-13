@@ -17,7 +17,7 @@ name: CI job download-retry
 # -f download-retry=true`; add `-f download-retry-scope=images` for the three image jobs, or
 # `-f download-retry-scope=images-main` for the bounded image job.
 # Scope alone, graph reach, labels and non-dispatch events start no proof lane
-# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+# (.github/ci-notes/ci-job-download-retry.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 on:
   workflow_call:
     inputs:

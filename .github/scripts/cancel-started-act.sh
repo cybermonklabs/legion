@@ -45,14 +45,13 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 #
 # It takes no argument and reads three variables its step's own `env:` map sets: GH_TOKEN, the
 # run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
-# merge-group-cancels.sh reads beside the RUNS this act exports. The cancel-started job's `# why:`
-# line names the notes section that says what this act is for and the rules the job follows. The
-# list and each cancel are one ladder each (the header): a list still refused after the ladder
-# fails the step, and a cancel that fails leaves a warning and not a red job, since the run it
-# names may have completed between the list and the call. The list retries, retry_fetch's five
-# attempts under gh_wait_reset, so one refusal GitHub lifts by itself is read again rather than
-# failing the merge group. A known permanent answer ends the list at the attempt that got it, and
-# the bare assignment below then ends the step with the helper's status, 77.
+# merge-group-cancels.sh reads beside the RUNS this act exports. The list and each cancel are one
+# ladder each (the header): a list still refused after the ladder fails the step, and a cancel
+# that fails leaves a warning and not a red job, since the run it names may have completed between
+# the list and the call. The list retries, retry_fetch's five attempts under gh_wait_reset, so one
+# refusal GitHub lifts by itself is read again rather than failing the merge group. A known
+# permanent answer ends the list at the attempt that got it, and the bare assignment below then
+# ends the step with the helper's status, 77.
 started_act() {
   local acts act id
   # The `--limit` is 100, well above the number of groups main's merge queue builds at once, and

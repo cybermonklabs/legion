@@ -273,7 +273,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           # Only a workflow that runs on a push to main writes an Actions cache entry here, and
-          # this workflow saves none (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
+          # this workflow saves none.
           cache: false
 
       # This job's Go builds are inside the proof scripts the step below calls -
