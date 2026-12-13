@@ -112,8 +112,9 @@ const designAsk: Ask = {
 
 test("an Inbox reply's `#q2` names the question of the document its comment is anchored to", async () => {
   // The reply is anchored to `design.md`, which is no primary document of the issue: the server
-  // scopes the comment's text to that document (`refs.ScopeOf`), so `#q2` is that document's
-  // question. A map built from the issue's ask list would have chosen the spec's `q2` instead.
+  // scopes the comment's text to that document (`refs.ScopeOf`), and the thread's read names it
+  // for the reader (`question_document`), so `#q2` is that document's question. A map built from
+  // the issue's ask list would have chosen the spec's `q2` instead.
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([specQuestionAsk]);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...read, ask: designAsk, replies: [] });
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
@@ -125,7 +126,9 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const thread = { data: read } as unknown as AskThreadQuery;
+  const thread = {
+    data: { ...read, replies: [{ ...reply, question_document: "artifact-design" }] },
+  } as unknown as AskThreadQuery;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -140,8 +143,9 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
         anchor.getAttribute("data-dispatch-ref")
       );
     await waitFor(() => expect(linked()).toEqual(["dispatch://CORE-1/ask/ask-design"]));
-    expect(getReferenceQuestions).toHaveBeenCalledWith("comment", "comment-1");
-    // One map: the page reads the server's, never the issue's whole ask list.
+    // One map, the named document's: the page reads the server's, never the comment's own
+    // binding and never the issue's whole ask list.
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "artifact-design"]]);
     expect(listIssueAsks).not.toHaveBeenCalled();
   } finally {
     view.unmount();
