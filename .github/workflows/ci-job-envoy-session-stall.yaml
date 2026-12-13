@@ -24,6 +24,11 @@ on:
       LEGION_CACHE_WRITER_ROLE:
         required: false
     inputs:
+      scratch-stall-warm-up:
+        description: Save this bound scratch side's caches after a successful unmeasured run.
+        type: boolean
+        required: false
+        default: false
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -71,6 +76,49 @@ jobs:
       LEGION_E2E_DISPATCH_STACK: "1"
       CONFIGURED_GROUP: envoy-session-stall/envoy-session-stall
     steps:
+      - name: Admit only the bound scratch stall dispatch
+        shell: bash
+        env:
+          WARM_UP: ${{ inputs.scratch-stall-warm-up }}
+          EVENT_WARM_UP: ${{ github.event.inputs.scratch-stall-warm-up }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          EVERY_JOB: ${{ github.event.inputs.every-job }}
+          TWO_BUILDS_PREVIOUS: ${{ github.event.inputs.two-builds-previous }}
+          FORMAL_MODELS_DEEP: ${{ github.event.inputs.formal-models-deep }}
+          FORMAL_MODELS_MODELS: ${{ github.event.inputs.formal-models-models }}
+          MIGRATION_BASE: ${{ github.event.inputs.migration-base }}
+          ROUND_TRIPS: ${{ github.event.inputs.round-trips }}
+        run: 'set -euo pipefail
+
+          refuse() { echo ''::error::scratch stall dispatch is not bound to this source or has conflicting inputs'' >&2; exit 1; }
+
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || refuse
+
+          [ "$GITHUB_REPOSITORY" = ''cybermonklabs/legion'' ] || refuse
+
+          [ "$GITHUB_REF" = ''refs/heads/scratch/infra-8856-warm-stall-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c-YeowTe'' ] || refuse
+
+          [ "$WORKFLOW_REF" = ''cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/scratch/infra-8856-warm-stall-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c-YeowTe'' ] || refuse
+
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ] || refuse
+
+          case "$WARM_UP" in true|false) ;; *) refuse ;; esac
+
+          [ "$WARM_UP" = "${EVENT_WARM_UP:-false}" ] || refuse
+
+          [ "${EVERY_JOB:-false}" = false ] || refuse
+
+          [ -z "$TWO_BUILDS_PREVIOUS$FORMAL_MODELS_MODELS$MIGRATION_BASE" ] || refuse
+
+          [ "${FORMAL_MODELS_DEEP:-false}" = false ] || refuse
+
+          [ "${ROUND_TRIPS:-default}" = default ] || refuse
+
+          jq -e ''(.inputs // {} | keys - ["migration-base","every-job","two-builds-previous","formal-models-deep","formal-models-models","round-trips","scratch-stall-warm-up"] | length) == 0'' "$GITHUB_EVENT_PATH" >/dev/null || refuse
+
+          printf ''%s\n'' ''INFRA_8856_STALL_BINDING=infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c'' "INFRA_8856_STALL_WARM_UP=$WARM_UP" >> "$GITHUB_ENV"
+
+          '
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -84,13 +132,24 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#a-cache-restore-precedes-every-writer-of-its-paths
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/go/pkg/mod
+          path: '~/go/pkg/mod
+
             ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+
+            '
+          key: infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+          fail-on-cache-miss: ${{ !inputs.scratch-stall-warm-up }}
+        id: scratch-go
+      - name: Require the scratch archive's exact restore outcome
+        shell: bash
+        env:
+          WARM_UP: ${{ inputs.scratch-stall-warm-up }}
+          HIT: ${{ steps.scratch-go.outputs.cache-hit }}
+          MATCHED: ${{ steps.scratch-go.outputs.cache-matched-key }}
+          PRIMARY: ${{ steps.scratch-go.outputs.cache-primary-key }}
+        run: "set -euo pipefail\nif [ \"$WARM_UP\" = true ]; then\n  if [ -n \"$MATCHED\" ]; then\n    echo '::error::warm-up requires a new scratch key, not an existing or partial archive' >&2\n    exit 1\n  fi\nelif [ \"$WARM_UP\" = false ]; then\n  if [ \"$HIT\" != true ] || [ -z \"$PRIMARY\" ] || [ \"$MATCHED\" != \"$PRIMARY\" ]; then\n    echo '::error::measurement requires its exact scratch archive; fallback or missing restore is forbidden' >&2\n    exit 1\n  fi\nelse\n  echo '::error::scratch warm-up mode was not admitted' >&2\n  exit 1\nfi\n"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -239,3 +298,19 @@ jobs:
           job: envoy-session-stall
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+      - name: Save the successful warm-up's Go archive
+        if: success() && inputs.scratch-stall-warm-up && env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: '~/go/pkg/mod
+
+            ~/.cache/go-build
+
+            '
+          key: infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+      - name: Save the successful warm-up's repository archive
+        if: success() && inputs.scratch-stall-warm-up && env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: /tmp/legion-bazel/repository-cache
+          key: infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
