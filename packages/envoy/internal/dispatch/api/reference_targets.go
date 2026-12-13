@@ -523,11 +523,12 @@ func blockTextIsAPiece(target refs.Target) bool {
 // lines that read as nothing or as the same text: an escape that keeps a line from closing the
 // block, the blank line of an empty code block, the blank lines a rendering writes for the empty
 // paragraph an ask holds ahead of a list, and the start of content that starts with U+FEFF: the
-// cut writes a line feed before that character, where the rendering writes it as `&#xFEFF;`, and
-// both read it as the first character of the content's first line. One shape reads otherwise. In
-// a footnote definition, a blank line of code is written without the definition's indentation,
-// and the prefix taken off cannot tell those columns from the code's, so such a line can keep
-// other spaces than the document reads in it (withoutPrefix).
+// cut writes a line feed before that character, where the rendering writes it as `&#xFEFF;`, or
+// `&#65279;` in content holding a formula, and both read it as the first character of the
+// content's first line. One shape reads otherwise. In a footnote definition, a blank line of code
+// is written without the definition's indentation, and the prefix taken off cannot tell those
+// columns from the code's, so such a line can keep other spaces than the document reads in it
+// (withoutPrefix).
 func blockTextContent(whole string, document bool, prefix string, read pmdoc.RenderingRead) string {
 	whole = withoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")

@@ -511,11 +511,12 @@ const (
 // line feed the character stands at no text's first byte, and the piece's first line still starts
 // with it, as that line does in its text, so the line opens the block it opens there and each
 // delimiter on it flanks as it does there; the blank line before it reads as nothing. A character
-// reference (`&#xFEFF;`, which the renderer writes at a rendering's first byte) would read as the
-// character too, but as punctuation to the flanking rules, so `_a_` after it would open emphasis
-// the text does not. The line feed moves every offset and line number the read takes one on, so
-// a caller reads none of them from it: a tree, a quote's matches, a block's words. A piece that
-// does not start with the mark is answered as it came, uncopied.
+// reference (`&#xFEFF;`, or `&#65279;` in a document holding a formula, which the renderer writes
+// at a rendering's first byte) would read as the character too, but as punctuation to the
+// flanking rules, so `_a_` after it would open emphasis the text does not. The line feed moves
+// every offset and line number the read takes one on, so a caller reads none of them from it: a
+// tree, a quote's matches, a block's words. A piece that does not start with the mark is answered
+// as it came, uncopied.
 func PieceMarkdown(piece string) string {
 	if strings.HasPrefix(piece, text.ByteOrderMark) {
 		return "\n" + piece
