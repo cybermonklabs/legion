@@ -1,0 +1,5 @@
+expected: base=e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08 rows=450
+actual: base=380300521e7f24762564cf188773949d70c06fd7 rows=450
+command equal: False
+row order equal: True
+rows differing: 0

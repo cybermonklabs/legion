@@ -1,10 +1,10 @@
 code main 49c6a355, old rule
 fixtures.json f5030b39f5a58f899401e755086e083e76340768b3b2333e15bb46965b65712d
-attribute-encodings.json 485a14e7a2ae311b165a105f3d54a9b813c16ab8a7339b3728e172c281345cd5
+attribute-encodings.json 9640f8ad672cbc09cd1ce1e4f6b959c5c5355b5d8e282e640fc6eef126681f21
 harness f96c92d9118892ea0eca7f9470d7b8ca488ec317da235635af4c43ee117de634
 command cd packages/envoy && GOWORK=off go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/
 --- output
---- FAIL: TestEveryAttributeEncodingIsTheBases (0.44s)
+--- FAIL: TestEveryAttributeEncodingIsTheBases (0.41s)
     --- FAIL: TestEveryAttributeEncodingIsTheBases/corpus/empty-items-in-a-quote-after-indented-code.md (0.00s)
         attribute_encodings_test.go:307: testdata/corpus/empty-items-in-a-quote-after-indented-code.md: field full_json differs: head starts "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":\"b-000001\"},\"content\":[{\"type\":\"text\",\"text\":\"An empty list item in a quote that opened a line earlier, after indented code, and the lin" (SHA-256 ff459c8e0248b4cb2a8afc0b19268f4f6b2cede0b4ed3bc0b46e2e947c106a91, base c81808d53fc6e4386d8fcd7078ba8461c5f0d97ca6a4ff733c9e374de80df6f8)
         attribute_encodings_test.go:307: testdata/corpus/empty-items-in-a-quote-after-indented-code.md: field markdown differs: head starts "An empty list item in a quote that opened a line earlier, after indented code, and the lines that open no quote of their own.\n\nNext.\n\n```\ncode\n```\n\n> - \n\nNext.\n\n```\ncode\n```\n\n> - \n\nNext.\n\n```\ncode\n```" (SHA-256 36f4da18e2c7359c6ae6b2ee5375ec953b11dc3a3d8e2bd34994587b9faeb490, base f6a15b4b9bb7f2294079c6e930501c2623eedf55d85e4a6c6be69f0293f67fd7)
@@ -41,6 +41,6 @@ command cd packages/envoy && GOWORK=off go test -count=1 -run '^TestEveryAttribu
         attribute_encodings_test.go:307: testdata/corpus/tab-indented-list-markers.md: field token differs: head starts "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Text.\"}]},{\"type\":\"blockquote\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Quoted.\"}]},{\"type\":\"bull" (SHA-256 9c72ad093b612c22249e44d440b13f02c9bb733b2511ffc838272b750749c254, base 7f5f03bc91d1f7bb68752dc829b25d7753f504799d50d65e5012ed6f5e2c38ed)
         attribute_encodings_test.go:307: testdata/corpus/tab-indented-list-markers.md: field token_block_spans differs: head starts "[{\"ID\":\"b-000001\",\"Start\":25,\"End\":88},{\"ID\":\"b-000002\",\"Start\":89,\"End\":774},{\"ID\":\"b-000003\",\"Start\":121,\"End\":186},{\"ID\":\"b-000004\",\"Start\":187,\"End\":549},{\"ID\":\"b-000005\",\"Start\":244,\"End\":395},{\"" (SHA-256 f91cf684c233a5e8d15c5cbaff788e3a338edeec9f1b5950a7456a4c1ad6e768, base 91e3c936ba4e768afeb51ddc058c4cc1d827828be08e1b80ffa80a14b4d3997f)
 FAIL
-FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.454s
+FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.424s
 FAIL
 --- exit 1

@@ -12,6 +12,7 @@ Where a build Job outside the pod stored its files, this page gives the run's id
 | initial capture | `fd2f88d038625863ba8a71a986ac6b0d04e30e33` | The merge of #6923, which added the harness and the committed capture. The harness is unchanged from here to `49c6a355`. |
 | researched main | `49c6a355c8d3758573cd917e23fd7599fdb0198b` | `main` when this work started. |
 | corrected reference | `e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08`, the head of branch `legion/LINUX-3830.reference` | The baseline plus the correction and nothing else, in three commits: `c601b26d` adds micromark pull request 273's hunk and removes the indented-code arm from pmdoc's `interruptsOpenBlock`, the scanner's copy and contracts' copy; `bec83a58` keeps an item open after an empty item nested in it, in the same three Go and TypeScript readers; `e7542214` commits the fixtures its own `gen.ts` writes. Never merged. |
+| confined reference | `380300521e7f24762564cf188773949d70c06fd7`, the head of branch `legion/LINUX-3830.reference-confined` | `c601b26d`, then `67aadcb5`, which keeps an item open after an empty item nested in it only where the empty item's list opened past indented code (a list the baseline read as a paragraph) or lies inside one, in the same three readers, then `38030052`, its own fixtures. Never merged. |
 | #8766's head | `a5ff59b6a1cfb27b9401fd0f2d91444bc6087168` | The pull request that moves Go's Markdown reading onto the editor's engine running in V8. |
 
 Upstream micromark pull request 273 is open, not merged; its head is `c5f53bb67b27ad809cadd1f871cb96f9b73dca5b`.
@@ -40,6 +41,7 @@ Each `.run.txt` beside an output records the commits, the patch, the SHA-256 of 
 | `outputs/base-1df7a8a2.inputs-49c6a355.json` | baseline | initial capture | researched main | baseline's |
 | `outputs/ref-e7542214.json` | corrected reference | initial capture | researched main | reference's own |
 | `outputs/base-1df7a8a2.reference-fixtures.json` | baseline | initial capture | researched main | `generator/reference.fixtures.json`, the reference's |
+| `outputs/ref-38030052.json` | confined reference | initial capture | researched main | reference's own |
 | `outputs/base-1df7a8a2+bec83a58.json` | baseline with `patches/bec83a58-go-readers.diff` (`RUN_CAPTURE_PATCH`) | initial capture | researched main | baseline's |
 
 Two runs of each of the first two gave the same bytes.
@@ -52,6 +54,7 @@ Two runs of each of the first two gave the same bytes.
   The 209 corpus files, the 9 corpus-display files and the 209 `fixtures.json` updates that the committed capture names are the baseline's own files, digest for digest.
 - `outputs/compare.committed-at-49c6a355.vs.base-1df7a8a2.inputs-49c6a355.txt`: the same 448 rows, the `browser-attributes.json` row `table-colwidth` that #8501 changed included, so that row too is the baseline's reading.
 - `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.ref-e7542214.txt`: the corrected reference moves 14 rows: 7 `corpus` rows and the 7 `fixtures.json` rows of the same documents.
+- `outputs/compare.ref-e7542214.vs.ref-38030052.txt` and `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.ref-38030052.txt`: the confined reference gives every row as the corrected reference does, and so moves the same 14.
 - `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.base-1df7a8a2.reference-fixtures.txt` and `outputs/compare.base-1df7a8a2.reference-fixtures.vs.ref-e7542214.txt`: the baseline's code decodes the 7 new updates field for field as the reference's code does; the two differ only in the 7 `corpus` rows, which the baseline parses with the old rule.
 
 The 7 documents:
@@ -79,8 +82,9 @@ Build Jobs ran `bun install --frozen-lockfile` and `gen/gen.ts` in each tree; `g
 - `parity/1df7a8a2.own-fixtures.txt`: the baseline with its own fixtures passes.
 - `parity/1df7a8a2.reference-fixtures.txt`: the baseline with the reference's fixtures fails all 7 documents (`Parse() differs from Milkdown`). The old rule fails the corrected engine's readings.
 - `parity/c601b26d.reference-fixtures.txt`: with only the indented-code arm removed, 6 of the 7 pass, and `generated-indented-code-g22-g1471-round6` fails: Go refuses it (`outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not`, `list_spacing.go`, `emptyItemEndsOuterItem`), where the baseline reads it.
-- `parity/e7542214.own-fixtures.txt`: the reference's head with its own fixtures passes every document.
-- `parity/main-corrected.corrected-fixtures.txt`: `main` with the reference's Go changes (`harness/run/main-correction.diff`) and its corrected fixtures passes every one of the 228 documents; only `TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier` fails, on its 4 rows of the old rule.
+- `parity/e7542214.own-fixtures.txt` and `parity/38030052.own-fixtures.txt`: each reference's head with its own fixtures passes every document.
+- `parity/main-corrected.corrected-fixtures.txt`: `main` with the confined reference's Go changes (`harness/run/main-correction.diff`) and its corrected fixtures passes every one of the 228 documents, and `TestBrowserListSpacingRefusesWhatItCannotRead`, `TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise` and `TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes` pass; only `TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier` fails, on its 4 rows of the old rule.
+- `pmdoc-tests/main+e7542214-go.failures.txt` (run `20261213T105501Z-49c6a355c8d3-06c1`, archive SHA-256 `9d3d36c28b2c11be24b12a1acc2efab7fdc62cd54a4bc473c621273cde8523c2`): `main`'s whole pmdoc package with the corrected reference's general change instead, skipping `TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise`, whose failure there dereferences a nil error. Besides the old rule's 4 rows, `TestRendererVersionGoldenHoldsTheCorpus` and the 7 `TestUpdateFromEmptyEqualsAuthoredByBrowser` rows that need new engine answers, the general change fails all 14 cases of `TestBrowserListSpacingRefusesWhatItCannotRead` and 2 of `TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes`: it lifts refusals the baseline gives where no indented code stands.
 
 ## Why the reference keeps an item open after an empty item nested in it
 
@@ -93,18 +97,21 @@ pmdoc refuses the result where the browser editor's parser keeps that line in th
 - `shapes/runs/engine-parse.1df7a8a205d2fee021c983d5a5c1ba62ce06adec.txt` (run `20261213T100743Z-c601b26d1e08-ec32`, archive SHA-256 `2e8253952ad6345960fa4a29898245c4e303706ea289fdfba66bfd19a0918085`): the baseline's engine reads every shape without indented code as an item holding an empty item and the text.
   So the baseline already has this disagreement: Go refuses what the engine reads.
 - `shapes/go.c601b26d.parse.txt`: with only the indented-code arm removed, Go refuses the shape in every placement and the document; it reads the shape with no blank line.
-- `shapes/go.e7542214.parse.txt`: the reference's Go reads every shape byte for byte as the corrected engine does (`shapes/runs/engine-parse.c601b26d1e08922bd904d8163aa4c53bba0059b9.txt`; the engine depends on the micromark patch alone, which `c601b26d` and `e7542214` share).
+- `shapes/go.38030052.parse.txt`: the confined reference's Go reads the 9 placements after indented code, the shape with no blank line and the document byte for byte as the corrected engine does, and refuses the 4 shapes where no indented code stands, byte for byte as the baseline's Go does.
+- `shapes/go.e7542214.parse.txt`: the corrected reference's Go reads every shape byte for byte as the corrected engine does (`shapes/runs/engine-parse.c601b26d1e08922bd904d8163aa4c53bba0059b9.txt`; the engine depends on the micromark patch alone, which `c601b26d` and `e7542214` share).
 - `shapes/go.1df7a8a2+bec83a58.parse.txt` and `outputs/compare.base-1df7a8a2.inputs-49c6a355.vs.base-1df7a8a2+bec83a58.txt`: with `bec83a58`'s Go change applied to the baseline and no correction, every shape reads byte for byte as the baseline's engine reads it, and no row of the attribute-encoding capture changes.
 - At #8766's head (run `20261213T101439Z-a5ff59b6a1cf-0928`, archive SHA-256 `6ec39cef2ccff9677e11f8a411efbd3ca1cb8df5d439c95470cf178d5ea8cd53`; `shapes/runs/switch/`), built with the pinned clang of `.github/actions/install-llvm` and its own engine bundle, Go's `Parse` through V8 reads every shape and the document byte for byte as the headless engine does, with #8766's patch (as the baseline's engine) and with pull request 273's change added (as the corrected engine).
   A first attempt, run `20261213T100807Z-a5ff59b6a1cf-7db1`, built v8go with the image's gcc, which refuses `-stdlib=libc++`, and read nothing.
 
 ## Ask blocks after indented code
 
-`shapes/asks.json` holds ask blocks opened by an item numbered `2.` after indented code, with and without a blank line, in a quote and in an item's quote, and controls: after a paragraph, after fenced code, numbered `1.`, and a bullet.
+`shapes/asks.json` holds ask blocks opened by an item numbered `2.` after indented code, with and without a blank line, in a quote and in an item's quote, and controls: after a paragraph, after fenced code, numbered `1.`, and a bullet. Two more hold an ask four columns in, in an outer item after an empty item nested in it and a blank line: after indented code (`j`) and with no code (`k`).
 `TestZZAskProbe` prints Go's `QuestionBlocks` (`shapes/go.<revision>.asks.txt`) and `shapes/ask-probe.ts` contracts' `readAskBlocks` as `typedBlockOpeners` reads a document (`shapes/ts.<revision>.asks.txt`):
 
 - At the baseline, both find no ask in the four indented-code cases, and the controls' asks after fenced code, numbered `1.` and as a bullet.
-- At `c601b26d` and at the reference's head, both find the ask in each of the four cases; the controls are unchanged, and after a paragraph `2.` still opens nothing.
+- At `c601b26d` and at both references' heads, both find the ask in each of the four cases; the controls are unchanged, and after a paragraph `2.` still opens nothing.
+- `j`: the baseline finds it (it reads the nested `-` as a paragraph), `c601b26d` loses it (the outer list closes, and the ask's line becomes indented code), and both references find it.
+- `k`: the baseline, `main` and the confined reference find none; the corrected reference's general change finds it.
 - At each revision the two readers agree on every case.
 
 ## The corrected-reference recapture
@@ -113,9 +120,9 @@ The committed harness recaptures only `in-memory-ygo` rows.
 `harness/attribute_encodings_test.go` (its change from `main`'s in `harness/attribute_encodings_test.go.diff`) adds one class, `corrected-reference`: `PMDOC_CAPTURE_CLASS=corrected-reference` with `PMDOC_CAPTURE_ROWS` naming rows `source:name` recaptures those rows of any source but `in-memory-ygo` at the revision `PMDOC_CAPTURE_BASE` names, records `captured_at`, `reason`, `class` and the row's new `input_sha256`, and appends its own command to `recapture_commands`.
 The comparison then requires such a row to carry the class, a `captured_at`, and a command of that class naming it; an ordinary recapture is unchanged.
 
-- `harness/run/attribute-encodings.corrected-recapture.json`: the 14 rows recaptured at the reference's head `e7542214`, in a copy of it with its own fixtures and `main`'s committed capture.
+- `harness/run/attribute-encodings.corrected-recapture.json`: the 14 rows recaptured at the confined reference's head `38030052`, in a copy of it with its own fixtures and `main`'s committed capture.
   Every other row is byte for byte `main`'s committed capture, and one command is added. The reason is provisional: the approved spec's block replaces it.
-- `harness/run/compare.main-corrected.txt`: at `main` with the reference's Go changes, the corrected engine's fixtures and that capture, `TestEveryAttributeEncodingIsTheBases` passes.
+- `harness/run/compare.main-corrected.txt`: at `main` with the confined reference's Go changes, the corrected engine's fixtures and that capture, `TestEveryAttributeEncodingIsTheBases` passes.
 - `harness/run/compare.main-old-rule.txt`: at `main` with the old rule, it fails the 7 corpus rows.
 - `harness/run/control.no-corrected-command.txt` and `harness/run/control.class-removed.txt`: without the class's command, or without the rows' class, it fails the 14 rows (`no recapture command names this row`).
 

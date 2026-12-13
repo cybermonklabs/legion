@@ -1,0 +1,16 @@
+code 49c6a355c8d3758573cd917e23fd7599fdb0198b
+reader packages/contracts/src/dispatch-block-reader.ts 1563c86a133c714b8f2a6a1449ce59d97dd62e0688e4d8de1825675a1bb428a1
+probe ask-probe.ts 7994664ae5be1ec23c451343f391250adc66ea154aef22a2a3e6c8f947237562
+input asks.json 7ed847a3d1e05b10dc5d2c56be7ecc7f537a9ec6002e626896daee97daaf631d
+command bun shapes/ask-probe.ts <the reader at code> shapes/asks.json (1.4.4)
+--- output
+code-blank-ordered-2	[]
+code-ordered-2	[]
+code-quote-ordered-2	[]
+code-item-quote-ordered-2	[]
+control-paragraph-ordered-2	[]
+control-fenced-ordered-2	["f"]
+control-code-ordered-1	["g"]
+control-code-bullet	["h"]
+code-item-after-empty-nested-item	["j"]
+control-no-code-item-after-empty-nested-item	[]

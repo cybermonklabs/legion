@@ -1,58 +1,139 @@
 diff --git a/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go b/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go
-index 21839596e5..9e5cfdacbe 100644
+index 21839596e5..b79b226e55 100644
 --- a/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go
 +++ b/packages/envoy/internal/dispatch/pmdoc/empty_item_guard.go
-@@ -43,19 +43,34 @@ func (p emptyItemGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Co
+@@ -23,6 +23,16 @@ import (
+ // the item opens the ordered list that quote holds.
+ type emptyItemGuard struct{ parser.BlockParser }
+ 
++// pastCodeAttr marks a list the browser editor's parser opens where indented code was the open
++// construct (heldByIndentedCode): a list that older builds read as a paragraph, as that parser did
++// before micromark's pull request 273.
++var pastCodeAttr = []byte("pmdoc-opened-past-code")
++
++// emptyItemPastCodeKey holds, from the last blank line after an empty item, whether that item's
++// list is one that pastCodeAttr marks or lies inside one. Goldmark records the same blank line in
++// one flag of the whole parse (emptyListItemWithBlankLines), which this key qualifies.
++var emptyItemPastCodeKey = parser.NewContextKey()
++
+ func (p emptyItemGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
+ 	line, segment := reader.PeekLine()
+ 	if !bareMarkerLine.Match(bytes.TrimRight(line, "\n")) && !orderedCannotInterrupt(line) {
+@@ -31,10 +41,16 @@ func (p emptyItemGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Co
+ 	if last, paragraph := pc.LastOpenedBlock().Node.(*ast.Paragraph); paragraph && last.Parent() == parent {
+ 		return nil, parser.NoChildren
+ 	}
+-	if interruptsOpenBlock(parent, reader.Source(), lineStart(reader.Source(), segment.Start), pc) {
++	start := lineStart(reader.Source(), segment.Start)
++	if interruptsOpenBlock(parent, reader.Source(), start, pc) {
+ 		return nil, parser.NoChildren
+ 	}
+-	return p.BlockParser.Open(parent, reader, pc)
++	pastCode := heldByIndentedCode(parent, reader.Source(), start)
++	node, state := p.BlockParser.Open(parent, reader, pc)
++	if node != nil && pastCode {
++		node.SetAttribute(pastCodeAttr, true)
++	}
++	return node, state
+ }
+ 
+ // Continue keeps the list open for a line holding its empty last item's content, as the browser
+@@ -43,24 +59,51 @@ func (p emptyItemGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Co
  // marker there included. Goldmark closes the list when that marker cannot continue it - another
  // bullet character, or an ordered marker under a bullet - so `-\n  1.` read as two lists and
  // `> 1.\n>    2) a` as two quoted lists.
 +//
-+// It also keeps open a list whose last item holds content, for a line at least as far in as that
-+// item's content: goldmark marks an empty item followed by a blank line in one flag of the whole
-+// parse (emptyListItemWithBlankLines), so a list nested in the item set it and the outer list
-+// closed too, and `- -\n\n  text` read as a list ended before a paragraph where the browser
-+// editor's parser reads the text as the outer item's.
++// Goldmark's flag of an empty item followed by a blank line is one for the whole parse, so a list
++// nested in an item that sets it closes the outer list at the next line too, which the browser
++// editor's parser does not. Continue keeps the outer list open there only where the empty item's
++// list is one pastCodeAttr marks, or lies inside one: a text no older build read as a list keeps
++// every other reading, refusals included, as before.
  func (p emptyItemGuard) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
- 	state := p.BlockParser.Continue(node, reader, pc)
+-	state := p.BlockParser.Continue(node, reader, pc)
++	line, segment := reader.PeekLine()
  	item, ok := node.LastChild().(*ast.ListItem)
 -	if state != parser.Close || !ok || item.ChildCount() != 0 {
-+	if state != parser.Close || !ok {
++	if util.IsBlank(line) && ok && item.ChildCount() == 0 {
++		pc.Set(emptyItemPastCodeKey, insidePastCodeList(node))
++	}
++	state := p.BlockParser.Continue(node, reader, pc)
++	if state != parser.Close || !ok || util.IsBlank(line) {
  		return state
  	}
- 	line, segment := reader.PeekLine()
+-	line, segment := reader.PeekLine()
 -	source := reader.Source()
 -	start := lineStart(source, segment.Start)
 -	if util.IsBlank(line) || start == 0 || markersOrWhitespace(source[lineStart(source, start-1):start]) {
-+	if util.IsBlank(line) {
- 		return state
- 	}
--	if indent, _ := util.IndentWidth(line, reader.LineOffset()); indent < item.Offset {
 +	indent, _ := util.IndentWidth(line, reader.LineOffset())
 +	if item.ChildCount() != 0 {
 +		// With content in its last item and the line as far in as that content, the one close
 +		// goldmark's list has left is the flag's.
-+		if indent >= item.Offset {
++		if indent >= item.Offset && pc.Get(emptyItemPastCodeKey) == true {
 +			return parser.Continue | parser.HasChildren
 +		}
-+		return state
-+	}
+ 		return state
+ 	}
+-	if indent, _ := util.IndentWidth(line, reader.LineOffset()); indent < item.Offset {
 +	source := reader.Source()
 +	start := lineStart(source, segment.Start)
 +	if start == 0 || markersOrWhitespace(source[lineStart(source, start-1):start]) || indent < item.Offset {
  		return state
  	}
  	return parser.Continue | parser.HasChildren
-@@ -109,25 +124,6 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
+ }
+ 
++// insidePastCodeList reports whether list is, or lies inside, a list pastCodeAttr marks.
++func insidePastCodeList(list ast.Node) bool {
++	for node := list; node != nil; node = node.Parent() {
++		if _, ok := node.(*ast.List); ok {
++			if marked, _ := node.Attribute(pastCodeAttr); marked == true {
++				return true
++			}
++		}
++	}
++	return false
++}
++
+ var orderedMarkerStart = regexp.MustCompile(`^ {0,3}([0-9]{1,9})[.)](?:[ \t]|\n|$)`)
+ 
+ // orderedCannotInterrupt reports whether line opens an ordered list item the browser editor's
+@@ -109,25 +152,35 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
  		}
  		last := previous.Lines().At(previous.Lines().Len() - 1)
  		return bytes.Count(source[last.Start:start], []byte("\n")) <= 1
 -	case *ast.CodeBlock:
 -		if heldOpenBy(previous) != nil {
 -			return false
--		}
++	}
++	return false
++}
++
++// heldByIndentedCode reports whether a list opening in parent on the line starting at start opens
++// where indented code is still the construct the browser editor's parser holds open, as
++// interruptsOpenBlock reads that construct: an indented code block with only blank lines after
++// it, or lines of markers and whitespace where the code is parent's own last child, unless that
++// code stands right after a list, or right after a quote with no blank line between them.
++func heldByIndentedCode(parent ast.Node, source []byte, start int) bool {
++	previous := parent.LastChild()
++	opensContainers := previous == nil
++	for node := parent; previous == nil && node != nil && node.Kind() != ast.KindDocument; node = node.Parent() {
++		previous = node.PreviousSibling()
++	}
++	code, ok := previous.(*ast.CodeBlock)
++	if !ok || heldOpenBy(code) != nil || code.Lines().Len() == 0 {
++		return false
++	}
++	last := code.Lines().At(code.Lines().Len() - 1)
++	between := source[last.Start:start]
++	between = between[bytes.IndexByte(between, '\n')+1:]
++	for _, line := range bytes.Split(bytes.TrimSuffix(between, []byte("\n")), []byte("\n")) {
++		if util.IsBlank(line) {
++			continue
+ 		}
 -		if previous.Lines().Len() == 0 {
--			return false
--		}
++		if opensContainers || !markersOrWhitespace(line) {
+ 			return false
+ 		}
 -		last := previous.Lines().At(previous.Lines().Len() - 1)
 -		between := source[last.Start:start]
 -		between = between[bytes.IndexByte(between, '\n')+1:]
@@ -66,49 +147,118 @@ index 21839596e5..9e5cfdacbe 100644
 -		}
 -		return true
  	}
- 	return false
+-	return false
++	return true
  }
 diff --git a/packages/envoy/internal/dispatch/pmdoc/question_blocks.go b/packages/envoy/internal/dispatch/pmdoc/question_blocks.go
-index 83af158c7f..93bc061f28 100644
+index 83af158c7f..d90821db4c 100644
 --- a/packages/envoy/internal/dispatch/pmdoc/question_blocks.go
 +++ b/packages/envoy/internal/dispatch/pmdoc/question_blocks.go
-@@ -576,16 +576,6 @@ func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {
+@@ -110,6 +110,9 @@ type blockScan struct {
+ 	// emptyItemWithBlankLines is goldmark's emptyListItemWithBlankLines, and skipList its
+ 	// skipListParserKey: a list item closed at a sibling's marker.
+ 	emptyItemWithBlankLines, skipList bool
++	// emptyItemPastCode is whether the list whose empty item set emptyItemWithBlankLines last is,
++	// or lies inside, a list opened past indented code (emptyItemPastCodeKey).
++	emptyItemPastCode bool
+ 	// unclosedFrontMatter is that the markdown opens with a front-matter opener that no later line
+ 	// closes (frontMatterEnd).
+ 	unclosedFrontMatter bool
+@@ -162,6 +165,9 @@ type scanBlock struct {
+ 	// offset is the columns a list item's content stands past its container's, or a typed block's
+ 	// opening line, which it takes off its lines.
+ 	offset int
++	// pastCode is that a list opened where indented code was the open construct
++	// (heldByIndentedCode), as emptyItemGuard marks it (pastCodeAttr).
++	pastCode bool
+ }
+ 
+ // scanContinuation is what a block's continuation does with a line, as goldmark's State.
+@@ -458,14 +464,17 @@ func (scan *blockScan) openList(parent *scanBlock, line *scanLine, last *scanBlo
+ 	if !ok || scan.frontMatterHolds(parent) {
+ 		return nil
+ 	}
++	pastCode := false
+ 	if marker.empty || marker.number != "" && marker.number != "1" {
+ 		if last != nil && last.kind == scanParagraph && last.parent == parent || scan.interruptsOpenBlock(parent) {
+ 			return nil
+ 		}
++		pastCode = scan.heldByIndentedCode(parent)
+ 	}
+ 	scan.emptyItemWithBlankLines = false
+ 	list := scan.block(scanList, parent)
+ 	list.char = marker.char
++	list.pastCode = pastCode
+ 	return list
+ }
+ 
+@@ -576,16 +585,41 @@ func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {
  	switch previous.kind {
  	case scanParagraph:
  		return opensContainers && !previous.table && scan.index-previous.lastLine <= 1
 -	case scanCode:
 -		if before := previous.previous; before != nil && (before.kind == scanList || before.kind == scanQuote && !previous.blankBefore) {
--			return false
--		}
++	}
++	return false
++}
++
++// heldByIndentedCode is the package's heldByIndentedCode for the scan: whether a list opening in
++// parent opens where an indented code block with only blank lines after it is still the open
++// construct, unless that code stands right after a list, or right after a quote with no blank line
++// between them; where the code is parent's own last block, a line of quote markers after it leaves
++// it open too.
++func (scan *blockScan) heldByIndentedCode(parent *scanBlock) bool {
++	previous := parent.last
++	opensContainers := previous == nil
++	for node := parent; previous == nil && node != nil && node.kind != scanDocument; node = node.parent {
++		previous = node.previous
++	}
++	if previous == nil || previous.kind != scanCode {
++		return false
++	}
++	if before := previous.previous; before != nil && (before.kind == scanList || before.kind == scanQuote && !previous.blankBefore) {
++		return false
++	}
++	for _, row := range scan.lines[previous.lastLine+1 : scan.index] {
++		if !blankText(row) && (opensContainers || strings.Trim(row, " \t>") != "") {
+ 			return false
+ 		}
 -		for _, row := range scan.lines[previous.lastLine+1 : scan.index] {
 -			if !blankText(row) && (opensContainers || strings.Trim(row, " \t>") != "") {
 -				return false
 -			}
--		}
++	}
++	return true
++}
++
++// insidePastCodeScan reports whether list is, or lies inside, a list opened past indented code.
++func insidePastCodeScan(list *scanBlock) bool {
++	for block := list; block != nil; block = block.parent {
++		if block.kind == scanList && block.pastCode {
++			return true
+ 		}
 -		return true
  	}
  	return false
  }
-@@ -648,7 +638,8 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
- 
- // continueList is goldmark's listParser.Continue, which emptyItemGuard keeps from closing
- // the list at a line that holds its empty last item's content: a line that reaches the item's
--// content column, a list marker there included, with no blank line before it.
-+// content column, a list marker there included, with no blank line before it. Nor does it close a
-+// list whose last item holds content at a line as far in as that content (continueListAt).
- func (scan *blockScan) continueList(list *scanBlock, line *scanLine) scanContinuation {
- 	last := list.last
+@@ -654,6 +688,7 @@ func (scan *blockScan) continueList(list *scanBlock, line *scanLine) scanContinu
  	if line.blank() {
-@@ -696,8 +687,10 @@ func (scan *blockScan) continueListAt(list *scanBlock, line *scanLine, width, at
+ 		if last == nil || last.children == 0 {
+ 			scan.emptyItemWithBlankLines = true
++			scan.emptyItemPastCode = insidePastCodeScan(list)
+ 		}
+ 		return scanChildren
+ 	}
+@@ -696,8 +731,10 @@ func (scan *blockScan) continueListAt(list *scanBlock, line *scanLine, width, at
  	if lastIsEmpty && width < offset {
  		return scanClose
  	}
 -	// Content cannot follow an empty item and blank lines in the same list.
 -	if scan.emptyItemWithBlankLines {
 +	// Content cannot follow an empty item and blank lines in the same list. The flag is the whole
-+	// scan's, as goldmark's is; emptyItemGuard reads it as this list's only while this list's last
-+	// item is the empty one.
-+	if scan.emptyItemWithBlankLines && lastIsEmpty {
++	// scan's, as goldmark's is, and emptyItemGuard keeps an outer list open past it only where the
++	// empty item's list opened past indented code (emptyItemPastCode).
++	if scan.emptyItemWithBlankLines && (lastIsEmpty || !scan.emptyItemPastCode) {
  		return scanClose
  	}
  	return scanChildren

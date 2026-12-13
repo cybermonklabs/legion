@@ -4,7 +4,7 @@
   "recapture_commands": [
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08' PMDOC_CAPTURE_CLASS=corrected-reference PMDOC_CAPTURE_ROWS='corpus:testdata/corpus/empty-items-in-a-quote-after-indented-code.md,fixtures.json:empty-items-in-a-quote-after-indented-code,corpus:testdata/corpus/generated-indented-code-g21-g7991-round6.md,fixtures.json:generated-indented-code-g21-g7991-round6,corpus:testdata/corpus/generated-indented-code-g22-g1471-round6.md,fixtures.json:generated-indented-code-g22-g1471-round6,corpus:testdata/corpus/lists-after-code-after-a-list.md,fixtures.json:lists-after-code-after-a-list,corpus:testdata/corpus/lists-after-code-after-a-quote.md,fixtures.json:lists-after-code-after-a-quote,corpus:testdata/corpus/lists-opening-in-a-container-after-code.md,fixtures.json:lists-opening-in-a-container-after-code,corpus:testdata/corpus/tab-indented-list-markers.md,fixtures.json:tab-indented-list-markers' PMDOC_CAPTURE_REASON='dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='380300521e7f24762564cf188773949d70c06fd7' PMDOC_CAPTURE_CLASS=corrected-reference PMDOC_CAPTURE_ROWS='corpus:testdata/corpus/empty-items-in-a-quote-after-indented-code.md,fixtures.json:empty-items-in-a-quote-after-indented-code,corpus:testdata/corpus/generated-indented-code-g21-g7991-round6.md,fixtures.json:generated-indented-code-g21-g7991-round6,corpus:testdata/corpus/generated-indented-code-g22-g1471-round6.md,fixtures.json:generated-indented-code-g22-g1471-round6,corpus:testdata/corpus/lists-after-code-after-a-list.md,fixtures.json:lists-after-code-after-a-list,corpus:testdata/corpus/lists-after-code-after-a-quote.md,fixtures.json:lists-after-code-after-a-quote,corpus:testdata/corpus/lists-opening-in-a-container-after-code.md,fixtures.json:lists-opening-in-a-container-after-code,corpus:testdata/corpus/tab-indented-list-markers.md,fixtures.json:tab-indented-list-markers' PMDOC_CAPTURE_REASON='dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -402,7 +402,7 @@
         "token": "sha256:64ebea8fa44ac9423387a50a026708f3077f1123f988e971ed6b0912581a3597",
         "token_block_spans": "sha256:8cad56217a69671cb0356d4ab82d1cb49d1cc12c1886091f86e5a4247375874c"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -768,7 +768,7 @@
         "token": "sha256:b4a9e0ee684d73224ca616fc9aa87c6977a4e8ff4f36cd29002c80815d6bd01e",
         "token_block_spans": "sha256:3da4f1679d431fac55caa945efba4f619bcf1ee2f067a6428a9b6ec25ba7cccc"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -837,7 +837,7 @@
         "token": "sha256:83b498bfe7456e09b3435bf4977bd5130d059eec5124f6c458b982b16e97c7e9",
         "token_block_spans": "sha256:58598948082a0d6a5102e9c2b75071e6ea272738f3bd0ae994164968e040972b"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -1456,7 +1456,7 @@
         "token": "sha256:97165a63945cfbfd0efc2e2292e75997625e0c38ac0a49e1f9f96ac84349cc48",
         "token_block_spans": "sha256:7854dfd6a29d4aca6b8841e68df12b5ebda3f1f8d24096df9b72182fdf4796a7"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -1470,7 +1470,7 @@
         "token": "sha256:6c135336ed22497b6d7ebe98e4f8b05ae8b6fc4b31dacf35a386b44fc527c343",
         "token_block_spans": "sha256:35a8b44d392fb99f7c047cfcbeed066e8461f47ab5cd474076ad085288d3458a"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -1484,7 +1484,7 @@
         "token": "sha256:b7e9291e4a9029e57d979b6e43ea2e6712d95648e03fa7c49638199315554075",
         "token_block_spans": "sha256:20ce00d670bc132499ab58568c42303a648dc2507a1fbeef580d8bdc40b9c8e6"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -2103,7 +2103,7 @@
         "token": "sha256:7f5f03bc91d1f7bb68752dc829b25d7753f504799d50d65e5012ed6f5e2c38ed",
         "token_block_spans": "sha256:91e3c936ba4e768afeb51ddc058c4cc1d827828be08e1b80ffa80a14b4d3997f"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -3100,7 +3100,7 @@
         "token": "sha256:64ebea8fa44ac9423387a50a026708f3077f1123f988e971ed6b0912581a3597",
         "token_block_spans": "sha256:8cad56217a69671cb0356d4ab82d1cb49d1cc12c1886091f86e5a4247375874c"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -3631,7 +3631,7 @@
         "token": "sha256:b4a9e0ee684d73224ca616fc9aa87c6977a4e8ff4f36cd29002c80815d6bd01e",
         "token_block_spans": "sha256:3da4f1679d431fac55caa945efba4f619bcf1ee2f067a6428a9b6ec25ba7cccc"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -3730,7 +3730,7 @@
         "token": "sha256:83b498bfe7456e09b3435bf4977bd5130d059eec5124f6c458b982b16e97c7e9",
         "token_block_spans": "sha256:58598948082a0d6a5102e9c2b75071e6ea272738f3bd0ae994164968e040972b"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -4629,7 +4629,7 @@
         "token": "sha256:97165a63945cfbfd0efc2e2292e75997625e0c38ac0a49e1f9f96ac84349cc48",
         "token_block_spans": "sha256:7854dfd6a29d4aca6b8841e68df12b5ebda3f1f8d24096df9b72182fdf4796a7"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -4648,7 +4648,7 @@
         "token": "sha256:6c135336ed22497b6d7ebe98e4f8b05ae8b6fc4b31dacf35a386b44fc527c343",
         "token_block_spans": "sha256:35a8b44d392fb99f7c047cfcbeed066e8461f47ab5cd474076ad085288d3458a"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -4667,7 +4667,7 @@
         "token": "sha256:b7e9291e4a9029e57d979b6e43ea2e6712d95648e03fa7c49638199315554075",
         "token_block_spans": "sha256:20ce00d670bc132499ab58568c42303a648dc2507a1fbeef580d8bdc40b9c8e6"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },
@@ -5566,7 +5566,7 @@
         "token": "sha256:7f5f03bc91d1f7bb68752dc829b25d7753f504799d50d65e5012ed6f5e2c38ed",
         "token_block_spans": "sha256:91e3c936ba4e768afeb51ddc058c4cc1d827828be08e1b80ffa80a14b4d3997f"
       },
-      "captured_at": "e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08",
+      "captured_at": "380300521e7f24762564cf188773949d70c06fd7",
       "reason": "dispatch://LINUX-3830/comment/8b1cab43-9f85-4996-80c6-e7db6005223f",
       "class": "corrected-reference"
     },

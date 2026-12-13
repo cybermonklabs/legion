@@ -1,7 +1,7 @@
 code e7542214d8e016adf2cc1cac7cdd6d0e3ce81f08
 patch 
 probe zz_shapes_probe_test.go 07e2e9a2d675f091c500bad48bafec8a7f5e53b502c8ee046e0c30b644ab77fe
-input asks.json 3feeab398fdf6b53392a3a0161533df949831575a554a21e51c3281a93973a1e
+input asks.json 7ed847a3d1e05b10dc5d2c56be7ecc7f537a9ec6002e626896daee97daaf631d
 command cd packages/envoy && GOWORK=off PMDOC_ASKS=<input> go test -count=1 -run '^TestZZAskProbe$' -v ./internal/dispatch/pmdoc/
 --- output
 code-blank-ordered-2	["a"]
@@ -12,3 +12,5 @@ control-paragraph-ordered-2	[]
 control-fenced-ordered-2	["f"]
 control-code-ordered-1	["g"]
 control-code-bullet	["h"]
+code-item-after-empty-nested-item	["j"]
+control-no-code-item-after-empty-nested-item	["k"]

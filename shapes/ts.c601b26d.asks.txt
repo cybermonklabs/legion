@@ -1,7 +1,7 @@
 code c601b26d1e08922bd904d8163aa4c53bba0059b9
 reader packages/contracts/src/dispatch-block-reader.ts 29cbb98e57153901380b63c7c1270fd20c3d5277fcb4a719fe56c7783a428df0
 probe ask-probe.ts 7994664ae5be1ec23c451343f391250adc66ea154aef22a2a3e6c8f947237562
-input asks.json 3feeab398fdf6b53392a3a0161533df949831575a554a21e51c3281a93973a1e
+input asks.json 7ed847a3d1e05b10dc5d2c56be7ecc7f537a9ec6002e626896daee97daaf631d
 command bun shapes/ask-probe.ts <the reader at code> shapes/asks.json (1.4.4)
 --- output
 code-blank-ordered-2	["a"]
@@ -12,3 +12,5 @@ control-paragraph-ordered-2	[]
 control-fenced-ordered-2	["f"]
 control-code-ordered-1	["g"]
 control-code-bullet	["h"]
+code-item-after-empty-nested-item	[]
+control-no-code-item-after-empty-nested-item	[]

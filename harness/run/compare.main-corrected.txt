@@ -1,8 +1,8 @@
 code main 49c6a355 + harness/run/main-correction.diff
 fixtures.json f5030b39f5a58f899401e755086e083e76340768b3b2333e15bb46965b65712d
-attribute-encodings.json 485a14e7a2ae311b165a105f3d54a9b813c16ab8a7339b3728e172c281345cd5
+attribute-encodings.json 9640f8ad672cbc09cd1ce1e4f6b959c5c5355b5d8e282e640fc6eef126681f21
 harness f96c92d9118892ea0eca7f9470d7b8ca488ec317da235635af4c43ee117de634
 command cd packages/envoy && GOWORK=off go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/
 --- output
-ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.405s
+ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.427s
 --- exit 0

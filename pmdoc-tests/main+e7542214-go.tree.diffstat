@@ -1,0 +1,6 @@
+ .../dispatch/pmdoc/attribute_encodings_test.go     |   72 +-
+ .../internal/dispatch/pmdoc/empty_item_guard.go    |   44 +-
+ .../internal/dispatch/pmdoc/question_blocks.go     |   19 +-
+ .../pmdoc/testdata/attribute-encodings.json        |  241 ++--
+ .../internal/dispatch/pmdoc/testdata/fixtures.json | 1163 +++++++++++++-------
+ 5 files changed, 1021 insertions(+), 518 deletions(-)
