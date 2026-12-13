@@ -3,6 +3,7 @@ package cistore
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"unique"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,21 +20,40 @@ import (
 // record whole from the bucket only where it needs more than a row: a claim and its publication
 // read it (casState, ClaimStillHeld, whose record every settlement is built from), and the line
 // that names what holds a head reads the record at the row's revision (logOwed).
+type ciRepo struct {
+	owner, repo string
+}
+
+// cachedExtra holds fields absent on almost all cached rows (non-zero verify retry backoff, or a
+// non-decimal PR number / non-40-hex SHA) so ordinary settled rows stay 128 bytes with no per-row
+// string allocations.
+type cachedExtra struct {
+	verifyRetryAt int64
+	number        string
+	sha           string
+	hasNumber     bool
+	hasSHA        bool
+}
+
 type cachedRecord struct {
-	contracts.CIHead
+	repo     unique.Handle[ciRepo]
+	Claim    *SettlementClaim
+	extra    *cachedExtra
 	Revision uint64
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
 	// no marker, and the copy drops the row for it (Store.expired).
-	stored        int64
-	Generation    uint64
-	LastEventAt   int64
-	Schema        int
-	Claim         *SettlementClaim
-	VerifiedRev   uint64
-	VerifyRetryAt int64
+	stored      int64
+	Generation  uint64
+	LastEventAt int64
+	VerifiedRev uint64
 	// snapshot is the record's State.Hash, as its bytes.
-	snapshot       [sha256.Size]byte
+	snapshot [sha256.Size]byte
+	// sha is the lowercase 40-hex commit SHA as 20 raw bytes when standard (extra == nil || !extra.hasSHA).
+	sha [20]byte
+	// number is the decimal PR number when standard (-1 for empty), or 0 when extra.hasNumber is set.
+	number         int32
+	Schema         uint16
 	SettledEmitted bool
 	Overflowed     bool
 	// ready is settlementReady of the record.
@@ -52,6 +72,67 @@ type cachedRecord struct {
 	resettled bool
 }
 
+func (r cachedRecord) head() contracts.CIHead {
+	rp := r.repo.Value()
+	return contracts.CIHead{
+		Owner:  rp.owner,
+		Repo:   rp.repo,
+		Number: r.numberString(),
+		SHA:    r.shaString(),
+	}
+}
+
+func (r cachedRecord) numberString() string {
+	if r.extra != nil && r.extra.hasNumber {
+		return r.extra.number
+	}
+	if r.number < 0 {
+		return ""
+	}
+	return strconv.FormatInt(int64(r.number), 10)
+}
+
+func (r cachedRecord) shaString() string {
+	if r.extra != nil && r.extra.hasSHA {
+		return r.extra.sha
+	}
+	return hex.EncodeToString(r.sha[:])
+}
+
+func (r cachedRecord) verifyRetryAt() int64 {
+	if r.extra == nil {
+		return 0
+	}
+	return r.extra.verifyRetryAt
+}
+
+func parseCachedNumber(s string) (int32, bool) {
+	if s == "" {
+		return -1, true
+	}
+	n, err := strconv.ParseInt(s, 10, 32)
+	if err != nil || n < 0 || strconv.FormatInt(n, 10) != s {
+		return 0, false
+	}
+	return int32(n), true
+}
+
+func parseCachedSHA(s string) ([20]byte, bool) {
+	var out [20]byte
+	if len(s) != 40 {
+		return out, false
+	}
+	if _, err := hex.Decode(out[:], []byte(s)); err != nil {
+		return out, false
+	}
+	for i := range len(s) {
+		if s[i] >= 'A' && s[i] <= 'F' {
+			return out, false
+		}
+	}
+	return out, true
+}
+
 // cachedOf is the row of st, the record at revision. It spells the snapshot in hex only for a
 // record that holds a snapshot to compare it with (VerifyStopped, SettledHash).
 func cachedOf(st State, revision uint64) cachedRecord {
@@ -60,25 +141,36 @@ func cachedOf(st State, revision uint64) cachedRecord {
 	if st.VerifyStopped != "" || st.SettledHash != "" {
 		hash = hex.EncodeToString(snapshot[:])
 	}
-	head := st.head()
-	head.Owner = unique.Make(head.Owner).Value()
-	head.Repo = unique.Make(head.Repo).Value()
+	num, numOK := parseCachedNumber(st.Number)
+	sha, shaOK := parseCachedSHA(st.SHA)
+	var extra *cachedExtra
+	if st.VerifyRetryAt != 0 || !numOK || !shaOK {
+		extra = &cachedExtra{
+			verifyRetryAt: st.VerifyRetryAt,
+			number:        st.Number,
+			sha:           st.SHA,
+			hasNumber:     !numOK,
+			hasSHA:        !shaOK,
+		}
+	}
 	return cachedRecord{
-		CIHead:         head,
+		repo:           unique.Make(ciRepo{owner: st.Owner, repo: st.Repo}),
+		Claim:          st.Claim,
+		extra:          extra,
 		Revision:       revision,
 		Generation:     st.Generation,
 		LastEventAt:    st.LastEventAt,
+		VerifiedRev:    st.VerifiedRev,
+		snapshot:       snapshot,
+		sha:            sha,
+		number:         num,
+		Schema:         uint16(st.Schema),
 		SettledEmitted: st.SettledEmitted,
 		Overflowed:     st.Overflowed,
-		Schema:         st.Schema,
-		Claim:          st.Claim,
-		VerifiedRev:    st.VerifiedRev,
-		VerifyRetryAt:  st.VerifyRetryAt,
 		ready:          settlementReady(st),
 		waiting:        waitsOnAnEnd(st) && st.Webhook,
 		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hash,
 		resettled:      resettles(st.SettledHash, hash),
-		snapshot:       snapshot,
 	}
 }
 

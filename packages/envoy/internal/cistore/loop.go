@@ -304,10 +304,11 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		// The settlement episode was given up unanswered (giveUp, Writer.RetireVerify): the next
 		// starts once its backoff runs out, and after a give-up for good only a change of the
 		// record, a clear of the stop among them (Writer.ClearVerifyStop), starts one.
-		if st.VerifyRetryAt == 0 {
+		retryAt := st.verifyRetryAt()
+		if retryAt == 0 {
 			return reasonIdle, 0
 		}
-		return reasonRetry, st.VerifyRetryAt
+		return reasonRetry, retryAt
 	}
 	if !st.ready {
 		if at := heldLineAt(st); now < at {
@@ -627,11 +628,12 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 // whole (logHeld) or not (logOwed's record_unread). The record read at the row's revision is the
 // one the row was made from, so its head, generation and overflow are the row's.
 func (line owedLine) headFields() []slog.Attr {
+	head := line.row.head()
 	return []slog.Attr{
-		slog.String("owner", line.row.Owner),
-		slog.String("repo", line.row.Repo),
-		slog.String("number", line.row.Number),
-		slog.String("sha", line.row.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.Uint64("generation", line.row.Generation),
 		slog.Bool("overflowed", line.row.Overflowed),
 		slog.Bool("legacy", line.mark.legacy),
@@ -721,7 +723,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 		if cached.Claim.ownBasis() && cached.Claim.Verify == (store.verify && !cached.resettled) && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
 			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
 			if err != nil {
-				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.shaString()))
 				return
 			}
 			if taken {
@@ -736,7 +738,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 		claimGeneration := cached.Claim.Generation
 		reclaimed, err := store.ReclaimSettlement(key, claimGeneration, staleBefore)
 		if err != nil {
-			logger.Warn("checks reclaim failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+			logger.Warn("checks reclaim failed", slog.String("error", err.Error()), slog.String("sha", cached.shaString()))
 			return
 		}
 		if !reclaimed {
@@ -746,7 +748,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 
 	state, claimed, err := store.ClaimSettlement(key, hash, cached.Generation, now, debounce)
 	if err != nil {
-		logger.Warn("checks claim failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+		logger.Warn("checks claim failed", slog.String("error", err.Error()), slog.String("sha", cached.shaString()))
 		return
 	}
 	if !claimed {

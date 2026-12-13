@@ -191,7 +191,8 @@ func claimLive(claim *SettlementClaim, now int64, debounce time.Duration) bool {
 // observation having changed it since, and the give-up's backoff has not run out (VerifyRetryAt),
 // or the give-up is for good (VerifyRetryAt zero).
 func verifyStopped(r cachedRecord, now int64) bool {
-	return r.stopped && (r.VerifyRetryAt == 0 || now < r.VerifyRetryAt)
+	retryAt := r.verifyRetryAt()
+	return r.stopped && (retryAt == 0 || now < retryAt)
 }
 
 // verifyBackoffAfter is how long no listener claims a head after the stops-th give-up in a row of
@@ -818,7 +819,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	if !claimLive(st.Claim, now, z.debounce) {
 		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
 		if err != nil {
-			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.SHA), slog.String("error", err.Error()))
+			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.shaString()), slog.String("error", err.Error()))
 			wait.retryAt = now + authorizationRetry.Milliseconds()
 			z.keepWait(key, wait)
 			return
@@ -830,7 +831,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		wait.claimedAt, retaken = claimedAt, true
 	}
 	if wait.requested == 0 {
-		z.ask(logger, key, st.CIHead, now, wait)
+		z.ask(logger, key, st.head(), now, wait)
 		return
 	}
 	if !st.ready {
@@ -838,12 +839,12 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		// the claim is let go rather than asked about for ever.
 		z.dropWait(key, wait)
 		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
-			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
+			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.shaString()))
 		}
 		return
 	}
 	wait.retryAt = 0
-	if st.VerifiedRev >= wait.requested && z.authorize(pub, logger, key, st.SHA, wait, now) {
+	if st.VerifiedRev >= wait.requested && z.authorize(pub, logger, key, st.shaString(), wait, now) {
 		return
 	}
 	// No answer yet, or one the bucket refuses whatever the cache said (an answer of another stream
@@ -860,19 +861,20 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	held, err := z.store.requestHeld(key)
 	if err != nil {
 		logger.Warn("checks verify request not read",
-			slog.String("sha", st.SHA), slog.Uint64("request", wait.requested), slog.String("error", err.Error()))
+			slog.String("sha", st.shaString()), slog.Uint64("request", wait.requested), slog.String("error", err.Error()))
 	} else if !held {
-		if !z.authorize(pub, logger, key, st.SHA, wait, now) {
+		if !z.authorize(pub, logger, key, st.shaString(), wait, now) {
 			z.giveUp(logger, key, st, wait, now, "Dispatch deleted the verify request unanswered")
 		}
 		return
 	}
 	wait.timeouts++
+	head := st.head()
 	fields := []slog.Attr{
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.Uint64("request", wait.requested),
 		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
@@ -884,7 +886,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	if !retaken {
 		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
 		if err != nil {
-			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.SHA), slog.String("error", err.Error()))
+			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.shaString()), slog.String("error", err.Error()))
 		} else if !refreshed {
 			z.dropWait(key, wait)
 			return
@@ -931,7 +933,7 @@ func (z *summarizer) authorize(pub Publisher, logger *logging.Logger, key, sha s
 func (z *summarizer) giveUp(logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
-		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
+		logger.Warn("checks verify give-up not written", slog.String("sha", st.shaString()), slog.String("error", err.Error()))
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 		return
@@ -944,11 +946,12 @@ func (z *summarizer) giveUp(logger *logging.Logger, key string, st cachedRecord,
 	if stopped.VerifyRetryAt != 0 {
 		next = "in " + (time.Duration(stopped.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
 	}
+	head := st.head()
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.String("reason", reason),
 		slog.Uint64("request", wait.requested),
 		slog.Uint64("verified", st.VerifiedRev),

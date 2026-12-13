@@ -204,7 +204,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 	if now >= ask.nextAt {
 		ask.asks++
 		ask.nextAt = now + readAskAfter(ask.asks).Milliseconds()
-		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.CIHead, asks: ask.asks})
+		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.head(), asks: ask.asks})
 	}
 	z.reads[key] = ask
 	z.queue.set(key, ask.nextAt)

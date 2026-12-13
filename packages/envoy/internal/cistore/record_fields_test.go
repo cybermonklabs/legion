@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -619,5 +620,57 @@ func TestRecordMetadataLeavesTheSnapshotUnchanged(t *testing.T) {
 	st.SettledHash = before
 	if st.Hash() != before {
 		t.Fatal("the saved settled hash moved the snapshot")
+	}
+}
+
+func TestCachedRecordRoundTripsStandardAndFallbackHeads(t *testing.T) {
+	t.Parallel()
+	if got := unsafe.Sizeof(cachedRecord{}); got > 128 {
+		t.Fatalf("sizeof(cachedRecord) = %d B, want <= 128 B so SwissMap stores rows inline", got)
+	}
+	for _, tc := range []struct {
+		name      string
+		state     State
+		wantExtra bool
+	}{
+		{
+			name:      "standard PR and lowercase 40-hex SHA",
+			state:     State{Owner: "theorem-labs", Repo: "legion", Number: "7752", SHA: "0123456789abcdef0123456789abcdef01234567"},
+			wantExtra: false,
+		},
+		{
+			name:      "empty PR number",
+			state:     State{Owner: "theorem-labs", Repo: "legion", Number: "", SHA: "0123456789abcdef0123456789abcdef01234567"},
+			wantExtra: false,
+		},
+		{
+			name:      "leading-zero PR number falls back without loss",
+			state:     State{Owner: "o", Repo: "r", Number: "01", SHA: "0123456789abcdef0123456789abcdef01234567"},
+			wantExtra: true,
+		},
+		{
+			name:      "uppercase hex SHA falls back without loss",
+			state:     State{Owner: "o", Repo: "r", Number: "42", SHA: "ABCDEF0123456789abcdef0123456789abcdef01"},
+			wantExtra: true,
+		},
+		{
+			name:      "non-hex short SHA and non-zero retry backoff",
+			state:     State{Owner: "o", Repo: "r", Number: "abc", SHA: "short-sha", VerifyRetryAt: 123456789},
+			wantExtra: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			row := cachedOf(tc.state, 9)
+			if (row.extra != nil) != tc.wantExtra {
+				t.Fatalf("row.extra != nil is %t, want %t", row.extra != nil, tc.wantExtra)
+			}
+			if got := row.head(); got != tc.state.head() {
+				t.Fatalf("head() = %+v, want %+v", got, tc.state.head())
+			}
+			if got := row.verifyRetryAt(); got != tc.state.VerifyRetryAt {
+				t.Fatalf("verifyRetryAt() = %d, want %d", got, tc.state.VerifyRetryAt)
+			}
+		})
 	}
 }
