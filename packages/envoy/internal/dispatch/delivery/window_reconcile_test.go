@@ -81,13 +81,14 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 }
 
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
-// the open pull request list, which answers pulls, and the direct read, which answers direct by number
-// and null with a NOT_FOUND error for a number it lacks, as GitHub answers a pull request it
-// refuses, or refuses as a whole while directRefused. The queue, list and direct reads answer the
-// repository's nameWithOwner as spelling, the setting's spelling where it is empty. A REST read of
-// a pull request, which only the repair of a missing head row makes, answers rest by number and
-// 404 for a number it lacks. It fails the test on a query that asks for a check rollup, and on a
-// read of reviews that does not ask for the writers' alone.
+// the open pull request list, which answers pulls, and the direct read, which answers direct by number,
+// null with no error for a number direct holds as nil, and null with a NOT_FOUND error for a number
+// it lacks, as GitHub answers a pull request it refuses, or refuses as a whole while directRefused.
+// The queue, list and direct reads answer the repository's nameWithOwner as spelling, the
+// setting's spelling where it is empty. A REST read of a pull request, which only the repair of a
+// missing head row makes, answers rest by number and 404 for a number it lacks. It fails the test
+// on a query that asks for a check rollup, and on a read of reviews that does not ask for the
+// writers' alone.
 //
 // It answers reviews as GitHub does (windowWritersOnly): a read of reviews with writersOnly:true
 // leaves out every review of an account in readers, which cannot write to the repository. A
@@ -150,6 +151,11 @@ type windowTestGitHub struct {
 	// requestID, when set, is the request id each INTERNAL refusal asks to be quoted, as GitHub's
 	// does.
 	requestID string
+	// initialReads counts each pull request's first reads of a pass by number: each node of a page
+	// of the list that the window reads from the list (windowListRead), and each number a query of
+	// aliased pull requests asks for (a direct read, or a read of stale mergeability), answered or
+	// refused. A further page of reviews and a REST read of a head row count as none.
+	initialReads map[int]int
 }
 
 // internal is the message of the fake's INTERNAL refusal of a query. The caller holds mu.
@@ -217,7 +223,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	seedWindowHead(t, ctx, pool, "acme/widgets", 7, "main")
 	fake := newFakeGitHub(t)
 	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}, rest: map[int]map[string]any{},
-		restRead: map[string]int{}, app: fake}
+		restRead: map[string]int{}, initialReads: map[int]int{}, app: fake}
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
 			Query     string         `json:"query"`
@@ -304,7 +310,11 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			end := min(start+100, len(state.pulls))
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
-				nodes[i] = windowWritersPull(body.Query, pull, state.readers)
+				node := windowWritersPull(body.Query, pull, state.readers)
+				if number, read := windowListRead(node); read {
+					state.initialReads[number]++
+				}
+				nodes[i] = node
 			}
 			if state.stackRefused && len(nodes) > 0 {
 				refused := maps.Clone(nodes[0].(map[string]any))
@@ -316,12 +326,16 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 		case state.directRefused:
 			state.directReads++
+			for _, n := range windowAliasNumbers(body.Variables) {
+				state.initialReads[n]++
+			}
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
 			return
 		default:
 			state.directReads++
 			repository := map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables)}
 			for i, n := range windowAliasNumbers(body.Variables) {
+				state.initialReads[n]++
 				alias := fmt.Sprintf("p%d", i)
 				if state.omitDirect[n] {
 					continue
@@ -583,6 +597,20 @@ func windowAliasNumbers(variables map[string]any) []int {
 		}
 		numbers = append(numbers, int(n))
 	}
+}
+
+// windowListRead is the number of node, a pull request of a page of the list the fake answered,
+// and whether the window reads it from the list (readOpen): one that holds an approval or a further
+// page of its reviews.
+func windowListRead(node map[string]any) (int, bool) {
+	number, _ := node["number"].(int)
+	reviews, _ := node["latestOpinionatedReviews"].(map[string]any)
+	page, _ := reviews["pageInfo"].(map[string]any)
+	nodes, _ := reviews["nodes"].([]any)
+	return number, page["hasNextPage"] == true || slices.ContainsFunc(nodes, func(node any) bool {
+		review, _ := node.(map[string]any)
+		return review["state"] == "APPROVED"
+	})
 }
 
 // A stacked pull request whose events never said so: #9's base is #8's branch, and the list

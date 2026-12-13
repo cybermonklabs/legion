@@ -1106,8 +1106,8 @@ func TestAPullRequestWhoseReviewsAreUnreadIsNotJudged(t *testing.T) {
 // #1's verdict waits on #2's. Each row leaves facts of #2 unread with their answers: the lines of
 // #1 and, where #2 is a subject of the window, of #2 name the fact that decides #2's readiness and
 // that fact's answer alone, cut at 200 characters, and the titles name the fact alone. Negative
-// control: a judge that names "the state of #2", or shows the answer of #2's checks beside its
-// reviews, fails its row.
+// control: a judge that names "the state of #2", or shows the answer of one fact of #2 beside
+// another, fails its row.
 func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1134,6 +1134,9 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		{"its reviews and its checks, for two answers", []string{mergewindow.UnreadChecks, mergewindow.UnreadReviews},
 			map[string]string{mergewindow.UnreadReviews: reviews, mergewindow.UnreadChecks: checks}, nil,
 			"the reviews of #2", reviews, checks, []int{1, 2}},
+		{"its checks, beside an answer of its reviews alone", []string{mergewindow.UnreadChecks},
+			map[string]string{mergewindow.UnreadReviews: reviews}, nil,
+			"the checks of #2 at h2", "", reviews, []int{1, 2}},
 		{"its stack, off the default branch", []string{mergewindow.UnreadStack}, map[string]string{mergewindow.UnreadStack: stack},
 			func(p *mergewindow.PullRequest) { p.BaseRef = "feature" }, "the stack of #2", stack, "", []int{1, 2}},
 		// With no approval #2 is no subject of the window, and holds #1 by its queue place alone.

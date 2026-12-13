@@ -9,7 +9,8 @@ body: |-
   reviews, checks, stack, queue place or approval check) in its title, and names in its summary
   the answer of the read that left it unread, GitHub's own or the read's failure, cut at 200
   characters. Missing CI records and failed head-row repairs name their checks or state reason.
-  An answering event clears the stored reason so it cannot reappear after a later head move.
+  An answering event or read from either build in a rolling release clears the stored reason so
+  it cannot reappear after a later head move. An answered checks row clears only its head's reason.
   A give-way summary keeps the repository's unread-since text first and adds the unread facts
   and reasons, without changing its success conclusion or title. Each pass and each refresh
   logs one WARN line for each pull request it left a fact of unread, with the repository, the

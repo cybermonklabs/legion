@@ -17,9 +17,34 @@
 -- The column is nullable with no default and no check, so the ALTER writes only the catalog.
 -- It reads and rewrites no rows. The migration holds the table lock through commit.
 -- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
--- The release before this one names its own columns of the table in every write, so it serves on
--- this schema and leaves the column as it is. A fact it marks unread can then show the answer a
--- read of this release recorded for the same fact earlier, until a read of this release writes the
--- fact again; it never shows an answer against another fact.
+--
+-- The release before this one names its own columns in every write, so it serves on this schema,
+-- and it edits unread without unread_causes. The trigger pull_request_window_unread_causes makes
+-- the edit that release leaves out. When an update of unread leaves unread_causes as it was, the
+-- trigger takes out the answer of each fact the update adds to unread or takes out of it. It keeps
+-- the answer of each fact the update leaves as it was, every checks@<head> reason, and a null.
+-- So once that release answers a fact, a later mark of the fact by that release shows no answer
+-- an earlier read gave, at the same head or after a head move.
+-- A write of this release edits both columns (delivery.unreadSet), and an answer stands only
+-- beside its fact's mark. So where its edit leaves unread_causes as it was, it gave no fact a new
+-- answer, and the trigger takes out nothing that the edit kept.
+-- That release answers a head's checks without a write of this table:
+-- 20261213070000_pull_request_window_checks_cause takes that head's reason out.
 alter table pull_request_window_facts
     add column unread_causes jsonb;
+
+create function pull_request_window_unread_causes() returns trigger language plpgsql as $$
+begin
+    if new.unread_causes is not null
+       and new.unread_causes is not distinct from old.unread_causes then
+        new.unread_causes := old.unread_causes - array(
+            select k from jsonb_object_keys(old.unread_causes) k
+            where (k = any(old.unread)) <> (k = any(new.unread))
+        );
+    end if;
+    return new;
+end;
+$$;
+
+create trigger pull_request_window_unread_causes before update of unread on pull_request_window_facts
+    for each row execute function pull_request_window_unread_causes();

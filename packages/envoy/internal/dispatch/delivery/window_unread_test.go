@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -147,6 +148,17 @@ func windowUnreadWays() []windowUnreadWay {
 				mergewindow.UnreadReviews: "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 21.",
 			},
 			answer: func(fake *windowTestGitHub, _ *windowTestCI) { fake.direct[21] = windowTestPull(21, "main") }},
+		{name: "a direct read GitHub answers null for with no error", number: 23,
+			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 23, "main")
+				recordWindowApproval(t, r, "bob", 23, 23)
+				fake.direct[23] = nil
+			},
+			facts: map[string]string{
+				mergewindow.UnreadState:   "GitHub answered no pull request",
+				mergewindow.UnreadReviews: "GitHub answered no pull request",
+			},
+			answer: func(fake *windowTestGitHub, _ *windowTestCI) { fake.direct[23] = windowTestPull(23, "main") }},
 		{name: "a stack GitHub refuses", number: 22,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 22, "main")
@@ -315,6 +327,147 @@ func windowReadinessOf(t *testing.T, r *WindowReconcile, number int) mergewindow
 		}
 	}
 	return mergewindow.Ready(pr, nil, mergewindow.ApprovalCheck{})
+}
+
+// The preceding release's own statements, which edit unread without unread_causes: a current
+// writer edits both, so it would hide a missing database repair while both releases serve.
+func precedingReadyForReview(t *testing.T, r *WindowReconcile, number int, head string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
+		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false`,
+		"acme/widgets", number, head, []string{"state"}); err != nil {
+		t.Fatalf("the earlier build's lock of #%d's facts: %v", number, err)
+	}
+	if _, err := tx.Exec(ctx, `
+			with stamp as materialized (select clock_timestamp() as written_at)
+			update pull_request_window_facts f
+			set head_sha = case when $3 <> '' then $3 else f.head_sha end,
+				draft = coalesce($4, f.draft),
+				cross_repository = coalesce($5, f.cross_repository),
+				stack_head = case when $6 then $3 else f.stack_head end,
+				stack_base = case when $6 then $7 else f.stack_base end,
+				stack_number = case when $6 then $8 else f.stack_number end,
+				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
+				event_at = greatest(f.event_at, $10),
+				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
+					then null else f.closed_head end,
+				updated_at = stamp.written_at,
+				unread = array(select distinct u from unnest(f.unread || '{}'::text[]) u where not (u = any($11::text[])) order by u)
+			from stamp
+			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
+		"acme/widgets", number, head, new(false), (*bool)(nil), false, "main", (*int)(nil), (*string)(nil), (*time.Time)(nil),
+		[]string{"state"}, false); err != nil {
+		t.Fatalf("the earlier build's ready_for_review of #%d: %v", number, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func precedingMarkUnread(t *testing.T, r *WindowReconcile, number int, facts ...string) {
+	t.Helper()
+	ctx := t.Context()
+	var started time.Time
+	if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var older bool
+	if err := tx.QueryRow(ctx, `
+		select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,
+		"acme/widgets", number, started).Scan(&older); err != nil {
+		t.Fatal(err)
+	}
+	if !older {
+		t.Fatalf("the earlier build's mark of #%d was fenced off before its write", number)
+	}
+	tag, err := tx.Exec(ctx, `
+			update pull_request_window_facts set unread = array(select distinct u from unnest(unread || $3::text[]) u where not (u = any($4::text[])) order by u), updated_at = now()
+			where repo = $1 and number = $2`, "acme/widgets", number, facts, []string{})
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the earlier build's mark of #%d's %v: %d rows, %v", number, facts, tag.RowsAffected(), err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func precedingChecksAnswer(t *testing.T, r *WindowReconcile, number int, head string) {
+	t.Helper()
+	ctx := t.Context()
+	view := cistore.SummaryOf(windowGreenRecord)
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	tag, err := tx.Exec(ctx, `
+		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+		on conflict (repo, number, head_sha) do nothing`, "acme/widgets", number, head, encoded, view.FailedChecks())
+	if err != nil {
+		t.Fatalf("the earlier build's insert of #%d's checks at %s: %v", number, head, err)
+	}
+	if tag.RowsAffected() == 0 {
+		var raw []byte
+		var unread bool
+		if err := tx.QueryRow(ctx, `
+		select settlement, unread from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, "acme/widgets", number, head).Scan(&raw, &unread); err != nil {
+			t.Fatal(err)
+		}
+		if !unread {
+			t.Fatalf("#%d's checks at %s are read: the earlier build writes such a row again only for a changed view", number, head)
+		}
+		if _, err := tx.Exec(ctx, `
+		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+		where repo = $1 and number = $2 and head_sha = $3`, "acme/widgets", number, head, encoded, view.FailedChecks()); err != nil {
+			t.Fatalf("the earlier build's answer of #%d's checks at %s: %v", number, head, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head string) {
+	t.Helper()
+	var started time.Time
+	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := r.pool.Exec(t.Context(), `
+			update pull_request_window_checks set unread = true
+			where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
+		"acme/widgets", number, head, started)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the earlier build's mark of #%d's checks at %s: %d rows, %v", number, head, tag.RowsAffected(), err)
+	}
+}
+
+func storedUnreadCause(t *testing.T, r *WindowReconcile, number int, key string) *string {
+	t.Helper()
+	var cause *string
+	if err := r.pool.QueryRow(t.Context(), `
+		select unread_causes->>$2 from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, number, key).Scan(&cause); err != nil {
+		t.Fatal(err)
+	}
+	return cause
 }
 
 func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
@@ -563,6 +716,70 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			t.Errorf("readiness after the later head move = %+v, want unread state with no earlier failure", ready)
 		}
 	})
+	t.Run("an earlier build's answer, a head move and its mark again show no earlier answer", func(t *testing.T) {
+		t.Parallel()
+		ways := windowUnreadWays()
+		way := ways[slices.IndexFunc(ways, func(w windowUnreadWay) bool { return w.name == "a direct read GitHub answers no pull request for" })]
+		r, _, _, _ := way.start(t)
+		way.leave(t, r)
+		const notFound = "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 21."
+		if ready := windowReadinessOf(t, r, 21); ready.Cause != notFound {
+			t.Fatalf("state readiness before the earlier build's answer = %+v, want %q", ready, notFound)
+		}
+		precedingReadyForReview(t, r, 21, "head-21")
+		if cause := storedUnreadCause(t, r, 21, mergewindow.UnreadState); cause != nil {
+			t.Errorf("the earlier build's answer of the state kept its failure: %q", *cause)
+		}
+		if facts := windowOpenFactsOf(t, r, 21); slices.Contains(facts.Unread, mergewindow.UnreadState) || facts.UnreadCauses[mergewindow.UnreadReviews] != notFound {
+			t.Errorf("after the earlier build's answer of the state = %+v, want the state read and the reviews unread for %q", facts, notFound)
+		}
+		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: 21, HeadSHA: "head-21b", HeadRef: "branch-21", BaseRef: "main", State: "open",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ready := windowReadinessOf(t, r, 21); ready.Unread != "the state of #21 at head-21" || ready.Cause != "" {
+			t.Errorf("readiness after the head move = %+v, want the state unread with no earlier failure", ready)
+		}
+		precedingMarkUnread(t, r, 21, mergewindow.UnreadState, mergewindow.UnreadReviews)
+		if ready := windowReadinessOf(t, r, 21); ready.Unread != "the state of #21 at head-21" || ready.Cause != "" {
+			t.Errorf("readiness after the earlier build's mark again = %+v, want the state unread with no earlier failure", ready)
+		}
+		if facts := windowOpenFactsOf(t, r, 21); facts.UnreadCauses[mergewindow.UnreadState] != "" || facts.UnreadCauses[mergewindow.UnreadReviews] != notFound {
+			t.Errorf("answers after the earlier build's mark again = %v, want the reviews' alone, %q", facts.UnreadCauses, notFound)
+		}
+		precedingReadyForReview(t, r, 24, "head-24")
+		precedingMarkUnread(t, r, 24, mergewindow.UnreadState)
+		var none bool
+		if err := r.pool.QueryRow(t.Context(), `select unread_causes is null from pull_request_window_facts where repo = 'acme/widgets' and number = 24`).Scan(&none); err != nil {
+			t.Fatal(err)
+		}
+		if !none {
+			t.Error("the earlier build's writes of a facts row it made recorded answers, want none")
+		}
+	})
+	for _, name := range []string{"a CI record read that fails without a checks row", "a CI record read that fails with a checks row"} {
+		t.Run("an earlier build's answer of the checks after "+name+" and its mark again show no earlier reason", func(t *testing.T) {
+			t.Parallel()
+			ways := windowUnreadWays()
+			way := ways[slices.IndexFunc(ways, func(w windowUnreadWay) bool { return w.name == name })]
+			r, _, _, _ := way.start(t)
+			way.leave(t, r)
+			const failed = "the read of its head's CI record failed: the CI record could not be read"
+			precedingChecksAnswer(t, r, 7, "head-7b")
+			if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != failed {
+				t.Errorf("readiness after the earlier build's answer at another head = %+v, want head-7's checks unread for %q", ready, failed)
+			}
+			precedingChecksAnswer(t, r, 7, "head-7")
+			if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause != nil {
+				t.Errorf("the earlier build's answer of the checks at head-7 kept the failure: %q", *cause)
+			}
+			precedingChecksMark(t, r, 7, "head-7")
+			if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != "" {
+				t.Errorf("readiness after the earlier build's mark again = %+v, want the checks unread with no earlier reason", ready)
+			}
+		})
+	}
 }
 
 // A complete pass whose reads GitHub answers reads again each fact of an open pull request that an
@@ -571,10 +788,14 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 // approval or a queue place, left out of GitHub's list where the way is a direct read's. Beside
 // them: the unread reviews of a pull request that holds neither, which the retained reads take
 // by that mark alone; and a pull request whose list read, or whose direct read in the same batch,
-// fails in that pass, which leaves the others to be read. Negative controls: dropping the arm of
+// fails in that pass, which leaves the others to be read. The pass reads each pull request once,
+// from the list or directly (windowTestGitHub.initialReads): a listed one whose read fails, which
+// leaves its reviews unread and so retained, gets no direct read; a further page of its reviews and
+// the REST read that repairs a head row are no second read. Negative controls: dropping the arm of
 // unread reviews from the retained reads fails the row of a pull request with neither; a pass that
 // returns at a listed read's failure, or a direct read that stops at one pull request's failure,
-// fails its neighbour's row.
+// fails its neighbour's row; a list that leaves a pull request whose read failed out of the numbers
+// it read fails the row of #26 by its count, since GitHub answers its direct read as its list did.
 func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	t.Parallel()
 	priorReadAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -613,7 +834,8 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			prepare: direct.prepare, facts: direct.facts,
 			answer: func(fake *windowTestGitHub, ci *windowTestCI) {
 				direct.answer(fake, ci)
-				fake.pulls = append(fake.pulls, withReviewPage(windowTestPull(26, "main"), map[string]any{"hasNextPage": true, "endCursor": "page-0"}))
+				listed := withReviewPage(windowTestPull(26, "main"), map[string]any{"hasNextPage": true, "endCursor": "page-0"})
+				fake.pulls, fake.direct[26] = append(fake.pulls, listed), listed
 				fake.reviewsRefused = true
 			}}, failing: 26},
 		row{windowUnreadWay: windowUnreadWay{name: "a direct read's pull request after one in its batch whose read fails", number: 21,
@@ -641,11 +863,23 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			}
 			fake.mu.Lock()
 			row.answer(fake, ci)
+			clear(fake.initialReads)
 			fake.mu.Unlock()
 			seedPriorReadAt(t, r)
 			err := r.Pass(t.Context())
 			if (err != nil) != (row.failing != 0) {
 				t.Fatalf("the pass whose reads GitHub answers = %v; want an error only for #%d's read", err, row.failing)
+			}
+			fake.mu.Lock()
+			reads := maps.Clone(fake.initialReads)
+			fake.mu.Unlock()
+			for number, n := range reads {
+				if n > 1 {
+					t.Errorf("the pass read #%d %d times from the list and directly, want once", number, n)
+				}
+			}
+			if row.failing != 0 && reads[row.failing] != 1 {
+				t.Errorf("the pass read #%d, whose read fails, %d times from the list and directly, want once", row.failing, reads[row.failing])
 			}
 			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
 			if err != nil {
