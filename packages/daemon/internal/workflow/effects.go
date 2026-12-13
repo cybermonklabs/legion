@@ -1909,8 +1909,11 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 	return text + at.owners
 }
 
-// A forward start already carries earlier reports in its standing; a return still needs
-// the failed later step's report. The scoped issue names the task and its step after the move.
+// deploymentReportInStanding says whether the standing of the start of issue, the copy scoped to its
+// task after the move (TaskScope.issue), already names handoff's report: handoff is of a step of that
+// task, and the task's own running step at issue's phase stands after it, so reportsBefore names it. A
+// return to an earlier step, a step of another task, an unscoped issue and a row of no step answer
+// false, and startReport names the report itself.
 func deploymentReportInStanding(issue record.Issue, handoff record.PhaseRow) bool {
 	if handoff.StepTask == "" || handoff.StepTask != issue.ViewTask || handoff.StepPlace <= 0 {
 		return false
@@ -1981,8 +1984,9 @@ func sentence(s string) string {
 	return s + "."
 }
 
-// Both the standing and a return carry deployment reports; sharing their formatter keeps
-// verdicts and summaries consistent.
+// deploymentStepReport is the report of a step of a role the deployment defines, which writes no
+// handoff record: ` Step <place> (<step>) reported: <verdict>.`, then its summary as a sentence where
+// it has one. The standing (reportsBefore) and a start's report (startReport) both write it.
 func deploymentStepReport(place int, step, verdict, summary string) string {
 	text := fmt.Sprintf(" Step %d (%s) %s: %s.", place, step, reportedLabel, verdict)
 	if summary = strings.TrimSpace(summary); summary != "" {

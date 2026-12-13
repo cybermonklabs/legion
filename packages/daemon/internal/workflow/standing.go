@@ -624,8 +624,17 @@ func stepsLine(words []string, besideMerge bool) string {
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
-// Deployment roles all run as phase.Step, so the phase cannot identify their report.
-// StepRowOf keeps repeated roles tied to their task and step across returns.
+// reportsBefore is one report line for each step of w's task before the step at place. A step of
+// Legion's own roles is ` Step <j> (<step>) reported: <word> version <v>.`, the handoff record its
+// completion named, which `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role
+// the deployment defines writes no record, so its line is its verdict and summary
+// (deploymentStepReport). Each step is named as its plan writes it, its word of words (plan.Words), and
+// its role is the one its stored step names: every role the deployment defines runs as phase.Step,
+// which names no role. Its report is that role's row of the task's step at its place
+// (record.StepRowOf, which reads a role's row of no step, written before the plan's rows, as the step's
+// until the step's own row stands), so a later start reads that step's report and not another step's
+// or another task's newer report of the same role. A step with no report yet has no line, and neither
+// has the owner's acceptance, which writes no report.
 func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) string {
 	var text strings.Builder
 	for j := 1; j < place; j++ {

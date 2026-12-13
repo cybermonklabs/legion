@@ -395,6 +395,11 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
+// Each earlier report is the row of its own task and step: the reviewer of task a, at a start and a
+// resume, names task a's two checker steps once each, and neither task b's newer checker report nor a
+// checker row of no step. A report is left out of a start only where its own task's standing names it:
+// task a's linter fails at step 3 and returns the task to step 2 while task b stands at its step 4, and
+// the returned start still names the linter's report.
 func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing, ViewTask: "a",
@@ -432,6 +437,20 @@ func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
 			}
 		}
 		lacks(t, "reviewer's "+tc.name, tc.text, "Another task's report.", "The legacy role report.", "reported: fail.")
+	}
+
+	returned := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Step, ViewTask: "a",
+		Running: []record.RunningStep{
+			{Task: "a", Place: stepPlace(2), Role: "checker", Phase: phase.Step},
+			{Task: "b", Place: stepPlace(4), Role: "critic", Phase: phase.Step},
+		}}
+	failed := record.PhaseRow{Role: "linter", StepTask: "a", StepPlace: 3, Verdict: "fail", Summary: "The linter found a gap."}
+	report, err := startReport(returned, failed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := " Step 3 (linter) reported: fail. The linter found a gap."; strings.Count(report, want) != 1 {
+		t.Fatalf("the returned checker's report = %q, want it to name %q once: task b's later step is no part of task a's standing", report, want)
 	}
 }
 

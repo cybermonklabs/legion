@@ -168,6 +168,10 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	}
 }
 
+// In `implementer checker linter reviewer`, each later step's task names every earlier step's report.
+// The linter's, before it completes, names the implementer's handoff record and the checker's verdict
+// and summary. The reviewer's, at its start and at a resume, names the checker's report two steps back
+// and the linter's, each once, with the implementer's record as before.
 func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -194,6 +198,7 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 
 	for _, resumed := range []bool{false, true} {
 		if resumed {
+			before := len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer))
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, root.Key)
 				if err != nil {
@@ -201,6 +206,9 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 				}
 				return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
 			})
+			if after := len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer)); after != before+1 {
+				t.Fatalf("the reviewer's starts after the resume = %d, want one more than %d: the resume wrote no start of its own", after, before)
+			}
 		}
 		told := lastStart(t, pool, root.Key, claim.RoleReviewer)
 		checker := " Step 2 (checker) reported: pass. Checker verified the rollback path."
@@ -220,6 +228,10 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 	}
 }
 
+// The checker's fail returns the task to the implementer, whose task names the failed report. After the
+// implementer, the checker and the linter run again and pass, the reviewer's task names the new
+// verdicts and summaries once each and nothing of the failed attempt. The first assertion is the fail
+// that this four-step replacement needs, not a second test of the return report.
 func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
