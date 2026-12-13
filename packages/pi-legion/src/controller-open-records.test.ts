@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { HANDOFF_PROMPT, userTextMessage } from "@legion/pi-shared/context-request";
 import { foldReducer } from "@legion/pi-shared/session-reducers";
 import {
+  controllerRecordsReducer,
   FIRST_READ_LOOKBACK_MS,
   REQUEST_LABEL,
   REREAD_ENTRY,
@@ -9,7 +10,6 @@ import {
   type RecordsClient,
   type RecordsRead,
   type RereadMemory,
-  controllerRecordsReducer,
   readOpenRecords,
   rereadRecords,
   rereadText,

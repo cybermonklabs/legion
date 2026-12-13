@@ -65,8 +65,8 @@ import type {
   ZodStringProperty,
 } from "@legion/pi-shared/pi-types";
 import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
-import { foldReducer } from "@legion/pi-shared/session-reducers";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
+import { foldReducer } from "@legion/pi-shared/session-reducers";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
   STALL_EXIT_CODE,

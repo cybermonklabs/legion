@@ -585,8 +585,7 @@ export function controllerRecordsReducer(
             }
             return { before: true, records: [] };
           }
-          if (uncertain)
-            throw fence("read pi-legion.controller-records (a dropped failed call)");
+          if (uncertain) throw fence("read pi-legion.controller-records (a dropped failed call)");
         }
       }
       const anchors = new Set<string>();

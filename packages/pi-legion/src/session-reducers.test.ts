@@ -9,11 +9,7 @@ import {
   resumedAcross,
   storedState,
 } from "@legion/pi-shared/test/session-reducers";
-import {
-  controllerRecordsReducer,
-  REREAD_ENTRY,
-  REREAD_MARKER,
-} from "./controller-open-records";
+import { controllerRecordsReducer, REREAD_ENTRY, REREAD_MARKER } from "./controller-open-records";
 import { PHASE_STALL, WORKSPACE_NOTICES } from "./session-reducers";
 import {
   branchHoldsWorkspaceRecreatedNotice,
@@ -269,23 +265,18 @@ test("bounded controller state keeps the cursor after large old records and refu
 
 test("generated controller positions and anchored records equal full reads across cuts and abandoned branches", () => {
   for (let seed = 1; seed <= 16; seed++) {
-    const { entries, branch, cuts, now } = generatedHistory(
-      seed,
-      120,
-      START,
-      1_000,
-      (index) =>
-        index % 6 === 0
-          ? {
-              type: "custom",
-              customType: REREAD_ENTRY,
-              data: {
-                after: messageKey(controllerMessage(index - 1)),
-                text: `${REREAD_MARKER}: ${index}`,
-                readAt: new Date(START + index).toISOString(),
-              },
-            }
-          : { type: "message", message: controllerMessage(index) }
+    const { entries, branch, cuts, now } = generatedHistory(seed, 120, START, 1_000, (index) =>
+      index % 6 === 0
+        ? {
+            type: "custom",
+            customType: REREAD_ENTRY,
+            data: {
+              after: messageKey(controllerMessage(index - 1)),
+              text: `${REREAD_MARKER}: ${index}`,
+              readAt: new Date(START + index).toISOString(),
+            },
+          }
+        : { type: "message", message: controllerMessage(index) }
     );
     const messages = branch
       .filter((entry) => entry.type === "message")
@@ -312,7 +303,9 @@ test("generated controller positions and anchored records equal full reads acros
       readAt: records.at(-1)?.readAt,
     };
     expect(fullAnswer(controllerRecords, entries, branch, now, messages)).toEqual(expected);
-    expect(resumedAcross(controllerRecords, entries, branch, messages, cuts, now)).toEqual(expected);
+    expect(resumedAcross(controllerRecords, entries, branch, messages, cuts, now)).toEqual(
+      expected
+    );
   }
 });
 
