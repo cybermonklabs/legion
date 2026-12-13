@@ -278,7 +278,7 @@ func TestALoopWaitsForItsGrantAndCountsEachRefusal(t *testing.T) {
 		t.Errorf("wrote %d answer lines for the 8 refused requests", len(answers))
 	}
 
-	putApp(t, rig)
+	putApp(t, rig, 0)
 	clk.Advance(gaps[7])
 	select {
 	case <-started:

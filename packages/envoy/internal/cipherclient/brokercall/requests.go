@@ -45,12 +45,16 @@ type RequestResult struct {
 }
 
 // createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
-// request object plus one optional, unsigned field, session_id (wake-only). The v8 top-level
-// "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead,
-// as does a run's target (its one detail's locations).
+// request object plus two optional, unsigned fields, session_id (wake-only) and replaces. The v8
+// top-level "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object
+// instead, as does a run's target (its one detail's locations).
 type createRequestBody struct {
 	Request   string  `json:"request"`
 	SessionID *string `json:"session_id"`
+	// Replaces is the live grant of the session's own the request is the successor of. It is
+	// left out for none, so an ordinary request's body is the one a broker from before the
+	// field reads.
+	Replaces *string `json:"replaces,omitempty"`
 }
 
 // CreateRequest builds and signs a credential-request object carrying one
@@ -62,6 +66,12 @@ type createRequestBody struct {
 // "print the response body verbatim" requirement. When the session registers again on the way
 // (DoProofBuilt), the object is signed again, by the key the session now holds.
 func (c *Client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string) (RequestResult, []byte, error) {
+	return c.createRequest(ctx, signer, names, reason, lifetimeSeconds, sessionID, locations, nil)
+}
+
+// createRequest is CreateRequest, its body also naming replaces, the grant the request is the
+// successor of (GrantAsk.Replaces), nil for none.
+func (c *Client) createRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, replaces *string) (RequestResult, []byte, error) {
 	sign := func() (string, error) {
 		requestObject, err := signer.SignRequestObject(c.base, names, reason, lifetimeSeconds, locations)
 		if err != nil {
@@ -85,7 +95,7 @@ func (c *Client) CreateRequest(ctx context.Context, signer Signer, names []strin
 			}
 			requestObject = signed
 		}
-		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr})
+		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr, Replaces: replaces})
 	})
 }
 

@@ -22,7 +22,7 @@ import (
 // answerFields and liveFields are the fields of each kind of intake grant line, beside the log's
 // own time, level and msg.
 var (
-	answerFields = []string{"code", "correlation", "enrollment", "expires_at", "grant_id", "instance", "kind", "lifetime_seconds", "max_lifetime_seconds", "profile", "replaces", "target"}
+	answerFields = []string{"code", "correlation", "enrollment", "expires_at", "grant_id", "grant_lifetime_seconds", "instance", "kind", "lifetime_seconds", "max_lifetime_seconds", "profile", "replaces", "target"}
 	liveFields   = []string{"correlation", "ended_early", "enrollment", "instance", "kind", "targets"}
 )
 
@@ -77,16 +77,16 @@ func grantExpiry(t *testing.T, rig *ciphertest.Rig, grant string) time.Time {
 // live grants one of the kind live (R13), run against Cipher's rig, whose answers have the broker's
 // own wire shape. Rows: first grant (every field, the instance, the enrollment, the target with its
 // repositories, the correlation ids with each answer's X-Broker-Answer-Id, no lifetime asked, the
-// replaces of a first request null, the code, the grant's id and its end as Cipher states it, and
-// no credential); a refusal (null for the grant's id and its end); live cadence (no more than a
-// minute of the processor's clock between two live reads while a grant is held); one read at a time;
-// ended by Cipher and ended early (a grant Cipher revoked is named ended early in the first read
-// that no longer lists it, and a new grant is asked for); moved grant (a grant moved to another
-// enrollment, the same); unasked grant (a listed grant this process did not ask for is named under
-// the target unknown); and skewed clock (with the processor's clock 10 seconds behind Cipher's, its
-// lines name the same grants ended early). The rows refusal with its bound, two successors, refused
-// successor and live after successor need dispatch://INFRA-8736's max_lifetime_seconds and
-// replaces, and wait for them.
+// replaces of a first request null, the code, the grant's id, its end and its lifetime as Cipher
+// states them, and no credential); a refusal (null for the grant's id, its end and its lifetime);
+// live cadence (no more than a minute of the processor's clock between two live reads while a grant
+// is held); one read at a time; ended by Cipher and ended early (a grant Cipher revoked is named
+// ended early in the first read that no longer lists it, and a new grant is asked for); moved grant
+// (a grant moved to another enrollment, the same); unasked grant (a listed grant this process did
+// not ask for is named under the target unknown); and skewed clock (with the processor's clock 10
+// seconds behind Cipher's, its lines name the same grants ended early). The lines of a refusal
+// naming its bound, a successor, a refused successor and the live read after a successor are rows
+// of TestTheProcessorsGrantStateTable.
 func TestEachGrantAnswerWritesOneGrantLine(t *testing.T) {
 	rig := intakeRig(t, true, ciphertest.WithAnswerIDs())
 	for _, skew := range []time.Duration{0, -10 * time.Second} {
@@ -155,6 +155,10 @@ func TestEachGrantAnswerWritesOneGrantLine(t *testing.T) {
 			if err != nil || !stated.Equal(grantExpiry(t, rig, grant)) {
 				t.Fatalf("the line gives the end %v, want Cipher's %s", first["expires_at"], grantExpiry(t, rig, grant))
 			}
+			var lifetime int
+			if err := rig.Store.Pool.QueryRow(t.Context(), "select r.lifetime_seconds from grants g join requests r on r.id = g.request_id where g.id = $1", grant).Scan(&lifetime); err != nil || first["grant_lifetime_seconds"] != float64(lifetime) {
+				t.Fatalf("the line gives the lifetime %v, want Cipher's %d (%v)", first["grant_lifetime_seconds"], lifetime, err)
+			}
 			if text := log.Text(); strings.Contains(text, "agent-secrets-placeholder-") || strings.Contains(text, "ghs_") {
 				t.Fatal("a line holds a credential or a placeholder of one")
 			}
@@ -164,8 +168,8 @@ func TestEachGrantAnswerWritesOneGrantLine(t *testing.T) {
 				if line["code"] == "granted" {
 					continue
 				}
-				if !slices.Equal(fieldsOf(line), answerFields) || line["code"] != "TARGET_REFUSED" || line["grant_id"] != nil || line["expires_at"] != nil || line["replaces"] != nil {
-					t.Fatalf("the refusal's line is %v, want its code and null for the grant's id, its end and replaces", line)
+				if !slices.Equal(fieldsOf(line), answerFields) || line["code"] != "TARGET_REFUSED" || line["grant_id"] != nil || line["expires_at"] != nil || line["grant_lifetime_seconds"] != nil || line["replaces"] != nil {
+					t.Fatalf("the refusal's line is %v, want its code and null for the grant's id, its end, its lifetime and replaces", line)
 				}
 			}
 

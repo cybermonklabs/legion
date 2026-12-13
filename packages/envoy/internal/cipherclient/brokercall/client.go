@@ -114,11 +114,14 @@ func (c *Client) Route(path string) string { return c.base.Raw() + path }
 // renewal. It is a span this client reads and prints itself, which no credential the address
 // carries can fill, so it is read whatever the address.
 //
-// bound is the lifetime a GRANT_REQUIRES_LIFETIME refusal names (cipherclient.LifetimeBound),
-// which errors.As reads through Unwrap, and nil for every other answer and for that refusal from a
-// broker from before max_lifetime_seconds. It is a number of seconds, which no credential the
-// address carries can fill either, and nothing a refusal prints reads it, so the refusal prints as
-// it did before the broker named it.
+// typed is the refusal the body names by its code, which errors.As reads through Unwrap: a
+// GRANT_REQUIRES_LIFETIME's bound (cipherclient.LifetimeBound), a GRANT_NEVER_ENDS
+// (cipherclient.GrantNeverEnds) or a SUCCESSOR_NOT_LATER with the replaced grant's end
+// (cipherclient.SuccessorNotLater). It is nil for every other answer, for a GRANT_REQUIRES_LIFETIME
+// from a broker from before max_lifetime_seconds and for a SUCCESSOR_NOT_LATER that names no end:
+// nothing reads a bound or an end from the message's words. Each holds a number of seconds or a
+// time, which no credential the address carries can fill either, and nothing a refusal prints
+// reads it, so the refusal prints as it did before the broker named it.
 type APIError struct {
 	Status     int
 	Code       string
@@ -129,7 +132,7 @@ type APIError struct {
 	// withheld is whether the answer came from an address that is not clean, so that none of
 	// its text prints: the decision DoStatus made, read by Error and Withheld.
 	withheld bool
-	bound    *cipherclient.LifetimeBoundError
+	typed    error
 }
 
 // MaxRetryAfter caps the wait a 503's Retry-After asks for (APIError.RetryAfter), as the broker's
@@ -173,14 +176,9 @@ func (e *APIError) Says(phrase string) bool {
 	return e.said != nil && strings.Contains(*e.said, phrase)
 }
 
-// Unwrap is the lifetime bound this refusal names (bound), so a caller reads it with errors.As,
-// and nil where it names none.
-func (e *APIError) Unwrap() error {
-	if e.bound == nil {
-		return nil
-	}
-	return e.bound
-}
+// Unwrap is the typed refusal this refusal's body names (typed), so a caller reads it with
+// errors.As, and nil where it names none.
+func (e *APIError) Unwrap() error { return e.typed }
 
 // EnrollmentEnded reports whether this refusal is the broker's answer to a proof naming an
 // enrollment it no longer holds: the lease lapsed, or it was revoked. Only the renew route
@@ -298,10 +296,31 @@ func (c *Client) DoStatus(ctx context.Context, method, url string, body []byte, 
 			RetryAfter: retryAfter,
 			said:       &envelope.Error,
 			withheld:   !c.base.Clean(),
-			bound:      cipherclient.LifetimeBound(data),
+			typed:      typedRefusal(envelope.Code, data),
 		}
 	}
 	return resp.StatusCode, data, nil
+}
+
+// typedRefusal is the typed refusal of code that body names (APIError.typed), and nil where it
+// names none. Each reader answers a nil pointer for a body it does not read, which is returned as
+// no error at all rather than as an error holding that nil pointer.
+func typedRefusal(code string, body []byte) error {
+	switch code {
+	case cipherclient.GrantRequiresLifetimeCode:
+		if bound := cipherclient.LifetimeBound(body); bound != nil {
+			return bound
+		}
+	case cipherclient.GrantNeverEndsCode:
+		if endless := cipherclient.GrantNeverEnds(body); endless != nil {
+			return endless
+		}
+	case cipherclient.SuccessorNotLaterCode:
+		if notLater := cipherclient.SuccessorNotLater(body); notLater != nil {
+			return notLater
+		}
+	}
+	return nil
 }
 
 // AnswerIDHeader is the header every answer the broker itself writes names its answer id in

@@ -120,7 +120,8 @@ type KeeperConfig struct {
 	Metrics *Metrics
 	// Uncovered is told the reason of each event that leaves the grant's repositories uncovered:
 	// a refused request, a grant that ended with no new one, a call refused for a grant Cipher
-	// ended, and a grant a read no longer lists before its end. Nil tells nobody.
+	// ended or a successor Cipher answers as naming no live grant, and a grant a read no longer
+	// lists before its end. Nil tells nobody.
 	Uncovered func(reason string)
 }
 
@@ -131,6 +132,10 @@ type Keeper struct {
 	rotating cipherclient.Rotating
 	served   chan struct{}
 	once     sync.Once
+	// lifetime is the lifetime each request but a successor asks for: nil until Cipher refuses a
+	// request naming a bound below the lifetime it asked for, and that bound from then on. Run
+	// alone reads and sets it.
+	lifetime *int
 
 	mu sync.Mutex
 	// held is the live grant, nil where none is.
@@ -143,11 +148,18 @@ type Keeper struct {
 // heldGrant is a served grant as the Keeper holds it.
 type heldGrant struct {
 	grantID, requestID string
+	// lifetime is the lifetime Cipher states for the grant's request, which each successor of it
+	// asks for, since Cipher refuses a successor of any other; nil for a grant that lasts until the
+	// session ends.
+	lifetime *int
 	// expiresAt is its end as Cipher's release states it, zero for a grant that lasts until the
 	// session ends; renewAt is when the Keeper asks again before it, and renewed whether it has.
 	expiresAt time.Time
 	renewAt   time.Time
 	renewed   bool
+	// bounded is whether Cipher's bound on the entry's lifetime fell below the grant's, so that no
+	// successor of it can be served: the Keeper asks for a grant of its own in its place.
+	bounded bool
 }
 
 // endedGrant is a grant named ended before Run's next read of it, and why.
@@ -230,11 +242,20 @@ var errEnded = errors.New("the served grant's stated end has passed")
 
 // Run asks for the grant and keeps it until ctx ends: a refusal is counted and logged at ERROR
 // once until a usable grant is served. Refused requests and unusable grants are asked again after
-// a wait that doubles from firstRetry to MaxRetry. A served grant's transport takes the place of
-// the one before it; the grant is asked again before its end, and at once where it ended, was
+// a wait that doubles from firstRetry to MaxRetry. A refusal naming a lifetime bound below the
+// lifetime asked for (GRANT_REQUIRES_LIFETIME's max_lifetime_seconds) is no refusal of the grant:
+// it is asked again at once within that bound, which each request but a successor asks for from
+// then on; one naming no bound, or none below, is a refusal. From the held grant's renewal moment
+// to its end each request is its successor (next). A served grant's transport takes the place of
+// the one before it, which is not revoked; the grant is asked again at once where it ended, was
 // refused by the proxy or was named ended early. A refused or unusable renewal leaves the previous
-// grant in use until its end. Stopping clears coverage and transport without revoking the grant
-// or reporting a refusal.
+// grant in use until its end, and so does a successor Cipher answers SUCCESSOR_NOT_LATER, which is
+// no refusal and is asked again after the same wait, each ending before the replaced grant's end;
+// after GRANT_NEVER_ENDS no successor of it is asked. A successor whose bound fell below the held
+// grant's lifetime is asked again at once as a request of the Keeper's own, while the held grant
+// stays in use, and one Cipher answers as naming no live grant (404 NOT_FOUND) drops the held
+// grant as revoked and is asked again at once the same way. Stopping clears coverage and transport
+// without revoking the grant or reporting a refusal.
 func (k *Keeper) Run(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -255,13 +276,43 @@ func (k *Keeper) Run(ctx context.Context) {
 	logged := false
 	for ctx.Err() == nil {
 		k.dropEnded()
-		answer, err := k.ask(ctx)
+		ask, replaced := k.next()
+		answer, err := k.ask(ctx, ask)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			k.refused(err, &logged)
-			if k.waitRetry(ctx, retry) {
+			var bound *cipherclient.LifetimeBoundError
+			var notLater *cipherclient.SuccessorNotLaterError
+			var endless *cipherclient.GrantNeverEndsError
+			wait := retry
+			switch {
+			case errors.As(err, &bound) && below(bound.MaxLifetimeSeconds, ask.LifetimeSeconds):
+				seconds := bound.MaxLifetimeSeconds
+				k.lifetime = &seconds
+				if replaced != nil {
+					k.mu.Lock()
+					replaced.bounded = true
+					k.mu.Unlock()
+				}
+				continue
+			case replaced != nil && unknownGrant(answer, err):
+				k.drop(replaced, ReasonRevoked)
+				continue
+			case replaced != nil && errors.As(err, &endless):
+				// Its renewal moment has passed (renewed), so waitHeld waits for its end alone.
+				if k.waitHeld(ctx) {
+					return
+				}
+				continue
+			case replaced != nil && errors.As(err, &notLater):
+				// Half of what is left ends each wait before the replaced grant's end, and leaves
+				// time to ask again before it.
+				wait = min(wait, notLater.ReplacedExpiresAt.Sub(k.config.Clock.Now())/2)
+			default:
+				k.refused(err, &logged)
+			}
+			if k.waitRetry(ctx, wait) {
 				return
 			}
 			retry = min(2*retry, MaxRetry)
@@ -297,10 +348,40 @@ func (k *Keeper) dropEnded() {
 	}
 }
 
+// next is the request the Keeper makes now and the held grant it replaces: from the held grant's
+// renewal moment to its end, a successor naming it at its lifetime; otherwise, and for a held
+// grant whose lifetime Cipher's bound fell below, a request of the Keeper's own at the lifetime it
+// asks with, replacing none (nil).
+func (k *Keeper) next() (cipherclient.GrantAsk, *heldGrant) {
+	ask := cipherclient.GrantAsk{Entry: k.config.Entry, Targets: k.config.Target.Repositories, Reason: k.config.Reason, LifetimeSeconds: k.lifetime}
+	now := k.config.Clock.Now()
+	k.mu.Lock()
+	held := k.held
+	successor := held != nil && !held.bounded && !held.expiresAt.IsZero() && !now.Before(held.renewAt)
+	k.mu.Unlock()
+	if !successor {
+		return ask, nil
+	}
+	grantID := held.grantID
+	ask.Replaces, ask.LifetimeSeconds = &grantID, held.lifetime
+	return ask, held
+}
+
+// below reports whether bound, the lifetime a refusal names, is below asked, the lifetime the
+// request asked for: any bound is below none, which asked for the broker's own longest.
+func below(bound int, asked *int) bool { return asked == nil || bound < *asked }
+
+// unknownGrant reports whether err is Cipher's refusal of a successor request's create as naming
+// no live grant of the session's own (404 NOT_FOUND): the replaced grant is unknown to Cipher,
+// revoked or expired. A refusal once the create named its request (answer.RequestID) is not.
+func unknownGrant(answer cipherclient.GrantAnswer, err error) bool {
+	var refusal *cipherclient.APIError
+	return answer.RequestID == "" && errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "NOT_FOUND"
+}
+
 // ask is one request, its answer line written.
-func (k *Keeper) ask(ctx context.Context) (cipherclient.GrantAnswer, error) {
+func (k *Keeper) ask(ctx context.Context, ask cipherclient.GrantAsk) (cipherclient.GrantAnswer, error) {
 	correlation := id.New()
-	ask := cipherclient.GrantAsk{Entry: k.config.Entry, Targets: k.config.Target.Repositories, Reason: k.config.Reason}
 	answer, err := k.config.Cipher.Session.Grant(ctx, k.config.Cipher.Signer, ask)
 	if ctx.Err() == nil {
 		k.answerLine(ctx, correlation, ask, answer, err)
@@ -341,8 +422,8 @@ func (k *Keeper) waitRetry(ctx context.Context, wait time.Duration) bool {
 }
 
 // serve makes answer's grant the live one: the same grant again (a request answered by the grant
-// it already holds) moves its end alone; a new one takes the place of the one before it, with no
-// call failing for the swap.
+// it already holds) moves its end alone; a new one, a successor among them, takes the place of the
+// one before it, which is not revoked, with no call failing for the swap.
 func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
 	now := k.config.Clock.Now()
 	var expiresAt time.Time
@@ -365,7 +446,7 @@ func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
 	if err != nil {
 		return err
 	}
-	held := &heldGrant{grantID: answer.GrantID, requestID: answer.RequestID, expiresAt: expiresAt}
+	held := &heldGrant{grantID: answer.GrantID, requestID: answer.RequestID, lifetime: answer.LifetimeSeconds, expiresAt: expiresAt}
 	if !expiresAt.IsZero() {
 		held.renewAt = expiresAt.Add(-min(renewBefore, expiresAt.Sub(now)/2))
 	}
@@ -381,9 +462,10 @@ func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
 }
 
 // waitHeld waits until the Keeper asks again: at the held grant's renewal moment, before its end,
-// once; at its end, where the request at the renewal moment answered the same grant (as Cipher
-// answers an ordinary request while a grant of its names is live); and at once where the grant was
-// named ended. A grant that ended is dropped first. It reports whether ctx ended.
+// once; at its end, once that moment has passed, where the request then answered the same grant
+// (as Cipher answers an ordinary request while a grant of its names is live) or Cipher refused a
+// successor of it GRANT_NEVER_ENDS; and at once where the grant was named ended. A grant that ended
+// is dropped first. It reports whether ctx ended.
 func (k *Keeper) waitHeld(ctx context.Context) bool {
 	for {
 		held := k.current()
@@ -459,11 +541,11 @@ func (k *Keeper) drop(held *heldGrant, reason string) {
 // answerLine writes the answer line of one request: the instance, the profile, the enrollment, the
 // target with its repositories, the correlation ids (correlation, the processor's own; Cipher's
 // request id where it named one; the X-Broker-Answer-Id of each answer), the lifetime asked for,
-// the grant it replaces (null: no request names one until dispatch://INFRA-8736's `replaces` is
-// in this tree), the answer's code, max_lifetime_seconds (null: no refusal carries it until
-// INFRA-8736's field is in this tree), and for a served grant its id and its end as Cipher's
-// release states it; a refusal's line holds null for both. It holds no credential: no placeholder,
-// proxy password or value.
+// the grant it replaces (null for a request that names none), the answer's code, the bound a
+// GRANT_REQUIRES_LIFETIME refusal names (max_lifetime_seconds, null for every other answer), and
+// for a served grant its id, its end as Cipher's release states it and the lifetime Cipher states
+// for its request; a refusal's line holds null for those three. It holds no credential: no
+// placeholder, proxy password or value.
 func (k *Keeper) answerLine(ctx context.Context, correlation string, ask cipherclient.GrantAsk, answer cipherclient.GrantAnswer, err error) {
 	code := answer.State
 	var refusal *cipherclient.APIError
@@ -473,7 +555,7 @@ func (k *Keeper) answerLine(ctx context.Context, correlation string, ask cipherc
 	if code == "" {
 		code = Unknown
 	}
-	var requestID, grantID, expiresAt any
+	var requestID, grantID, expiresAt, granted any
 	if answer.RequestID != "" {
 		requestID = answer.RequestID
 	}
@@ -482,10 +564,20 @@ func (k *Keeper) answerLine(ctx context.Context, correlation string, ask cipherc
 		if answer.ExpiresAt != nil {
 			expiresAt = answer.ExpiresAt.UTC().Format(time.RFC3339Nano)
 		}
+		if answer.LifetimeSeconds != nil {
+			granted = *answer.LifetimeSeconds
+		}
 	}
-	var lifetime any
+	var lifetime, replaces, most any
 	if ask.LifetimeSeconds != nil {
 		lifetime = *ask.LifetimeSeconds
+	}
+	if ask.Replaces != nil {
+		replaces = *ask.Replaces
+	}
+	var bound *cipherclient.LifetimeBoundError
+	if errors.As(err, &bound) {
+		most = bound.MaxLifetimeSeconds
 	}
 	answerIDs := answer.AnswerIDs
 	if answerIDs == nil {
@@ -499,11 +591,12 @@ func (k *Keeper) answerLine(ctx context.Context, correlation string, ask cipherc
 		slog.Any("target", k.config.Target.value()),
 		slog.Group("correlation", slog.String("request", correlation), slog.Any("request_id", requestID), slog.Any("answer_ids", answerIDs)),
 		slog.Any("lifetime_seconds", lifetime),
-		slog.Any("replaces", nil),
+		slog.Any("replaces", replaces),
 		slog.String("code", code),
-		slog.Any("max_lifetime_seconds", nil),
+		slog.Any("max_lifetime_seconds", most),
 		slog.Any("grant_id", grantID),
 		slog.Any("expires_at", expiresAt),
+		slog.Any("grant_lifetime_seconds", granted),
 	}
 	level := slog.LevelInfo
 	if err != nil {

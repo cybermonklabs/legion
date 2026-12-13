@@ -20,11 +20,6 @@ import (
 const MaxTargetRepositories = record.MaxTargetLocations
 
 // GrantAsk is a service's request for a grant of one profile entry (Client.Grant).
-//
-// It names no grant it replaces: the request member that makes a request the successor of a live
-// grant (`replaces`) and the bound a GRANT_REQUIRES_LIFETIME refusal carries
-// (`max_lifetime_seconds`) are the Cipher sibling's of dispatch://INFRA-8421, dispatch://INFRA-8736,
-// and join this request and APIError once its change is merged into this tree.
 type GrantAsk struct {
 	// Entry is the profile entry asked for, the request's one name.
 	Entry string
@@ -36,20 +31,31 @@ type GrantAsk struct {
 	// LifetimeSeconds is the lifetime asked for; nil asks for none, which the broker answers with
 	// the profile's longest lifetime as it states it (the request's lifetime_seconds).
 	LifetimeSeconds *int
+	// Replaces is the id of the live grant of the session's own this request is the successor
+	// of, sent as the unsigned replaces beside the signed request; nil for an ordinary request. A
+	// successor asks for that grant's entry, targets and lifetime, and the broker refuses any other
+	// 400 REQUEST_INVALID. It decides a successor under the policy in force now, hands back only a
+	// grant that ends later than the one it replaces, and answers 404 NOT_FOUND where that grant is
+	// no live grant of the session's own, 400 GRANT_NEVER_ENDS where it has no end and 409
+	// SUCCESSOR_NOT_LATER where no grant would end later yet.
+	Replaces *string
 }
 
 // GrantAnswer is the broker's answer to one Grant, served or refused: the request id it named,
 // "" where it named none; the X-Broker-Answer-Id of each answer it read, in order; the request's
-// state, or the refusal's code; and for a served grant its id, its end as the release states it
-// (nil for one that lasts until the session ends) and the airlock release that reaches it. A
-// GrantAnswer holds no value of the entry's: Grant refuses a release that hands one over.
+// state, or the refusal's code; the lifetime the broker states for the request (its create
+// answer's lifetime_seconds), nil for one that lasts until the session ends and from a broker from
+// before that field; and for a served grant its id, its end as the release states it (nil for one
+// that lasts until the session ends) and the airlock release that reaches it. A GrantAnswer holds
+// no value of the entry's: Grant refuses a release that hands one over.
 type GrantAnswer struct {
-	RequestID string
-	AnswerIDs []string
-	State     string
-	GrantID   string
-	ExpiresAt *time.Time
-	Release   *AirlockRelease
+	RequestID       string
+	AnswerIDs       []string
+	State           string
+	LifetimeSeconds *int
+	GrantID         string
+	ExpiresAt       *time.Time
+	Release         *AirlockRelease
 }
 
 // DeniedError is a request the broker decided and did not grant: denied, expired or cancelled,
@@ -74,15 +80,16 @@ var ErrValueReleased = errors.New("the broker released the entry's value instead
 // cancelWait bounds the cancel of a request whose caller stopped waiting for its decision.
 const cancelWait = 5 * time.Second
 
-// Grant asks for a grant of ask's entry, waits for its decision while it is pending (GET
-// /v1/requests/{id} held by the broker for record.MaxRequestWaitSeconds at a time). Only pending
-// answers returned before that hold get the CLI's 2, 4, 8, then 10 second capped backoff. It
-// releases a served grant (POST /v1/grants/{id}/values), answering what the broker said with the id
-// of each answer. A request still pending when ctx ends is cancelled. A refusal of the request's
-// create is the broker's *APIError; a request decided and not granted is a *DeniedError; a release
-// that holds no airlock entry for ask.Entry, or that hands over its value, is refused, the latter revoked.
-// Every answer's id is in the GrantAnswer whatever the error, and so is the request id once the
-// broker named one.
+// Grant asks for a grant of ask's entry, as the successor of ask.Replaces where it names one,
+// waits for its decision while it is pending (GET /v1/requests/{id} held by the broker for
+// record.MaxRequestWaitSeconds at a time). Only pending answers returned before that hold get the
+// CLI's 2, 4, 8, then 10 second capped backoff. It releases a served grant (POST
+// /v1/grants/{id}/values), answering what the broker said with the id of each answer. A request
+// still pending when ctx ends is cancelled. A refusal of the request's create is the broker's
+// *APIError, which errors.As also reads as the typed refusal its body names (APIError.Unwrap); a
+// request decided and not granted is a *DeniedError; a release that holds no airlock entry for
+// ask.Entry, or that hands over its value, is refused, the latter revoked. Every answer's id is in
+// the GrantAnswer whatever the error, and so is the request id once the broker named one.
 func (c *Client) Grant(ctx context.Context, signer Signer, ask GrantAsk) (GrantAnswer, error) {
 	var answer GrantAnswer
 	locations, err := record.TargetLocations([]string{ask.Entry}, ask.Targets)
@@ -94,7 +101,7 @@ func (c *Client) Grant(ctx context.Context, signer Signer, ask GrantAsk) (GrantA
 			answer.AnswerIDs = append(answer.AnswerIDs, c.base.Words(id))
 		}
 	})
-	created, _, err := c.CreateRequest(noted, signer, []string{ask.Entry}, ask.Reason, ask.LifetimeSeconds, "", locations)
+	created, _, err := c.createRequest(noted, signer, []string{ask.Entry}, ask.Reason, ask.LifetimeSeconds, "", locations, ask.Replaces)
 	if err != nil {
 		var refusal *APIError
 		if errors.As(err, &refusal) {
@@ -102,7 +109,7 @@ func (c *Client) Grant(ctx context.Context, signer Signer, ask GrantAsk) (GrantA
 		}
 		return answer, err
 	}
-	answer.RequestID, answer.State = created.RequestID, created.State
+	answer.RequestID, answer.State, answer.LifetimeSeconds = created.RequestID, created.State, created.LifetimeSeconds
 	grantID, detail := created.GrantID, created.Detail
 	backoff := 2 * time.Second
 	for answer.State == "pending" {

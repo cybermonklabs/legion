@@ -266,7 +266,7 @@ func TestUnusableGrantsKeepTheRetryAndRefusalLatch(t *testing.T) {
 	registry := metrics.New()
 	keeper := keeperOn(t, cipher, nil, appEntry, github.Target{}, clk, log, github.NewMetrics(registry), nil)
 	clk.AwaitArmedAt(t, "the first refusal's five-second retry", clk.Now().Add(5*time.Second))
-	putApp(t, rig)
+	putApp(t, rig, 0)
 	clk.Advance(5 * time.Second)
 	waits := []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, github.MaxRetry, github.MaxRetry}
 	for i, wait := range waits {

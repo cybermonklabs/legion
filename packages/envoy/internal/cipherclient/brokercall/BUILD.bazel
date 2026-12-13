@@ -37,6 +37,7 @@ go_test(
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testwait",
     ],

@@ -3,13 +3,17 @@
 package github_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,9 +248,11 @@ func TestTheReadGrantNamesTrackedRepositories(t *testing.T) {
 // grantRow is one row of TestTheProcessorsGrantStateTable.
 type grantRow struct {
 	name string
-	// secret is whether the rig's store holds the entries' App at the row's start.
-	secret bool
-	run    func(t *testing.T, env *grantEnv)
+	// secret is whether the rig's store holds the entries' App at the row's start, and options
+	// are the rig's beside the processor's own.
+	secret  bool
+	options []ciphertest.Option
+	run     func(t *testing.T, env *grantEnv)
 }
 
 // grantEnv is one row's processor: its rig, its route to Cipher with the calls it sent, its clock,
@@ -292,9 +298,16 @@ func (e *grantEnv) requests() int { return e.wire.Count(http.MethodPost + " /v1/
 // in use until its end and then leaves its repositories uncovered (ended); a call the proxy refuses
 // for a grant Cipher revoked leaves them uncovered at once (revoked) and a new grant is asked for;
 // a grant a read of the live grants no longer lists before its end, one moved to another enrollment
-// among them, leaves them uncovered (ended_early) and a new grant is asked for; and a grant is
-// asked again before its end. The rows that need a successor request (dispatch://INFRA-8736's
-// `replaces`) wait for it.
+// among them, leaves them uncovered (ended_early) and a new grant is asked for; a grant is asked
+// again before its end as its successor, naming it and its lifetime, and a live read lists the
+// successor beside it; a request refused with a lifetime bound is asked again at once within it,
+// counted as no refusal; one refused GRANT_REQUIRES_LIFETIME naming no bound is a refusal, asked
+// again after the backoff with no lifetime guessed, until Cipher names one; a successor that would
+// not end later leaves the grant in use, counted as no refusal, and is asked again after the
+// backoff, before the grant's end; a cap lowered below the held grant's lifetime has a grant of the
+// Keeper's own asked at once at the bound while the held grant stays in use, and that grant's own
+// successor names the bound; and a successor of a grant Cipher revoked drops it as revoked and has
+// a grant of the Keeper's own asked at once.
 func TestTheProcessorsGrantStateTable(t *testing.T) {
 	for _, row := range []grantRow{
 		{name: "first grant", secret: true, run: func(t *testing.T, env *grantEnv) {
@@ -310,7 +323,7 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			if keeper.Covered() || !slices.Equal(env.Reasons(), []string{github.ReasonRefused}) {
 				t.Fatalf("covered %v, uncovered %v after a refusal; want uncovered, refused", keeper.Covered(), env.Reasons())
 			}
-			putApp(t, env.rig)
+			putApp(t, env.rig, 0)
 			env.clk.Advance(5 * time.Second)
 			waitServed(t, keeper)
 		}},
@@ -382,23 +395,198 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 				return env.Reasons(), slices.Contains(env.Reasons(), github.ReasonEndedEarly) && keeper.Covered() && servedGrant(t, env.log) != first
 			})
 		}},
-		{name: "asked again before its end", secret: true, run: func(t *testing.T, env *grantEnv) {
+		{name: "asked again before its end as its successor", secret: true, run: func(t *testing.T, env *grantEnv) {
+			env.live = github.NewLive(github.LiveConfig{Cipher: env.cipher, Clock: env.clk, Logger: env.log.Logger()})
 			keeper := env.keeper(t)
+			run(t, env.live.Run)
 			waitServed(t, keeper)
+			first := servedGrant(t, env.log)
+			stated := answersAfter(t, env.log, 1)[0]["grant_lifetime_seconds"]
 			end := servedEnd(t, env.log)
 			env.clk.Set(end.Add(-renewLead))
 			testwait.Until(t, "the request before the end", func() (int, bool) { return env.requests(), env.requests() >= 2 })
+			renewal := answersAfter(t, env.log, 2)[1]
+			successor, _ := renewal["grant_id"].(string)
+			if stated == nil || renewal["replaces"] != first || renewal["lifetime_seconds"] != stated || renewal["code"] != "granted" || successor == "" || successor == first {
+				t.Fatalf("the request before the end answered %v; want a successor of %s at its lifetime %v, served as another grant", renewal, first, stated)
+			}
+			testwait.Until(t, "a live read listing the successor beside the grant it replaces", func() ([]map[string]any, bool) {
+				lines := env.log.Lines(t, github.GrantLine, github.KindLive)
+				return lines, slices.ContainsFunc(lines, func(line map[string]any) bool {
+					listed := liveGrants(line)["acme"]
+					return slices.Contains(listed, successor) && slices.Contains(listed, first)
+				})
+			})
 			if !keeper.Covered() || len(env.Reasons()) != 0 {
 				t.Fatalf("a renewal before the end left covered %v, uncovered %v", keeper.Covered(), env.Reasons())
 			}
 		}},
+		{name: "refused with a bound, then asked again within it", secret: false, run: func(t *testing.T, env *grantEnv) {
+			putApp(t, env.rig, time.Hour)
+			keeper := env.keeper(t)
+			env.clk.AwaitArmed(t, "the Keeper's first wait", 1)
+			answers := env.log.Lines(t, github.GrantLine, github.KindAnswer)
+			if !keeper.Covered() || len(answers) != 2 ||
+				answers[0]["code"] != cipherclient.GrantRequiresLifetimeCode || answers[0]["lifetime_seconds"] != nil || answers[0]["max_lifetime_seconds"] != float64(3600) ||
+				answers[1]["code"] != "granted" || answers[1]["lifetime_seconds"] != float64(3600) || answers[1]["grant_lifetime_seconds"] != float64(3600) {
+				t.Fatalf("covered %v with the answers %v; want a refusal naming 3600 seconds, then a grant of 3600 seconds asked at once", keeper.Covered(), answers)
+			}
+			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; n != 0 || len(env.log.Lines(t, grantRefusedLine, "")) != 0 || len(env.Reasons()) != 0 {
+				t.Fatalf("the refusal naming its bound was counted %d times, logged or told uncovered %v; want none of them", n, env.Reasons())
+			}
+		}},
+		{name: "refused naming no bound, then within the bound Cipher names", secret: false, run: func(t *testing.T, env *grantEnv) {
+			putApp(t, env.rig, time.Hour)
+			// A broker from before max_lifetime_seconds: its GRANT_REQUIRES_LIFETIME names no bound.
+			var unbounded atomic.Bool
+			unbounded.Store(true)
+			env.wire.base = grantWire(func(request *http.Request) (*http.Response, error) {
+				response, err := http.DefaultTransport.RoundTrip(request)
+				if err != nil || !unbounded.Load() || request.URL.Path != "/v1/requests" || response.StatusCode != http.StatusBadRequest {
+					return response, err
+				}
+				var refusal map[string]any
+				err = json.NewDecoder(response.Body).Decode(&refusal)
+				_ = response.Body.Close()
+				if err != nil {
+					return nil, err
+				}
+				delete(refusal, "max_lifetime_seconds")
+				body, err := json.Marshal(refusal)
+				if err != nil {
+					return nil, err
+				}
+				response.Body = io.NopCloser(bytes.NewReader(body))
+				response.ContentLength = int64(len(body))
+				return response, nil
+			})
+			keeper := env.keeper(t)
+			refusals := `{entry="` + readEntry + `"}`
+			for i, backoff := range []time.Duration{5 * time.Second, 10 * time.Second} {
+				armed := env.clk.AwaitArmed(t, "the wait after a refusal naming no bound", 1)
+				if gap := armed[0].Sub(env.clk.Now()); gap != backoff || keeper.Covered() || counted(t, env.counts, github.GrantRefusalsMetric)[refusals] != i+1 {
+					t.Fatalf("refusal %d waits %s, covered %v, counted %d; want a wait of %s, uncovered and counted", i+1, gap, keeper.Covered(), counted(t, env.counts, github.GrantRefusalsMetric)[refusals], backoff)
+				}
+				if i == 0 {
+					env.clk.Advance(backoff)
+				}
+			}
+			for _, line := range env.log.Lines(t, github.GrantLine, github.KindAnswer) {
+				if line["code"] != cipherclient.GrantRequiresLifetimeCode || line["lifetime_seconds"] != nil || line["max_lifetime_seconds"] != nil {
+					t.Fatalf("the answer line is %v; want the refusal naming no bound, and no lifetime asked", line)
+				}
+			}
+			errorLines := 0
+			for _, line := range env.log.Lines(t, grantRefusedLine, "") {
+				if line["level"] == "ERROR" {
+					errorLines++
+				}
+			}
+			if errorLines != 1 || !slices.Equal(env.Reasons(), []string{github.ReasonRefused, github.ReasonRefused}) {
+				t.Fatalf("logged the refusal at ERROR %d times and told %v; want once, and refused for each", errorLines, env.Reasons())
+			}
+			unbounded.Store(false)
+			env.clk.Advance(10 * time.Second)
+			env.clk.AwaitArmed(t, "the wait of the grant served within the bound", 1)
+			answers := env.log.Lines(t, github.GrantLine, github.KindAnswer)
+			if !keeper.Covered() || len(answers) != 4 || answers[2]["max_lifetime_seconds"] != float64(3600) ||
+				answers[3]["code"] != "granted" || answers[3]["lifetime_seconds"] != float64(3600) || counted(t, env.counts, github.GrantRefusalsMetric)[refusals] != 2 {
+				t.Fatalf("covered %v with the answers %v; want the bound Cipher names asked within at once, and no further refusal counted", keeper.Covered(), answers)
+			}
+		}},
+		{name: "a successor that would not end later", secret: true, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			first := servedGrant(t, env.log)
+			end := servedEnd(t, env.log)
+			// Cipher's grant now ends an hour past the end its release stated, later than a
+			// successor asked now would end.
+			if _, err := env.rig.Store.Pool.Exec(t.Context(), "update grants set expires_at = expires_at + interval '1 hour' where id = $1", first); err != nil {
+				t.Fatal(err)
+			}
+			replacedEnd := grantExpiry(t, env.rig, first)
+			env.clk.Set(end.Add(-renewLead))
+			for i, backoff := range []time.Duration{5 * time.Second, 10 * time.Second} {
+				armed := env.clk.AwaitArmed(t, "the wait after a successor that would not end later", 1)
+				if gap := armed[0].Sub(env.clk.Now()); gap != backoff || !armed[0].Before(replacedEnd) || !armed[0].Before(end) {
+					t.Fatalf("the successor %d waits %s, until %s; want %s, before the replaced grant's end %s", i+1, gap, armed[0], backoff, replacedEnd)
+				}
+				if i == 0 {
+					env.clk.Advance(backoff)
+				}
+			}
+			for _, line := range env.log.Lines(t, github.GrantLine, github.KindAnswer)[1:] {
+				if line["code"] != cipherclient.SuccessorNotLaterCode || line["replaces"] != first || line["grant_id"] != nil {
+					t.Fatalf("the successor's answer line is %v; want %s naming %s", line, cipherclient.SuccessorNotLaterCode, first)
+				}
+			}
+			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; n != 0 || len(env.log.Lines(t, grantRefusedLine, "")) != 0 || !keeper.Covered() || len(env.Reasons()) != 0 {
+				t.Fatalf("the successor that would not end later was counted %d times or logged, or left covered %v, uncovered %v; want the grant in use and no refusal", n, keeper.Covered(), env.Reasons())
+			}
+		}},
+		{name: "the cap lowered below the held grant's lifetime", secret: true, options: []ciphertest.Option{ciphertest.WithGrantLifetime(30 * time.Minute)}, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			first := servedGrant(t, env.log)
+			stated := answersAfter(t, env.log, 1)[0]["grant_lifetime_seconds"]
+			putApp(t, env.rig, time.Hour)
+			env.clk.Set(servedEnd(t, env.log).Add(-renewLead))
+			bounded := answersAfter(t, env.log, 2)[1]
+			if stated == nil || bounded["replaces"] != first || bounded["lifetime_seconds"] != stated || bounded["code"] != cipherclient.GrantRequiresLifetimeCode || bounded["max_lifetime_seconds"] != float64(3600) {
+				t.Fatalf("the successor's answer line is %v; want %s naming %s at its lifetime %v and the bound of 3600 seconds", bounded, cipherclient.GrantRequiresLifetimeCode, first, stated)
+			}
+			own := answersAfter(t, env.log, 3)[2]
+			second, _ := own["grant_id"].(string)
+			if own["replaces"] != nil || own["lifetime_seconds"] != float64(3600) || own["code"] != "granted" || own["grant_lifetime_seconds"] != float64(3600) || second == "" || second == first {
+				t.Fatalf("the request after the lowered cap answered %v; want a grant of the Keeper's own of 3600 seconds, asked at once", own)
+			}
+			renewal := env.clk.AwaitArmed(t, "the renewal of the grant within the cap", 1)
+			if !keeper.Covered() || len(env.Reasons()) != 0 || counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`] != 0 {
+				t.Fatalf("the lowered cap left covered %v, uncovered %v; want the held grant in use until the new one was served, and no refusal counted", keeper.Covered(), env.Reasons())
+			}
+			env.clk.Set(renewal[0])
+			successor := answersAfter(t, env.log, 4)[3]
+			if successor["replaces"] != second || successor["lifetime_seconds"] != float64(3600) || successor["code"] != "granted" {
+				t.Fatalf("the renewal of the grant within the cap answered %v; want a successor of %s at its 3600 seconds", successor, second)
+			}
+		}},
+		{name: "a successor of a revoked grant", secret: true, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			first := servedGrant(t, env.log)
+			if err := env.cipher.Session.RevokeGrant(testwait.Context(t), env.cipher.Signer, first); err != nil {
+				t.Fatal(err)
+			}
+			env.clk.Set(servedEnd(t, env.log).Add(-renewLead))
+			unknown := answersAfter(t, env.log, 2)[1]
+			if unknown["replaces"] != first || unknown["code"] != "NOT_FOUND" || unknown["grant_id"] != nil {
+				t.Fatalf("the successor's answer line is %v; want NOT_FOUND naming %s", unknown, first)
+			}
+			own := answersAfter(t, env.log, 3)[2]
+			if own["replaces"] != nil || own["code"] != "granted" || own["grant_id"] == first {
+				t.Fatalf("the request after the unknown grant answered %v; want a grant of the Keeper's own, asked at once", own)
+			}
+			testwait.Until(t, "the new grant in use", func() (bool, bool) { return keeper.Covered(), keeper.Covered() })
+			if !slices.Equal(env.Reasons(), []string{github.ReasonRevoked}) || counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`] != 0 {
+				t.Fatalf("the unknown grant was told %v; want it dropped once as revoked, and no refusal counted", env.Reasons())
+			}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := intakeRig(t, row.secret)
+			rig := intakeRig(t, row.secret, row.options...)
 			cipher, wire := processorCipher(t, rig)
 			row.run(t, &grantEnv{rig: rig, cipher: cipher, wire: wire, clk: clocktest.New(time.Now()), log: &lineLog{}, counts: metrics.New()})
 		})
 	}
+}
+
+// answersAfter waits until log holds at least n answer lines, and answers each, in order.
+func answersAfter(t *testing.T, log *lineLog, n int) []map[string]any {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("%d answer lines", n), func() ([]map[string]any, bool) {
+		answers := log.Lines(t, github.GrantLine, github.KindAnswer)
+		return answers, len(answers) >= n
+	})
 }
 
 // renewLead is how long before a grant's end of 12 hours the Keeper asks again.

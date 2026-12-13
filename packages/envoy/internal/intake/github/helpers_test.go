@@ -60,15 +60,20 @@ func intakeRig(t *testing.T, withSecret bool, options ...ciphertest.Option) *cip
 	options = append([]ciphertest.Option{ciphertest.WithProfiles(intakeProfiles), ciphertest.WithAirlockProxy("")}, options...)
 	rig := ciphertest.NewRig(t, options...)
 	if withSecret {
-		putApp(t, rig)
+		putApp(t, rig, 0)
 	}
 	return rig
 }
 
-// putApp puts the entries' App in the rig's store and has the policy read it.
-func putApp(t *testing.T, rig *ciphertest.Rig) {
+// putApp puts the entries' App in the rig's store, tagged with maxGrant as its max-grant where that
+// is above 0, which bounds each entry's grants to it, and has the policy read it.
+func putApp(t *testing.T, rig *ciphertest.Rig, maxGrant time.Duration) {
 	t.Helper()
-	rig.Secrets.Put(policytest.Proxied(policytest.TypeSecret(rigApp, rig.Operator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
+	app := policytest.Proxied(policytest.TypeSecret(rigApp, rig.Operator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
+	if maxGrant > 0 {
+		app.Tags[policy.TagMaxGrant] = maxGrant.String()
+	}
+	rig.Secrets.Put(app)
 	if err := rig.Policy.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
