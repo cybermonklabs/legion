@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -798,16 +799,24 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 }
 
 // merge waits for the merger's launch and publishes GitHub's merge of the pull request
-// (publishMergeOf), which ends the walk's last step. The merge closes nothing by itself: the issue
-// waits in verifying for the checks of its goal, and the read of the checks the merge queues runs
-// on its own. An issue whose close waits for nothing closes at that read, often before a poll here
-// sees verifying, so merge waits for the issue to leave merging into either, and a caller that
-// needs one of them waits for it.
+// (publishMergeOf), which ends the walk's last step: the walk's own pull request at
+// stepRecordsHead, or, where the walk serves liveRepo as a real repository (serveRepository), the
+// pull request that repository opened from the issue's branch, at the commit the branch stands at
+// there (mergedServed). The merge closes nothing by itself: the issue waits in verifying for the
+// checks of its goal, and the read of the checks the merge queues runs on its own. An issue whose
+// close waits for nothing closes at that read, often before a poll here sees verifying, so merge
+// waits for the issue to leave merging into either, and a caller that needs one of them waits for
+// it.
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
-	r.github.merged(r.number)
-	r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
+	number, head := r.number, stepRecordsHead
+	if r.github.servedRepository() != nil {
+		number, head = r.github.mergedServed(claim.IssueBranch(r.key))
+	} else {
+		r.github.merged(r.number)
+	}
+	r.publishMergeOf(number, r.key, head, "main")
 	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
@@ -2090,7 +2099,8 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // first each call it serves (the repository's read, the read and create of a branch's ref, a merge,
 // a compare, and the open and read of a pull request), so the daemon's branch rows write real refs;
 // a read of a pull request that repository opened answers it as the walk's own pull requests are
-// answered (servedPullRead); every other route answers as above.
+// answered, merged once the walk merges it (servedPullRead, mergedServed); every other route
+// answers as above.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -2101,6 +2111,9 @@ type stepRecordsGitHub struct {
 	// repository is liveRepo as a real bare repository, nil where the walk serves none
 	// (serveRepository). It is read under mu.
 	repository *githubtest.GitRepo
+	// servedMerges is the commit GitHub's merge left on main of each pull request repository opened
+	// that the walk merged (mergedServed), by number. It is read under mu.
+	servedMerges map[int]string
 }
 
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
@@ -2210,8 +2223,10 @@ func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 // servedPullRead answers a read of the pull requests repository opened as stepRecordsPull.answer
 // answers the walk's own: each at the commits its branches stand at in repository, mergeable,
 // clean while open and unknown once closed, last updated at stepRecordsPullUpdated, with no
-// review. It answers whether r was such a read; a read of a number repository never gave is
-// repository's own 404, and the reviews of such a number are left to newStepRecordsGitHub's routes.
+// review, and, once the walk merged it (mergedServed), closed and merged at the commit that merge
+// left, which the list of state open leaves out. It answers whether r was such a read; a read of a
+// number repository never gave is repository's own 404, and the reviews of such a number are left
+// to newStepRecordsGitHub's routes.
 func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
 	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
@@ -2245,10 +2260,32 @@ func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Reques
 	if !listed {
 		pulls = []any{answer}
 	}
+	g.mu.Lock()
+	merges := maps.Clone(g.servedMerges)
+	g.mu.Unlock()
+	mergeOf := func(each any) (string, bool) {
+		pull, _ := each.(map[string]any)
+		number, _ := pull["number"].(float64)
+		sha, merged := merges[int(number)]
+		return sha, merged
+	}
+	if listed && cmp.Or(r.URL.Query().Get("state"), "open") == "open" {
+		pulls = slices.DeleteFunc(pulls, func(each any) bool {
+			_, merged := mergeOf(each)
+			return merged
+		})
+		answer = pulls
+	}
 	for _, each := range pulls {
 		pull, ok := each.(map[string]any)
 		if !ok {
 			continue
+		}
+		if sha, merged := mergeOf(pull); merged {
+			pull["state"], pull["merge_commit_sha"] = "closed", sha
+			if _, read := pull["merged"]; read {
+				pull["merged"] = true
+			}
 		}
 		pull["mergeable"], pull["mergeable_state"] = true, "unknown"
 		if pull["state"] == "open" {
@@ -2266,6 +2303,32 @@ func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Reques
 	}
 	_, _ = w.Write(body)
 	return true
+}
+
+// mergedServed is GitHub's merge onto main of the open pull request the served repository opened
+// from branch, at the commit branch stands at there, its merge leaving merge-<head> on main as a
+// merge of the walk's own pull requests does (stepRecordsPull.answer): every read from now on
+// answers it closed and merged, and the list of open pull requests leaves it out
+// (servedPullRead). It answers the pull request's number and head. A branch from which the
+// repository holds no such pull request fails the walk's test.
+func (g *stepRecordsGitHub) mergedServed(branch string) (int, string) {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pulls := g.repository.PullRequests()
+	at := slices.IndexFunc(pulls, func(pull githubtest.PullRequest) bool {
+		_, merged := g.servedMerges[pull.Number]
+		return pull.Head == branch && pull.State == "open" && !merged
+	})
+	if at < 0 {
+		g.t.Fatalf("GitHub merged the pull request of %s, but the served repository holds no open pull request from it", branch)
+	}
+	head := g.repository.Head(g.t, branch)
+	if g.servedMerges == nil {
+		g.servedMerges = map[int]string{}
+	}
+	g.servedMerges[pulls[at].Number] = "merge-" + head
+	return pulls[at].Number, head
 }
 
 // open is the pull request number of branch, open at stepRecordsHead.

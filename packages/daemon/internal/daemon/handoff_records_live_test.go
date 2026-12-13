@@ -1329,6 +1329,7 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 // handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
 	Title   string `json:"title"`
+	Status  string `json:"status"`
 	Rank    string `json:"rank"`
 	LastSeq int64  `json:"last_seq"`
 }

@@ -59,10 +59,11 @@ esac
   refuse "LEGION_OMP_PATH is required: legion config check validates the real Oh My Pi launcher"
 LEGION_OMP_PATH=$(native_program "$LEGION_OMP_PATH") || refuse "$LEGION_OMP_PATH"
 export LEGION_OMP_PATH
-for tool in git jj gh tmux; do
-  tool_path=$(first_native "$tool") || refuse "$tool_path"
-  export "LEGION_${tool^^}_PATH=$tool_path"
-done
+LEGION_GIT_PATH=$(first_native git) || refuse "$LEGION_GIT_PATH"
+LEGION_JJ_PATH=$(first_native jj) || refuse "$LEGION_JJ_PATH"
+LEGION_GH_PATH=$(first_native gh) || refuse "$LEGION_GH_PATH"
+LEGION_TMUX_PATH=$(first_native tmux) || refuse "$LEGION_TMUX_PATH"
+export LEGION_GIT_PATH LEGION_JJ_PATH LEGION_GH_PATH LEGION_TMUX_PATH
 # The library keeps its own `evidence`, which sourcing it resets, so the run's root is another name.
 evidence_root=${PLAN_GUIDANCE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-plan-guidance-evidence.XXXXXXXX")}
 # The control is this script again, as a shell of its own (the header says why), and runs first.

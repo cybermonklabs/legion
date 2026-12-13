@@ -53,8 +53,9 @@ import (
 // tester, so a failed tester's returnTo has an earlier step to name.
 var clientPlan = []string{"implementer", "tester"}
 
-// ownerStepsClientLive is one run: the rig over four issues, the checkout the client runs from,
-// and the tree and contract of the release before, which older-client-tree builds.
+// ownerStepsClientLive is one run: the rig over its issues, the checkout the client runs from, the
+// tree and contract of the release before, which older-client-tree builds, and the home, the git
+// and jj runner and, by issue, the working copy of the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	root        string
@@ -124,8 +125,18 @@ func heldOlder(outcome clientOutcome, contract int) error {
 }
 
 func TestOwnerStepsClientLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsClientLive).
-	l := newOwnerStepsClientLive(t)
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
+	fixtureenv.Live(t)
+	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
+	// The plugin's client reads the state's settings with review_round_cap above 0, which the
+	// loader's default always gives a deployment; the package's test config leaves the field 0, so
+	// the run names the default the loader would.
+	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
+	l := newOwnerStepsClientLive(t, proof, 4, config.Project{DefaultSteps: steps})
 	planned, returnRefused, stopped, older := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
 	l.note("Dispatch %s, project %s, issues %s, %s, %s and %s; daemon at %s (contract %d); client of %s",
 		l.dispatch.base, l.cfg.Project, planned, returnRefused, stopped, older, l.d.base, api.DaemonAPIVersion(), l.root)
@@ -324,20 +335,13 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 }
 
-// newOwnerStepsClientLive boots the rig over four issues, as newOwnerStepsLive does, with the
-// project's default_steps named so the served settings carry the key.
-func newOwnerStepsClientLive(t *testing.T) *ownerStepsClientLive {
+// newOwnerStepsClientLive boots the owner's rig of proof over issues issues of one project, which
+// runs as project says, on a Dispatch this checkout builds and a GitHub that serves liveRepo as a
+// real bare repository (serveRepository). Before the boot each issue gets a commit on its branch
+// there and a colocated jj clone at the path workspace.Location gives it, standing on that branch,
+// so each pull request, handoff and completion of the run names that real commit.
+func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project config.Project) *ownerStepsClientLive {
 	t.Helper()
-	fixtureenv.Live(t)
-	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
-	if err != nil {
-		t.Fatal(err)
-	}
-	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
-	// The plugin's client reads the state's settings with review_round_cap above 0, which the
-	// loader's default always gives a deployment; the package's test config leaves the field 0, so
-	// the run names the default the loader would.
-	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
 	root := liveCLICheckout(t)
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	home := t.TempDir()
@@ -346,7 +350,7 @@ func newOwnerStepsClientLive(t *testing.T) *ownerStepsClientLive {
 		root: root, home: home, fixture: fixturegit.Isolated(t, home),
 		workspaces: map[string]string{},
 	}
-	rig := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{DefaultSteps: steps}, newStepRecordsGitHub(t))
+	rig := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, project, newStepRecordsGitHub(t))
 	l.ownerStepsRig = rig
 	rig.github.serveRepository(origin)
 	for _, issue := range rig.issues {
