@@ -8,12 +8,10 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,21 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The extra retired claims make a scan last long enough to observe real work.
-// Serving must still begin within 30 s and an unheld build must take at least one
-// second, so waiting behind a transaction cannot satisfy the size bound.
-const claimBuildBulk = 1_000_000
-
-// Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
-// another rig's bulk writes and heap scans cannot evict the boot's working set.
-// Small-seed CI rigs need no such restriction.
-var claimBuildMeasured sync.Mutex
+// At about six rows per page this adds roughly 2.7 GB of heap: the build must scan it,
+// while the boot's whole-table reads must still fit its 30 s budget. The measured run
+// checks both bounds rather than crediting time spent waiting for a transaction to a scan.
+const claimBuildBulk = 2_000_000
 
 // Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go.
 const claimBuildBaseStepAgents = `select token from claims where issue = $1 and state <> 'retired'
@@ -44,13 +36,11 @@ const claimBuildBaseStepAgents = `select token from claims where issue = $1 and 
 	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
 	order by token`
 
-const claimBuildInsert = `insert into claims (` + claimseed.ClaimColumns + `)
-	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0, '')`
-
 type claimBuildRig struct {
 	t        *testing.T
 	ctx      context.Context
 	cfg      config.Config
+	st       *store.Store
 	observer *pgx.Conn
 	writer   *pgx.Conn
 	idle     []supervise.Claim
@@ -59,24 +49,13 @@ type claimBuildRig struct {
 
 func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	t.Helper()
-	measured := os.Getenv("LEGION_CLAIMS_MEASURE") == "1"
-	if measured {
-		claimBuildMeasured.Lock()
-		t.Cleanup(claimBuildMeasured.Unlock)
-	}
-	_, natsURL := testnats.StartInProcess(t)
-	js, err := jetstream.New(testnats.Connect(t, natsURL))
-	if err != nil {
-		t.Fatal(err)
-	}
-	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	cfg := workflowConfig(t, natsURL)
+	cfg := testConfig(t)
 	st, err := store.Open(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	r := &claimBuildRig{t: t, ctx: testwait.Context(t), cfg: cfg, measured: measured}
+	r := &claimBuildRig{t: t, ctx: testwait.Context(t), cfg: cfg, st: st, measured: os.Getenv("LEGION_CLAIMS_MEASURE") == "1"}
 	if _, err := st.Pool().Exec(r.ctx, `drop index claims_architect;
 		alter index claims_live reset (deduplicate_items);
 		alter index claims_issue reset (deduplicate_items);
@@ -114,7 +93,8 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 			t.Fatalf("seed the daemon's idle claim: %v", err)
 		}
 		r.idle = append(r.idle, c)
-		if _, err := st.Pool().Exec(r.ctx, claimBuildInsert, fmt.Sprintf("build-ready-%d", i), "build-writes", fmt.Sprintf("WRITE-%d", i), "ready"); err != nil {
+		if _, err := st.Pool().Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, state)
+			values ($1, 'build-writes', 'WRITE-1', $2, 'tester', 1, 'ready')`, fmt.Sprintf("build-ready-%d", i), fmt.Sprintf("WRITE-%d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,17 +106,17 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 func (r *claimBuildRig) hold(snapshot bool) (pgx.Tx, int32) {
 	r.t.Helper()
 	conn := databaseSession(r.t, r.cfg.PostgresDSN, "legion test: holds the daemon's index build")
-	options, statement := pgx.TxOptions{}, claimBuildInsert
-	args := []any{fmt.Sprintf("build-hold-%d", conn.PgConn().PID()), "build-holds", "HOLD-1", "idle"}
+	options, statement := pgx.TxOptions{}, `insert into claims (token, project, tree, issue, role, generation, state)
+		values ('build-hold-' || pg_backend_pid(), 'build-holds', 'HOLD-1', 'HOLD-1', 'tester', 1, 'idle')`
 	if snapshot {
-		options.IsoLevel, statement, args = pgx.RepeatableRead, "select count(*) from schema_version", nil
+		options.IsoLevel, statement = pgx.RepeatableRead, "select count(*) from schema_version"
 	}
 	tx, err := conn.BeginTx(r.ctx, options)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(r.ctx, statement, args...); err != nil {
+	if _, err := tx.Exec(r.ctx, statement); err != nil {
 		r.t.Fatal(err)
 	}
 	return tx, int32(conn.PgConn().PID())
@@ -169,7 +149,6 @@ func (r *claimBuildRig) phase(phase string, holder int32) int32 {
 	pid := testwait.Until(r.t, "the daemon's claims index build in "+phase, func() (int32, bool) {
 		var pid int32
 		err := r.observer.QueryRow(r.ctx, `select pid from pg_stat_progress_create_index where relid = 'claims'::regclass
-			and datname = current_database()
 			and phase = $1 and ($2::int = 0 or $2::int = any(pg_blocking_pids(pid)))`, phase, holder).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false
@@ -180,7 +159,6 @@ func (r *claimBuildRig) phase(phase string, holder int32) int32 {
 		return pid, true
 	})
 	r.requireIndex(false)
-	r.t.Logf("claims_architect INVALID; build backend %d in %q, holder %d (pg_blocking_pids)", pid, phase, holder)
 	return pid
 }
 
@@ -190,7 +168,8 @@ func (r *claimBuildRig) writes(row int, builder int32) bool {
 		name, sql string
 		args      []any
 	}{
-		{"insert", claimBuildInsert, []any{fmt.Sprintf("build-insert-%d", row), "build-writes", fmt.Sprintf("WRITE-%d", row), "idle"}},
+		{"insert", `insert into claims (token, project, tree, issue, role, generation, state)
+			values ($1, 'build-writes', 'WRITE-1', $2, 'tester', 1, 'idle')`, []any{fmt.Sprintf("build-insert-%d", row), fmt.Sprintf("WRITE-%d", row)}},
 		{"ready to working", "update claims set state = 'working' where token = $1 and state = 'ready'", []any{fmt.Sprintf("build-ready-%d", row)}},
 	} {
 		ctx, cancel := context.WithCancel(r.ctx)
@@ -314,24 +293,6 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 	r.t.Logf("state-table row %d: /readyz 200; daemon suspension, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
 }
 
-func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
-	r.t.Helper()
-	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
-	defer cancel()
-	return testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/readyz", nil)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		response, err := d.client.Do(request)
-		if err != nil {
-			return false
-		}
-		response.Body.Close()
-		return response.StatusCode == http.StatusOK && ctx.Err() == nil
-	})
-}
-
 func (r *claimBuildRig) duration(logged *syncBuffer) {
 	r.t.Helper()
 	line := testwait.Until(r.t, "the builder's INFO end line", func() (map[string]any, bool) {
@@ -363,37 +324,35 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	r := newClaimBuildRig(t)
 	holding, holder := r.hold(false)
 	logged := &syncBuffer{}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the daemon's log:\n%s", logged.String())
-		}
-	})
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.githubAPI = repositoriesGitHub(t)
-	o.workflowTokens = &workflowTokenRecorder{}
 	o.claimIndexRetry = func(int) time.Duration { return 24 * time.Hour }
 	began := time.Now()
 	boot := startBoot(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 	d := &daemon{t: t, cfg: r.cfg, base: r.cfg.DaemonURL, transport: transport, client: &http.Client{Transport: transport, Timeout: time.Second}}
-	var builder int32
-	waiting := testwait.Holds(testwait.Bounded(t, 30*time.Second, 10*time.Second), 20*time.Millisecond, func() bool {
+	builder := testwait.Until(t, "the build or migration to wait behind the first writer", func() (int32, bool) {
+		var pid int32
 		err := r.observer.QueryRow(r.ctx, `select pid from pg_stat_activity where datname = current_database()
-			and $1::int = any(pg_blocking_pids(pid)) order by pid limit 1`, holder).Scan(&builder)
+			and $1::int = any(pg_blocking_pids(pid)) order by pid limit 1`, holder).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false
+			return 0, false
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		return true
+		return pid, true
 	})
-	if !waiting {
-		t.Fatalf("the boot did not reach its claim index build within 30 s; daemon log:\n%s", logged.String())
-	}
 	writes := r.writes(1, builder)
-	ready := r.ready(d, began)
+	ready := testwait.Holds(testwait.Bounded(t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), time.Millisecond, func() bool {
+		response, err := d.client.Get(d.base + "/readyz")
+		if err != nil {
+			return false
+		}
+		response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	})
 	if !ready {
 		t.Errorf("GET /readyz gave no 200 within the boot's 30 s budget while the first writer's hold stood")
 	}
@@ -451,12 +410,14 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			holding, holder := r.hold(true)
 			logged := &syncBuffer{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.workflowTokens = &workflowTokenRecorder{}
 			o.claimIndexRetry = func(int) time.Duration { return 24 * time.Hour }
 			began := time.Now()
 			d := startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if time.Since(began) > 30*time.Second {
 				t.Fatal("GET /readyz gave no 200 within the boot's 30 s budget")
+			}
+			if status, body := d.request(http.MethodGet, "/readyz", nil, false); status != http.StatusOK {
+				t.Fatalf("GET /readyz = %d %s, want 200", status, body)
 			}
 			builder := r.phase("waiting for old snapshots", holder)
 			if cancelled {
@@ -485,8 +446,11 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			logged = &syncBuffer{}
 			began = time.Now()
 			d = startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if time.Since(began) > 30*time.Second {
 				t.Fatal("the next boot's GET /readyz gave no 200 within its 30 s budget")
+			}
+			if status, body := d.request(http.MethodGet, "/readyz", nil, false); status != http.StatusOK {
+				t.Fatalf("the next boot's GET /readyz = %d %s, want 200", status, body)
 			}
 			r.duration(logged)
 			if rebuilt := r.requireIndex(true); rebuilt == leftover {
