@@ -7,6 +7,7 @@
 // newline and Tab helpers in <helpers dir>, by default the checkout's own; the model rows run
 // this directory's modules. Each ledger row prints `CONTROL <id> hold` or `CONTROL <id> fail`
 // with the failing cases, and the run exits 1 when any row fails.
+import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { definitionsOf, linkSplitAlike, listBlocks, listItems, markdownLeaves, asTasks, blocksAsTasks } from "./items.ts";
 import { classify } from "./named.ts";
@@ -90,6 +91,13 @@ function row(id: string, failed: string[]) {
 // Application rows: the reviewer's contracts, each judged by its own `expect`.
 type Contract = { id: string; key: "nl" | "tab" | "stab"; text: string; caret?: number | null; selection?: [number, number] | null; expect: string; expectCaret?: number | null; expectItems?: [string, number][] | null; typedItems?: [string, number][] | null };
 const contracts = JSON.parse(await Bun.file(contractsFile).text()) as Contract[];
+const contractIds = contracts.map(({ id }) => id);
+if (
+  createHash("sha256").update(JSON.stringify(contractIds)).digest("hex") !==
+  "93fa79402eeca15ea9402b4bc0c1bf42e6dc700f9cee2dae69f16fba0cd770ab"
+) {
+  throw new Error("the contract file must contain the reviewed 240 v43 IDs in their reviewed order");
+}
 function judge(contract: Contract): string | undefined {
   const { key, text } = contract;
   const [from, to] = contract.selection ?? [contract.caret!, contract.caret!];

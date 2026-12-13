@@ -135,7 +135,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    Each row asserts the measured state and native Undo; only the current client's two 40-topic rows and its two alternating rows require elapsed time at most 200 ms.
    The 20/80-topic readings are reporting evidence, not extra latency limits.
    Timing includes neither seeding nor Playwright transport, and the rows add no sleep or timing-unit test.
-   The browser Job runs each row alone with one worker and no retries; the deterministic old-client parse-count control belongs to the web tests, not to an old-client timing assertion.
+   The browser Job runs each row alone with one worker and no retries. The web tests assert the current reader's deterministic count bound; no old-client count control runs in this Job, and old-client timing rows are observations.
 5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json` and the six of `browser-probe-groups.json`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`), `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`, excluding the timing titles), `outline-key-response` (that spec's six current-client topic timing titles) and `alternating-key-response` (its two current-client alternating timing titles).
    In `new-item-marker-cases`, the eight padded bullet/numbered indented-code rows require the original value, focus and caret: a word at the proposed empty marker would change the code's reading under R7.
    The other 43 rows retain their move, block and native-undo assertions.
@@ -158,7 +158,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    The five existing E8 controls remain bound to `dist-pre-raw-baseline`, independently of these eight controls.
    The same `pre-chain-lift` client must fail each of the fourteen N1/N2 rows and the three N-chain rows on an assertion (`control-chain-lift-n1-*`, `control-chain-lift-n2-*` and `control-chain-lift-n-chain-num-*`), not on an error or timeout.
    Each entry selects one exact title with an end-anchored grep and uses `dist-pre-chain-lift`, the client already built for the H-lift controls.
-   That client makes no edit at the N1 rows and writes the N2 and N-chain rows' new marker with no blank line before it, so the immediate actual-text assertion rejects its value.
+   That client leaves the ordinary N1 rows unchanged but edits the two two-marker N1 rows to the wrong text; it writes the N2 and N-chain rows' new marker with no blank line before it. Each immediate actual-text assertion rejects the corresponding wrong result.
    The two `observe-outline-key-response-*` rows select only the six `outline key response baseline observation: <topics> topics, <key>` titles, with `expect` 0 and all six titles frozen.
    Each sample gets a fresh page and the same two-key warm-up, fresh input, page-clock measurement and value/caret/focus/Undo assertions as its current-client counterpart, but no latency limit.
    `observe-outline-key-response-85c61a7c` uses `dist-pre-reader-operation` (`85c61a7c9833495eb41e67d04e479c1321df1c30`); `observe-outline-key-response-e8f39140` uses `dist-pre-raw-baseline` (`e8f39140b364326075a801a3c4406358cf9fbea8`).
