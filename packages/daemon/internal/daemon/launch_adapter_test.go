@@ -184,7 +184,7 @@ func TestTheLaunchAdapterRewritesOnlyThePodPathPrefixes(t *testing.T) {
 			shape: "resume",
 			moved: []string{"/var/run/legion/private/g2/LEGION_BOOT_TOKEN", "/var/run/legion/private/g2/system-prompt.md", "/opt/legion/pi-envoy"},
 			kept: []string{"tcp://192.0.2.250:13371", "/opt/omp/bin/omp",
-				"--resume=/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-sjawhar-legion-smoke-legion-208--/2026-09-23T12-00-00-000Z_0198.jsonl"},
+				"--resume=/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-sjawhar-legion-smoke-legion-208--/2026-09-23T12-00-00-000Z_0198.jsonl", "--resume-in-cwd"},
 			movedEnv: []string{"LEGION_BOOT_TOKEN_FILE", "ENVOY_TOKEN_FILE", "LEGION_WORKSPACE"},
 			keptEnv:  []string{"LEGION_DAEMON_URL", "LEGION_GENERATION", "OMP_SESSION_EXCLUSIVE"},
 		},

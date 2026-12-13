@@ -1233,6 +1233,20 @@ go_test_part(
     ],
 )
 
+# The launch adapter's four frames, which TestCaptureLaunchAdapterFrames of
+# //packages/daemon/internal/runtime/sandbox compares with the runtime's current render.
+# keep
+filegroup(
+    name = "launch_adapter_frames",
+    srcs = [
+        "testdata/launch-adapter/no-plugins.json",
+        "testdata/launch-adapter/resume.json",
+        "testdata/launch-adapter/tarball-install.json",
+        "testdata/launch-adapter/version-install.json",
+    ],
+    visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(

@@ -105,6 +105,9 @@ func launchAdapterShapes() []launchAdapterShape {
 				if resumes < 0 {
 					t.Errorf("the Resume's agent argv is %q, want --resume", agent)
 				}
+				if !slices.Contains(agent, "--resume-in-cwd") {
+					t.Errorf("the Resume's agent argv is %q, want --resume-in-cwd", agent)
+				}
 				if start.Generation != 2 || start.ResumeFile != resumeSession {
 					t.Errorf("the Resume starts generation %d resuming %q, want generation 2 resuming %s", start.Generation, start.ResumeFile, resumeSession)
 				}
@@ -183,9 +186,9 @@ func redactFrame(start shimwire.LauncherStart) testlaunch.Command {
 // LEGION_TEST_LAUNCH_ADAPTER_FRAMES naming a directory and LEGION_TEST_LAUNCH_ADAPTER_HEAD the commit
 // the code ran at, it writes each as `<name>.json` there, the fixtures of
 // packages/daemon/internal/daemon/launch_adapter_test.go, each with a header that names this
-// capture's command and that commit; a run that names no directory checks and writes nothing. The
-// frames are a capture, not a golden this test compares: a header that names the commit it was
-// rendered at differs at every commit.
+// capture's command and that commit. A run that names no directory compares each committed frame's
+// argv and environment with the current render and writes nothing. The header's commit records the
+// capture, not the current render, so it is no part of that comparison.
 func TestCaptureLaunchAdapterFrames(t *testing.T) {
 	t.Parallel()
 	out, head := os.Getenv(launchAdapterFramesVariable), os.Getenv(launchAdapterHeadVariable)
@@ -217,7 +220,39 @@ func TestCaptureLaunchAdapterFrames(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%s:\n%s", shape.name, encoded.Bytes())
-			if out == "" || t.Failed() {
+			if out == "" {
+				path := filepath.Join("..", "..", "daemon", "testdata", "launch-adapter", shape.name+".json")
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decoder := json.NewDecoder(bytes.NewReader(raw))
+				decoder.DisallowUnknownFields()
+				var committed testlaunch.Frame
+				if err := decoder.Decode(&committed); err != nil {
+					t.Fatalf("decode %s: %v", path, err)
+				}
+				for _, field := range []struct {
+					name                string
+					committed, rendered []string
+				}{
+					{"argv", committed.Argv, frame.Argv},
+					{"env", committed.Env, frame.Env},
+				} {
+					for i := range max(len(field.committed), len(field.rendered)) {
+						switch {
+						case i >= len(field.committed):
+							t.Fatalf("%s: %s[%d] is absent in the committed frame, current render is %q", shape.name, field.name, i, field.rendered[i])
+						case i >= len(field.rendered):
+							t.Fatalf("%s: %s[%d] in the committed frame is %q, current render ends here", shape.name, field.name, i, field.committed[i])
+						case field.committed[i] != field.rendered[i]:
+							t.Fatalf("%s: %s[%d] in the committed frame is %q, current render is %q", shape.name, field.name, i, field.committed[i], field.rendered[i])
+						}
+					}
+				}
+				return
+			}
+			if t.Failed() {
 				return
 			}
 			if err := os.MkdirAll(out, 0o755); err != nil {
