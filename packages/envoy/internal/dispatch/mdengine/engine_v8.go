@@ -50,6 +50,8 @@ type Engine struct {
 	closed bool
 	// reads counts the reads this engine was asked to run, refused and failed ones among them.
 	reads atomic.Uint64
+	// calls includes every op, including refused and failed requests.
+	calls atomic.Uint64
 }
 
 // New makes an Engine. It makes no isolate until a call needs one.
@@ -162,6 +164,9 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 // Reads is how many reads this engine was asked to run since it was made.
 func (e *Engine) Reads() uint64 { return e.reads.Load() }
 
+// Calls is how many calls, of every op, this engine was asked to run since it was made.
+func (e *Engine) Calls() uint64 { return e.calls.Load() }
+
 // ReadGeneration changes on every schema install. A kept read must belong to this generation
 // before and after it runs, since an install during it can change the schema it read under.
 func (e *Engine) ReadGeneration() (int, error) {
@@ -175,14 +180,14 @@ func (e *Engine) ReadGeneration() (int, error) {
 
 // Write writes a ProseMirror document, as its JSON, into Markdown.
 func (e *Engine) Write(ctx context.Context, doc json.RawMessage) (WriteResult, error) {
-	return e.WriteWithin(ctx, doc, 0)
+	return e.WriteWithin(ctx, doc, WriteLimits{})
 }
 
-// WriteWithin is Write held to ceiling UTF-16 units: the serializer counts what each of its
-// writings assembles as it assembles it, and a writing that passes ceiling stops there and answers
-// a *Refusal of the kind RefusalPastCeiling. A ceiling of 0 holds the write to nothing.
-func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, ceiling int) (WriteResult, error) {
-	r := writeRequest{Op: "write", Doc: doc, Ceiling: ceiling}
+// WriteWithin holds every intermediate writing to limits.Ceiling UTF-16 units, stopping with a
+// RefusalPastCeiling refusal when it passes. limits.Cap limits the final UTF-8 bytes of a second
+// writing before the writer reads it and chooses between it and the first writing. Zero sets no bound.
+func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, limits WriteLimits) (WriteResult, error) {
+	r := writeRequest{Op: "write", Doc: doc, Ceiling: limits.Ceiling, Cap: limits.Cap}
 	request, err := r.marshal()
 	if err != nil {
 		return WriteResult{}, err
@@ -301,6 +306,7 @@ type writeRequest struct {
 	Op      string          `json:"op"`
 	Doc     json.RawMessage `json:"doc"`
 	Ceiling int             `json:"ceiling,omitempty"`
+	Cap     int             `json:"cap,omitempty"`
 }
 
 // Reformatting an already encoded document through json.Marshal allocates several times its
@@ -313,6 +319,9 @@ func (r writeRequest) marshal() ([]byte, error) {
 	if r.Ceiling != 0 {
 		size += len(`,"ceiling":`) + 20
 	}
+	if r.Cap != 0 {
+		size += len(`,"cap":`) + 20
+	}
 	request := make([]byte, 0, size)
 	request = append(request, `{"op":"`...)
 	request = append(request, r.Op...)
@@ -321,6 +330,10 @@ func (r writeRequest) marshal() ([]byte, error) {
 	if r.Ceiling != 0 {
 		request = append(request, `,"ceiling":`...)
 		request = strconv.AppendInt(request, int64(r.Ceiling), 10)
+	}
+	if r.Cap != 0 {
+		request = append(request, `,"cap":`...)
+		request = strconv.AppendInt(request, int64(r.Cap), 10)
 	}
 	return append(request, '}'), nil
 }
@@ -406,6 +419,7 @@ func decodeAnswer(text string) (answer, error) {
 // failed is disposed of rather than kept: a call stopped at a limit leaves the engine's state
 // where it stopped, and a throw out of the engine is a defect.
 func (e *Engine) call(ctx context.Context, request []byte) (string, error) {
+	e.calls.Add(1)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

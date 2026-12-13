@@ -51,7 +51,7 @@ func TestCodeSpanFencesDoNotReadTheTextOfLaterSpans(t *testing.T) {
 	if len(want.Markdown) > documentBytes {
 		t.Fatalf("the tree writes %d bytes, want at most %d", len(want.Markdown), documentBytes)
 	}
-	got, err := engine.WriteWithin(context.Background(), doc, documentBytes*9/4)
+	got, err := engine.WriteWithin(context.Background(), doc, WriteLimits{Ceiling: documentBytes * 9 / 4, Cap: documentBytes})
 	if err != nil || got.Markdown != want.Markdown {
 		t.Fatalf("the bounded write = %d bytes, %v; want the unbounded write's %d bytes", len(got.Markdown), err, len(want.Markdown))
 	}
@@ -82,7 +82,7 @@ func TestManyCodeSpansBeforeALongTailStayWithinLinearWriteBounds(t *testing.T) {
 			runtime.ReadMemStats(&before)
 			cpu := threadCPUTime()
 			wall := time.Now()
-			written, err := engine.WriteWithin(context.Background(), doc, 9<<18)
+			written, err := engine.WriteWithin(context.Background(), doc, WriteLimits{Ceiling: 9 << 18, Cap: 1 << 20})
 			elapsed, spent := time.Since(wall), cpu()
 			runtime.ReadMemStats(&after)
 			if err != nil {

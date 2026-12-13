@@ -15,8 +15,8 @@ import (
 	"testing"
 )
 
-// RawMessage validation, whitespace, escaping and an omitted zero ceiling are observable parts
-// of the request encoding, even when the document's parsed value is unchanged.
+// RawMessage validation, whitespace, escaping and omitted zero bounds are observable parts of
+// the request encoding, even when the document's parsed value is unchanged.
 func TestWriteRequestBytesEqualJSONMarshal(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "pmdoc", "testdata", "fixtures.json"))
@@ -57,14 +57,16 @@ func TestWriteRequestBytesEqualJSONMarshal(t *testing.T) {
 	for name, doc := range docs {
 		for _, op := range []string{"write", "tableCodePipes", "other\"op"} {
 			for _, ceiling := range []int{0, 1, 11 << 20, -1, math.MinInt, math.MaxInt} {
-				r := writeRequest{Op: op, Doc: doc, Ceiling: ceiling}
-				got, err := r.marshal()
-				want, wantErr := json.Marshal(r)
-				if (err == nil) != (wantErr == nil) {
-					t.Fatalf("%s %s ceiling %d: error %v, json.Marshal %v", name, op, ceiling, err, wantErr)
-				}
-				if !bytes.Equal(got, want) {
-					t.Fatalf("%s %s ceiling %d:\n got %s\nwant %s", name, op, ceiling, got, want)
+				for _, capBytes := range []int{0, 1 << 20} {
+					r := writeRequest{Op: op, Doc: doc, Ceiling: ceiling, Cap: capBytes}
+					got, err := r.marshal()
+					want, wantErr := json.Marshal(r)
+					if (err == nil) != (wantErr == nil) {
+						t.Fatalf("%s %s ceiling %d cap %d: error %v, json.Marshal %v", name, op, ceiling, capBytes, err, wantErr)
+					}
+					if !bytes.Equal(got, want) {
+						t.Fatalf("%s %s ceiling %d cap %d:\n got %s\nwant %s", name, op, ceiling, capBytes, got, want)
+					}
 				}
 			}
 		}
@@ -82,7 +84,7 @@ func TestWritesRefuseInvalidJSONBeforeCallingTheEngine(t *testing.T) {
 			case "write":
 				_, err = engine.Write(ctx, doc)
 			case "writeWithin":
-				_, err = engine.WriteWithin(ctx, doc, 20)
+				_, err = engine.WriteWithin(ctx, doc, WriteLimits{Ceiling: 20, Cap: 10})
 			case "tableCodePipes":
 				_, err = engine.TableCodePipes(ctx, doc)
 			}
