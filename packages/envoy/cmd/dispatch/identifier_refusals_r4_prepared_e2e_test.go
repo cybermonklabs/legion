@@ -491,6 +491,33 @@ func r4PreparedJSONHoldsLoneCR(body []byte) bool {
 	return holds(decoded)
 }
 
+// r4PreparedBodyETag is the validator Dispatch's conditional reads tag an answer with: the quoted
+// hex SHA-256 of its body (api/conditional_reads.go, taggingWriter.finish).
+func r4PreparedBodyETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// r4PreparedDeclareBodyETags declares, for every answer both programs tagged with their own body's
+// hash, that ETag as derived from each side's body, so the bodies are compared and each tag is held
+// to its own body exactly.
+func r4PreparedDeclareBodyETags(cfg *r4ComparisonConfig, left, right *r4Observation) {
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for name, leftAnswer := range left.Answers {
+		rightAnswer, ok := right.Answers[name]
+		if !ok || leftAnswer.Header.Get("ETag") != r4PreparedBodyETag(leftAnswer.Body) || rightAnswer.Header.Get("ETag") != r4PreparedBodyETag(rightAnswer.Body) {
+			continue
+		}
+		answerCfg := cfg.AnswerConfigs[name]
+		answerCfg.DeriveETag = func(l, r identifierObservedAnswer) (string, string, string) {
+			return r4PreparedBodyETag(l.Body), r4PreparedBodyETag(r.Body), "sha256 of the answer body"
+		}
+		cfg.AnswerConfigs[name] = answerCfg
+	}
+}
+
 // r4PreparedCompare runs the core's complete comparison of one case: W to wBase under
 // compatibility list v1 alone, where W ran, and b to h under the case's permitted R4
 // transformations alone. wBase is b when W ran the same operations as B, or the part of b that
@@ -516,6 +543,7 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 		}
 	}
 	bindTimes(&bToH, b)
+	r4PreparedDeclareBodyETags(&bToH, b, h)
 	if err := r4PreparedBindObservations(&bToH, b, h); err != nil {
 		t.Errorf("%s: B-to-H generated identities do not pair one to one: %v", caseID, err)
 	}
@@ -525,6 +553,7 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 			wBase = b
 		}
 		bindTimes(&wToB, w)
+		r4PreparedDeclareBodyETags(&wToB, w, wBase)
 		if err := r4PreparedBindObservations(&wToB, w, wBase); err != nil {
 			t.Errorf("%s: W-to-B generated identities do not pair one to one: %v", caseID, err)
 		}

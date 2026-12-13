@@ -60,8 +60,9 @@ const (
 )
 
 // r4PreparedDeliveryKeys are the stand-in endpoints a delivery reconcile pass reads, whose answers
-// a case counts.
-var r4PreparedDeliveryKeys = []string{"install", "access_tokens", "graphql", "deploy_runs", "pr_runs"}
+// a case counts. The installation token's mints are left out: each process caches its token and
+// mints again on its own restart timing, which no identifier change moves.
+var r4PreparedDeliveryKeys = []string{"install", "graphql", "deploy_runs", "pr_runs"}
 
 // r4PreparedReconcileOverride is an answer the delivery stand-in gives in place of an endpoint's
 // ordinary one. Block holds the request until its sender gives it up, so a case can stop a process
@@ -85,7 +86,10 @@ type r4PreparedReconcileGitHub struct {
 	served    map[string]int
 	targets   map[string]string
 	blocked   chan struct{}
-	unknowns  []string
+	// released ends every blocked request once the case is done: a stopped process's connection
+	// can outlive it, and the server's close waits for every handler to return.
+	released chan struct{}
+	unknowns []string
 }
 
 func r4PreparedNewReconcileGitHub(t *testing.T) *r4PreparedReconcileGitHub {
@@ -97,8 +101,10 @@ func r4PreparedNewReconcileGitHub(t *testing.T) *r4PreparedReconcileGitHub {
 		served:    map[string]int{},
 		targets:   map[string]string{},
 		blocked:   make(chan struct{}, 1),
+		released:  make(chan struct{}),
 	}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
+	t.Cleanup(func() { close(g.released) })
 	return g
 }
 
@@ -172,7 +178,10 @@ func (g *r4PreparedReconcileGitHub) serve(w http.ResponseWriter, r *http.Request
 		case g.blocked <- struct{}{}:
 		default:
 		}
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-g.released:
+		}
 		return
 	}
 	contentType := answer.ContentType
