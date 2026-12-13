@@ -22,7 +22,7 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The Inbox's reading column over a comment thread anchored in a document (LINUX-3826, spec R4):
+ * The Inbox's reading column over a comment thread anchored in a document:
  * the thread draws its own content at the press, before and whatever its document's reads do,
  * and once the document is read and the editor draws the thread's block, the thread moves under
  * that block with no further press, keeping what the reader holds in it and where they read it.

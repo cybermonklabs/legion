@@ -10,6 +10,13 @@ body: |-
   reading position. The document itself is still read only once the selection settles, so
   holding `j` or `k` across rows opens the document of the row the selection stops on, and no
   other.
+  An ordinary decision question in a retired document opens with the notice "This document is
+  retired.", its question and the actions its issue and page still allow (no Rewrite), and is
+  placed in the document's current text with no live room; before, the room's refusal left it on
+  the failed-socket fallback.
+  A selected Agent conversation stays drawn when marking its replies read takes its root out of
+  the session's newest-fifty-plus-unread list: the pane then reads that conversation by its root,
+  and a refresh, a withdrawal or a rename shows the server's current answer for it.
   The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
   selected thread's completed content: every visible body of the result, with no part still
   attaching. It carries `element_timing` (`supported`, `unsupported` or `unknown`), the
