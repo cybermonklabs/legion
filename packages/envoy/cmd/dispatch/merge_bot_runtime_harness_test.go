@@ -106,9 +106,14 @@ type runtimeScenario struct {
 	ReRun                     bool
 	NoRetrySetting            bool
 	HoldCI                    bool
+	HoldStaging               bool
 	Members                   int
 	MissingPrivate            int
+	FailedTitle               int
 	Stacked                   bool
+	Repo                      string
+	BeforeChecks              func(*mergeBotRuntime)
+	BeforePublish             func(*mergeBotRuntime)
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -149,6 +154,13 @@ type runtimeAssertion struct {
 	Controls []string `json:"controls"`
 	Passed   bool     `json:"passed"`
 	Observed string   `json:"observed"`
+}
+
+func (h *mergeBotRuntime) repo() string {
+	if h.scenario.Repo != "" {
+		return h.scenario.Repo
+	}
+	return runtimeRepo
 }
 
 func runtimeSource(t *testing.T) string {
@@ -234,10 +246,14 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	h.origin = mergewindowtest.NewOrigin(t)
 	h.work = h.origin.Clone(t)
 	serverRoot := strings.TrimPrefix(h.origin.URL(), "file://")
-	if err := os.MkdirAll(filepath.Join(serverRoot, runtimeOwner), 0700); err != nil {
+	owner, name, ok := strings.Cut(h.repo(), "/")
+	if !ok {
+		t.Fatalf("invalid runtime repo %q", h.repo())
+	}
+	if err := os.MkdirAll(filepath.Join(serverRoot, owner), 0700); err != nil {
 		t.Fatal(err)
 	}
-	h.bare = filepath.Join(serverRoot, runtimeOwner, runtimeName+".git")
+	h.bare = filepath.Join(serverRoot, owner, name+".git")
 	if err := os.Symlink(filepath.Join(serverRoot, "o", "r.git"), h.bare); err != nil {
 		t.Fatal(err)
 	}
@@ -253,12 +269,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
 	}
+	if scenario.BeforeChecks != nil {
+		scenario.BeforeChecks(h)
+	}
 	h.database = storetest.Open(t)
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_queue_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice','`+runtimeRepo+`');
-		insert into issues(key,project_key,number,title,created_by,rank) values
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, h.repo()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values
 		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A'),
 		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B'),
 		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
@@ -276,7 +297,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			checks = append(checks, "private-names")
 		}
 		for i, check := range checks {
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			conclusion := "success"
+			if check == "pr-title" && p.Number == scenario.FailedTitle {
+				conclusion = "failure"
+			}
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -344,10 +369,13 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if fast {
 		claimAge = time.Second
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, claimAge.Microseconds()); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, h.repo(), claimAge.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
+	if scenario.BeforePublish != nil {
+		scenario.BeforePublish(h)
+	}
 	publisher, err := bus.Connect([]string{h.nats})
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +431,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 }
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
 	// This fixture has no Legion daemon to publish design gates.
 	env["DISPATCH_MERGE_BOT_GATE_ABSENT"] = "allow"
 	env["GOMAXPROCS"] = "4"
@@ -422,7 +450,8 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 }
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
-	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
+	owner, name, _ := strings.Cut(h.repo(), "/")
+	repo := map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}}
 	base := h.base
 	for _, lower := range h.pulls {
 		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {
@@ -453,14 +482,14 @@ func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	}
 }
 func (h *mergeBotRuntime) stagings() []mergebot.Staging {
-	rows, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), runtimeRepo, h.day)
+	rows, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), h.repo(), h.day)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	// A scenario can start before midnight and write its staging after it.
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	if !today.Equal(h.day) {
-		current, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), runtimeRepo, today)
+		current, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), h.repo(), today)
 		if err != nil {
 			h.t.Fatal(err)
 		}
@@ -556,6 +585,9 @@ func (h *mergeBotRuntime) refreshRuns() {
 			branch = "scratch/x"
 		}
 		run := runtimeRun{ID: id, SHA: f[0], Branch: branch, Event: "push", Status: "completed", Conclusion: "success", Attempt: 1, Push: n}
+		if h.scenario.HoldStaging && !h.ciComplete {
+			run.Status, run.Conclusion = "in_progress", ""
+		}
 		if h.scenario.Failure != "" && n == 1 {
 			run.Conclusion = "failure"
 		}
@@ -585,7 +617,7 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	if run.ID == 900 {
 		path = ".github/workflows/ci-main-record.yaml"
 	}
-	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID)}
+	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID)}
 }
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
@@ -612,6 +644,9 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 			status, conclusion = "in_progress", ""
 		}
 		if run.Event == "push" {
+			if h.scenario.HoldStaging && !h.ciComplete {
+				status, conclusion = "in_progress", ""
+			}
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
 				if name == "ci-ok (staging)" || name == "test-x86_64 (2)" {
 					conclusion = "failure"
@@ -630,7 +665,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				}
 			}
 		}
-		job := map[string]any{"id": run.ID*100 + int64(i), "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s%s/check-runs/%d", h.githubURL, runtimeRepoPath, run.ID*100+int64(i)), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
+		job := map[string]any{"id": run.ID*100 + int64(i), "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, h.repo(), run.ID*100+int64(i)), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -645,7 +680,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		if err := json.Unmarshal(b, &record); err != nil {
 			panic(err)
 		}
-		record["repository"] = runtimeRepo
+		record["repository"] = h.repo()
 		record["read_from"] = h.day.Add(-24 * time.Hour)
 		record["read_through"] = h.day.Add(time.Hour)
 		record["complete"] = true
@@ -720,6 +755,7 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, body []byte) (int, []byte) {
 	encode := func(v any) (int, []byte) { b, _ := json.Marshal(v); return 200, b }
 	path := r.URL.Path
+	path = strings.Replace(path, "/repos/"+h.repo(), runtimeRepoPath, 1)
 	method := r.Method
 	permissions := map[string]string{"checks": "write", "contents": "write", "actions": "write", "metadata": "read", "pull_requests": "write", "merge_queues": "read"}
 	switch {
@@ -730,7 +766,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == runtimeRepoPath+"/installation" || path == "/app/installations/1":
 		return encode(map[string]any{"id": 1, "permissions": permissions})
 	case path == runtimeRepoPath:
-		return encode(map[string]any{"id": 1, "full_name": runtimeRepo, "default_branch": "main", "archived": false})
+		return encode(map[string]any{"id": 1, "full_name": h.repo(), "default_branch": "main", "archived": false})
 	case path == "/app/installations/1/access_tokens":
 		var grant struct {
 			Permissions map[string]string `json:"permissions"`
@@ -740,7 +776,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		if grant.Permissions["contents"] == "write" {
 			token = "ghs_runtime_push"
 		}
-		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": 1, "full_name": runtimeRepo}}})
+		b, _ := json.Marshal(map[string]any{"token": token, "expires_at": time.Now().UTC().Add(time.Hour), "permissions": grant.Permissions, "repositories": []any{map[string]any{"id": 1, "full_name": h.repo()}}})
 		return 201, b
 	case path == "/graphql":
 		return h.graphQL(body)
@@ -951,7 +987,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if h.scenario.Failure == "stale" {
 				head = strings.Repeat("f", 40)
 			}
-			return encode(map[string]any{"number": number, "title": fmt.Sprintf("ACME-%d: Runtime member", number), "body": "", "state": "open", "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": runtimeRepo, "archived": false}}})
+			return encode(map[string]any{"number": number, "title": fmt.Sprintf("ACME-%d: Runtime member", number), "body": "", "state": "open", "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -974,7 +1010,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	}
 	_ = json.Unmarshal(body, &request)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1}}
-	repository := map[string]any{"nameWithOwner": runtimeRepo}
+	repository := map[string]any{"nameWithOwner": h.repo()}
 	data["repository"] = repository
 	page := map[string]any{"hasNextPage": false, "endCursor": nil}
 	pull := func(p runtimePull) any {
@@ -987,6 +1023,18 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": "OPEN", "merged": false, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": queued, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
 	}
 	switch {
+	case strings.Contains(request.Query, "enqueuePullRequest") && h.scenario.Repo != "":
+		node, _ := request.Variables["id"].(string)
+		head, _ := request.Variables["head"].(string)
+		intent, _ := request.Variables["intent"].(string)
+		number, _ := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
+		for _, p := range h.pulls {
+			if p.Number == number && p.Head == head && intent != "" {
+				h.queue = append(h.queue, runtimeQueueEntry{Number: number, Head: head})
+				data = map[string]any{"enqueuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"number": number, "headRefOid": head}}}}
+				break
+			}
+		}
 	case strings.Contains(request.Query, "enqueuePullRequest") || strings.Contains(request.Query, "dequeuePullRequest"):
 		node, _ := request.Variables["id"].(string)
 		intent, _ := request.Variables["intent"].(string)

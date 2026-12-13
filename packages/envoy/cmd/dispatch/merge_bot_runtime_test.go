@@ -382,7 +382,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	templateLogs := record["job_logs"].(map[string]any)
 	templateInvocations := record["job_invocations"].(map[string]any)
 	attempts := record["leg_attempts"].(map[string]any)
-	record["repo"] = runtimeRepo
+	record["repo"] = h.repo()
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
@@ -425,7 +425,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))
 	checker := cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
-	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", runtimeRepo, "--github-api", h.githubURL, "--from-file", fixture))
+	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", h.repo(), "--github-api", h.githubURL, "--from-file", fixture))
 	h.assert("required-job-set-and-cache", "c-group", nil, code == 0 && strings.Contains(out, "PASS: staging"), out)
 }
 
