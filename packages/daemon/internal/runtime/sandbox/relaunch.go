@@ -267,11 +267,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	ctx = launching(ctx)
 	if r.privatePlacement {
 		spec = privateSpec(spec)
-		var err error
-		spec, err = r.selectedPrivateSpec(ctx, spec)
-		if err != nil {
-			return runtime.Locator{}, err
-		}
 	}
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -279,9 +274,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	readiness, err := r.readiness(ctx)
 	if err != nil {
-		if r.wrongPlacement() {
-			return runtime.Locator{}, r.placementWait(spec, l.name, "the issue's Sandbox is in the placement its project has left")
-		}
 		return runtime.Locator{}, err
 	}
 	epoch := shimwire.LauncherStart{PublicReadiness: readiness.PublicSince}
@@ -477,17 +469,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		} else {
 			l.kept = &kept
-			if r.privatePlacement && len(kept.carried) != len(l.spec.Variants) {
-				l.spec = privateArmsWhere(l.spec, func(variant runtime.Variant) bool {
-					return slices.ContainsFunc(kept.carried, func(carried runtime.Variant) bool {
-						return carried.Experiment == variant.Experiment && carried.Name == variant.Name
-					})
-				})
-				l.prompt, err = runtime.ComposePrompt(l.spec.Prompt)
-				if err != nil {
-					return fail("compose its private prompt without unavailable arms", err)
-				}
-			}
 		}
 	}
 	// A reviewer starts only in a pod at or above the contract floor: a pod a daemon below the
@@ -679,9 +660,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	carried := l.secrets[dispatchTokenKey] != ""
 	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried); err != nil {
 		return fail("record the addresses its generation is handed", err)
-	}
-	if err := r.recordSelectedPrivateArms(starting, s, string(pod.UID), l); err != nil {
-		return fail("record its selected private arms", err)
 	}
 	// The check's digest is decided against the exact launcher's served tarball. For a kept pod
 	// whose template records none, record that digest only after the launcher that will receive
@@ -957,10 +935,6 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 		}
 	}
 	volumes := s.Spec.PodTemplate.Spec.Volumes
-	var privatelyCertified []string
-	if r.privatePlacement {
-		privatelyCertified = runtime.VariantOverlays(privateSelectedVariants(s.Spec.PodTemplate.Metadata.Annotations[settingsOverlaysAnnotation], s.Annotations[privateSelectedArmsAnnotation], podUID))
-	}
 	// left are the files of leftOut, which names each file once.
 	var left []string
 	leave := func(entry overlayEntry, why string) {
@@ -984,27 +958,6 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 	}
 	for _, variant := range l.spec.Variants {
 		field, whole := armOverlaysField(variant), true
-		if r.privatePlacement {
-			// Public kept launches may keep part of an arm. A private arm is atomic:
-			// unavailable files also remove its instructions before the start is built.
-			for _, file := range variant.ConfigFiles {
-				inRecord := slices.Contains(privatelyCertified, file)
-				if held, why := r.overlayHolding(seen, volumes, file).told(inRecord); !held {
-					leave(overlayEntry{source: field, file: file}, why)
-					whole = false
-				} else if !inRecord && !r.privateOverlayMatches(seen, volumes, file) {
-					leave(overlayEntry{source: field, file: file}, "the kept pod's source differs from the private probe's")
-					whole = false
-				}
-			}
-			if !whole {
-				kept.notCarried = append(kept.notCarried, variant.Experiment+"/"+variant.Name)
-				continue
-			}
-			kept.told = append(kept.told, variant.ConfigFiles...)
-			kept.carried = append(kept.carried, variant)
-			continue
-		}
 		for _, file := range variant.ConfigFiles {
 			whole = tell(overlayEntry{source: field, file: file, inRecord: state == overlaysRecorded && slices.Contains(arms, file)}) && whole
 		}

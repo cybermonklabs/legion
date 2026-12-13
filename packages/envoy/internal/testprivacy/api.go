@@ -22,7 +22,6 @@ type authenticated struct {
 	app           App
 	owner         string
 	readOnly, jwt bool
-	installation  Installation
 }
 
 func (a authenticated) class() string {
@@ -36,6 +35,25 @@ func (a authenticated) class() string {
 		return a.app.Name + ":installation-read"
 	}
 	return a.app.Name + ":installation-write"
+}
+
+func (p *Peer) appNamed(name string) (App, bool) {
+	for _, app := range p.config.Apps {
+		if app.Name == name {
+			return app, true
+		}
+	}
+	return App{}, false
+}
+
+func (p *Peer) installationFor(token string) (authenticated, bool) {
+	for _, c := range p.inventory.Credentials {
+		if c.Token == token && c.ExpiresAt.After(time.Now()) {
+			app, ok := p.appNamed(c.App)
+			return authenticated{app: app, owner: c.Owner, readOnly: c.ReadOnly}, ok
+		}
+	}
+	return authenticated{}, false
 }
 
 func (p *Peer) authenticate(r *http.Request) (authenticated, bool) {
@@ -210,9 +228,7 @@ func (p *Peer) api(out http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var input struct {
-			Permissions   map[string]string `json:"permissions"`
-			RepositoryIDs []int64           `json:"repository_ids"`
-			Repositories  []string          `json:"repositories"`
+			Permissions map[string]string `json:"permissions"`
 		}
 		if decode(r, &input) != nil {
 			jsonAnswer(w, 400, map[string]string{"message": "Invalid request"})
@@ -229,9 +245,11 @@ func (p *Peer) api(out http.ResponseWriter, r *http.Request) {
 				readOnly = false
 			}
 		}
-		if released, ok := p.mint(a, id, input.Repositories, input.RepositoryIDs, readOnly); ok {
-			jsonAnswer(w, 201, map[string]any{"token": released.Token, "expires_at": released.ExpiresAt, "permissions": input.Permissions, "repository_selection": "all"})
-			return
+		for _, c := range p.inventory.Credentials {
+			if c.App == a.app.Name && c.ID == id && c.ReadOnly == readOnly {
+				jsonAnswer(w, 201, map[string]any{"token": c.Token, "expires_at": c.ExpiresAt, "permissions": input.Permissions, "repository_selection": "all"})
+				return
+			}
 		}
 		jsonAnswer(w, 404, map[string]string{"message": "Not Found"})
 		return
@@ -254,9 +272,6 @@ func (p *Peer) api(out http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(parts) == 2 && parts[0] == "repositories" {
-		if r.Method == "GET" && p.capturedNumericAnswer(w, a, parts[1]) {
-			return
-		}
 		for _, candidate := range p.repositories {
 			if strconv.FormatInt(candidate.repository.ID, 10) == parts[1] {
 				repo = candidate
@@ -332,9 +347,8 @@ func (p *Peer) internal(w http.ResponseWriter, reason string) {
 }
 
 type captured struct {
-	Status  int               `json:"status"`
-	Body    map[string]any    `json:"body"`
-	Headers map[string]string `json:"headers"`
+	Status int            `json:"status"`
+	Body   map[string]any `json:"body"`
 }
 
 func (p *Peer) loadCapture(dir, name string) (captured, error) {
@@ -364,68 +378,16 @@ func (p *Peer) capture(w http.ResponseWriter, name string, patch func(map[string
 	jsonAnswer(w, c.Status, c.Body)
 }
 
-type RepositoryOverride struct {
-	ID          *int64  `json:"repository_id,omitempty"`
-	FullName    *string `json:"full_name,omitempty"`
-	Unavailable bool    `json:"unavailable,omitempty"`
-	Capture     string  `json:"capture,omitempty"`
-}
-
-func (p *Peer) overrides() (map[string]RepositoryOverride, error) {
-	var values map[string]RepositoryOverride
-	err := readPrivate(filepath.Join(p.config.Root, "repository-overrides.json"), &values)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]RepositoryOverride{}, nil
-	}
-	return values, err
-}
 func (p *Peer) repositoryAnswer(w http.ResponseWriter, repo Repository) {
-	p.mu.Lock()
-	values, err := p.overrides()
-	p.mu.Unlock()
-	if err != nil {
-		p.internal(w, "repository-overrides-unreadable")
-		return
-	}
-	override := values[repo.Name]
-	if override.Unavailable {
-		jsonAnswer(w, 503, map[string]string{"message": "disposable GitHub unavailable"})
-		return
-	}
-	name := "own-200"
-	if override.Capture != "" {
-		name = override.Capture
-	}
-	c, err := p.loadCapture(p.config.RepositoryCaptures, name)
-	if err != nil {
-		p.internal(w, "repository-capture-unreadable")
-		return
-	}
-	if name == "own-200" {
-		id, fullName := repo.ID, repo.Name
-		if override.ID != nil {
-			id = *override.ID
-		}
-		if override.FullName != nil {
-			fullName = *override.FullName
-		}
-		_, short, _ := strings.Cut(fullName, "/")
-		c.Body["id"], c.Body["full_name"], c.Body["name"] = id, fullName, short
-		c.Body["url"], c.Body["html_url"] = "https://api.github.com/repos/"+fullName, "https://github.com/"+fullName
-		c.Body["default_branch"] = repo.DefaultBranch
-	}
-	for key, value := range c.Headers {
-		if strings.EqualFold(key, "Location") {
-			w.Header().Set(key, value)
-		}
-	}
-	jsonAnswer(w, c.Status, c.Body)
+	p.capture(w, "repository", func(body map[string]any) {
+		_, short, _ := strings.Cut(repo.Name, "/")
+		body["id"], body["full_name"], body["name"] = repo.ID, repo.Name, short
+		body["url"], body["html_url"] = "https://api.github.com/repos/"+repo.Name, "https://github.com/"+repo.Name
+		body["default_branch"] = repo.DefaultBranch
+	})
 }
 
 func (p *Peer) control(w http.ResponseWriter, r *http.Request) {
-	if p.faultControl(w, r) {
-		return
-	}
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/healthz":
 		status := 200
@@ -435,53 +397,6 @@ func (p *Peer) control(w http.ResponseWriter, r *http.Request) {
 			state = "failed"
 		}
 		jsonAnswer(w, status, map[string]string{"state": state})
-	case r.Method == "POST" && r.URL.Path == "/repositories":
-		var input struct {
-			Repository  string  `json:"repository"`
-			ID          *int64  `json:"repository_id"`
-			FullName    *string `json:"full_name"`
-			Unavailable *bool   `json:"unavailable"`
-			Capture     *string `json:"capture"`
-		}
-		if decode(r, &input) != nil || p.repositories[strings.ToLower(input.Repository)] == nil || (input.ID != nil && *input.ID <= 0) || (input.FullName != nil && !repositoryPattern.MatchString(*input.FullName)) {
-			jsonAnswer(w, 400, map[string]string{"message": "invalid repository override"})
-			return
-		}
-		if input.Capture != nil {
-			switch *input.Capture {
-			case "", "own-200", "old-name-301", "redirect-target-200", "missing-404":
-			default:
-				jsonAnswer(w, 400, map[string]string{"message": "unknown repository capture"})
-				return
-			}
-		}
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		values, err := p.overrides()
-		if err != nil {
-			jsonAnswer(w, 500, map[string]string{"message": "cannot read repository overrides"})
-			return
-		}
-		name := strings.ToLower(input.Repository)
-		value := values[name]
-		if input.ID != nil {
-			value.ID = input.ID
-		}
-		if input.FullName != nil {
-			value.FullName = input.FullName
-		}
-		if input.Unavailable != nil {
-			value.Unavailable = *input.Unavailable
-		}
-		if input.Capture != nil {
-			value.Capture = *input.Capture
-		}
-		values[name] = value
-		if err = atomicJSON(filepath.Join(p.config.Root, "repository-overrides.json"), values); err != nil {
-			jsonAnswer(w, 500, map[string]string{"message": "cannot persist repository overrides"})
-			return
-		}
-		jsonAnswer(w, 200, map[string]any{"repository": name, "repository_id": value.ID, "full_name": value.FullName, "unavailable": value.Unavailable, "capture": value.Capture})
 	case r.Method == "GET" && r.URL.Path == "/refs":
 		repo := p.repositories[r.URL.Query().Get("repository")]
 		if repo == nil {
@@ -657,31 +572,6 @@ func (p *Peer) refAnswer(w http.ResponseWriter, repo *gitRepository, status int,
 	jsonAnswer(w, status, c.Body)
 }
 
-func (p *Peer) capturedNumericAnswer(w http.ResponseWriter, a authenticated, id string) bool {
-	c, err := p.loadCapture(p.config.RepositoryCaptures, "redirect-target-200")
-	if err != nil {
-		p.internal(w, "repository-capture-unreadable")
-		return true
-	}
-	number, ok := c.Body["id"].(float64)
-	if !ok || strconv.FormatInt(int64(number), 10) != id {
-		return false
-	}
-	p.mu.Lock()
-	values, err := p.overrides()
-	p.mu.Unlock()
-	if err != nil {
-		p.internal(w, "repository-overrides-unreadable")
-		return true
-	}
-	for name, value := range values {
-		if (value.Capture == "old-name-301" || value.Capture == "redirect-target-200") && (a.jwt || strings.SplitN(name, "/", 2)[0] == a.owner) {
-			jsonAnswer(w, c.Status, c.Body)
-			return true
-		}
-	}
-	return false
-}
 func (p *Peer) readPulls(repo *gitRepository) ([]map[string]any, error) {
 	var pulls []map[string]any
 	err := readPrivate(repo.pullsFile, &pulls)

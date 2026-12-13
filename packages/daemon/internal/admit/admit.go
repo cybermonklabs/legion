@@ -46,8 +46,7 @@ type Admission struct {
 	// experiment when it first records an issue (drawExperiments), each drawn with the engine's
 	// random source (workflow.Engine's ExperimentSource), the one source of the daemon's draws
 	// (workflow.Config.ExperimentSource).
-	experiments      []config.Experiment
-	experimentPolicy func() []config.Experiment
+	experiments []config.Experiment
 	// stalledTreeNotice is `stalled_tree_notice_hours` (UseStalledTreeNotice), how long a tree
 	// of this project may be quiet before the pass tells the project's controller once that it
 	// has stopped (tellStalledTrees). Zero is no bound and tells nobody, which is the
@@ -208,12 +207,6 @@ func (a *Admission) UseReleasedWakes(read func(ctx context.Context, tx pgx.Tx, c
 // every test that admits anything builds an admission, and most of them declare no experiment.
 func (a *Admission) UseExperiments(experiments []config.Experiment) {
 	a.experiments = experiments
-}
-
-// UseExperimentPolicy reads the current privacy/classification snapshot at each
-// draw. UseExperiments retains the complete declaration for recorded assignments.
-func (a *Admission) UseExperimentPolicy(policy func() []config.Experiment) {
-	a.experimentPolicy = policy
 }
 
 // UseStalledTreeNotice registers how long a tree of this project may be quiet before the
@@ -1479,11 +1472,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 // tree's lifecycle row is created (promoteHolds), and the issue-unit experiments of an issue
 // against its own key when the daemon first records it (putNewRoot).
 func (a *Admission) drawExperiments(ctx context.Context, tx pgx.Tx, key string, unit config.ExperimentUnit) error {
-	declared := a.experiments
-	if a.experimentPolicy != nil {
-		declared = a.experimentPolicy()
-	}
-	return experiment.DrawAndRecord(ctx, tx, a.store, key, declared, unit, a.engine.ExperimentSource(), a.now())
+	return experiment.DrawAndRecord(ctx, tx, a.store, key, a.experiments, unit, a.engine.ExperimentSource(), a.now())
 }
 
 // declaredAssignments is one entry per experiment the project declares now, carrying its name and

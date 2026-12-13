@@ -33,53 +33,12 @@ test("canonicalCaseCoverage", () => {
   }
 });
 
-const tokenGate = checks.find((check) => check.id === "c-token-gate")!;
-const preservation = "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/";
-
-test("tokenGateCarriesTheV39NamesAndNamedControls", () => {
-  expect(tokenGate.requiredCases).toHaveLength(45);
-  const added = ["cachedProxyUseReauthorizesBeforeForwarding", "cachedProxyUseOfRemovedRepositoryDoesNotForward",
-    "cachedProxyUseDuringR13OutageDoesNotForward", "authorizedCachedValueIsReusedWithoutRemint",
-    "carriedProxyCallSurvivesRemovedRepositoryOnCacheMiss", "carriedProxyCallSurvivesR13OutageOnCacheMiss"].map((name) => preservation + name);
-  // The registry keeps the approved command's order: the six names stand in v39's positions.
-  const positions = added.map((identity) => tokenGate.requiredCases.indexOf(identity));
-  expect(positions.every((position) => position >= 0)).toBe(true);
-  expect(positions).toEqual([...positions].sort((left, right) => left - right));
-  expect(tokenGate.requiredControls.map((entry) => entry.id)).toEqual(["cached-use-skips-authorization", "carried-withdrawal-cuts-call", "carried-outage-cuts-call"]);
-  expect(tokenGate.requiredControls[0]!.cases).toEqual([added[1]!, added[2]!]);
-  expect(tokenGate.requiredControls[1]!.cases).toEqual([added[4]!]);
-  expect(tokenGate.requiredControls[2]!.cases).toEqual([added[5]!]);
-  for (const check of checks) if (check !== tokenGate) expect(check.requiredControls).toEqual([]);
-});
-
-test("carriedRowsUseTheNativeExpiryMarginAndMarkTheUnapprovedSetupPending", () => {
-  for (const name of ["carriedProxyCallSurvivesRemovedRepositoryOnCacheMiss", "carriedProxyCallSurvivesR13OutageOnCacheMiss"]) {
-    const rows = tokenGate.cases.find((entry) => entry.id === preservation + name)!.rows;
-    expect(rows.map((row) => row.id)).toEqual(["mechanism", "r13-change", "carried-call-survives", "observation-lines", "control-observation"]);
-    const text = rows.map((row) => row.predicate).join("\n");
-    expect(text).toContain("six minutes");
-    expect(text).toContain("expiry_margin");
-    expect(text).toContain("No clock, watch interval, KeepValues switch, policy change, source reread, cache endpoint or proxy restart is used");
-    expect(text).not.toMatch(/signed .*reread|append JSON whitespace|continued=/);
-    expect(text).not.toContain("no member, issue or alias route to A");
-    expect(text).not.toContain("change only carryRead");
-    expect(rows.find((row) => row.id === "r13-change")!.predicate).toContain("Pending corrected planner body");
-    expect(rows.find((row) => row.id === "control-observation")!.predicate).toContain("pending the corrected planner body");
-  }
-  for (const name of ["cachedProxyUseReauthorizesBeforeForwarding", "authorizedCachedValueIsReusedWithoutRemint"]) {
-    expect(tokenGate.cases.find((entry) => entry.id === preservation + name)!.rows[0]!.predicate).toContain("one-hour token lifetime");
-  }
-});
-
 const scratch = temporaryDirectories("project-privacy");
 const selectedCounts: Record<string, number> = {
   "c-token-gate": 45, "c-switch-barrier": 95, "c-daemon-state": 24,
-  "c-daemon-features": 7, "c-daemon-envoy-credential": 10, "c-daemon-output": 9,
+  "c-daemon-envoy-credential": 10,
   "c-daemon-withheld-read": 20, "c-daemon-return-to-public": 23,
-  "c-bucket-grant": 1, "c-bucket-exists": 24, "c-all-public": 7,
-  "c-repositories-route": 11, "c-held-issues-route": 16,
-  "c-admitted-repositories-route": 25, "c-listener-text-reads": 15,
-  "c-private-watch-reads": 41, "c-return-destination-integration": 11,
+  "c-bucket-exists": 24, "c-all-public": 7, "c-listener-text-reads": 15,
 };
 
 test("canonicalCountsMatchTheExactCommands", () => {
@@ -87,15 +46,11 @@ test("canonicalCountsMatchTheExactCommands", () => {
 });
 
 test("aTopLevelOwnsChildrenNotRepeatedInTheCommand", () => {
-  const output = checks.find((check) => check.id === "c-daemon-output")!;
-  const parent = output.cases.find((entry) => entry.id === "TestTheDaemonsOutputFollowsTheStateItReadLast")!;
-  expect(parent.rows.some((row) => row.id === "table-storeBound")).toBe(true);
-  expect(parent.rows.some((row) => row.id === "table-failedInsert")).toBe(true);
   const listener = checks.find((check) => check.id === "c-listener-text-reads")!;
   expect(listener.cases[0]!.rows.some((row) => row.id === "table-interestRead")).toBe(true);
 });
 
-const commonCheck = checks.find((check) => check.id === "c-bucket-grant")!;
+const commonCheck = checks.find((check) => check.id === "c-listener-text-reads")!;
 function args(check = commonCheck): string[] {
   return ["--check", check.id, "--head", "a".repeat(40), "--base", "b".repeat(40),
     "--evidence-dir", "/tmp/privacy-evidence", "--required-cases", check.requiredCases.join(" ")];
@@ -125,18 +80,6 @@ describe("consumer-visible input failures", () => {
   });
   test("unknownRequiredSetFails", () => {
     expect(() => validateSelection(commonCheck, [...commonCheck.requiredCases, "UnknownIdentity"])).toThrow("unknown");
-  });
-  test("singleUnquotedIdentityIsValid", () => {
-    expect(parseOptions(args()).requiredCases).toEqual(commonCheck.requiredCases);
-  });
-  test("onlyThePairedExecutorRequiresImageInputs", () => {
-    expect(parseOptions(args()).privateWatchImage).toBeUndefined();
-    const paired = checks.find((check) => check.executor === "paired-ci")!;
-    expect(() => parseOptions(args(paired))).toThrow("real-watch");
-    const extra = ["--private-watch-image", `sha256:${"c".repeat(64)}`, "--private-watch-revision", "d".repeat(40)];
-    expect(parseOptions([...args(paired), ...extra]).privateWatchRevision).toBe("d".repeat(40));
-    expect(() => parseOptions([...args(), ...extra])).toThrow("paired-CI");
-    expect(new Set(checks.map((check) => check.executor))).toEqual(new Set(["builds", "grade", "paired-ci"]));
   });
   test("unknownAndDuplicateOptionsFail", () => {
     expect(() => parseOptions([...args(), "--unknown", "value"])).toThrow("unknown option");
@@ -284,21 +227,6 @@ test("controlMatrixCannotOmitOrInventWrongBehaviors", () => {
   expect(() => validateControls(commonCheck, [canonical, canonical])).toThrow("duplicate");
 });
 
-test("namedControlsCannotBeOmittedOrMisdirected", () => {
-  const obligations = tokenGate.controlObligations.map((entry) => entry.id);
-  const named = tokenGate.requiredControls.map((required) => ({
-    id: required.id, protection: "the one protection", overlay: "overlay outside the checkout", binary: "cipherd", obligations,
-    matches: required.cases.map((identity) => {
-      const row = tokenGate.cases.find((entry) => entry.id === identity)!.rows.at(-1)!;
-      return { case: identity, row: row.id, assertion: row.assertions[0]!, mismatch: "upstream-observed-the-forbidden-use" };
-    }),
-  }));
-  expect(validateControls(tokenGate, named)).toHaveLength(3);
-  expect(() => validateControls(tokenGate, named.slice(1))).toThrow("omits named control cached-use-skips-authorization");
-  const narrowed = [{ ...named[0]!, matches: named[0]!.matches.slice(0, 1) }, ...named.slice(1)];
-  expect(() => validateControls(tokenGate, narrowed)).toThrow("does not match");
-});
-
 test("aGroupedControlMustCatchEveryMatch", () => {
   const grouped: ControlDefinition = { ...control, id: "grouped", matches: [
     control.matches[0]!, { case: "Parent", row: "table", assertion: "parent-table", mismatch: "parent-protection-removed" },
@@ -443,21 +371,9 @@ test("theRealEntrypointRejectsUnknownChecksAndHasNoPlaceholderHelp", () => {
   const env = { PATH: process.env.PATH ?? "", TMPDIR: directory, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
   const help = Bun.spawnSync(["bash", entrypoint, "--help"], { env });
   expect(help.exitCode).toBe(0);
-  expect(help.stdout.toString()).toContain("--private-watch-image");
-  expect(help.stdout.toString()).toContain("c-return-destination-integration (paired-ci)");
   const argv = args(); argv[1] = "unknown-check";
   const rejected = Bun.spawnSync(["bash", entrypoint, ...argv], { env });
   expect(rejected.exitCode).not.toBe(0);
   expect(rejected.stderr.toString()).toContain("unknown check");
   expect(rejected.stdout.toString()).not.toContain("PASS");
-});
-
-test("theDriverIsRegisteredElsewhereWithItsNeeds", () => {
-  const lists = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", ".github", "e2e-scripts.json"), "utf8"));
-  expect(lists.hosted.some((row: { script: string }) => row.script === "project-privacy.sh")).toBe(false);
-  const rows = lists.elsewhere.filter((row: { script: string }) => row.script === "project-privacy.sh");
-  expect(rows).toHaveLength(1);
-  for (const need of ["--head", "--base", "bun", "go", "PostgreSQL", "natsd", "grade Job", "builds Job", "paired-head integration CI", "PRIVACY_E2E_SCENE_DIR"]) {
-    expect(rows[0].needs).toContain(need);
-  }
 });

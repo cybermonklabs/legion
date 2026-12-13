@@ -11,15 +11,11 @@ export type Options = {
   base: string;
   evidenceDir: string;
   requiredCases: string[];
-  privateWatchImage?: string;
-  privateWatchRevision?: string;
 };
 
 const flags: Record<string, string> = {
   "--check": "check", "--head": "head", "--base": "base",
   "--evidence-dir": "evidenceDir", "--required-cases": "requiredCases",
-  "--private-watch-image": "privateWatchImage",
-  "--private-watch-revision": "privateWatchRevision",
 };
 
 export function selectedCheck(id: string): PrivacyCheck {
@@ -60,20 +56,9 @@ export function parseOptions(argv: readonly string[]): Options {
   }
   const requiredCases = values.requiredCases!.trim().split(/\s+/);
   validateSelection(check, requiredCases);
-  if (check.executor === "paired-ci") {
-    if (!values.privateWatchImage || !values.privateWatchRevision) throw new Error("absent real-watch image or revision input");
-    if (!/^[0-9a-f]{40}$/.test(values.privateWatchRevision)) throw new Error("private-watch revision must be a full commit SHA");
-    if (!/^(?:sha256:[0-9a-f]{64}|[^\s]+@sha256:[0-9a-f]{64})$/.test(values.privateWatchImage)) {
-      throw new Error("private-watch image must identify immutable image content");
-    }
-  } else if (values.privateWatchImage !== undefined || values.privateWatchRevision !== undefined) {
-    throw new Error("private-watch inputs apply only to the paired-CI check");
-  }
   return {
     check: values.check!, head: values.head!, base: values.base!,
     evidenceDir: resolve(values.evidenceDir!), requiredCases,
-    ...(values.privateWatchImage ? { privateWatchImage: values.privateWatchImage } : {}),
-    ...(values.privateWatchRevision ? { privateWatchRevision: values.privateWatchRevision } : {}),
   };
 }
 

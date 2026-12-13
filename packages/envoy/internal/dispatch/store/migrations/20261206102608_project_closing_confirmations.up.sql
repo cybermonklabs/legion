@@ -3,14 +3,11 @@
 -- No existing row is rewritten; the new table's census is zero.
 create table project_closing_confirmations (
     project_key text not null references projects(key) on delete cascade,
-    stopper text not null check (stopper ~ '^[a-z0-9-]+$'),
+    stopper text not null check (stopper in ('broker','daemon','session-watch','store-fence')),
     closing_since timestamptz not null,
     confirmed_at timestamptz not null default statement_timestamp(),
     confirmed_by text not null,
-    repositories text[],
-    resources integer check (resources >= 0),
-    primary key (project_key, stopper),
-    check ((stopper in ('daemon','broker','session-watch','store-fence','ci-exchange')) = (resources is null))
+    primary key (project_key, stopper)
 );
 alter table project_closing_confirmations enable row level security;
 create policy viewer on project_closing_confirmations for all to public

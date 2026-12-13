@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/placement"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -230,8 +229,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// above.
 	p.launchRounds = &launchRounds{}
 	opts := reads.opts
-	opts.PrivateArmProbe = &boot.probe
-	opts.RecordOverlaySharedStore = cfg.RecordOverlaySharedStore
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
@@ -243,7 +240,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		options := opts
 		options.Privacy, options.PlacementLock = gate, placementLock
 		return sandboxRuntime(reads.client, options, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
-			p.memoryGuardKills, p.volumeReports, nil, cfg.Runtime.Kubernetes.PrivatePlacement)(ctx, listener, address, apps, repository, st, cached)
+			p.memoryGuardKills, p.volumeReports, nil)(ctx, listener, address, apps, repository, st, cached)
 	}
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
@@ -257,7 +254,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		return nil
 	}
 	p.probe = func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error) {
-		sandboxed, ok := rt.(sandbox.ImageProber)
+		sandboxed, ok := rt.(*sandbox.Runtime)
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
@@ -709,7 +706,7 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // itself (controllerSweepKindRuntime).
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames, installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
-	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader), private *config.PrivatePlacement) runtimeFactory {
+	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
@@ -757,21 +754,8 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		if err != nil {
 			return nil, err
 		}
-		var routed runtime.Runtime = rt
-		var resolver sandbox.LauncherResolverSource = rt
-		if private != nil {
-			privateRuntime, err := sandbox.New(ctx, rc, sandbox.PrivateOptions(opts, private.Namespace, sandbox.Pod(private.Pod)))
-			if err != nil {
-				return nil, fmt.Errorf("build the private placement: %w", err)
-			}
-			router, err := placement.New(rt, privateRuntime, opts.Privacy)
-			if err != nil {
-				return nil, err
-			}
-			routed, resolver = router, router
-		}
-		listener.SetLauncherResolver(resolver.LauncherResolver())
-		return routed, nil
+		listener.SetLauncherResolver(rt.LauncherResolver())
+		return rt, nil
 	}
 }
 

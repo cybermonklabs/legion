@@ -318,11 +318,8 @@ type Viewer struct {
 	All             bool
 	Sees            []string
 	AnyPrivate      bool
-	// AnyAdmitted disables repository fast paths while a closing or private
-	// project retains an admission, including a repository it no longer uses.
-	AnyAdmitted bool
-	Lists       []string
-	Credential  *CallerCredential
+	Lists           []string
+	Credential      *CallerCredential
 }
 
 // SeesProject reports whether the viewer sees the given project key.
@@ -335,10 +332,10 @@ func (v Viewer) SeesProject(key string) bool {
 }
 
 // ReadsEveryRow reports whether every row-security policy passes every row to the viewer by its
-// fast path, `dispatch_viewer_open() and not dispatch_viewer_private() and not
-// dispatch_viewer_admitted()`: no private project and no retained admission.
+// fast path, `dispatch_viewer_open() and not dispatch_viewer_private()`: an open viewer while the
+// deployment holds no private project, which reads what the table owner reads.
 func (v Viewer) ReadsEveryRow() bool {
-	return v.Open && !v.AnyPrivate && !v.AnyAdmitted
+	return v.Open && !v.AnyPrivate
 }
 
 // SeesEveryProject reports whether v sees every project: the server's own (All), or a viewer that

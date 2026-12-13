@@ -35,7 +35,6 @@ import (
 type privacyRigConfig struct {
 	key           string
 	confirmers    map[string]string
-	repositories  []string
 	daemon        bool
 	brokerOptions []ciphertest.Option
 	withoutState  bool
@@ -50,7 +49,6 @@ type privacyRouteRig struct {
 	handler      http.Handler
 	http         *httptest.Server
 	issuer       *serviceTokenIssuer
-	github       *switchHarnessGitHub
 	confirmers   map[string]string
 	tokens       map[string]string
 	daemonToken  string
@@ -63,7 +61,7 @@ type privacyRouteRig struct {
 func newPrivacyRouteRig(t *testing.T, change ...func(*privacyRigConfig)) *privacyRouteRig {
 	t.Helper()
 	config := privacyRigConfig{key: "PRIV", confirmers: map[string]string{}}
-	for _, name := range []string{"session-watch", "store-fence", "ci-exchange", "scheduler", "scheduler-transcripts", "ctx-publish"} {
+	for _, name := range []string{"session-watch", "store-fence"} {
 		config.confirmers[name] = "system:serviceaccount:privacy-test:" + name
 	}
 	for _, apply := range change {
@@ -93,18 +91,14 @@ func newPrivacyRouteRig(t *testing.T, change ...func(*privacyRigConfig)) *privac
 		options = append(options, ciphertest.WithDispatchAccess(dispatch.URL, ciphertoken.NewAccountToken("fixture", tokenFile), nil))
 	}
 	if config.daemon && config.key != ciphertest.ExchangeProject {
-		options = append(options, ciphertest.WithProjectDaemon(config.key))
+		options = append(options, ciphertest.WithAdditionalExchangeAccounts(
+			ciphertest.ProjectDaemonAccount(config.key)+"="+config.key+"="+ciphertest.ExchangePerson+"=legion-daemon:"+config.key))
 	}
 	broker := ciphertest.NewRig(t, options...)
-	fake := newSwitchHarnessGitHub(t, t.TempDir())
 	brokerAccount := accountTokenFile(t, broker.UIToken)
-	stoppers, err := ParseRepositoryStoppers(strings.Join(config.repositories, ","), config.confirmers)
-	if err != nil {
-		t.Fatal(err)
-	}
 	serverOptions := testServerOptions{
-		store: database, oidc: issuer.verifier(t), accessAccounts: []string{accessSubject}, closingConfirmers: config.confirmers, repositoryStoppers: stoppers,
-		app: fake.app(t), githubAPIBase: fake.server.URL, agentSecretsURL: broker.URL, agentSecretsTokenFile: brokerAccount,
+		store: database, oidc: issuer.verifier(t), accessAccounts: []string{accessSubject}, closingConfirmers: config.confirmers,
+		agentSecretsURL: broker.URL, agentSecretsTokenFile: brokerAccount,
 		brokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.URL, Account: ciphertoken.NewAccountToken("fixture", brokerAccount),
@@ -120,7 +114,7 @@ func newPrivacyRouteRig(t *testing.T, change ...func(*privacyRigConfig)) *privac
 	}
 	handler, _, _, served := newRegisteredTestServer(t, serverOptions)
 	current.Store(&handler)
-	rig := &privacyRouteRig{t: t, key: config.key, database: database, broker: broker, server: served, handler: handler, http: dispatch, issuer: issuer, github: fake, confirmers: config.confirmers, tokens: map[string]string{}, options: serverOptions, current: &current, accessOff: &accessOff}
+	rig := &privacyRouteRig{t: t, key: config.key, database: database, broker: broker, server: served, handler: handler, http: dispatch, issuer: issuer, confirmers: config.confirmers, tokens: map[string]string{}, options: serverOptions, current: &current, accessOff: &accessOff}
 	rig.tokens["access"] = accessToken
 	for name, subject := range config.confirmers {
 		rig.tokens[name] = issuer.Mint(t, issuer.signing, issuer.Claims(subject, serviceTokenAudience))
@@ -237,18 +231,7 @@ func (r *privacyRouteRig) ageFloor() {
 
 func (r *privacyRouteRig) proof(stopper string, since time.Time) map[string]any {
 	r.t.Helper()
-	body := map[string]any{"closing_since": since}
-	if r.server.repositoryStopper(stopper) {
-		fenced, err := access.FencedRepositories(r.t.Context(), r.database.Pool, r.key)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		body["repositories"] = access.RepositoryNames(fenced)
-	}
-	if countedClosingStopper(stopper) {
-		body["resources"] = 0
-	}
-	return body
+	return map[string]any{"closing_since": since}
 }
 
 func (r *privacyRouteRig) confirm(stopper string, since time.Time) {
@@ -314,33 +297,13 @@ func (r *privacyRouteRig) defaultRepository(repository string) {
 	r.expect("PUT", "/api/v1/projects/"+r.key+"/default-repository", "alice", map[string]string{"repo": repository}, 200, "")
 }
 
-func (r *privacyRouteRig) join(repository string) access.RepositoryJoin {
-	r.t.Helper()
-	var answer access.RepositoryJoin
-	if err := json.Unmarshal(r.expect("POST", "/api/v2/projects/"+r.key+"/privacy/repository-joins", "alice", map[string]string{"repository": repository}, 201, ""), &answer); err != nil {
-		r.t.Fatal(err)
-	}
-	return answer
-}
-
-func (r *privacyRouteRig) ready(join access.RepositoryJoin) {
-	r.t.Helper()
-	for _, stopper := range r.server.repositoryStopperNames() {
-		r.expect("PUT", "/api/v2/projects/"+r.key+"/privacy/repository-joins/confirmations/"+stopper, stopper, map[string]any{"repository": join.Repository, "requested_at": join.RequestedAt, "count": 0}, 200, "")
-	}
-}
-
 func (r *privacyRouteRig) create(title, repository string, status int) string {
 	r.t.Helper()
 	body := map[string]any{"project": r.key, "title": title, "repo": repository}
 	var answer struct {
 		Key string `json:"key"`
 	}
-	code := ""
-	if status == 409 {
-		code = "REPOSITORY_JOIN_NOT_READY"
-	}
-	raw := r.expect("POST", "/api/v2/issues", "alice", body, status, code)
+	raw := r.expect("POST", "/api/v2/issues", "alice", body, status, "")
 	if status == 201 {
 		if err := json.Unmarshal(raw, &answer); err != nil {
 			r.t.Fatal(err)

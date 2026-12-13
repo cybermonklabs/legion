@@ -1,4 +1,4 @@
-//go:build ciexchange || switchharness
+//go:build switchharness
 
 package api
 

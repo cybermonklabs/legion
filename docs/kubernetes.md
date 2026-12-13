@@ -13027,47 +13027,9 @@ each issue's pod (every role of it alike) and the image probe's.
   Once GitHub answers, that pass applies the change or leaves it waiting as above, with no event of the issue and no boot.
   A resolution that names no repository at all is said on the issue as a refused change is, and leaves no change waiting.
 
-- **`runtime.kubernetes.private_placement`** has a `namespace` and a complete `pod` block.
-  The pod block accepts the same keys and checks as `runtime.kubernetes.pod`.
-  It inherits no public environment, volume, mount or account.
-  The loader refuses the public namespace, either public pod account, and the public repository cache account.
-  It requires `pod.service_account` and, under `controller: daemon`, `pod.controller_service_account`.
-  Under `controller: operator`, the controller account is refused because the daemon launches no controller pod.
-  Refusals identify the private key, including errors inside its pod block.
-  A file without this block loads as before.
-  Set these keys only after the daemon image supports them: an earlier image refuses an unknown configuration key.
-  The key table also describes this block in `legion config reference --json`, which generates the configuration reference page.
-  A Secret volume resolves in its pod's namespace, so a private pod's provider key comes from that namespace's `legion-<project>-providers` Secret.
-  `internal/runtime/placement` routes locators by namespace and finds issue-owned state in both runtimes.
-  The private runtime uses the entire private pod block and `SESSION_DSN` of that namespace's providers Secret, whatever the public session-store mode.
-  It carries no Cloud SQL proxy flags, shared repository-cache bucket or bucket account, transition token, shared Envoy bearer, NATS seed, Slack channels, deployment-wide experiment-variant inventory or daemon spend attributes.
-  Its repository cache keeps its volume and service but uses no shared bucket.
-  Spawn-spec secrets and provider-secret projections are filtered as well as runtime options.
-  A configuration block supplies placement, not a credential grant.
-
-- **Features that cannot run privately** stay off while the project's last read is closing or private.
-  A tmux daemon holds all launches in either state.
-  A private launch receives no Dispatch transition token, Slack channels in its environment or controller prompt, or daemon-added `OTEL_RESOURCE_ATTRIBUTES`.
-  Its complete private pod block replaces the public block, so the public block's telemetry endpoint and evals-token volumes do not carry over.
-
-- **Experiment arms that name a shared store** apply only to public work.
-  An arm is marked when any of its own `config_files` sets `memory.backend`, `hindsight.apiUrl`, `session.storage` or `session.sql.dsnFile`, whatever value the key sets.
-  Under Kubernetes the image probe reads these files in the worker pod's mounts and reports each file's classification to the daemon; the daemon does not open pod-only overlay paths.
-  An overlay with no reported classification is unknown, not safe for private work.
-  While closing or private, the daemon draws no new unit into a marked or unknown arm and applies none of that arm's overlays, instructions or `legion.arms` labels, including for a unit drawn before closing.
-  An instructions-only arm needs no overlay classification and continues to apply.
-  A private probe carries no deployment-wide arm inventory and cannot clear classifications learned from a public probe.
-  A later public read restores the usual draw and launch rules without changing any recorded assignment.
-  A stale or failed read whose last known state is public leaves draws unchanged; the launch freshness gate still holds work.
-  The private runtime enforces the exclusion again if placement changes after the daemon resolved the arm.
-  Before using selected safe overlays privately, it probes those files in the private pod block's existing mounts.
-  The pod records only its selected safe arm files, and private drift checks that record; the probe adds no mount or unselected arm.
-  A privacy transition cancels an in-flight selected-arm probe before the daemon confirms, and canceled results enter neither cache nor policy.
-
 - **A privacy handover** gates every issue, controller, cache and image-probe Sandbox create, and every issue or cache patch to `Running`, on a fresh state read.
   No private pod starts during closing until the answer carries the store fence's confirmation for that exact `closing_since`.
   No public pod starts during a return until the answer carries its store fence's confirmation for that exact `public_since`.
-  With no private placement, closing and private create no pod at all.
   Active issue pods drain through their update rounds; controllers, caches and released clean Sandboxes drain in the placement sweep.
   The daemon's confirmation takes the create lock exclusively and lists both Sandboxes and pods from the API server, not an informer.
   Probe and terminating objects count until they disappear.
@@ -13082,19 +13044,6 @@ each issue's pod (every role of it alike) and the image probe's.
   Launchers advertise these guarantees through `holdsPrivateWorkForTheFence` and `discardsCancelledReadiness`; an older launcher waits for its pod's update round instead of receiving an unsupported start.
   Each generation has its own context, cancelled by its stop even during the session connector's build or proof dial.
   A refused start closes its partial resources and remembers the refusal under its request id.
-
-- **A start on an admitted repository** is the only start of an issue's work while its project is closing or private.
-  Every act that starts work for an issue's claim asks first: the supervisor's launch gate, the router's `Spawn` and `Resume`, the launcher start of a role in a running pod, a publish to the role topic of the issue's claim, and the delivery of a pending task.
-  Each asks for its own start, with no cached answer: Dispatch's issue row (its resolved repository) and privacy answer (its `admitted_repositories`), with the daemon's own Dispatch credential, and GitHub's repository read, with the implement App's token.
-  The start runs only when the record names the repository Dispatch resolves the issue to, an admitted entry names that repository, and GitHub's id for the name equals that entry's id.
-  Names are compared without case and through `repository_renames`.
-  GitHub's answer counts only when its `full_name` is the name asked, so the redirect GitHub serves for an old name holds the start.
-  A repository no admitted entry names, an open join, a different id, no resolved repository or a record that names another repository holds the start as `repositoryNotAdmitted`.
-  Any read that fails, GitHub's `503` included, holds it as `repositoryUnread`.
-  A held create or launch is tried again at the next privacy read; a held delivery stays pending; a held publish keeps its outbox row on its backoff at debug level.
-  The daemon logs each hold once per claim with identifiers only: `project`, `issue`, `claim`, `repository`, `reason` and `code`.
-  The controller's claim names no issue and is not held by this rule.
-  After a public read, no start makes these reads.
 
 - **The daemon's project-state read** uses its own Dispatch credential, including under tmux.
   The first read precedes the record database connection.
@@ -13426,7 +13375,6 @@ each issue's pod (every role of it alike) and the image probe's.
   The launch follows the record, not the mode:
   a tree the daemon drew into the memory group keeps its overlays and its instructions while the block still names them, whatever the mode is now, so `mode: off` gives every new tree no arm and takes memory from no tree already running with it.
   Taking the files away is removing them from the block.
-  Closing or private work is the exception: an arm whose overlays name a shared store, or whose overlays have not been classified, supplies neither its overlays nor its instructions ("Experiment arms that name a shared store" above).
   The memory overlays take part in everything `role_config_files` takes part in:
   the mount check at load (a file under no `pod.volume_mounts` mount is refused, naming `projects.<KEY>.memory.config_files`), the image probe's per-role value (they are passed for every workflow role and never for the controller, and a file the probe cannot read refuses the boot), the pod drift, and what a kept pod's role is told.
 

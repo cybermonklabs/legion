@@ -476,7 +476,6 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
-	cfg.InitExperimentPolicy()
 	if log == nil {
 		log = slog.Default()
 	}
@@ -502,24 +501,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if privacyClock == nil {
 		privacyClock = legionclock.Real()
 	}
-	plan.privacy, err = outputPrivacyFromContext(ctx, cfg)
-	if err != nil {
-		return err
-	}
 	if cfg.DispatchURL != "" {
-		if plan.privacy == nil {
-			privacyTransport, err := privacyCredential(cfg, plan.dispatchToken, getenv)
-			if err != nil {
-				return err
-			}
-			readLog := log
-			observer := privacy.ReadObserver(ctx)
-			if observer != nil {
-				readLog = nil
-			}
-			plan.privacy = startPrivacyGate(privacyCtx, cfg, privacyTransport, o.release,
-				privacy.Options{Clock: privacyClock, OnRead: observer, Log: readLog})
+		privacyTransport, err := privacyCredential(cfg, plan.dispatchToken, getenv)
+		if err != nil {
+			return err
 		}
+		plan.privacy = privacy.New(cfg.Project, daemonDispatchClient(cfg, privacyTransport, o.release, nil),
+			privacy.Options{Clock: privacyClock, Log: log})
+		go plan.privacy.Run(privacyCtx)
 		if plan.bindPrivacy != nil {
 			plan.bindPrivacy(plan.privacy)
 		}
@@ -653,7 +642,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		if !deferred {
-			cfg.RecordOverlaySharedStore(report.OverlaySharedStore)
 			publicProbeReport = &report
 			plan.privacy.SetProbePending(false)
 		}
@@ -724,7 +712,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
-		workflow.useExperimentPolicy(experimentPolicy(cfg, plan.privacy))
 		// The boot openWorkflow recorded is named on the hold's session, so a second daemon of the
 		// project is refused naming it.
 		hold.nameBoot(ctx, workflow.bootRecord)
@@ -747,12 +734,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.identity = workflow.identity
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
-		// The start rule of a closing or private project (privacy.Gate.AdmitsRepository) reads the
-		// issue, the record's repository and GitHub's id with the workflow's own clients, before any
-		// start can ask it: supervision, the runtime and the outbox are built after this.
-		if plan.privacy != nil {
-			plan.privacy.SetRepositoryReads(admissionReads(workflow.dispatch, workflow.tokens, workflow.githubAPI, workflow.repositories, workflow.issueRepository, log))
-		}
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
 		// built from the repository the issue has left by (supervision.repositoryDrift) and the
 		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
@@ -897,11 +878,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if plan.privacy != nil {
 		stopOnHalt := context.AfterFunc(s.stopping, stopPrivacy)
 		defer stopOnHalt()
-		// Only a runtime that routes work to the private placement opens closing or private
-		// launches; every other runtime, tmux's and the public Sandbox runtime's, leaves them held.
-		if placer, ok := s.runtime.(privatePlacer); ok && placer.PlacesPrivate() {
-			plan.privacy.SetPrivatePlacement(true)
-		}
 		go s.privacyReads(privacyCtx, plan.privacy, daemonDispatchClient(cfg, dispatchTransport, o.release, log))
 	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
@@ -928,7 +904,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		s.imageReport, s.probed = report, true
-		cfg.RecordOverlaySharedStore(report.OverlaySharedStore)
 		var cancelAfterProbe context.CancelFunc
 		boot, cancelAfterProbe = bootBudget(ctx)
 		defer cancelAfterProbe()
@@ -2117,17 +2092,6 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 			}
 		}
 	}
-	// Unlike Kubernetes, pane overlays live on the daemon's own filesystem. A file
-	// the classifier cannot read stays unknown: the checks above decide the boot.
-	cfg.RecordOverlaySharedStore(config.ClassifyOverlayFiles(func(yield func(string) bool) {
-		for _, variant := range declared {
-			for _, file := range variant.ConfigFiles {
-				if !yield(file) {
-					return
-				}
-			}
-		}
-	}))
 	return nil
 }
 
@@ -2142,7 +2106,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 // read that draw back would run the unit against an arm the daemon had already recorded for it.
 // A declaration no launch could use names no key to read, so such a deployment opens no
 // transaction per worker spawn at all (experiment.Launch.Keys).
-func launchVariants(st *store.Store, declared []config.Experiment, stateDir string, policy func() []config.Experiment) func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
+func launchVariants(st *store.Store, declared []config.Experiment, stateDir string) func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
 	launch := experiment.ForLaunch(declared, stateDir)
 	records := record.NewStore()
 	return func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
@@ -2158,11 +2122,7 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 		}); err != nil {
 			return experiment.Arms{}, err
 		}
-		current := launch
-		if policy != nil {
-			current = launch.WithDeclarations(policy())
-		}
-		return current.Arms(recorded, tree, issue, role), nil
+		return launch.Arms(recorded, tree, issue, role), nil
 	}
 }
 
@@ -2712,7 +2672,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir, experimentPolicy(cfg, p.privacy))),
+		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir)),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
@@ -2822,7 +2782,6 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
-		private:     func() bool { return p.privacy != nil && p.privacy.Last().Privacy.State != dispatch.PrivacyPublic },
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
@@ -3845,7 +3804,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Releaser:           s.supervisor.deps.Runtime,
 		Trees:              st,
 		Experiments:        cfg.ExperimentsDeclared(),
-		ExperimentPolicy:   experimentPolicy(cfg, p.privacy),
 		ClaimReady:         claimReadyHook(keeper, claimReady),
 		HandoffCompleted:   handoffCompleted,
 		PromptAgents:       promptAgents(p.roleReferences),
@@ -4789,7 +4747,7 @@ func adoptIdentity(identity func(context.Context, claim.Role, ghrepo.Repository)
 // repositoryCachesOf is rt's repository caches when rt is the Sandbox runtime, the one runtime that
 // keeps them, and nil under any other.
 func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
-	if keeper, ok := rt.(sandbox.RepositoryCacheReader); ok {
+	if keeper, ok := rt.(*sandbox.Runtime); ok {
 		return keeper.RepositoryCaches
 	}
 	return nil
@@ -4800,7 +4758,7 @@ func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
 // the Sandbox runtime, the one runtime the loader takes that setting under, and nil otherwise, as
 // repositoryCachesOf is: a deployment without the setting serves no `dispatchCredential`.
 func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.DispatchTokens {
-	if counter, ok := rt.(sandbox.DispatchTokenReader); ok && cfg.DispatchTokenBroker {
+	if counter, ok := rt.(*sandbox.Runtime); ok && cfg.DispatchTokenBroker {
 		return counter.DispatchTokens
 	}
 	return nil
@@ -4809,7 +4767,7 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 // callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs
 // pods, and nil under any other (api's Options.CallerPod).
 func callerPodOf(rt runtime.Runtime) func(netip.Addr) (string, bool) {
-	if pods, ok := rt.(sandbox.CallerPodReader); ok {
+	if pods, ok := rt.(*sandbox.Runtime); ok {
 		return pods.PodAt
 	}
 	return nil

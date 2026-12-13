@@ -56,7 +56,7 @@ var corpusRefusals = []corpusRefusal{
 	// projectClosed); one whose answer the broker's fence of the project's closing state is later
 	// than (projectFenced); and a trade refused because Dispatch could not be asked the project's
 	// state, with no answer or before this broker's first read of it since it started (stateUnread).
-	{oauth2.ErrInvalidTarget, "The token names the project %s, which is private or turning private, and only the project's own identities get a token that lists it: its daemon, the accounts of its private placement and, for its results alone, its results workflow.", []any{corpusProject}},
+	{oauth2.ErrInvalidTarget, "The token names the project %s, which is private or turning private, and only the project's daemon gets a token that lists it.", []any{corpusProject}},
 	{oauth2.ErrInvalidTarget, "The token names the project %s, whose closing state this broker fenced after the answer this trade rests on was read, and only the project's own identities get a token that lists it from then on: trade again once Dispatch answers the project public.", []any{corpusProject}},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the project %s is closing or private; try again.", []any{corpusProject}},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the project %s is closing or private, and this broker has read no answer of it since it started; try again.", []any{corpusProject}},

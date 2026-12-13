@@ -32,58 +32,32 @@ func lockClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 	return projectOwnerRequired(by, owner)
 }
 
-// Start the closing through the owner's production path. GitHub is read before
-// the transaction; StartClosing rechecks membership under the shared owner lock.
 func (s *server) startClosing(ctx context.Context, key string, by model.Actor) (model.ProjectAccess, []model.Event, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return model.ProjectAccess{}, nil, err
 	}
-	for range 3 {
-		ids := map[string]int64{}
-		closed, err := access.ProjectClosed(ctx, pool, key)
-		if err != nil {
-			return model.ProjectAccess{}, nil, privacyProjectError(key, err)
-		}
-		if !closed {
-			members, err := access.RepositoryMembers(ctx, pool, key)
-			if err != nil {
-				return model.ProjectAccess{}, nil, err
-			}
-			for _, name := range members {
-				id, err := s.verifiedRepositoryID(ctx, name)
-				if err != nil {
-					return model.ProjectAccess{}, nil, err
-				}
-				ids[name] = id
-			}
-		}
-		var current model.ProjectAccess
-		var committed []model.Event
-		err = access.WriteWithBucket(ctx, pool.Begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
-			if err := lockClosingForOwner(ctx, tx, key, by); err != nil {
-				return err
-			}
-			current, err = access.ReadClosing(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			if current.ClosingSince != nil || current.Visibility == model.ProjectPrivate {
-				return nil
-			}
-			var event model.Event
-			current, event, err = access.StartClosing(ctx, tx, bucket, s.deps.Events, key, by, ids)
-			if err == nil {
-				committed = []model.Event{event}
-			}
+	var current model.ProjectAccess
+	var committed []model.Event
+	err = access.WriteWithBucket(ctx, pool.Begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if err := lockClosingForOwner(ctx, tx, key, by); err != nil {
 			return err
-		})
-		if errors.Is(err, access.ErrRepositoryMembersChanged) {
-			continue
 		}
-		return current, committed, err
-	}
-	return model.ProjectAccess{}, nil, errorf(apicode.RepositoryIDUnavailable, "repository members of project %s changed during all three identity reads; try again", key)
+		current, err = access.ReadClosing(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if current.ClosingSince != nil || current.Visibility == model.ProjectPrivate {
+			return nil
+		}
+		var event model.Event
+		current, event, err = access.StartClosing(ctx, tx, bucket, s.deps.Events, key, by)
+		if err == nil {
+			committed = []model.Event{event}
+		}
+		return err
+	})
+	return current, committed, err
 }
 
 func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor) (model.ProjectAccess, []model.Event, error) {
@@ -102,19 +76,9 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 }
 
 func (s *server) missingClosingConfirmations(ctx context.Context, q access.Querier, key string, since time.Time, daemon, broker bool) ([]string, error) {
-	fenced, err := access.FencedRepositories(ctx, q, key)
-	if err != nil {
-		return nil, err
-	}
-	names := access.RepositoryNames(fenced)
 	required := []string{"session-watch", "store-fence", "scheduler", "scheduler-transcripts", "ctx-publish"}
 	for stopper := range s.deps.ClosingConfirmers {
-		if stopper != "ci-exchange" || len(names) > 0 {
-			required = append(required, stopper)
-		}
-	}
-	if len(names) > 0 {
-		required = append(required, "ci-exchange")
+		required = append(required, stopper)
 	}
 	if daemon {
 		required = append(required, "daemon")
@@ -124,7 +88,7 @@ func (s *server) missingClosingConfirmations(ctx context.Context, q access.Queri
 	}
 	slices.Sort(required)
 	required = slices.Compact(required)
-	rows, err := q.Query(ctx, `select stopper,repositories,resources from project_closing_confirmations where project_key=$1 and closing_since=$2`, key, since)
+	rows, err := q.Query(ctx, `select stopper from project_closing_confirmations where project_key=$1 and closing_since=$2`, key, since)
 	if err != nil {
 		return nil, err
 	}
@@ -132,16 +96,8 @@ func (s *server) missingClosingConfirmations(ctx context.Context, q access.Queri
 	confirmed := make(map[string]bool, len(required))
 	for rows.Next() {
 		var stopper string
-		var repositories []string
-		var resources *int32
-		if err := rows.Scan(&stopper, &repositories, &resources); err != nil {
+		if err := rows.Scan(&stopper); err != nil {
 			return nil, err
-		}
-		if s.repositoryStopper(stopper) && (repositories == nil || !slices.Equal(names, repositories)) {
-			continue
-		}
-		if countedClosingStopper(stopper) && resources == nil {
-			continue
 		}
 		confirmed[stopper] = true
 	}
@@ -293,7 +249,7 @@ func (s *server) completeSwitch(ctx context.Context, key string) (model.ProjectA
 		}
 		return err
 	})
-	return current, completed, repositoryJoinNotReady(err)
+	return current, completed, err
 }
 
 func closingBrokerUnavailable(key string, err error) *apiError {

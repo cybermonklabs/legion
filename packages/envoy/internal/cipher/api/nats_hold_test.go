@@ -48,7 +48,6 @@ const (
 	holdDaemonAccount          = "system:serviceaccount:example-ns:example-daemon"
 	holdMeasureAccount         = "system:serviceaccount:example-ns:example-measure"
 	holdProbeAccount           = "system:serviceaccount:envoy-operator:envoy-hold-probe"
-	holdPrivateProjectsAccount = "system:serviceaccount:example-ns:example-private-projects"
 	holdWebhookListenerAccount = "system:serviceaccount:example-ns:example-webhook-listener"
 	holdJSReadAccount          = "system:serviceaccount:example-ns:example-jsread"
 	holdStepDownAccount        = "system:serviceaccount:example-ns:example-stepdown"
@@ -63,7 +62,6 @@ var holdServices = strings.Join([]string{
 	"daemon/-/*=" + holdDaemonAccount,
 	"measure/-/*=" + holdMeasureAccount,
 	"probe/-/*=" + holdProbeAccount,
-	"private-projects/-/*=" + holdPrivateProjectsAccount,
 	"webhook-listener/example-webhook/*=" + holdWebhookListenerAccount,
 	"jsread/-/*=" + holdJSReadAccount,
 	"stepdown/-/*=" + holdStepDownAccount,

@@ -85,11 +85,9 @@ type Config struct {
 	// `legion start` sets it, and the daemon names it after its NATS connection's name
 	// (natsauth.ConnectionName).
 	Revision string
-	// overlayClassifications is shared by value copies; project declarations stay immutable.
-	overlayClassifications *overlayClassifications
-	Project                string
-	Port                   int
-	Bind                   string
+	Project  string
+	Port     int
+	Bind     string
 	// AdvertiseHost is `advertise_host`: the host every pod's shim dials the worker stream at in
 	// Bind's place, so Bind can be the unspecified address a daemon running as a pod listens on; ""
 	// (the default) has pods dial Bind. Only runtime: kubernetes accepts it, and readAdvertiseHost
@@ -610,9 +608,6 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err == nil {
-		cfg.InitExperimentPolicy()
-	}
 	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
 		return cfg, err
 	}
@@ -1761,16 +1756,6 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	}
 	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.ControllerServiceAccount != "" {
 		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
-	}
-	if k := file.Kubernetes; k != nil && k.PrivatePlacement != nil {
-		key := privatePlacementKey + ".pod.controller_service_account"
-		account := k.PrivatePlacement.Pod.ControllerServiceAccount
-		if cfg.ControllerLaunch == ControllerLaunchDaemon && account == "" {
-			return fmt.Errorf("%s is required under controller: daemon", key)
-		}
-		if cfg.ControllerLaunch != ControllerLaunchDaemon && account != "" {
-			return fmt.Errorf("%s names a controller pod's account but controller: operator launches none: set controller: daemon or drop the key", key)
-		}
 	}
 	return nil
 }

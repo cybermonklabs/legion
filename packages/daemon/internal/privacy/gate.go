@@ -33,15 +33,10 @@ type Clock interface {
 type Reason string
 
 const (
-	StateUnread                 Reason = "stateUnread"
-	ProbePending                Reason = "probePending"
-	PrivatePlacementUnavailable Reason = "privatePlacementUnavailable"
-	StoreFencePending           Reason = "storeFencePending"
-	ReturnPending               Reason = "returnPending"
-	OutputHeld                  Reason = "outputHeld"
-	// RepositoryNotAdmitted and RepositoryUnread hold one start of an issue (AdmitsRepository).
-	RepositoryNotAdmitted Reason = "repositoryNotAdmitted"
-	RepositoryUnread      Reason = "repositoryUnread"
+	StateUnread       Reason = "stateUnread"
+	ProbePending      Reason = "probePending"
+	StoreFencePending Reason = "storeFencePending"
+	ReturnPending     Reason = "returnPending"
 )
 
 // Read retains the last answer and the time and error of the last attempt. An error keeps the
@@ -54,43 +49,27 @@ type Read struct {
 
 type Options struct {
 	Clock Clock
-	// OnRead receives each read, including failures, independently of stderr. The output process
-	// uses this to carry state on a separate pipe; it must never have to discover state by reading
-	// the same gated stderr pipe whose contents wait for that state.
-	// It completes before Last publishes the read: the output child waits for the parent's
-	// acknowledgement of the output boundary before the read releases any waiting work.
-	OnRead func(Read)
-	Log    *slog.Logger
+	Log   *slog.Logger
 }
 
 type Gate struct {
-	project      string
-	reader       Reader
-	clock        Clock
-	onRead       func(Read)
-	log          *slog.Logger
-	mu           sync.Mutex
-	last         Read
-	flight       chan struct{}
-	changed      chan struct{}
-	probePending bool
-	// private is whether the daemon's runtime can place the project's work privately: false
-	// until the runtime that places private work says so (SetPrivatePlacement), so every closing
-	// or private launch is held where no runtime can place it, under tmux among them.
-	private         bool
+	project         string
+	reader          Reader
+	clock           Clock
+	log             *slog.Logger
+	mu              sync.Mutex
+	last            Read
+	flight          chan struct{}
+	changed         chan struct{}
+	probePending    bool
 	oldServerLogged bool
-	outputHeld      bool
-	// repositories is the start rule's reads (SetRepositoryReads), and repositoryHolds the hold
-	// each held claim's line last named (noteAdmission).
-	repositories    RepositoryReads
-	repositoryHolds map[string]string
 }
 
 func New(project string, reader Reader, o Options) *Gate {
 	if o.Clock == nil {
 		o.Clock = clock.Real()
 	}
-	g := &Gate{project: project, reader: reader, clock: o.Clock, onRead: o.OnRead, log: o.Log, changed: make(chan struct{})}
+	g := &Gate{project: project, reader: reader, clock: o.Clock, log: o.Log, changed: make(chan struct{})}
 	if reader == nil {
 		g.last.Privacy = dispatch.Privacy{Project: project, State: dispatch.PrivacyPublic}
 	}
@@ -113,28 +92,6 @@ func (g *Gate) SetProbePending(pending bool) {
 	defer g.mu.Unlock()
 	if g.probePending != pending {
 		g.probePending = pending
-		g.signalLocked()
-	}
-}
-
-// SetPrivatePlacement says whether the daemon's runtime places work privately. Only a runtime
-// that routes a launch to the private placement may set it; a public runtime never does.
-func (g *Gate) SetPrivatePlacement(available bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.private != available {
-		g.private = available
-		g.signalLocked()
-	}
-}
-
-// SetOutputHeld applies the parent's pipe/store backpressure to new work. The state reader
-// never asks this hold: its next deciding read is what releases a full output store.
-func (g *Gate) SetOutputHeld(held bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.outputHeld != held {
-		g.outputHeld = held
 		g.signalLocked()
 	}
 }
@@ -178,9 +135,6 @@ func (g *Gate) read(ctx context.Context, force bool) Read {
 	if err != nil {
 		r.Privacy = previous.Privacy
 	}
-	if g.onRead != nil {
-		g.onRead(r)
-	}
 	g.mu.Lock()
 	g.last = r
 	g.mu.Unlock()
@@ -198,7 +152,7 @@ func (g *Gate) read(ctx context.Context, force bool) Read {
 var ErrStale = errors.New("privacy: the state read is older than FreshFor")
 
 // current is r as a caller may act on it now: r itself while its answer is at most FreshFor old,
-// and ErrStale past that. The gate's last state (Last, OnRead) keeps the answer whatever its age.
+// and ErrStale past that. The gate's last state keeps the answer whatever its age.
 func (g *Gate) current(r Read) Read {
 	if r.Err == nil && !r.At.IsZero() && g.clock.Now().Sub(r.At) > FreshFor {
 		r.Err = ErrStale
@@ -225,17 +179,9 @@ func (g *Gate) Run(ctx context.Context) {
 	}
 }
 
-// PlacementHold does not read the probe hold: the probe itself must be allowed to run before it
-// can release launches. The placement router uses the same read and readiness checks.
 func (g *Gate) PlacementHold(ctx context.Context) Reason {
 	if g.reader == nil {
 		return ""
-	}
-	g.mu.Lock()
-	outputHeld := g.outputHeld
-	g.mu.Unlock()
-	if outputHeld {
-		return OutputHeld
 	}
 	r := g.Fresh(ctx)
 	if r.Err != nil || r.At.IsZero() {
@@ -247,12 +193,6 @@ func (g *Gate) PlacementHold(ctx context.Context) Reason {
 			return ReturnPending
 		}
 	case dispatch.PrivacyClosing, dispatch.PrivacyPrivate:
-		g.mu.Lock()
-		private := g.private
-		g.mu.Unlock()
-		if !private {
-			return PrivatePlacementUnavailable
-		}
 		if !r.Privacy.PrivateReady() {
 			return StoreFencePending
 		}
@@ -278,8 +218,6 @@ func (g *Gate) LaunchHold(ctx context.Context) Reason {
 	return ""
 }
 
-// diagnose never logs a refusal's text, an error or any project content. OnRead is the independent
-// state diagnostic path; this log is optional, so a state pipe never depends on draining stderr.
 func (g *Gate) diagnose(previous, current Read) {
 	if g.log == nil {
 		return
@@ -308,7 +246,7 @@ func ReadCode(err error) string {
 }
 
 // StateChanged keeps state diagnostics on the first read, recovery, and actual transitions,
-// not every successful poll. The output parent and the in-process gate share the same rule.
+// not every successful poll.
 func StateChanged(previous, current Read) bool {
 	return previous.At.IsZero() || previous.Err != nil ||
 		previous.Privacy.State != current.Privacy.State ||

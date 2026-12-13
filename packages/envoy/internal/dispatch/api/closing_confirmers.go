@@ -3,7 +3,6 @@ package api
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -28,38 +27,4 @@ func ParseClosingConfirmers(setting string) (map[string]string, error) {
 		confirmers[name] = subject
 	}
 	return confirmers, nil
-}
-
-// ParseRepositoryStoppers validates DISPATCH_REPOSITORY_STOPPERS against the
-// declarations and includes ci-exchange even where it has no declared subject.
-func ParseRepositoryStoppers(setting string, confirmers map[string]string) ([]string, error) {
-	stoppers := []string{"ci-exchange"}
-	seen := make(map[string]bool)
-	if strings.TrimSpace(setting) != "" {
-		for _, entry := range strings.Split(setting, ",") {
-			name := strings.TrimSpace(entry)
-			if !closingStopperName.MatchString(name) || confirmers[name] == "" || seen[name] {
-				return nil, fmt.Errorf("DISPATCH_REPOSITORY_STOPPERS requires distinct declared stopper names; invalid or undeclared stopper %q", name)
-			}
-			seen[name] = true
-			if name != "ci-exchange" {
-				stoppers = append(stoppers, name)
-			}
-		}
-	}
-	slices.Sort(stoppers)
-	return stoppers, nil
-}
-
-func countedClosingStopper(stopper string) bool {
-	switch stopper {
-	case "daemon", "broker", "session-watch", "store-fence", "ci-exchange":
-		return false
-	default:
-		return true
-	}
-}
-
-func (s *server) repositoryStopper(stopper string) bool {
-	return stopper == "ci-exchange" || slices.Contains(s.deps.RepositoryStoppers, stopper)
 }

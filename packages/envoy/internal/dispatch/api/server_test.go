@@ -133,14 +133,6 @@ type testServerOptions struct {
 	admins            []string
 	accessAccounts    []string
 	closingConfirmers map[string]string
-	// privacyReaders is Deps.PrivacyReaders (DISPATCH_PRIVACY_READERS parsed): each subject's one
-	// project key. Nil is the deployment that sets none, which every test but the privacy
-	// readers' own runs as.
-	privacyReaders map[string]string
-	// agentToken is the DISPATCH_AGENT_TOKEN setting; empty is "agent-token". A privacy reader's
-	// control sets it to a valid mapped-subject JWT, which the shared token's match takes first.
-	agentToken         string
-	repositoryStoppers []string
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
 	// empty is the deployment that configured neither.
@@ -573,31 +565,29 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		privateBucket = options.privateBucket(stores.System)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:              stores.Store,
-		System:             stores.System,
-		Identity:           people,
-		AgentTokens:        sharedAgentTokens(t, cmp.Or(options.agentToken, "agent-token")),
-		Admins:             options.admins,
-		AccessAccounts:     options.accessAccounts,
-		ClosingConfirmers:  options.closingConfirmers,
-		PrivacyReaders:     options.privacyReaders,
-		RepositoryStoppers: options.repositoryStoppers,
-		NewIssueLabel:      options.newIssueLabel,
-		NewIssueSession:    options.newIssueSession,
-		SpecForm:           specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:          testServerURL,
-		ServedOrigins:      options.servedOrigins,
-		FormerOrigins:      options.formerOrigins,
-		Docs:               documentService,
-		Events:             broker,
-		Renames:            options.renames,
-		MergeWindowRepos:   options.mergeWindowRepos,
-		App:                options.app,
-		GitHubAPIBase:      options.githubAPIBase,
-		TestHooksEnabled:   options.testHooks,
-		StreamHeartbeat:    options.streamHeartbeat,
-		EnvoyURL:           options.envoyURL,
-		EnvoyTimeout:       options.envoyTimeout,
+		Store:             stores.Store,
+		System:            stores.System,
+		Identity:          people,
+		AgentTokens:       sharedAgentTokens(t, "agent-token"),
+		Admins:            options.admins,
+		AccessAccounts:    options.accessAccounts,
+		ClosingConfirmers: options.closingConfirmers,
+		NewIssueLabel:     options.newIssueLabel,
+		NewIssueSession:   options.newIssueSession,
+		SpecForm:          specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:         testServerURL,
+		ServedOrigins:     options.servedOrigins,
+		FormerOrigins:     options.formerOrigins,
+		Docs:              documentService,
+		Events:            broker,
+		Renames:           options.renames,
+		MergeWindowRepos:  options.mergeWindowRepos,
+		App:               options.app,
+		GitHubAPIBase:     options.githubAPIBase,
+		TestHooksEnabled:  options.testHooks,
+		StreamHeartbeat:   options.streamHeartbeat,
+		EnvoyURL:          options.envoyURL,
+		EnvoyTimeout:      options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.

@@ -945,12 +945,6 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // ensures its own repository's cache and fails, naming why, when it cannot be made, so one
 // repository's cache never stops another's launches.
 func (r *Runtime) sweepCaches(ctx context.Context) {
-	if r.wrongPlacement() {
-		if err := r.DrainPlacement(ctx); err != nil && ctx.Err() == nil {
-			r.log.Warn("privacy: cache placement drain is pending", "project", r.project, "code", "DRAIN_PENDING")
-		}
-		return
-	}
 	cached := r.cacheRepositories()
 	for _, u := range r.storedCaches() {
 		if err := r.sweepCache(ctx, u, cached); err != nil && ctx.Err() == nil {

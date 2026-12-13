@@ -609,11 +609,6 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *even
 		where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if visibility == model.ProjectPublic {
-		if err := EndRepositoryAdmissions(ctx, tx, key); err != nil {
-			return model.ProjectAccess{}, model.Event{}, err
-		}
-	}
 	access, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err

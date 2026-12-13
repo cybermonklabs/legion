@@ -411,17 +411,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	var repositoryProject string
-	var repositoryID int64
-	if repoProvided {
-		if err := pool.QueryRow(ctx, `select project_key from issues where key=$1`, key).Scan(&repositoryProject); err != nil {
-			return issueWriteResult{}, err
-		}
-		repositoryID, err = s.repositoryWriteID(ctx, repositoryProject, repo)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
@@ -452,24 +441,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
-	if dependencyWrite || input.Rank != nil || repoProvided {
+	if dependencyWrite || input.Rank != nil {
 		var project string
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
-				return issueWriteResult{}, err
-			}
-		}
-		if repoProvided {
-			if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-				return issueWriteResult{}, err
-			}
-			if project != repositoryProject {
-				return issueWriteResult{}, errorf(apicode.RepositoryJoinNotReady, "the issue's project changed during its repository identity read; retry the write")
-			}
-			if err := s.admitRepositoryWrite(ctx, tx, project, repo, repositoryID); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -1190,7 +1168,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		return issueWriteResult{}, repositoryJoinNotReady(err)
+		return issueWriteResult{}, err
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
 	// A change of closed_at reaches the document rooms of every process, this one's included, from

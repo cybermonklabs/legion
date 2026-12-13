@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -18,7 +17,6 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -29,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/privatebucket"
 )
-
-// privateProjectsAccount is the account of the bucket's reader's fixture entry.
-const privateProjectsAccount = "system:serviceaccount:example-ns:example-private-projects"
 
 // bucketRow is one kind of BROKER_NATS_SERVICES entry as the bucket's inventory reads it: a fixture
 // entry of the kind, whose account the row's connection presents, the inbox prefix the kind's
@@ -58,11 +53,6 @@ var stateReads = []string{"$JS.API.STREAM.INFO.*", "$JS.API.CONSUMER.NAMES.*", "
 // those three rows list the entries of those answers that name the bucket and say why, and their
 // connections below open the bucket by those answers.
 var bucketInventory = map[config.NATSServiceKind]bucketRow{
-	config.NATSPrivateProjects: {
-		entry: "private-projects/-/*=" + privateProjectsAccount, inbox: natsgrant.PrivateProjectsInbox,
-		reaches: natsgrant.KVRead(privatebucket.Bucket),
-		why:     "its grant is the bucket's read (natsgrant.PrivateProjects), which the deployment gives the operators' infrastructure alone",
-	},
 	config.NATSDispatch:        {entry: "dispatch/example-dispatch/*=system:serviceaccount:example-ns:example-dispatch"},
 	config.NATSListener:        {entry: "listener/example-hub/*=" + listenerAccount},
 	config.NATSWebhookListener: {entry: "webhook-listener/example-webhook/*=" + webhookListenerAccount},
@@ -208,16 +198,6 @@ func refusedPublish(t *testing.T, conn *operatorConn, subject string) {
 	testwait.Eventually(t, want, func() bool { return conn.errs.seen(want) })
 }
 
-// refusedSubscribe subscribes subject as conn and waits for the server's refusal of it, by name.
-func refusedSubscribe(t *testing.T, conn *operatorConn, subject string) {
-	t.Helper()
-	_, err := conn.SubscribeSync(subject)
-	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
-	want := `Permissions Violation for Subscription to "` + subject + `"`
-	testwait.Eventually(t, want, func() bool { return conn.errs.seen(want) })
-}
-
 // sessionCredential is s's credential as a session presents it at each CONNECT: its token, and its
 // proof over the nonce the server sends.
 func sessionCredential(s *session) nats.Option {
@@ -235,22 +215,14 @@ func sessionCredential(s *session) nats.Option {
 	}
 }
 
-// The bucket's key the tests write and watch, and the bucket beside it whose read the reader is
-// refused.
-const (
-	bucketKey   = "PRIV"
-	otherBucket = "example_other"
-	otherKey    = "k"
-)
+const bucketKey = "PRIV"
 
 // TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone checks every configured kind against
 // bucketInventory, including the operator's three phases and a session's grant.
 //
-// The real callout/NATS path must admit the dedicated reader's open, initial watch values, later
-// updates and key get. It must refuse its default inbox, writes, unrelated bucket reads, project
-// messages and broad subscriptions. Other kinds and a session must be refused key reads and watch
-// creation. JSRead and Measure retain their baseline metadata-only permissions; their KeyValue
-// handle lookup is not a message read. An unlisted reader must be refused at authentication.
+// Every kind and a session must be refused key reads and watch creation. JSRead and Measure
+// retain their baseline metadata-only permissions; their KeyValue handle lookup is not a
+// message read.
 func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 	t.Parallel()
 
@@ -313,10 +285,6 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 		require.NoError(t, err)
 		_, err = bucket.Put(bucketKey, []byte("first"))
 		require.NoError(t, err)
-		other, err := admin.CreateKeyValue(&nats.KeyValueConfig{Bucket: otherBucket, Storage: nats.MemoryStorage})
-		require.NoError(t, err)
-		_, err = other.Put(otherKey, []byte("other"))
-		require.NoError(t, err)
 
 		stream, keySubject := "KV_"+privatebucket.Bucket, "$KV."+privatebucket.Bucket+"."+bucketKey
 		// The calls of the bucket's read: the open's lookup, the watch's consumer create, and a
@@ -325,105 +293,8 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 		watch := "$JS.API.CONSUMER.CREATE." + stream + ".example-watch." + keySubject
 		gets := []string{"$JS.API.DIRECT.GET." + stream + "." + keySubject, "$JS.API.STREAM.MSG.GET." + stream}
 
-		reader := connectService(t, hub.url, hourLong(privateProjectsAccount), natsgrant.PrivateProjectsInbox)
-		cid, err := reader.GetClientID()
-		require.NoError(t, err)
-		require.Equal(t, "private-projects/"+privateProjectsAccount, authorizedUser(t, hub.server, cid))
-
-		t.Run("opens the bucket and watches a key written there", func(t *testing.T) {
-			js, err := jetstream.New(reader.Conn)
-			require.NoError(t, err)
-			ctx := testwait.Context(t)
-			kv, err := js.KeyValue(ctx, privatebucket.Bucket)
-			require.NoError(t, err, "the reader's open of the bucket")
-			watcher, err := kv.Watch(ctx, bucketKey)
-			require.NoError(t, err, "the reader's watch of %s", bucketKey)
-			defer func() { require.NoError(t, watcher.Stop()) }()
-			first := testwait.Receive(t, "the watch's first entry", watcher.Updates())
-			require.NotNil(t, first, "the watch gave no value of %s before its initial values ended", bucketKey)
-			require.Equal(t, bucketKey, first.Key())
-			require.Equal(t, "first", string(first.Value()))
-			require.Nil(t, testwait.Receive(t, "the end of the watch's initial values", watcher.Updates()))
-			_, err = bucket.Put(bucketKey, []byte("second"))
-			require.NoError(t, err)
-			next := testwait.Receive(t, "the watch's entry of the value written after it began", watcher.Updates())
-			require.NotNil(t, next)
-			require.Equal(t, "second", string(next.Value()))
-			got, err := kv.Get(ctx, bucketKey)
-			require.NoError(t, err, "the reader's get of %s", bucketKey)
-			require.Equal(t, "second", string(got.Value()))
-		})
-
-		t.Run("with nats.go's own inbox, the open gets no answer", func(t *testing.T) {
-			plain := connectService(t, hub.url, hourLong(privateProjectsAccount), "")
-			plainJS, err := jetstream.New(plain.Conn)
-			require.NoError(t, err)
-			// The event is the server's refusal of the request mux's subscribe to its reply
-			// subject, not a message: no answer comes, so the open ends only when the test cancels
-			// it. The connection is fresh, so a violation naming nats.go's inbox can only be that
-			// refusal.
-			ctx, cancel := context.WithCancel(testwait.Context(t))
-			defer cancel()
-			opened := make(chan error, 1)
-			go func() {
-				_, err := plainJS.KeyValue(ctx, privatebucket.Bucket)
-				opened <- err
-			}()
-			want := `Permissions Violation for Subscription to "` + nats.InboxPrefix
-			testwait.Until(t, want, func() (string, bool) {
-				select {
-				case err := <-opened:
-					t.Fatalf("the open of the bucket on nats.go's own inbox returned %v before the server refused that inbox", err)
-				default:
-				}
-				return plain.errs.String(), plain.errs.seen(want)
-			})
-			cancel()
-			require.ErrorIs(t, testwait.Receive(t, "the open to end once its context is cancelled", opened), context.Canceled)
-		})
-
-		t.Run("refused: a write of the bucket", func(t *testing.T) {
-			before, err := bucket.Get(bucketKey)
-			require.NoError(t, err)
-			for _, subject := range []string{
-				keySubject,
-				"$JS.API.STREAM.CREATE." + stream,
-				"$JS.API.STREAM.UPDATE." + stream,
-				"$JS.API.STREAM.DELETE." + stream,
-				"$JS.API.STREAM.PURGE." + stream,
-				"$JS.API.STREAM.MSG.DELETE." + stream,
-			} {
-				refusedPublish(t, reader, subject)
-			}
-			entry, err := bucket.Get(bucketKey)
-			require.NoError(t, err)
-			require.Equal(t, before.Value(), entry.Value(), "the key after the reader's refused write")
-		})
-
-		t.Run("refused: another bucket's read", func(t *testing.T) {
-			otherStream, otherSubject := "KV_"+otherBucket, "$KV."+otherBucket+"."+otherKey
-			for _, subject := range []string{
-				"$JS.API.STREAM.INFO." + otherStream,
-				"$JS.API.CONSUMER.CREATE." + otherStream + ".example-watch." + otherSubject,
-				"$JS.API.DIRECT.GET." + otherStream + "." + otherSubject,
-				"$JS.API.STREAM.MSG.GET." + otherStream,
-			} {
-				refusedPublish(t, reader, subject)
-			}
-		})
-
-		t.Run("refused: a project's message and every broader subscribe", func(t *testing.T) {
-			refusedPublish(t, reader, "notifications.example.message")
-			for _, subject := range []string{"_INBOX.>", natsgrant.ReplyRoot + ".>", "$KV." + privatebucket.Bucket + ".>", "notifications.>", ">"} {
-				refusedSubscribe(t, reader, subject)
-			}
-		})
-
-		t.Run("every other kind is refused the bucket's read", func(t *testing.T) {
+		t.Run("every kind is refused the bucket's read", func(t *testing.T) {
 			for _, kind := range slices.Sorted(maps.Keys(bucketInventory)) {
-				if kind == config.NATSPrivateProjects {
-					continue
-				}
 				t.Run(string(kind), func(t *testing.T) {
 					row := bucketInventory[kind]
 					entry := parsedEntry(t, row.entry)
@@ -451,19 +322,6 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 			for _, subject := range append([]string{lookup, watch}, gets...) {
 				refusedPublish(t, conn, subject)
 			}
-		})
-	})
-
-	t.Run("control: the private-projects entry left out of BROKER_NATS_SERVICES", func(t *testing.T) {
-		hub := startJSReadHub(t, nil)
-		option, _ := natscred.Service(hourLong(privateProjectsAccount))
-		nc, err := nats.Connect(hub.url, option, nats.CustomInboxPrefix(natsgrant.PrivateProjectsInbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
-		if err == nil {
-			nc.Close()
-		}
-		require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted the reader with no private-projects entry listed")
-		testwait.Eventually(t, "the reader's refusal counted "+labelServiceNotListed, func() bool {
-			return refusedFor(t, hub.registry, labelServiceNotListed) == 1
 		})
 	})
 }

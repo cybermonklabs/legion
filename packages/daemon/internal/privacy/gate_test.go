@@ -82,7 +82,7 @@ func TestAnAnswerThatArrivesOlderThanFreshForHoldsWork(t *testing.T) {
 	var late atomic.Int64
 	var held atomic.Bool
 	entered, release := make(chan struct{}, 4), make(chan struct{})
-	var observed, asks atomic.Int64
+	var asks atomic.Int64
 	g := New("ACME", readerFunc(func(context.Context, string) (dispatch.Privacy, error) {
 		asks.Add(1)
 		if held.Load() {
@@ -91,11 +91,7 @@ func TestAnAnswerThatArrivesOlderThanFreshForHoldsWork(t *testing.T) {
 		}
 		clock.Advance(time.Duration(late.Load()))
 		return public, nil
-	}), Options{Clock: clock, OnRead: func(r Read) {
-		if r.Err == nil {
-			observed.Add(1)
-		}
-	}})
+	}), Options{Clock: clock})
 
 	late.Store(int64(FreshFor))
 	if why := g.LaunchHold(t.Context()); why != "" {
@@ -129,9 +125,6 @@ func TestAnAnswerThatArrivesOlderThanFreshForHoldsWork(t *testing.T) {
 	}
 	if last := g.Last(); last.Err != nil || last.Privacy.State != dispatch.PrivacyPublic || clock.Now().Sub(last.At) <= FreshFor {
 		t.Fatalf("the gate's last state is %+v at %s, want the late public answer kept as it arrived", last, clock.Now())
-	}
-	if observed.Load() < 2 {
-		t.Fatalf("the read observer saw %d answers, want the late answer among them", observed.Load())
 	}
 
 	held.Store(false)

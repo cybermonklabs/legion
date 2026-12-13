@@ -116,23 +116,21 @@ func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T)
 // of requests.MaySeeAtOnce questions at once, each about projects the client has not asked about,
 // and the second round opens no connection. Built on Go's default client, as a nil client would
 // build it, the second round opens all but two again, and this test fails. With no
-// BROKER_PROJECT_ACCESS_URL there is no client: a nil *projectaccess.Client and two nil readers,
-// the admitted-repositories reader among them, so a session preservation service is released
-// nothing.
+// BROKER_PROJECT_ACCESS_URL there is neither client: a nil *projectaccess.Client and a nil reader.
 func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing.T) {
 	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("the-broker-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write the token file: %v", err)
 	}
-	if access, repositories, admitted := projectAccessClients("", tokenFile); access != nil || repositories != nil || admitted != nil {
-		t.Fatalf("projectAccessClients with no URL = %v, %v, %v; want nil, nil, nil", access, repositories, admitted)
+	if access, repositories := projectAccessClients("", tokenFile); access != nil || repositories != nil {
+		t.Fatalf("projectAccessClients with no URL = %v, %v; want nil, nil", access, repositories)
 	}
 
 	dispatch := newHeldRounds(t)
-	access, repositories, admitted := projectAccessClients(dispatch.server.URL, tokenFile)
-	if access == nil || repositories == nil || admitted == nil {
-		t.Fatalf("projectAccessClients(%s) = %v, %v, %v; want all three clients", dispatch.server.URL, access, repositories, admitted)
+	access, repositories := projectAccessClients(dispatch.server.URL, tokenFile)
+	if access == nil || repositories == nil {
+		t.Fatalf("projectAccessClients(%s) = %v, %v; want both clients", dispatch.server.URL, access, repositories)
 	}
 	ask := func(round int) func(i int) error {
 		return func(i int) error {

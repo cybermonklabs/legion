@@ -7,14 +7,12 @@ import (
 	"go/token"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -86,43 +84,20 @@ func TestEverySandboxCreateOfTheRuntimeTakesTheGate(t *testing.T) {
 	}
 }
 
-func TestPrivateOptionsPreserveOnlyThePrivatePodAndPrivateSessionStore(t *testing.T) {
+func TestPrivateSpecPreservesThePublicSpecExceptForTheEnvoyBearer(t *testing.T) {
 	t.Parallel()
-	public := testOptions()
-	public.Dispatch = DispatchCredential{Broker: true, Transition: "transition"}
-	public.SessionStore = ompsessions.Store{Kind: ompsessions.StoreCloudSQLIAM, Database: ompsessions.Database{Instance: "example:region:instance", Name: "public", User: "public"}}
-	public.Pod = Pod{ServiceAccount: "public", Env: map[string]string{"PUBLIC_ONLY": "one"}}
-	public.RepositoryCache.Bucket, public.RepositoryCache.ServiceAccount = "public-bucket", "public-cache"
-	public.LaunchSecrets = []string{"ENVOY_TOKEN", "NATS_NKEY_SEED", "PRIVATE_NAME_RULES"}
-	public.ProvidersSecrets = slices.Clone(public.LaunchSecrets)
-	public.ControllerSlackChannels = []string{"C123"}
-	public.ExperimentVariants = []runtime.Variant{{Name: "shared"}}
-	pod := Pod{ServiceAccount: "private", ControllerServiceAccount: "private-controller", Env: map[string]string{"PRIVATE_ONLY": "two", "OTEL_RESOURCE_ATTRIBUTES": "public-owner"}}
-	got := PrivateOptions(public, "legion-acme", pod)
-	if got.Namespace != "legion-acme" || got.Pod.ServiceAccount != "private" || got.Pod.ControllerServiceAccount != "private-controller" || got.Pod.Env["PRIVATE_ONLY"] != "two" || got.Pod.Env["PUBLIC_ONLY"] != "" {
-		t.Fatalf("private pod = %+v", got.Pod)
+	spec := runtime.SpawnSpec{
+		Secrets:  map[string]string{"ENVOY_TOKEN": "shared", "ENVOY_TOKEN_FILE": "/shared", "NATS_NKEY_SEED": "seed", "PRIVATE_NAME_RULES": "keep"},
+		Env:      map[string]string{"ENVOY_TOKEN": "shared", "ENVOY_TOKEN_FILE": "/shared", "NATS_NKEY_SEED_FILE": "/seed", "OTEL_RESOURCE_ATTRIBUTES": "public", "LEGION_SLACK_CHANNELS": "channels"},
+		Variants: []runtime.Variant{{Name: "shared"}},
 	}
-	if got.SessionStore != (ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}) {
-		t.Fatalf("private session store = %+v", got.SessionStore)
-	}
-	if got.RepositoryCache.Bucket != "" || got.RepositoryCache.ServiceAccount != "" || got.RepositoryCache.Volume.Cmp(public.RepositoryCache.Volume) != 0 {
-		t.Fatalf("private cache = %+v", got.RepositoryCache)
-	}
-	if got.Dispatch.Transition != "" || !got.Dispatch.Broker || len(got.ControllerSlackChannels) != 0 || len(got.ExperimentVariants) != 0 || got.Pod.Env["OTEL_RESOURCE_ATTRIBUTES"] != "" {
-		t.Fatalf("private options retain shared sink settings: %+v", got)
-	}
-	if !slices.Equal(got.LaunchSecrets, []string{"PRIVATE_NAME_RULES"}) || !slices.Equal(got.ProvidersSecrets, got.LaunchSecrets) {
-		t.Fatalf("private secret projections = %v/%v", got.LaunchSecrets, got.ProvidersSecrets)
-	}
-	if pod.Env["OTEL_RESOURCE_ATTRIBUTES"] != "public-owner" || !slices.Contains(public.LaunchSecrets, "ENVOY_TOKEN") {
-		t.Fatal("filtering mutated the caller's configuration")
-	}
-	spec := runtime.SpawnSpec{Secrets: map[string]string{"ENVOY_TOKEN": "shared", "NATS_NKEY_SEED": "seed", "PRIVATE_NAME_RULES": "keep"}, Env: map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "public", "PRIVATE_ONLY": "keep"}, Variants: public.ExperimentVariants}
 	filtered := privateSpec(spec)
-	if len(filtered.Secrets) != 1 || filtered.Secrets["PRIVATE_NAME_RULES"] != "keep" || len(filtered.Env) != 1 || filtered.Env["PRIVATE_ONLY"] != "keep" || !reflect.DeepEqual(filtered.Variants, spec.Variants) {
+	if !reflect.DeepEqual(filtered.Secrets, map[string]string{"NATS_NKEY_SEED": "seed", "PRIVATE_NAME_RULES": "keep"}) ||
+		!reflect.DeepEqual(filtered.Env, map[string]string{"NATS_NKEY_SEED_FILE": "/seed", "OTEL_RESOURCE_ATTRIBUTES": "public", "LEGION_SLACK_CHANNELS": "channels"}) ||
+		!reflect.DeepEqual(filtered.Variants, spec.Variants) {
 		t.Fatalf("private spawn spec = %+v", filtered)
 	}
-	if len(spec.Secrets) != 3 || len(spec.Env) != 2 {
+	if len(spec.Secrets) != 4 || len(spec.Env) != 5 {
 		t.Fatal("private filtering mutated a public spawn spec")
 	}
 }
@@ -143,9 +118,8 @@ func TestEveryPodMakingGateChecksTheCurrentFenceEpoch(t *testing.T) {
 	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	reader := &placementStateReader{state: dispatch.Privacy{State: dispatch.PrivacyClosing, ClosingSince: &since}}
 	gate := privacy.New("ACME", reader, privacy.Options{})
-	gate.SetPrivatePlacement(true)
 	gate.Refresh(context.Background())
-	g := newRig(t, nil, withOptions(func(o *Options) { o.Privacy = gate; o.PrivatePlacement = true; o.PlacementLock = &sync.RWMutex{} }))
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Privacy = gate; o.PlacementLock = &sync.RWMutex{} }))
 	if release, err := g.r.podMakingGate(g.ctx); err == nil {
 		release()
 		t.Fatal("a private create was permitted before the store fence")
@@ -167,12 +141,4 @@ func TestEveryPodMakingGateChecksTheCurrentFenceEpoch(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	reader.mu.Lock()
-	reader.state = dispatch.Privacy{State: dispatch.PrivacyPublic}
-	reader.mu.Unlock()
-	gate.Refresh(g.ctx)
-	if release, err := g.r.podMakingGate(g.ctx); err == nil {
-		release()
-		t.Fatal("the private runtime made a pod after return to public")
-	}
 }

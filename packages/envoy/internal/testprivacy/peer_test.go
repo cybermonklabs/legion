@@ -26,15 +26,11 @@ func fixtureConfig(t *testing.T) Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repositories, err := filepath.Abs("../../../contracts/fixtures/github-repository-read")
-	if err != nil {
-		t.Fatal(err)
-	}
 	refs, err := filepath.Abs("../../../daemon/internal/githubtest/testdata/captured")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Config{Root: t.TempDir(), Git: compiledGit(t), Captures: captures, RepositoryCaptures: repositories, RefCaptures: refs, Apps: []App{{Name: "implement", ID: 101, Slug: "fixture-app", BotID: 202, Installations: map[string]int64{"acme": 7, "other": 8}}}, Repositories: []Repository{{Name: "acme/widgets", ID: 303, DefaultBranch: "main"}, {Name: "other/gadgets", ID: 304, DefaultBranch: "main"}}}
+	return Config{Root: t.TempDir(), Git: compiledGit(t), Captures: captures, RefCaptures: refs, Apps: []App{{Name: "implement", ID: 101, Slug: "fixture-app", BotID: 202, Installations: map[string]int64{"acme": 7, "other": 8}}}, Repositories: []Repository{{Name: "acme/widgets", ID: 303, DefaultBranch: "main"}, {Name: "other/gadgets", ID: 304, DefaultBranch: "main"}}}
 }
 func fixturePeer(t *testing.T) (*Peer, Config) {
 	t.Helper()
@@ -241,29 +237,6 @@ func TestRecordingPeerClonesFetchesPushesAndReadsBackRealRefs(t *testing.T) {
 	}
 }
 
-func TestRepositoryOverridesSurvivePeerAndDispatchLifetimes(t *testing.T) {
-	p, c := fixturePeer(t)
-	control := controlClient(t)
-	request(t, control, "POST", p.Ready().ControlURL+"/repositories", "", `{"repository":"acme/widgets","repository_id":999,"unavailable":true}`, 200)
-	p.Close()
-	p, err := Start(c, Listeners{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.Close()
-	client := p.Client()
-	defer client.CloseIdleConnections()
-	request(t, client, "GET", "https://api.github.com/repos/acme/widgets", tokenFor(t, p, "1"), "", 503)
-	request(t, control, "POST", p.Ready().ControlURL+"/repositories", "", `{"repository":"acme/widgets","unavailable":false}`, 200)
-	answer := request(t, client, "GET", "https://api.github.com/repos/acme/widgets", tokenFor(t, p, "1"), "", 200)
-	if answer["id"] != float64(999) {
-		t.Fatal("repository id override was lost at restart")
-	}
-	if err = p.Err(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRecordingPeerRejectsUnknownCallsAndOutsideOrigins(t *testing.T) {
 	t.Run("unknown API", func(t *testing.T) {
 		p, _ := fixturePeer(t)
@@ -325,7 +298,7 @@ func assertEvidenceSafe(t *testing.T, p *Peer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range p.credentials() {
+	for _, c := range p.inventory.Credentials {
 		if bytes.Contains(body, []byte(c.Token)) {
 			t.Fatal("evidence contains a generated credential")
 		}

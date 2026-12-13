@@ -126,7 +126,6 @@ project_privacy_prepare() {
   privacy_listener_audience=legion-envoy-listener
   PROJECT_PRIVACY_LISTENER_TOKEN_FILE=$WORK_DIR/listener-broker-token
   PROJECT_PRIVACY_OPERATOR_TOKEN_FILE=$WORK_DIR/operator-nats-token
-  PROJECT_PRIVACY_BUCKET_READER_TOKEN_FILE=$WORK_DIR/bucket-reader-nats-token
   PROJECT_PRIVACY_OUTSIDE_TOKEN_FILE=$WORK_DIR/outside-exchange-token
   PROJECT_PRIVACY_OUTSIDE_POD_TOKEN_FILE=$WORK_DIR/outside-pod-token
   PROJECT_PRIVACY_REGISTRAR_TOKEN_FILE=$WORK_DIR/registrar-token
@@ -134,7 +133,6 @@ project_privacy_prepare() {
   privacy_outside_account=system:serviceaccount:harness:outside
   privacy_registrar_account=system:serviceaccount:harness:registrar
   privacy_operator_account=system:serviceaccount:harness:nats-operator
-  privacy_reader_account=system:serviceaccount:harness:private-project-reader
   PROJECT_PRIVACY_ISSUER_ARGS=("${callout_issuer_args[@]}"
     --token "$BROKER_AUDIENCE=$API_ACCOUNT=$SWITCH_HARNESS_BROKER_TOKEN_FILE"
     --token "$BROKER_AUDIENCE=$LISTENER_ACCOUNT=$PROJECT_PRIVACY_LISTENER_TOKEN_FILE"
@@ -144,8 +142,7 @@ project_privacy_prepare() {
     --token "$EXCHANGE_AUDIENCE=$privacy_outside_account=$PROJECT_PRIVACY_OUTSIDE_TOKEN_FILE"
     --token "$BROKER_AUDIENCE=$privacy_outside_account=$PROJECT_PRIVACY_OUTSIDE_POD_TOKEN_FILE"
     --token "$EXCHANGE_AUDIENCE=system:serviceaccount:harness:outside-job=$PROJECT_PRIVACY_JOB_TOKEN_FILE"
-    --token "$callout_audience=$privacy_operator_account=$PROJECT_PRIVACY_OPERATOR_TOKEN_FILE"
-    --token "$callout_audience=$privacy_reader_account=$PROJECT_PRIVACY_BUCKET_READER_TOKEN_FILE")
+    --token "$callout_audience=$privacy_operator_account=$PROJECT_PRIVACY_OPERATOR_TOKEN_FILE")
   privacy_exchange_accounts="$privacy_outside_account=="
   privacy_logins="project-privacy-registrar=$privacy_registrar_account"
   privacy_registrars="$privacy_registrar_account=$privacy_outside_account"
@@ -245,7 +242,7 @@ _privacy_fixtures_start() {
     BROKER_NATS_SEED_FILE="$callout_dir/service.seed"
     BROKER_NATS_ISSUER_SEED_FILE="$callout_dir/issuer.seed"
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
-    BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dispatch-switchharness/*=$API_ACCOUNT operator/-/*=$privacy_operator_account private-projects/-/*=$privacy_reader_account$privacy_daemon_services"
+    BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dispatch-switchharness/*=$API_ACCOUNT operator/-/*=$privacy_operator_account$privacy_daemon_services"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience")
   local index name port
   for index in 1 2; do
@@ -285,7 +282,6 @@ project_privacy_broker_start() {
     BROKER_EXCHANGE_K8S_AUDIENCE="$EXCHANGE_AUDIENCE" BROKER_EXCHANGE_ACCOUNTS="$privacy_exchange_accounts" \
     BROKER_EXCHANGE_JOB_ACCOUNTS="system:serviceaccount:harness:outside-job=public,$SWITCH_HARNESS_PROJECTS=project-privacy-outside-job" \
     BROKER_SERVICE_LOGINS="$privacy_logins" BROKER_POD_REGISTRARS="$privacy_registrars" \
-    BROKER_PRIVATE_PLACEMENT_NAMESPACES='legion-{key} legion-{key}-sessions' \
     "${callout_broker_env[@]}" "${PROJECT_PRIVACY_BROKER_ENV[@]}" -- "$PROJECT_PRIVACY_BIN_DIR/cipherd"
   await_start "$name" "${!variable}" 120 "broker $index's migrated database and bound API" _privacy_json_address "$evidence/logs/$name.log"
   address=$(_privacy_json_address "$evidence/logs/$name.log")
@@ -341,8 +337,7 @@ _privacy_harness_exec() {
     SWITCH_HARNESS_NATS_URL="$SWITCH_HARNESS_NATS_URL" SWITCH_HARNESS_NATS_CREDS_FILE="$SWITCH_HARNESS_NATS_CREDS_FILE"
     SWITCH_HARNESS_ISSUER_URL="$SWITCH_HARNESS_ISSUER_URL" SWITCH_HARNESS_READY_FILE="$SWITCH_HARNESS_READY_FILE"
     SWITCH_HARNESS_DISPATCH_PORT="$SWITCH_HARNESS_DISPATCH_PORT" SWITCH_HARNESS_MINTER_PORT="$SWITCH_HARNESS_MINTER_PORT"
-    DISPATCH_CLOSING_CONFIRMERS="${DISPATCH_CLOSING_CONFIRMERS:-}"
-    DISPATCH_REPOSITORY_STOPPERS="${DISPATCH_REPOSITORY_STOPPERS:-}")
+    DISPATCH_CLOSING_CONFIRMERS="session-watch=system:serviceaccount:harness:watch,store-fence=system:serviceaccount:harness:fence")
   if [ "${SWITCH_HARNESS_ACCESS_ACCOUNTS+x}" = x ]; then settings+=(SWITCH_HARNESS_ACCESS_ACCOUNTS="$SWITCH_HARNESS_ACCESS_ACCOUNTS"); fi
   # held-port.py always puts its socket at descriptor 3. Save Dispatch at 4 before acquiring
   # the minter's descriptor 3; both are copies of keepers' sockets, never released port numbers.
@@ -380,7 +375,7 @@ project_privacy_services_start() {
   export SWITCH_HARNESS_NATS_URL SWITCH_HARNESS_NATS_CREDS_FILE SWITCH_HARNESS_DATABASE_URL SWITCH_HARNESS_DIR SWITCH_HARNESS_READY_FILE
   export SWITCH_HARNESS_LISTENER_URL SWITCH_HARNESS_LISTENER_TOKEN_FILE
   export PROJECT_PRIVACY_LISTENER_URL PROJECT_PRIVACY_NATS_MONITOR_URL PROJECT_PRIVACY_BROKER_1_URL PROJECT_PRIVACY_BROKER_2_URL
-  export PROJECT_PRIVACY_LISTENER_TOKEN_FILE PROJECT_PRIVACY_OPERATOR_TOKEN_FILE PROJECT_PRIVACY_BUCKET_READER_TOKEN_FILE
+  export PROJECT_PRIVACY_LISTENER_TOKEN_FILE PROJECT_PRIVACY_OPERATOR_TOKEN_FILE
   export PROJECT_PRIVACY_OUTSIDE_TOKEN_FILE PROJECT_PRIVACY_OUTSIDE_POD_TOKEN_FILE PROJECT_PRIVACY_REGISTRAR_TOKEN_FILE PROJECT_PRIVACY_JOB_TOKEN_FILE
 }
 

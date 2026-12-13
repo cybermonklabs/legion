@@ -60,9 +60,6 @@ func loggedMessages(t *testing.T, logs, msg string) []map[string]any {
 	})
 }
 
-// A moved diagnostic must have both its constant event and the original text.
-// This keeps the behavior assertions below about the event they named before
-// the output gate required content to have an attribute key.
 func daemonLogMessageHasPrefix(message string, attrs map[string]any, prefix string) bool {
 	if strings.HasPrefix(message, prefix) {
 		return true

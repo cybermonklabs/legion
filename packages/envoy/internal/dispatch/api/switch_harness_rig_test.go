@@ -1,4 +1,4 @@
-//go:build ciexchange || switchharness
+//go:build switchharness
 
 package api
 
@@ -140,7 +140,6 @@ type switchHarnessRig struct {
 	API                                                   *server
 	Handler                                               http.Handler
 	issuer                                                *switchHarnessIssuer
-	github                                                *switchHarnessGitHub
 	bus                                                   *bus.Client
 	people                                                map[string]string
 	options                                               switchHarnessOptions
@@ -498,15 +497,6 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 	if err != nil {
 		t.Fatal(err)
 	}
-	stoppers, err := ParseRepositoryStoppers(os.Getenv("DISPATCH_REPOSITORY_STOPPERS"), confirmers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The production parser, so an entry it refuses refuses the harness before it serves.
-	readers, err := ParsePrivacyReaders(os.Getenv("DISPATCH_PRIVACY_READERS"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	accounts := []string{switchHarnessAccessSubject}
 	if options.BrokerAccessAccount != "" {
 		accounts = append(accounts, options.BrokerAccessAccount)
@@ -575,7 +565,6 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.github = newSwitchHarnessGitHub(t, rig.Dir)
 	bucketBus := privatebucket.NewClient(rig.bus)
 	var bucketControls *switchHarnessBucketControls
 	if options.ProcessProof {
@@ -592,9 +581,8 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 		conversation = agentstream.NewNATS(rig.bus.Connection())
 	}
 	handler, _, deps, served := buildTestServer(t, testServerOptions{
-		store: rig.Database, system: rig.Database, lifetime: ctx, oidc: verifier, accessAccounts: accounts, closingConfirmers: confirmers, repositoryStoppers: stoppers,
-		privacyReaders: readers,
-		app:            rig.github.app(t), githubAPIBase: rig.github.server.URL, agentSecretsURL: rig.BrokerURL, agentSecretsTokenFile: accountTokenFile,
+		store: rig.Database, system: rig.Database, lifetime: ctx, oidc: verifier, accessAccounts: accounts, closingConfirmers: confirmers,
+		agentSecretsURL: rig.BrokerURL, agentSecretsTokenFile: accountTokenFile,
 		servedOrigins: []string{rig.DispatchURL}, renames: refs.NewRenames(renamePairs),
 		envoyURL: options.ListenerURL, envoyAccountTokenFile: options.ListenerTokenFile,
 		outboxPublishes: options.ProcessProof, agentStream: conversation,
@@ -619,8 +607,7 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 		rig.people[person] = mintPersonalToken(t, handler, person, "switchharness-"+strconv.FormatInt(time.Now().UnixNano(), 10), nil).Token
 	}
 	mux := http.NewServeMux()
-	// Guard the entire registered API mux before dispatch, just as routes.New does.
-	mux.Handle("/", WithPrivacyReaders(deps, handler))
+	mux.Handle("/", handler)
 	rig.installControls(mux)
 	if options.ProcessProof {
 		installSwitchHarnessDependencyControls(mux, bucketControls)
@@ -664,7 +651,7 @@ func newSwitchHarnessRig(t *testing.T, ports switchHarnessPorts) *switchHarnessR
 		}
 	}
 	fmt.Printf("switchharness processes dispatch_pid=%d broker_pid=%d nats_pid=%d broker_url=%s nats_url=%s\n", os.Getpid(), rig.BrokerPID, rig.NATSPID, rig.BrokerURL, rig.NATSURL)
-	fmt.Printf("switchharness urls dispatch=%s issuer=%s minter=%s github=%s\n", rig.DispatchURL, rig.IssuerURL, rig.MinterURL, rig.github.server.URL)
+	fmt.Printf("switchharness urls dispatch=%s issuer=%s minter=%s\n", rig.DispatchURL, rig.IssuerURL, rig.MinterURL)
 	return rig
 }
 
@@ -689,14 +676,11 @@ func openSwitchHarnessDatabase(t *testing.T, ctx context.Context, dsn string) *s
 	return database
 }
 
-// renameRepositories is one boot's repository rename pass, as cmd/dispatch's renameRepositories
-// runs it: the pairs read now, every line bounded together, failures counted and logged, and the
-// start continuing. A line a missed membership write refuses is written by a later boot.
-func (rig *switchHarnessRig) renameRepositories(deps Deps) store.RepoRenamePass {
+func (rig *switchHarnessRig) renameRepositories() store.RepoRenamePass {
 	renameCtx, endRename := context.WithTimeout(store.WithSystemWork(rig.ctx), 30*time.Second)
 	defer endRename()
 	renamePairs, readErr := store.ReadRepoRenames(renameCtx, rig.Database.Pool)
-	pass := store.RewriteRenamedRepositories(renameCtx, rig.Database.Pool, renamePairs, deps.GitHub.RepositoryID)
+	pass := store.RewriteRenamedRepositories(renameCtx, rig.Database.Pool, renamePairs)
 	if readErr != nil {
 		pass.Failures++
 		pass.Left = store.RepoRenamesLeft{}
@@ -712,8 +696,7 @@ func (rig *switchHarnessRig) renameRepositories(deps Deps) store.RepoRenamePass 
 
 func (rig *switchHarnessRig) startBackground(deps Deps, privateBucket *access.Bucket) {
 	rig.t.Helper()
-	// Membership recovery follows the actual rename pass, as it does at boot.
-	rig.renameRepositories(deps)
+	rig.renameRepositories()
 	outboxPool, err := rig.Database.Pool.Outbox()
 	if err != nil {
 		rig.t.Fatal(err)
@@ -757,9 +740,6 @@ func (rig *switchHarnessRig) startBackground(deps Deps, privateBucket *access.Bu
 		}
 		access.ReconcilePrivateBucketEvery(ctx, privateBucket, privatebucket.ReconcileEvery)
 	})
-	rig.runBackground(func(ctx context.Context) {
-		access.ReconcileRepositoryMembershipsEvery(ctx, rig.Database.Pool, deps.GitHub)
-	})
 	rig.runBackground(func(ctx context.Context) { RunClosingCompletions(ctx, deps) })
 }
 
@@ -777,7 +757,7 @@ func (rig *switchHarnessRig) writeReadyFile() error {
 	}
 	body, err := json.Marshal(map[string]any{
 		"dispatch_url": rig.DispatchURL, "issuer_url": rig.IssuerURL, "minter_url": rig.MinterURL,
-		"broker_url": rig.BrokerURL, "nats_url": rig.NATSURL, "github_url": rig.github.server.URL,
+		"broker_url": rig.BrokerURL, "nats_url": rig.NATSURL,
 		"dispatch_pid": os.Getpid(), "broker_pid": rig.BrokerPID, "nats_pid": rig.NATSPID,
 		"database_owned": rig.options.DatabaseURL == "", "process_proof": rig.options.ProcessProof,
 	})
@@ -920,7 +900,7 @@ func (rig *switchHarnessRig) ownerControl(next http.HandlerFunc) http.HandlerFun
 
 func (rig *switchHarnessRig) installControls(mux *http.ServeMux) {
 	mux.HandleFunc("GET /harness/confirmers", func(w http.ResponseWriter, r *http.Request) {
-		WriteJSON(w, 200, map[string]any{"confirmers": rig.API.deps.ClosingConfirmers, "repository_stoppers": rig.API.repositoryStopperNames()})
+		WriteJSON(w, 200, map[string]any{"confirmers": rig.API.deps.ClosingConfirmers})
 	})
 	mux.HandleFunc("POST /harness/projects", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -988,7 +968,6 @@ func (rig *switchHarnessRig) installControls(mux *http.ServeMux) {
 		rig.API.publish(r.Context(), event)
 		rig.API.getProjectPrivacy(w, r)
 	}))
-	mux.HandleFunc("POST /harness/github/repositories", rig.github.control)
 	mux.HandleFunc("POST /harness/stop", func(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, 200, map[string]string{"state": "stopping"})
 		rig.stop()

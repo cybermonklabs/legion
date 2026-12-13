@@ -484,9 +484,7 @@ const ClaimCI = "ci"
 const ClaimDeveloperBox = "developer_box"
 
 // ClaimOwnProject is the stored session claim that names the one project a token's identity is
-// its own for: the project's Legion daemon, an account of its private placement whose entry gives
-// its tokens that project alone (BROKER_PRIVATE_PLACEMENT_NAMESPACES), and a result entry's run
-// and each results token minted from its grant. The exchange's decide and the minted grant's token
+// its own for: the project's Legion daemon. The exchange's decide and the minted grant's token
 // (oauth.Provider.MintGrantToken) write it, both through the one rule (oauth's ownProject), and
 // it is absent from every other token. The broker's count of the tokens Dispatch's switch to
 // private waits for counts each live token that lists a project and whose claim is not that

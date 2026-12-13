@@ -102,31 +102,13 @@ func TestTheDaemonPlacesNewWorkByItsProjectsState(t *testing.T) {
 			t.Fatal("a private brief created a public Sandbox")
 		}
 	})
-	t.Run("noPrivatePlacement", func(t *testing.T) {
-		since := time.Now().UTC()
-		r := newTransitionRig(t, dispatch.PrivacyClosing, &since, true)
-		r.gate.SetPrivatePlacement(false)
-		for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleController} {
-			if _, err := r.public.Spawn(r.ctx, r.spec(role, 1)); err == nil {
-				t.Fatalf("%s started with no private placement", role)
-			}
-		}
-		if err := r.private.EnsureRepositoryCache(r.ctx, r.spec(claim.RoleReviewer, 1).Repository); err == nil {
-			t.Fatal("a private cache started with no private placement")
-		}
-		r.api.mu.Lock()
-		defer r.api.mu.Unlock()
-		if len(r.api.created) != 0 {
-			t.Fatalf("created Sandboxes with no placement: %v", r.api.created)
-		}
-	})
 	t.Run("noSharedBearer", func(t *testing.T) {
 		r := newTransitionRig(t, dispatch.PrivacyPrivate, nil, true)
 		loc := r.launch(claim.RoleReviewer, 1)
 		r.mu.Lock()
 		dir := r.dirs[r.key(loc)+"/reviewer"]
 		r.mu.Unlock()
-		for _, name := range []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"} {
+		for _, name := range []string{"ENVOY_TOKEN"} {
 			if _, err := os.Stat(filepath.Join(dir, shimwire.GenerationDir(1), name)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("private generation carries shared %s: %v", name, err)
 			}

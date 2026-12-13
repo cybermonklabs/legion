@@ -366,7 +366,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: dashboard("ftp://dispatch.example.org")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckPod("runtime.kubernetes.pod", tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
+			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
 			switch {
 			case tc.want == nil && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
@@ -424,7 +424,7 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 				if tc.env != nil {
 					pod.Env = tc.env(run.variable)
 				}
-				err := CheckPod("runtime.kubernetes.pod", pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
+				err := CheckPod(pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
 					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
 				names := slices.Clone(tc.names)
 				switch {
@@ -462,7 +462,7 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 		t.Fatalf("parse the public-URL fixture: %v", err)
 	}
 	check := func(value string) error {
-		return CheckPod("runtime.kubernetes.pod", Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
+		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
 			[]string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
 	}
 	for _, value := range fixture.Valid {

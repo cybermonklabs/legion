@@ -17,14 +17,12 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -132,15 +130,6 @@ func (c switchHarnessHTTPClient) browserPrivacy(key, person string) projectPriva
 	return answer
 }
 
-func (c switchHarnessHTTPClient) repositories(key, token string) projectRepositoriesAnswer {
-	c.t.Helper()
-	var answer projectRepositoriesAnswer
-	if err := json.Unmarshal(c.request(http.MethodGet, c.dispatch+"/api/v1/access/projects/"+key+"/repositories", token, nil, 200), &answer); err != nil {
-		c.t.Fatal(err)
-	}
-	return answer
-}
-
 func requireHarnessCode(t *testing.T, body []byte, want string) {
 	t.Helper()
 	var answer struct {
@@ -169,45 +158,29 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 	}
 	c := switchHarnessHTTPClient{t: t, dispatch: input[0], issuer: input[1], minter: input[2], http: &http.Client{Timeout: 45 * time.Second}}
 	var configuration struct {
-		Confirmers         map[string]string `json:"confirmers"`
-		RepositoryStoppers []string          `json:"repository_stoppers"`
+		Confirmers map[string]string `json:"confirmers"`
 	}
-	var owner, writer, accessToken string
+	var owner, writer string
 	tokens := map[string]string{}
 	digest := sha256.Sum256([]byte(time.Now().UTC().Format(time.RFC3339Nano)))
 	key := "SH" + strings.ToUpper(hex.EncodeToString(digest[:3]))
-	repository := "example/" + strings.ToLower(key)
-	joined := "example/" + strings.ToLower(key) + "-joined"
 	base := c.dispatch + "/harness/projects/" + key
 	var closing time.Time
-	proofBody := func(stopper string, since time.Time, names []string) map[string]any {
-		body := map[string]any{"closing_since": since}
-		if slices.Contains(configuration.RepositoryStoppers, stopper) {
-			body["repositories"] = names
-		}
-		switch stopper {
-		case "daemon", "broker", "session-watch", "store-fence", "ci-exchange":
-		default:
-			body["resources"] = 0
-		}
-		return body
+	proofBody := func(since time.Time) map[string]any {
+		return map[string]any{"closing_since": since}
 	}
 	confirm := func(stopper string) {
-		names := c.repositories(key, accessToken).Repositories
-		c.request(http.MethodPut, c.dispatch+"/api/v2/projects/"+key+"/privacy/confirmations/"+stopper, tokens[stopper], proofBody(stopper, closing, names), 200)
+		c.request(http.MethodPut, c.dispatch+"/api/v2/projects/"+key+"/privacy/confirmations/"+stopper, tokens[stopper], proofBody(closing), 200)
 	}
 	t.Run("readyOnTheGivenPorts", func(t *testing.T) {
 		c.t = t
 		if err := json.Unmarshal(c.request(http.MethodGet, c.dispatch+"/harness/confirmers", "", nil, 200), &configuration); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"session-watch", "store-fence", "scheduler", "scheduler-transcripts", "ctx-publish", "ci-exchange"} {
+		for _, name := range []string{"session-watch", "store-fence"} {
 			if configuration.Confirmers[name] == "" {
 				t.Fatalf("harness must declare %s", name)
 			}
-		}
-		if !slices.Contains(configuration.RepositoryStoppers, "ci-exchange") {
-			t.Fatal("ci-exchange is missing from repository_stoppers")
 		}
 		var discovery struct {
 			Issuer string `json:"issuer"`
@@ -222,7 +195,6 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 		c.request(http.MethodGet, discovery.Keys, "", nil, 200)
 		owner = c.token(map[string]string{"person": switchHarnessOwner})
 		writer = c.token(map[string]string{"person": switchHarnessWriter})
-		accessToken = c.token(map[string]string{"subject": switchHarnessAccessSubject})
 		for stopper, subject := range configuration.Confirmers {
 			tokens[stopper] = c.token(map[string]string{"subject": subject})
 		}
@@ -232,9 +204,9 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 	}
 	t.Run("privacyReadOverHTTP", func(t *testing.T) {
 		c.t = t
-		c.request(http.MethodPost, c.dispatch+"/harness/projects", "", map[string]string{"project": key, "default_repository": repository}, 200)
+		c.request(http.MethodPost, c.dispatch+"/harness/projects", "", map[string]string{"project": key}, 200)
 		public := c.privacy(key, owner)
-		if public.Project != key || public.State != "public" || public.ClosingSince != nil || public.PublicSince != nil || len(public.Confirmations) != 0 || len(public.ReturnConfirmations) != 0 || public.AdmittedRepositories != nil || public.RepositoryJoins != nil {
+		if public.Project != key || public.State != "public" || public.ClosingSince != nil || public.PublicSince != nil || len(public.Confirmations) != 0 || len(public.ReturnConfirmations) != 0 {
 			t.Fatalf("bad public privacy answer: %+v", public)
 		}
 		var v1 projectPrivacy
@@ -245,38 +217,12 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 			t.Fatalf("v1 privacy differs: %+v", v1)
 		}
 	})
-	t.Run("repositoriesRouteOverHTTP", func(t *testing.T) {
-		c.t = t
-		// R7's public answer contains resolved issue repositories, not the unused default.
-		before := c.repositories(key, accessToken)
-		if before.RepositoryIDs != nil || len(before.Repositories) != 0 {
-			t.Fatalf("unused public default leaked into R7: %+v", before)
-		}
-		body := map[string]any{"project": key, "title": "Harness public issue", "actor": map[string]string{"kind": "session", "id": "switchharness-client"}}
-		c.request(http.MethodPost, c.dispatch+"/api/v2/issues", writer, body, 201)
-		answer := c.repositories(key, accessToken)
-		if !slices.Equal(answer.Repositories, []string{repository}) || answer.RepositoryIDs != nil {
-			t.Fatalf("public R7 answer: %+v", answer)
-		}
-	})
 	t.Run("closingTransitionOverHTTP", func(t *testing.T) {
 		c.t = t
-		control := c.dispatch + "/harness/github/repositories"
-		c.request(http.MethodPost, control, "", map[string]any{"repository": repository, "full_name": "example/another-name"}, 200)
-		requireHarnessCode(t, c.request(http.MethodPost, base+"/close", "", nil, 409), "REPOSITORY_ID_UNVERIFIED")
-		if answer := c.privacy(key, owner); answer.State != "public" {
-			t.Fatalf("unverified identity started closing: %+v", answer)
-		}
-		c.request(http.MethodPost, control, "", map[string]any{"repository": repository, "full_name": repository, "unavailable": true}, 200)
-		requireHarnessCode(t, c.request(http.MethodPost, base+"/close", "", nil, 503), "REPOSITORY_ID_UNAVAILABLE")
-		if answer := c.privacy(key, owner); answer.State != "public" {
-			t.Fatalf("unanswered identity started closing: %+v", answer)
-		}
-		c.request(http.MethodPost, control, "", map[string]any{"repository": repository, "unavailable": false, "repository_id": 810219}, 200)
 		c.request(http.MethodPost, base+"/close", "", nil, 200)
 		answer := c.privacy(key, owner)
-		if answer.State != "closing" || answer.ClosingSince == nil || answer.AdmittedRepositories == nil || len(*answer.AdmittedRepositories) != 1 || (*answer.AdmittedRepositories)[0].RepositoryID != 810219 {
-			t.Fatalf("closing did not read and admit the fake GitHub id: %+v", answer)
+		if answer.State != "closing" || answer.ClosingSince == nil {
+			t.Fatalf("closing did not record its generation: %+v", answer)
 		}
 		closing = *answer.ClosingSince
 		requireHarnessCode(t, c.request(http.MethodPost, base+"/switch", "", nil, 409), "OUTSIDE_TOKENS_LIVE")
@@ -287,7 +233,7 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 	t.Run("wrongSubjectConfirmationHolds", func(t *testing.T) {
 		c.t = t
 		wrong := c.token(map[string]string{"subject": "system:serviceaccount:harness:wrong"})
-		body := proofBody("store-fence", closing, c.repositories(key, accessToken).Repositories)
+		body := proofBody(closing)
 		requireHarnessCode(t, c.request(http.MethodPut, c.dispatch+"/api/v2/projects/"+key+"/privacy/confirmations/store-fence", wrong, body, 403), "CLOSING_CONFIRMER_REQUIRED")
 		answer := c.privacy(key, owner)
 		if answer.State != "closing" || len(answer.Confirmations) != 0 {
@@ -296,7 +242,7 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 	})
 	t.Run("staleConfirmationHolds", func(t *testing.T) {
 		c.t = t
-		body := proofBody("store-fence", closing.Add(-time.Second), c.repositories(key, accessToken).Repositories)
+		body := proofBody(closing.Add(-time.Second))
 		requireHarnessCode(t, c.request(http.MethodPut, c.dispatch+"/api/v2/projects/"+key+"/privacy/confirmations/store-fence", tokens["store-fence"], body, 409), "CLOSING_STATE_CHANGED")
 		answer := c.privacy(key, owner)
 		if answer.State != "closing" || len(answer.Confirmations) != 0 {
@@ -340,84 +286,22 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 			t.Fatalf("missing proof completed the switch: %+v", answer)
 		}
 	})
-	var issueKey string
-	t.Run("joinRequestedRefusedThenConfirmedAndTaken", func(t *testing.T) {
-		c.t = t
-		write := map[string]any{"project": key, "title": "Joined repository admission", "repo": joined, "actor": map[string]string{"kind": "session", "id": "switchharness-client"}}
-		requireHarnessCode(t, c.request(http.MethodPost, c.dispatch+"/api/v2/issues", writer, write, 409), "REPOSITORY_JOIN_NOT_READY")
-		var join access.RepositoryJoin
-		if err := json.Unmarshal(c.request(http.MethodPost, c.dispatch+"/api/v2/projects/"+key+"/privacy/repository-joins", writer, map[string]string{"repository": joined}, 201), &join); err != nil {
-			t.Fatal(err)
-		}
-		if join.Repository != joined || join.RepositoryID <= 0 || join.RequestedAt == "" || join.State != "pending" || len(join.Confirmations) != 0 {
-			t.Fatalf("bad pending join: %+v", join)
-		}
-		if answer := c.privacy(key, owner); answer.RepositoryJoins == nil || len(*answer.RepositoryJoins) != 1 || (*answer.RepositoryJoins)[0].State != "pending" {
-			t.Fatalf("pending join not discovered: %+v", answer)
-		}
-		requireHarnessCode(t, c.request(http.MethodPost, c.dispatch+"/api/v2/issues", writer, write, 409), "REPOSITORY_JOIN_NOT_READY")
-		for i, stopper := range configuration.RepositoryStoppers {
-			token, exists := tokens[stopper]
-			if !exists {
-				t.Fatalf("repository stopper %s has no declared subject", stopper)
-			}
-			c.request(http.MethodPut, c.dispatch+"/api/v2/projects/"+key+"/privacy/repository-joins/confirmations/"+stopper, token, map[string]any{"repository": joined, "requested_at": join.RequestedAt, "count": 0}, 200)
-			if i+1 < len(configuration.RepositoryStoppers) {
-				requireHarnessCode(t, c.request(http.MethodPost, c.dispatch+"/api/v2/issues", writer, write, 409), "REPOSITORY_JOIN_NOT_READY")
-			}
-		}
-		if answer := c.privacy(key, owner); answer.RepositoryJoins == nil || len(*answer.RepositoryJoins) != 1 || (*answer.RepositoryJoins)[0].State != "ready" {
-			t.Fatalf("every stopper did not ready the join: %+v", answer)
-		}
-		// A ready name/id proof cannot be consumed by a repository that reused its name.
-		c.request(http.MethodPost, c.dispatch+"/harness/github/repositories", "", map[string]any{"repository": joined, "repository_id": join.RepositoryID + 1}, 200)
-		requireHarnessCode(t, c.request(http.MethodPost, c.dispatch+"/api/v2/issues", writer, write, 409), "REPOSITORY_JOIN_NOT_READY")
-		c.request(http.MethodPost, c.dispatch+"/harness/github/repositories", "", map[string]any{"repository": joined, "repository_id": join.RepositoryID}, 200)
-		var created struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(c.request(http.MethodPost, c.dispatch+"/api/v2/issues", writer, write, 201), &created); err != nil {
-			t.Fatal(err)
-		}
-		issueKey = created.Key
-		if issueKey == "" {
-			t.Fatal("joining create returned no issue key")
-		}
-		answer := c.privacy(key, owner)
-		if answer.RepositoryJoins == nil || len(*answer.RepositoryJoins) != 0 || answer.AdmittedRepositories == nil || !slices.ContainsFunc(*answer.AdmittedRepositories, func(identity access.RepositoryIdentity) bool {
-			return identity.Repository == joined && identity.RepositoryID == join.RepositoryID
-		}) {
-			t.Fatalf("write did not atomically admit and consume its join: %+v", answer)
-		}
-		c.request(http.MethodPatch, c.dispatch+"/api/v2/issues/"+issueKey, writer, map[string]any{"repo": joined, "actor": map[string]string{"kind": "session", "id": "switchharness-client"}}, 200)
-	})
 	if t.Failed() {
 		return
 	}
 	t.Run("switchCompletes", func(t *testing.T) {
 		c.t = t
-		// missingConfirmationHolds left session-watch alone unconfirmed, and the joining write
-		// grew the fenced set, which voids each repository-scoped proof. Production completes the
-		// switch by itself once the last required proof lands, so the voided proofs go first,
-		// session-watch last, and nothing is confirmed after it.
 		if configuration.Confirmers["session-watch"] == "" {
 			t.Fatal("the harness declares no session-watch confirmer")
 		}
-		names := c.repositories(key, accessToken).Repositories
 		current := map[string]bool{}
 		for _, confirmation := range c.privacy(key, owner).Confirmations {
-			if !slices.Contains(configuration.RepositoryStoppers, confirmation.Stopper) || (confirmation.Repositories != nil && slices.Equal(*confirmation.Repositories, names)) {
-				current[confirmation.Stopper] = true
-			}
+			current[confirmation.Stopper] = true
 		}
 		for stopper := range configuration.Confirmers {
-			repositoryScoped := slices.Contains(configuration.RepositoryStoppers, stopper)
-			if want := stopper != "session-watch" && !repositoryScoped; current[stopper] != want {
-				t.Fatalf("before the switch completes, %s current=%t; want %t (the join voids each repository-scoped proof): %v", stopper, current[stopper], want, current)
+			if want := stopper != "session-watch"; current[stopper] != want {
+				t.Fatalf("before the switch completes, %s current=%t; want %t: %v", stopper, current[stopper], want, current)
 			}
-		}
-		for _, stopper := range configuration.RepositoryStoppers {
-			confirm(stopper)
 		}
 		requireHarnessCode(t, c.request(http.MethodPost, base+"/complete", "", nil, 409), "CLOSING_CONFIRMATIONS_MISSING")
 		confirm("session-watch")
@@ -426,16 +310,16 @@ func TestTheSwitchHarnessServesOverHTTP(t *testing.T) {
 		if answer.State != "private" {
 			t.Fatalf("all current proofs and broker fence/count did not complete: %+v", answer)
 		}
-		if answer.PublicSince != nil || answer.AdmittedRepositories == nil || len(*answer.AdmittedRepositories) < 2 {
-			t.Fatalf("private discovery lost admissions: %+v", answer)
+		if answer.PublicSince != nil {
+			t.Fatalf("private project retained its public generation: %+v", answer)
 		}
 	})
 	t.Run("returnConfirmationsAndReturnToPublic", func(t *testing.T) {
 		c.t = t
 		c.request(http.MethodPost, base+"/public", "", nil, 200)
 		answer := c.privacy(key, owner)
-		if answer.State != "public" || answer.PublicSince == nil || answer.AdmittedRepositories != nil || answer.RepositoryJoins != nil {
-			t.Fatalf("return did not end the admissions: %+v", answer)
+		if answer.State != "public" || answer.PublicSince == nil {
+			t.Fatalf("return did not record a public generation: %+v", answer)
 		}
 		path := c.dispatch + "/api/v2/projects/" + key + "/privacy/return-confirmations/store-fence"
 		c.request(http.MethodPut, path, tokens["store-fence"], map[string]any{"public_since": answer.PublicSince}, 200)
@@ -755,13 +639,11 @@ func newSwitchHarnessRegression(t *testing.T) *switchHarnessRegression {
 	rig.BrokerURL = recording.URL
 	account := accountTokenFile(t, broker.UIToken)
 	confirmers := closingRegressionConfirmers()
-	confirmers["ci-exchange"] = "system:serviceaccount:closing-regression:ci"
-	rig.github = newSwitchHarnessGitHub(t, rig.Dir)
 	bucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return privatebucket.NewClient(publisher), nil }, 1, database.Pool)
 	handler, _, deps, served := buildTestServer(t, testServerOptions{
 		store: database, system: database, lifetime: ctx, oidc: verifier, accessAccounts: []string{switchHarnessAccessSubject},
-		closingConfirmers: confirmers, repositoryStoppers: []string{"ci-exchange"},
-		app: rig.github.app(t), githubAPIBase: rig.github.server.URL, agentSecretsURL: recording.URL, agentSecretsTokenFile: account,
+		closingConfirmers: confirmers,
+		agentSecretsURL:   recording.URL, agentSecretsTokenFile: account,
 		privateBucket: func(*store.Store) *access.Bucket { return bucket }, agentPublisher: publisher,
 	}, t.Cleanup)
 	rig.Handler, rig.API = handler, served
@@ -795,16 +677,6 @@ func (f *switchHarnessRegression) closeAndConfirm() time.Time {
 			t.Fatal(err)
 		}
 		body := map[string]any{"closing_since": current.ClosingSince}
-		if stopper == "ci-exchange" {
-			repositories, err := access.FencedRepositories(ctx, f.rig.Database.Pool, "REGR")
-			if err != nil {
-				t.Fatal(err)
-			}
-			body["repositories"] = access.RepositoryNames(repositories)
-		}
-		if stopper == "scheduler" || stopper == "scheduler-transcripts" || stopper == "ctx-publish" {
-			body["resources"] = 0
-		}
 		f.client.request(http.MethodPut, f.rig.DispatchURL+"/api/v2/projects/REGR/privacy/confirmations/"+stopper, token, body, 200)
 	}
 	awaitBackgroundWrites(t, f.rig.API)
@@ -971,96 +843,5 @@ func TestSwitchHarnessAutomaticallyCompletesClosingAndRecreatesThePrivateBucket(
 	testwait.Eventually(t, "the automatic reconcile to recreate the deleted bucket and its key", func() bool {
 		after, ok := readProject()
 		return ok && after.Sees(switchHarnessOwner) && after.PrivateSince().Equal(before.PrivateSince())
-	})
-}
-
-func TestSwitchHarnessAutomaticallyRenamesRecoversAndRemovesRepositoryMemberships(t *testing.T) {
-	t.Parallel()
-	f := newSwitchHarnessRegression(t)
-	const old, renamed, recovered = "example/old", "example/renamed", "example/recovered"
-	id := stableSwitchHarnessRepositoryID(old)
-	f.rig.github.mu.Lock()
-	f.rig.github.repositories[renamed] = switchHarnessRepository{ID: &id}
-	f.rig.github.mu.Unlock()
-	// The issue and project triggers hold every member to an admission, so the recovery source
-	// is the missed legacy write the migration names. One transaction stages both writes. Its
-	// first statement, before any write queues a trigger event, turns the membership insert
-	// trigger off. The project trigger fired by the default and visibility writes records
-	// example/old's membership, and set constraints drains it before REGR-2, the missed write,
-	// so nothing is pending when the trigger is turned on again before the commit. The test role
-	// owns the tables it migrated: privacyRouteRig's missRepositoryChange
-	// (project_repository_joins_test.go) toggles a trigger of issues on a storetest pool too.
-	if err := pgx.BeginFunc(t.Context(), f.rig.Database.Pool, func(tx pgx.Tx) error {
-		for _, step := range []struct {
-			statement string
-			args      []any
-		}{
-			{`alter table issues disable trigger project_repository_members_issue_insert`, nil},
-			{`update projects set default_repo=$1 where key='REGR'`, []any{old}},
-			{`insert into issues(key,project_key,number,title,rank,repo,created_by)
-				values('REGR-1','REGR',1,'Renamed member','m',$1,'{"kind":"user","id":"harness-owner@example.com"}')`, []any{old}},
-			{`insert into repo_projects(repo,project,created_by,renamed_to)
-				values($1,'REGR','{"kind":"user","id":"harness-owner@example.com"}',$2)`, []any{old, renamed}},
-			{`insert into project_repository_admissions(project_key,repository,repository_id,admitted_via)
-				values('REGR',$1,$2,'closing')`, []any{old, id}},
-			{`update projects set visibility='private',private_since=statement_timestamp() where key='REGR'`, nil},
-			{`set constraints all immediate`, nil},
-			{`insert into issues(key,project_key,number,title,rank,repo,created_by)
-				values('REGR-2','REGR',2,'Recovered member','n',$1,'{"kind":"user","id":"harness-owner@example.com"}')`, []any{recovered}},
-			{`alter table issues enable trigger project_repository_members_issue_insert`, nil},
-		} {
-			if _, err := tx.Exec(t.Context(), step.statement, step.args...); err != nil {
-				return fmt.Errorf("%s: %w", step.statement, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("stage the ordinary and missed legacy membership writes: %v", err)
-	}
-	// First boot: the issue line renames REGR-1, while the projects.default_repo line re-checks
-	// every member and is refused until recovery admits example/recovered.
-	f.rig.startBackground(f.deps, f.bucket)
-	testwait.Eventually(t, "boot rename followed by verified membership recovery", func() bool {
-		var ready bool
-		if err := f.rig.Database.Pool.QueryRow(t.Context(), `select
-			(select repo=$1 from issues where key='REGR-1') and
-			exists(select 1 from project_repository_members where project_key='REGR' and repository=$1) and
-			exists(select 1 from project_repository_admissions where project_key='REGR' and repository=$1 and repository_id=$3) and
-			exists(select 1 from project_repository_admissions where project_key='REGR' and repository=$2 and repository_id=$4 and admitted_via='recovery')`,
-			renamed, recovered, id, stableSwitchHarnessRepositoryID(recovered)).Scan(&ready); err != nil {
-			t.Fatal(err)
-		}
-		return ready
-	})
-	var defaultRepo string
-	if err := f.rig.Database.Pool.QueryRow(t.Context(), `select default_repo from projects where key='REGR'`).Scan(&defaultRepo); err != nil || defaultRepo != old {
-		t.Fatalf("the first boot renamed the default repository over an unadmitted member: %q, %v", defaultRepo, err)
-	}
-	// The next boot's pass runs once recovery has admitted the member set.
-	if pass := f.rig.renameRepositories(f.deps); pass.Err() != nil {
-		t.Fatalf("the next boot's rename pass: %+v: %v", pass, pass.Err())
-	}
-	var renamedDefault bool
-	if err := f.rig.Database.Pool.QueryRow(t.Context(), `select
-		(select default_repo=$1 from projects where key='REGR') and
-		(select repo=$1 from issues where key='REGR-1') and
-		exists(select 1 from project_repository_members where project_key='REGR' and repository=$1) and
-		exists(select 1 from project_repository_admissions where project_key='REGR' and repository=$1 and repository_id=$3) and
-		exists(select 1 from project_repository_admissions where project_key='REGR' and repository=$2 and repository_id=$4 and admitted_via='recovery')`,
-		renamed, recovered, id, stableSwitchHarnessRepositoryID(recovered)).Scan(&renamedDefault); err != nil || !renamedDefault {
-		t.Fatalf("the default repository rename after recovery: %v, %v", renamedDefault, err)
-	}
-	// A missed return-to-public write must be recovered without a route request.
-	if _, err := f.rig.Database.Pool.Exec(t.Context(), `update projects set visibility='public',private_since=null where key='REGR'`); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the periodic pass to remove a public project's stale memberships and fences", func() bool {
-		var remaining int
-		if err := f.rig.Database.Pool.QueryRow(t.Context(), `select
-			(select count(*) from project_repository_members where project_key='REGR')+
-			(select count(*) from project_repository_admissions where project_key='REGR')`).Scan(&remaining); err != nil {
-			t.Fatal(err)
-		}
-		return remaining == 0
 	})
 }

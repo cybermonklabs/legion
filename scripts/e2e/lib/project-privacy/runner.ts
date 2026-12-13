@@ -4,7 +4,7 @@ import {
   appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync,
   readFileSync, realpathSync, writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { Ledger, retainedStatus, scanEvidence, writeEvidence } from "./ledger";
 import type { ControlDefinition } from "./ledger";
 import { checks, validateControls, validateRegistry } from "./registry";
@@ -14,11 +14,8 @@ import type { Options } from "./inputs";
 
 export const usage = `Usage: bash scripts/e2e/project-privacy.sh --check CHECK --head FULL_SHA --base FULL_SHA
   --evidence-dir DIRECTORY --required-cases 'COMPLETE CANONICAL CASE SET'
-  [--private-watch-image IMMUTABLE_IMAGE --private-watch-revision FULL_SHA]
 
-The image/revision flags apply only to c-return-destination-integration.
-It also requires the consumer-prepared private PRIVACY_E2E_SCENE_DIR.
-Standalone executor: builds; launcher executor: grade; actual-watch executor: paired CI.
+Standalone executor: builds; launcher executor: grade.
 No named unit test, printed PASS line, missing client or successful empty binary is a result.
 Checks:
 ${checks.map((check) => `  ${check.id} (${check.executor})`).join("\n")}
@@ -40,12 +37,6 @@ export function prepare(root: string, work: string, argv: string[]): string {
   const check = selectedCheck(options.check);
   requireOutside(root, work);
   const evidenceRoot = requireOutside(root, options.evidenceDir);
-  if (check.executor === "paired-ci") {
-    const scene = process.env.PRIVACY_E2E_SCENE_DIR;
-    if (!scene) throw new Error("absent prepared-scene connection: PRIVACY_E2E_SCENE_DIR");
-    requireOutside(root, scene);
-    if (resolve(scene) === evidenceRoot || resolve(scene).startsWith(`${evidenceRoot}/`)) throw new Error("private scene must be outside evidence");
-  }
   const source = sourceProvenance(root, options, work);
   const attempt = randomUUID();
   const evidence = join(evidenceRoot, `attempt-${attempt}`);
@@ -62,7 +53,6 @@ function nonemptyRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0;
 }
 
-/** A client can report observations; only this driver calculates its evidence verdict. */
 export function consumeEvent(ledger: Ledger, event: Event, ready: boolean): void {
   if (!ready) throw new Error("behavior assertion arrived before successful process startup/authentication");
   if (event.type === "assertion") {
@@ -127,7 +117,6 @@ function manifest(state: State, arm: string, control?: ControlDefinition): Recor
     registry_sha256: digest(JSON.stringify(state.check)),
     toolchain: { bun: Bun.version, node: process.versions.node, platform: process.platform, arch: process.arch },
     ...(control ? { control } : {}),
-    ...(state.options.privateWatchImage ? { private_watch_image: state.options.privateWatchImage, private_watch_revision: state.options.privateWatchRevision } : {}),
   };
 }
 
@@ -136,8 +125,7 @@ function clientEnvironment(state: State): Record<string, string> {
     PATH: process.env.PATH ?? "", HOME: join(state.work, "home"), TMPDIR: join(state.work, "tmp"),
     LEGION_E2E_RUN: state.work, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0",
   };
-  // Values are explicit public source/CI inputs or private run-owned file references.
-  for (const name of ["PRIVACY_E2E_SCENE_DIR", "GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_JOB", "GITHUB_SHA", "GITHUB_REF"]) {
+  for (const name of ["GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_JOB", "GITHUB_SHA", "GITHUB_REF"]) {
     if (process.env[name] !== undefined) env[name] = process.env[name]!;
   }
   return env;

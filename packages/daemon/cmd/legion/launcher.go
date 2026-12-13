@@ -46,8 +46,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		defer podLogs(stderr)()
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
-			Placement: os.Getenv(launcher.PlacementVariable),
-			Stdout:    stdout, Stderr: stderr, MicroVM: *microVM,
+			Stdout: stdout, Stderr: stderr, MicroVM: *microVM,
 			// Set in either form, so a disk given without the test database is refused rather
 			// than dropped.
 			TestPostgresDisk: *testPostgresDisk,

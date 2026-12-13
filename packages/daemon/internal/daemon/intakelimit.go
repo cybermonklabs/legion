@@ -72,7 +72,6 @@ func intakeHandlerLimitLine(cfg config.Config) (line string, aboveCeiling, deriv
 // operator is still looking. The sentence already begins `intake: `, as the package's other lines
 // about intake do, so nothing is prefixed to it.
 //
-// The sentence is an attribute, so the output gate retains its configuration text.
 // It is the same sentence `legion config check` prints. This is the only place a
 // running daemon says what the limit is — `legion state` does not carry it — so
 // the line goes out whether the floor or the

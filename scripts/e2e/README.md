@@ -64,11 +64,10 @@ Each item below names a script, then what it proves.
   - Start and configuration.
     Build from `packages/envoy` with `go build -tags privacyharness -o "$work/privacy-github" ./cmd/privacy-github`, and run `"$work/privacy-github" --config "$work/github.json" --ready-file "$work/github-ready.json"`.
     Both JSON paths belong outside the checkout, the configuration is mode `0600`, and the ready file must not exist.
-    The configuration has absolute `root`, `git`, `captures`, `repository_captures` and `ref_captures` paths, explicit `apps` and explicit `repositories`.
-    `captures` names `packages/envoy/internal/testprivacy/testdata/captured`, `repository_captures` names `packages/contracts/fixtures/github-repository-read`, and `ref_captures` names `packages/daemon/internal/githubtest/testdata/captured`, or copies staged into the Job.
+    The configuration has absolute `root`, `git`, `captures` and `ref_captures` paths, explicit `apps` and explicit `repositories`.
+    `captures` names `packages/envoy/internal/testprivacy/testdata/captured`, and `ref_captures` names `packages/daemon/internal/githubtest/testdata/captured`, or copies staged into the Job.
     Each App names `name`, positive `id`, `slug`, positive `bot_id` and an `installations` object mapping lowercased owners to positive installation ids.
     Each repository names lowercased `name` (`owner/name`), positive `id`, `default_branch` and, optionally, an absolute `bare_dir` for an existing bare origin; otherwise the peer makes a seeded bare origin under its root.
-    A configuration's optional `mint` has `arm`, `carried`, `lifetime_seconds` and `distinct_tokens`, with the same rules as the fault control below.
     Omitted listeners bind port zero; `--api-fd`, `--git-fd`, `--proxy-fd` and `--control-fd` take inherited held socket descriptors instead.
     Stdout is one JSONL ready record, with addresses, `environment`, `app_keys`, `ca_key_file`, `inventory_file`, `evidence_file` and `token_commands`, never their secret contents; logs go to stderr.
     Give each client the reported environment, including `HTTPS_PROXY`, empty `NO_PROXY`, `GIT_SSL_CAINFO` and `SSL_CERT_FILE`.
@@ -81,23 +80,10 @@ Each item below names a script, then what it proves.
     It invokes the same binary's `token-command --file <inventory> --app <name>` mode, which prints the real `installations` release using the daemon's owner/read-only variables.
     For Dispatch's switch harness, set `PRIVACY_GITHUB_CONTROL_URL` to the ready record's loopback `control_url`, `PRIVACY_GITHUB_APP_ID` to the fixture App id, and `PRIVACY_GITHUB_APP_KEY_FILE` to its `app_keys` path.
     Keep the peer alive across Dispatch restarts.
-    `POST <control_url>/repositories` accepts the existing `repository`, `repository_id`, `full_name` and `unavailable` overrides, plus `capture` selecting an existing repository-read capture; each update is persisted under the peer root.
+    `POST <control_url>/repositories` accepts the `repository`, `repository_id`, `full_name` and `unavailable` overrides; each update is persisted under the peer root.
     `GET <control_url>/refs?repository=owner/name` reads the actual bare origin's refs after a real clone, fetch or push.
     Evidence in `requests.jsonl` records commands, request paths/statuses, credential classes, ref changes and mint observations, never a raw token or authorization header.
     A peer stopped by SIGTERM or SIGINT exits nonzero if an unknown call, outside destination or internal fixture failure occurred.
-
-  - Carried-call observations.
-    Carried-call arms alone use `POST <control_url>/faults/mint` with `{"arm":"<run-arm>","carried":"withdrawn","lifetime_seconds":360,"distinct_tokens":true}`, or `carried` `unreadable`.
-    Every other arm uses `{"arm":"<run-arm>"}`, which restores the one-hour lifetime.
-    `GET <control_url>/mints` returns the ledger's App name/id, installation owner/id, request-body `repositories` and `repository_ids`, arm, mint time, expiry and credential hash; the same rows are recorded as `kind: mint` in the evidence.
-    Register a held observation with `POST <control_url>/faults/receive-pack` and `{"repository":"owner/name","nonce":"<short-label>","arm":"<run-arm>"}`.
-    Send the real proxy a single POST to `https://github.com/owner/name.git/git-receive-pack` with `X-Privacy-Nonce: <short-label>` and the grant placeholder.
-    The peer accepts a known credential, flushes `privacy-first:<short-label>\n`, records receipt/hash/expiry, and waits without interpreting the project's admitted repositories.
-    `GET <control_url>/faults/receive-pack?nonce=<short-label>` exposes request count and receipt/release/disconnect/completion timestamps.
-    Release with `POST <control_url>/faults/receive-pack/release` and `{"nonce":"<short-label>"}` only after the driver's real carry-cache-miss and preflight observations.
-    The response then ends with `privacy-final:<short-label>\n`; a client context cancelled before that is recorded as `carried-disconnect`.
-    Client and upstream timeouts must exceed 240 seconds; the peer's Go client uses five minutes, and its HTTP servers have no response-write timeout.
-    These controls observe the original call and mint count; they neither grant access nor synthesize an outcome.
 
 - `leak-guard-image-job.sh`
 
@@ -605,7 +591,7 @@ Each item below names a script, then what it proves.
 
   Runs the canonical project-privacy process checks with separate positive and wrong-build arms.
   Its registry, assertion ledger and evidence writer reject an incomplete run, including a successful client that reports no behavior.
-  Launcher checks run in `grade`, other standalone checks in `builds`, and the actual-watch check in paired-head integration CI.
+  Launcher checks run in `grade` and other checks in `builds`.
   See [the runner contract](#project-privacysh); the runner's Bun regressions are not privacy-check results.
 
 - `dispatch-broker.sh`
@@ -2245,15 +2231,11 @@ bash scripts/e2e/project-privacy.sh \
   --required-cases "$PRIVACY_E2E_REQUIRED_CASES"
 ```
 
-Only `c-return-destination-integration` also takes `--private-watch-image "$PRIVACY_E2E_PRIVATE_WATCH_IMAGE"` and `--private-watch-revision "$PRIVACY_E2E_PRIVATE_WATCH_REVISION"`.
-It requires the consumer-prepared private `PRIVACY_E2E_SCENE_DIR`.
-The image may be a same-job local immutable config ID or a named digest reference; it need not be published.
-`--help` lists the seventeen checks and their distinct executors.
-The six daemon checks and `c-all-public` require the namespace-capable `grade` route; the actual-watch scene uses paired CI, not a substitute standalone fixture.
+`--help` lists the registered checks and their executors.
+The daemon checks and `c-all-public` require the namespace-capable `grade` route.
+The local stack's only projected-token closing confirmers are `session-watch=system:serviceaccount:harness:watch` and `store-fence=system:serviceaccount:harness:fence`.
 
-`lib/project-privacy/catalog.json` preserves every exact Verification v39 selector and its negative-control specification.
-There are **384 selected check/case identities**, 45 of them for `c-token-gate`; the older count of 378 is v37's.
-The six additional token-gate identities are the four cached-use cases and the two carried-call cache-miss cases, kept in the approved command's order.
+`lib/project-privacy/catalog.json` holds the selected case identities and their negative-control specifications.
 `behaviors.json` holds the source-defined full tables, state/requirement rows and implicit matrices beneath those identities.
 `registry.ts` assigns every row an assertion identity and its concrete component client.
 A selected top-level case owns its whole table, including children not repeated in the command.
@@ -2269,7 +2251,7 @@ The attempt's manifest points to its arm directories, and its summary preserves 
 
 ### Component-client interface
 
-The driver invokes only the canonical check's component: `broker.sh`, `dispatch.sh`, `listener.sh`, `daemon.sh` or `return.sh`, under `lib/project-privacy/`.
+The driver invokes only the canonical check's component: `broker.sh`, `dispatch.sh`, `listener.sh` or `daemon.sh`, under `lib/project-privacy/`.
 An absent client fails explicitly.
 These clients implement the actual behaviors and protection-only overlays; the accounting code does not replace a component's decision.
 
@@ -2280,7 +2262,6 @@ Each element of `matches` has `case`, `row`, `assertion` and the registered `mis
 Several matches are allowed only where one overlay removes one protection and so fails each of those assertions; the arm is caught only when every match fails for its mismatch.
 `obligations` lists the canonical negative-control obligation IDs the control exercises.
 The driver rejects an empty matrix, duplicate/unknown IDs, an unknown matching assertion or an omitted obligation.
-`c-token-gate` also names three controls the matrix must carry: `cached-use-skips-authorization`, matching the two cached-use refusal cases, and `carried-withdrawal-cuts-call` and `carried-outage-cuts-call`, matching the two carried-call cases.
 Each source obligation's complete wrong behavior remains required; a matrix must split distinct protections rather than claim unrelated faults are equivalent.
 
 For each positive or control arm it then runs `bash <client> --run-file <private-json>`.
@@ -2315,14 +2296,6 @@ An unrelated failure, timeout, startup error or failed authentication cannot est
 A zero client exit without the complete ledger still fails.
 The EXIT trap uses `run_end`/`run_verdict` and never turns teardown success into a passing run.
 Before evidence may be uploaded, the runner scans every evidence file for the run-generated credentials and encoded forms; a hit or unsafe evidence file fails the run.
-
-The four cached-use cases run on a grant warmed by one authorized use, with the recording stand's one-hour token lifetime.
-The two carried-call cases use native cache staleness: in those arms alone, the recording stand mints a token that expires six minutes out.
-The broker's held value goes stale within five minutes of expiry, so the first 15-second carry check after about 60 seconds misses the cache with reason `expiry_margin` and reaches the release preflight.
-No clock, watch interval, policy change, source reread, cache endpoint or proxy restart is used.
-The positive needs the correlated carry-miss line with the denied or unreadable outcome before the upstream barrier is released, then the whole response, one upstream request, no further mint and no cut.
-Each carried wrong build needs that line, the existing carry cut line and the upstream's observed premature close before the barrier opens.
-The exact withdrawal setup and the carried overlay's mechanism wait for the corrected planner body; the registry marks those rows pending.
 
 Runner unit/regression command:
 

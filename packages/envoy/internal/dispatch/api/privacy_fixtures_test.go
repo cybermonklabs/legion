@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type privacyCapturedAnswer struct {
@@ -117,11 +119,21 @@ func (m withoutPrivacyRoutesMux) HandleFunc(pattern string, handler func(http.Re
 	m.Handle(pattern, http.HandlerFunc(handler))
 }
 
+func writePrivacyNoRoute(w http.ResponseWriter, req *http.Request) {
+	code, status, hint := apicode.NotFound.V1Name(), apicode.NotFound.V1Status(), "GET /api/v1 lists every route"
+	clean := filepath.Clean("/" + req.URL.Path)
+	if clean == "/api/v2" || strings.HasPrefix(clean, "/api/v2/") {
+		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
+	}
+	WriteJSON(w, status, map[string]string{
+		"code":  code,
+		"error": "no route for " + req.Method + " " + req.URL.Path,
+		"hint":  hint,
+	})
+}
+
 //ci:reads packages/contracts/fixtures/dispatch-privacy/*
 //ci:reads packages/contracts/fixtures/dispatch-privacy-confirm/*
-//ci:reads packages/contracts/fixtures/dispatch-privacy-scheduler/*
-//ci:reads packages/contracts/fixtures/dispatch-privacy-ci-exchange/*
-//ci:reads packages/contracts/fixtures/dispatch-privacy-relay/*
 func TestThePrivacyAnswerIsTheFixture(t *testing.T) {
 	t.Parallel()
 	r := newPrivacyRouteRig(t, func(c *privacyRigConfig) { c.daemon = true })
@@ -139,20 +151,6 @@ func TestThePrivacyAnswerIsTheFixture(t *testing.T) {
 	capture("dispatch-privacy-confirm", "accepted", "PUT", confirmPath+"daemon", "daemon", map[string]any{"closing_since": since}, 200)
 	capture("dispatch-privacy-confirm", "stale", "PUT", confirmPath+"daemon", "daemon", map[string]any{"closing_since": since.Add(-time.Second)}, 409)
 	capture("dispatch-privacy-confirm", "refused", "PUT", confirmPath+"daemon", "session-watch", map[string]any{"closing_since": since}, 403)
-	capture("dispatch-privacy-scheduler", "scheduler-accepted", "PUT", confirmPath+"scheduler", "scheduler", map[string]any{"closing_since": since, "resources": 0}, 200)
-	capture("dispatch-privacy-scheduler", "scheduler-no-count", "PUT", confirmPath+"scheduler", "scheduler", map[string]any{"closing_since": since}, 400)
-	capture("dispatch-privacy-ci-exchange", "accepted", "PUT", confirmPath+"ci-exchange", "ci-exchange", r.proof("ci-exchange", since), 200)
-	capture("dispatch-privacy-ci-exchange", "repositories-changed", "PUT", confirmPath+"ci-exchange", "ci-exchange", map[string]any{"closing_since": since, "repositories": []string{}}, 409)
-	pending := r.join("example/pending-fixture")
-	ready := r.join("example/ready-fixture")
-	r.ready(ready)
-	if pending.State != "pending" {
-		t.Fatal("pending fixture unexpectedly ready")
-	}
-	if _, err := r.database.Pool.Exec(t.Context(), `insert into project_repository_admissions(project_key,repository,repository_id,admitted_via) values($1,'example/reused-fixture',810201,'join'),($1,'example/reused-fixture',810202,'join')`, r.key); err != nil {
-		t.Fatal(err)
-	}
-	capture("dispatch-privacy", "closing-with-joins", "GET", privacyPath, "alice", nil, 200)
 	r.confirmExcept(since)
 	r.ageFloor()
 	r.completeCode("")
@@ -169,7 +167,7 @@ func TestThePrivacyAnswerIsTheFixture(t *testing.T) {
 	legacyMux := withoutPrivacyRoutesMux{http.NewServeMux()}
 	legacy := register(legacyMux, t.Context(), r.server.deps)
 	t.Cleanup(func() { waitBackgroundOf(t, legacy) })
-	legacyMux.ServeMux.HandleFunc("/", WriteNoRoute)
+	legacyMux.ServeMux.HandleFunc("/", writePrivacyNoRoute)
 	legacyHTTP := httptest.NewServer(legacyMux)
 	defer legacyHTTP.Close()
 	response, err := http.Get(legacyHTTP.URL + privacyPath)
@@ -187,30 +185,4 @@ func TestThePrivacyAnswerIsTheFixture(t *testing.T) {
 	requirePrivacyFixture(t, "dispatch-privacy", "no-route", response.StatusCode, body)
 	r.server.deps.Store.Pool.Close()
 	capture("dispatch-privacy", "unavailable", "GET", privacyPath, "alice", nil, 503)
-	captureRelayPrivacyFixtures(t)
-}
-
-func captureRelayPrivacyFixtures(t *testing.T) {
-	t.Helper()
-	r := repositoryJoinRig(t)
-	r.defaultRepository("example/relay-fixture")
-	since := r.close()
-	path := "/api/v2/projects/" + r.key + "/privacy/confirmations/lane-writes-h"
-	capture := func(name, method, path, who string, body any, status int) {
-		t.Helper()
-		answer := r.expect(method, path, who, body, status, "")
-		requirePrivacyFixture(t, "dispatch-privacy-relay", name, status, answer)
-	}
-	proof := r.proof("lane-writes-h", since)
-	capture("closing-confirmation-200", "PUT", path, "lane-writes-h", proof, 200)
-	capture("privacy-closing", "GET", "/api/v2/projects/"+r.key+"/privacy", "lane-writes-h", nil, 200)
-	capture("closing-confirmation-400-no-count", "PUT", path, "lane-writes-h", map[string]any{"closing_since": since, "repositories": []string{"example/relay-fixture"}}, 400)
-	capture("closing-confirmation-400-no-repositories", "PUT", path, "lane-writes-h", map[string]any{"closing_since": since, "resources": 0}, 400)
-	capture("closing-confirmation-403", "PUT", path, "session-watch", proof, 403)
-	capture("closing-confirmation-404", "PUT", "/api/v2/projects/MISSING/privacy/confirmations/lane-writes-h", "lane-writes-h", proof, 404)
-	stale := r.proof("lane-writes-h", since.Add(-time.Second))
-	capture("closing-confirmation-409-stale", "PUT", path, "lane-writes-h", stale, 409)
-	capture("closing-confirmation-409-repositories", "PUT", path, "lane-writes-h", map[string]any{"closing_since": since, "repositories": []string{}, "resources": 0}, 409)
-	r.database.Pool.Close()
-	capture("closing-confirmation-503", "PUT", path, "lane-writes-h", proof, 503)
 }

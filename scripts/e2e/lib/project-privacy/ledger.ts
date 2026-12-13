@@ -33,7 +33,7 @@ export type ControlDefinition = {
 };
 export type CheckDefinition = {
   id: string;
-  executor: "builds" | "grade" | "paired-ci";
+  executor: "builds" | "grade";
   requiredCases: string[];
   cases: CaseDefinition[];
   controls: ControlDefinition[];
@@ -141,7 +141,7 @@ export class Ledger {
   private sealed = false;
 
   constructor(check: CheckDefinition, attempt: string, arm: string, control?: ControlDefinition) {
-    if (!check || !nonempty(check.id) || !["builds", "grade", "paired-ci"].includes(check.executor)) throw new Error("invalid check definition");
+    if (!check || !nonempty(check.id) || !["builds", "grade"].includes(check.executor)) throw new Error("invalid check definition");
     if (!nonempty(attempt) || !nonempty(arm)) throw new Error("attempt and arm must be nonempty strings");
     if (!Array.isArray(check.cases) || !Array.isArray(check.requiredCases) || !Array.isArray(check.controls)) {
       throw new Error("check must register cases, required cases and controls");

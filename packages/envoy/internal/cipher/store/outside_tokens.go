@@ -21,8 +21,8 @@ type OutsideTokens struct {
 // LiveOutsideTokens counts the live access tokens that list project and whose identity is not one
 // of the project's own, and answers the latest expiry among them (nil for none). A token is the
 // project's own where the claim oauthwire.ClaimOwnProject that the exchange's decide and a minted
-// grant's token write names that project: its daemon, an account of its private placement and its
-// results workflow. Every other token counts, whatever kind of trade minted it: a machine login's,
+// grant's token write names that project: its daemon. Every other token counts, whatever kind
+// of trade minted it: a machine login's,
 // a Dispatch sign-in's, a person's sign-in on a machine, a named entry's, a job entry's (a
 // public-scope one that lists the project among them), a full workflow token's and a Google VM
 // entry's. A row minted before the claim existed carries none, so it counts until it expires or is

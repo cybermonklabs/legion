@@ -26,13 +26,11 @@ import (
 // holds the key it is bound to, so a token minted elsewhere could not be used there.
 //
 // It is a mint like every trade's (R1). It writes the grant's own project onto the token by the
-// rule decide writes it by (ownProject), so a results token, which is its project's own, carries
-// it whether or not the grant was written before the claim existed, and an approve grant's token
-// carries none. It reads the state of every project the token lists as every trade does
-// (projectStates): before this process's first read of a listed project it refuses
-// temporarily_unavailable, a results token's mint included; after a read it mints a results token
-// whatever the state, and refuses an approve grant's token while a listed project reads closing or
-// private. Its transaction holds the token to that read (holdGate): the shared count lock of each
+// rule decide writes it by (ownProject). It reads the state of every project the token lists as
+// every trade does (projectStates): before this process's first read of a listed project it refuses
+// temporarily_unavailable; after a read it refuses a token while a listed project reads closing or
+// private unless it is the identity's own project. Its transaction holds the token to that read
+// (holdGate): the shared count lock of each
 // listed project, the age of an answer Dispatch gave in this mint, which is read once more if it
 // has aged, and for an identity outside the projects the broker's fence.
 func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGrant, jkt string) (string, error) {

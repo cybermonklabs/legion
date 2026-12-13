@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
@@ -752,11 +751,8 @@ type Config struct {
 	// naming the setting and the entry: an entry without exactly one "=", an account of any other
 	// form (a google: one included), a namespace's default account, which every pod there whose
 	// spec names no account runs as, and a pair given twice; the list set without
-	// BROKER_K8S_OIDC_ISSUER, whose tokens both accounts present; a registrar that
-	// BROKER_POD_OPERATORS maps to a person (mappedAccountRefusal); and a pair whose pod account
-	// is in a project's private placement (BROKER_PRIVATE_PLACEMENT_NAMESPACES) and whose
-	// registrar is not that project's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry
-	// names the project and fixes legion-daemon:<KEY> (privatePlacementRegistrarRefusal). A registrar
+	// BROKER_K8S_OIDC_ISSUER, whose tokens both accounts present; and a registrar that
+	// BROKER_POD_OPERATORS maps to a person (mappedAccountRefusal). A registrar
 	// BROKER_SERVICE_LOGINS does not list is not refused, since the list may be derived from another source than the
 	// logins and a refusal would turn that into an outage: it registers nothing, and the boot
 	// logs a WARN line naming it. Unset, the broker starts and the route admits no registration,
@@ -865,41 +861,6 @@ type Config struct {
 	// reads it, which cipher-refgen reads as it reads this struct's. Load keeps only the checks
 	// that span kinds and asks the registry the rest.
 	Identity boot.Settings
-	// BROKER_PRIVATE_PLACEMENT_NAMESPACES: the namespaces of every project's private placement,
-	// whitespace-separated namespace patterns, each holding {key} once, which stands for a
-	// project's key in lower case, such as legion-{key} legion-{key}-sessions, which makes
-	// legion-acme and legion-acme-sessions the private placement of the project ACME. A Kubernetes
-	// account in such a namespace of a project, whose BROKER_EXCHANGE_ACCOUNTS or
-	// BROKER_EXCHANGE_JOB_ACCOUNTS entry gives its tokens that project and no other, is one of the
-	// project's own identities, as its daemon is: the token exchange mints it a token that lists
-	// the project whatever state the project is in, the token records it (own_project), and the
-	// count Dispatch reads before a switch to private counts no such token. A BROKER_POD_REGISTRARS
-	// pair whose pod account is in a project's private placement is refused unless its registrar
-	// is that project's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry names the
-	// project and fixes legion-daemon:<KEY>, so a daemon registers pods of its own project's
-	// private accounts alone. A pattern with no {key} or with two, one that makes no namespace
-	// name of some project key, and a pattern named twice refuse the start, naming the pattern.
-	// Unset or blank, no namespace is a private placement, and a project's daemon and its results
-	// workflow are its only own identities. A broker before this setting ignores it.
-	PrivatePlacementNamespaces exchange.PrivatePlacements
-	// BROKER_SESSION_PRESERVE_SERVICES: each project's session preservation service,
-	// whitespace-separated service-name patterns, each holding {key} once, which stands for a
-	// project's key in lower case, such as legion-{key}-session-preserve, which makes
-	// legion-acme-session-preserve the session preservation service of the project ACME. The
-	// broker releases such a service only a GitHub profile served from a github-app secret whose
-	// grant targets exactly one repository, and only while Dispatch's admitted repositories of the
-	// project (GET /api/v1/access/projects/{key}/admitted-repositories, read afresh at
-	// BROKER_PROJECT_ACCESS_URL for each release and each call the airlock proxy starts with a
-	// held token) list that repository, compared without regard to case. It refuses every other
-	// release to the service, 403 SESSION_PRESERVE_SCOPE (the proxy's 403 GRANT_REFUSED), and
-	// while that answer cannot be read it releases nothing, 503 PROJECT_ACCESS_UNAVAILABLE (the
-	// proxy's 503 GRANT_UNREADABLE), and ends no grant. A session is the service when the
-	// service it asks as, its launcher's service or the service BROKER_SERVICES binds its pod's
-	// account to is one a pattern makes; one that names no single project key that way is
-	// released nothing. A pattern with no {key} or with two, and one that makes no service name
-	// of some project key, refuse the start, naming the pattern. Unset or blank, no service is a
-	// session preservation service and every release is decided as before.
-	SessionPreserveServices record.ServicePatterns
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided. Unset, the broker sends nothing. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
@@ -927,7 +888,7 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<* or ->=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown or private-projects;
+	// listener, webhook-listener, edge-listener, daemon, measure, jsread or stepdown;
 	// webhook-listener is the listener that receives GitHub's webhook, the one listener whose
 	// grant publishes GitHub's lane; jsread is the JetStream reader, whose grant reads every
 	// stream's and consumer's names and infos and no message (natsgrant.JSRead): its entry takes
@@ -937,15 +898,9 @@ type Config struct {
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
-	// so its account may also hold one entry of another kind; private-projects is the read-only
-	// reader of envoy_private_projects (natsgrant.PrivateProjects), with no machine id and scope *
-	// alone, since a bucket watch cannot be held to projects. It subscribes only its own inbox,
-	// natsgrant.PrivateProjectsInbox, under natsgrant.ReplyRoot, and grants no key write, unrelated
-	// bucket or project message. Its account must belong to operators' infrastructure: startup
-	// refuses an exchange account (Identity.Mentions), a BROKER_SERVICES binding or a
-	// BROKER_POD_OPERATORS mapping; operator, the deployment's one operator identity, whose grant
-	// is the writer hold's phase's and whose token alone writes the hold through /v1/nats-hold;
-	// or probe, the hold's one probe; * for the kind's whole grant, - for
+	// so its account may also hold one entry of another kind; operator, the deployment's one
+	// operator identity, whose grant is the writer hold's phase's and whose token alone writes the
+	// hold through /v1/nats-hold; or probe, the hold's one probe; * for the kind's whole grant, - for
 	// the projects the account's exchange entry lists, which operator and probe refuse, as they
 	// refuse a machine id and a second entry of their kind), each account written as
 	// BROKER_API_ACCOUNTS writes one, every entry read once at load (ParseNATSServices). An edge
@@ -1378,52 +1333,6 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 		registrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 	}
 	return registrars, nil
-}
-
-// privatePlacementRegistrarRefusal refuses a BROKER_POD_REGISTRARS pair (cfg.PodRegistrars) whose
-// pod account is in a project's private placement (cfg.PrivatePlacementNamespaces) unless its
-// registrar is that project's daemon account: the account the pod provider's settings make the
-// project's Legion daemon (identity.Mention.Daemon), the one whose BROKER_EXCHANGE_ACCOUNTS entry
-// names the project and fixes legion-daemon:<KEY>. The broker knows a project's daemon by that row
-// alone, the account the daemon logs in with, and reads no service name; that setting gives an
-// account once, so no account is two projects' daemon, and a daemon registers pods of its own
-// project's private accounts alone. A pair whose pod account is in no private placement is as
-// before. It examines the pairs in sorted order, so one configuration always gets the same
-// refusal first, and names the entry, the project and what to change.
-func privatePlacementRegistrarRefusal(cfg *Config) error {
-	const setting = "BROKER_POD_REGISTRARS"
-	pairs := slices.SortedFunc(maps.Keys(cfg.PodRegistrars), func(a, b api.PodRegistrar) int {
-		if c := strings.Compare(a.Registrar, b.Registrar); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Pod, b.Pod)
-	})
-	for _, pair := range pairs {
-		namespace, _, _ := strings.Cut(strings.TrimPrefix(pair.Pod, oauthwire.AccountSubjectPrefix), ":")
-		projects := cfg.PrivatePlacementNamespaces.Projects(namespace)
-		if len(projects) == 0 {
-			continue
-		}
-		text := pair.Registrar + "=" + pair.Pod
-		registrar, err := boot.ParseAccount(setting, text, pair.Registrar)
-		if err != nil {
-			return err
-		}
-		var daemonOf string
-		for _, mention := range cfg.Identity.Mentions(registrar) {
-			if mention.Daemon != "" {
-				daemonOf = mention.Daemon
-			}
-		}
-		for _, project := range projects {
-			if daemonOf == project {
-				continue
-			}
-			return fmt.Errorf("%s entry %q pairs %s with the pod account %s, which is in the private placement of %s (BROKER_PRIVATE_PLACEMENT_NAMESPACES), and %s is not %s's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry names %s and fixes %s%s; a daemon registers pods of its own project's private accounts alone, so pair the pod account with %s's daemon account or take the entry out",
-				setting, text, pair.Registrar, pair.Pod, project, pair.Registrar, project, project, oauthwire.LegionDaemonSessionPrefix, project, project)
-		}
-	}
-	return nil
 }
 
 // parseSessionAccountPairs reads setting's whitespace-separated <account>=<account> entries, the
@@ -2927,9 +2836,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
-	if err := privateProjectsAgentRefusal(&cfg); err != nil {
-		return Config{}, err
-	}
 	// An edge listener is a caller of the API too (GET /v1/project-repositories), whether or not
 	// the auth service runs, so its entry needs the issuer whose identity token its account
 	// presents, as a BROKER_API_ACCOUNTS entry of the same kind does. Its provider says what it
@@ -2972,17 +2878,6 @@ func Load(getenv func(string) string) (Config, error) {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
 			return Config{}, err
 		}
-	}
-	// A project's private placement, read before the registrars' check against it: a pair whose
-	// pod account is in it is held to that project's daemon account.
-	if cfg.PrivatePlacementNamespaces, err = exchange.ParsePrivatePlacements(getenv("BROKER_PRIVATE_PLACEMENT_NAMESPACES")); err != nil {
-		return Config{}, fmt.Errorf("BROKER_PRIVATE_PLACEMENT_NAMESPACES: %w", err)
-	}
-	if err := privatePlacementRegistrarRefusal(&cfg); err != nil {
-		return Config{}, err
-	}
-	if cfg.SessionPreserveServices, err = record.ParseServicePatterns(getenv("BROKER_SESSION_PRESERVE_SERVICES")); err != nil {
-		return Config{}, fmt.Errorf("BROKER_SESSION_PRESERVE_SERVICES: %w", err)
 	}
 	// BROKER_POD_OPERATORS is read after every setting mappedAccountRefusal checks it against, so
 	// a refusal added there reads a setting this function has already read.

@@ -166,10 +166,12 @@ func TestTheBrokerTradesByTheStateItReadLast(t *testing.T) {
 		}
 		// Exercise the shared rig's Replica too: its provider and hold gate must read a new
 		// client, not the process memory captured in the first rig's provider options.
-		rig := ciphertest.NewRig(t, ciphertest.WithProjectDaemon(project),
+		const replicaDaemon = "system:serviceaccount:example-ns:replica-daemon"
+		rig := ciphertest.NewRig(t,
+			ciphertest.WithAdditionalExchangeAccounts(replicaDaemon+"="+project+"="+ciphertest.ExchangePerson+"="+oauthwire.LegionDaemonSessionPrefix+project),
 			ciphertest.WithDispatchAccess(o.dispatch.URL, o.dispatch.Account, nil))
 		o.dispatch.SetMemberKind(rig.Operator, projectaccess.MemberFull)
-		daemonToken := rig.MintSubjectToken(t, ciphertest.ProjectDaemonAccount(project), "replica-daemon")
+		daemonToken := rig.MintSubjectToken(t, replicaDaemon, "replica-daemon")
 		first := &fixture{url: rig.URL}
 		key := newKey(t)
 		status, _, body := first.post(t, "/v1/oauth/token", exchangeForm(daemonToken, oauthwire.SubjectTokenTypeKubernetes, ""), key)

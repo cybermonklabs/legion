@@ -543,9 +543,6 @@ type driftedFacet struct {
 func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) []driftedFacet {
 	var facets []driftedFacet
 	overlays, moved := r.movedRoleOverlays(pod.Spec, role)
-	if !moved && r.privatePlacement && role != claim.RoleController {
-		overlays, moved = r.movedSelectedPrivateOverlays(pod, role)
-	}
 	if moved {
 		facets = append(facets, driftedFacet{runtime.DriftRoleOverlays, overlays})
 	}
@@ -820,7 +817,7 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 	// The controller runs in no tree, so it is in no experiment and no arm ever names it these
 	// files; a pod of its own that lacks them is no drift of its: its own overlays alone are
 	// read above.
-	if role != claim.RoleController && !r.privatePlacement {
+	if role != claim.RoleController {
 		for _, variant := range r.experimentVariants {
 			for _, file := range variant.ConfigFiles {
 				if held, want, moved := r.movedOverlay(seen, pod.Volumes, file); moved {

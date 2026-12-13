@@ -317,7 +317,7 @@ func sightMoved(held, next model.Viewer, event *model.Event) bool {
 	if held.SeesEveryProject() && next.SeesEveryProject() {
 		return false
 	}
-	if held.Open != next.Open || held.Person != next.Person || held.AnyPrivate != next.AnyPrivate || held.AnyAdmitted != next.AnyAdmitted {
+	if held.Open != next.Open || held.Person != next.Person || held.AnyPrivate != next.AnyPrivate {
 		return true
 	}
 	if slices.Equal(held.Sees, next.Sees) {

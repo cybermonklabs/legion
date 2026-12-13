@@ -177,20 +177,6 @@ func (p *Peer) gitHTTP(out http.ResponseWriter, r *http.Request) {
 			a = installation
 		}
 	}
-	if r.Method == "POST" && tail == "git-receive-pack" && r.Header.Get("X-Privacy-Nonce") != "" {
-		if a.app.Name == "" {
-			if candidate, ok := p.authenticate(r); ok && !candidate.jwt && candidate.owner == strings.SplitN(name, "/", 2)[0] {
-				a = candidate
-			}
-		}
-		if a.app.Name != "" {
-			if p.heldPack(w, r, a, name) {
-				return
-			}
-			p.unknown(w)
-			return
-		}
-	}
 	if a.app.Name == "" {
 		w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
 		http.Error(w, "Invalid username or token.", 401)

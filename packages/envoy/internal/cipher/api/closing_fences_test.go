@@ -35,7 +35,8 @@ func TestOnlyDispatchFencesAClosingProject(t *testing.T) {
 	t.Run("a broker that reads the project state", func(t *testing.T) {
 		t.Parallel()
 		dispatch := projectaccesstest.NewServer(t, nil, nil)
-		rig := ciphertest.NewRig(t, ciphertest.WithProjectAccess(projectaccess.New(dispatch.URL, dispatch.Account, nil)), ciphertest.WithProjectDaemon("PRIV"))
+		rig := ciphertest.NewRig(t, ciphertest.WithProjectAccess(projectaccess.New(dispatch.URL, dispatch.Account, nil)),
+			ciphertest.WithAdditionalExchangeAccounts("system:serviceaccount:example-ns:example-daemon=PRIV="+ciphertest.ExchangePerson+"=legion-daemon:PRIV"))
 		post := func(bearer string, body any) (int, []byte) {
 			t.Helper()
 			return rig.Req(t, http.MethodPost, "/v1/admin/closing-fences", map[string]string{"Authorization": "Bearer " + bearer}, body)

@@ -42,12 +42,6 @@ import (
 // ahead of the next turn (pi-legion, src/workspace-recreated.ts).
 const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
-// PlacementVariable is fixed on the pod's launcher, never supplied by a role's start.
-const PlacementVariable = "LEGION_PLACEMENT"
-
-// PrivatePlacement requires a store-fence readiness member before any generation starts.
-const PrivatePlacement = "private"
-
 // Config is the launcher's configuration. The controller's pod names one role: Token, read from
 // its role-private projected Secret before Run is called, Role, and PrivateDir, that container's
 // own memory-backed directory, which no other container mounts. An issue pod's one container
@@ -58,10 +52,8 @@ const PrivatePlacement = "private"
 // live in a fresh `g<generation>` directory for exactly that generation's lifetime.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
-	// Placement is the immutable pod placement, never a value supplied by a role's start.
-	Placement string
-	RolesDir  string
-	Roles     []string
+	RolesDir                                          string
+	Roles                                             []string
 	// TestPostgres has this launcher serve the pod's own PostgreSQL for tests (testpg.go), which
 	// only an issue pod's container does (RolesDir set). The deployment asks for it with
 	// `runtime.kubernetes.test_postgres`.
@@ -1188,9 +1180,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return fmt.Errorf("generation %d is stopping; no generation starts: %w", command.Generation, ctx.Err())
 		}
 		return nil
-	}
-	if m.cfg.Placement == PrivatePlacement && command.PrivateReadiness == nil {
-		return refuse(fmt.Errorf("generation %d has no privateReadiness", command.Generation))
 	}
 	if readiness {
 		if wasStopped {

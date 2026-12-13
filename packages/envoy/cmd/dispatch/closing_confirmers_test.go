@@ -23,12 +23,4 @@ func TestTheClosingConfirmersSettingRefusesABadPair(t *testing.T) {
 	if err != nil || len(parsed) != 2 {
 		t.Fatalf("valid declaration = %v, %v", parsed, err)
 	}
-	if _, err := api.ParseRepositoryStoppers("extra-writer", parsed); err != nil {
-		t.Fatalf("declared repository stopper: %v", err)
-	}
-	for _, value := range []string{"undeclared", "extra-writer,extra-writer", "ci-exchange", "Bad_Name"} {
-		if _, err := api.ParseRepositoryStoppers(value, parsed); err == nil {
-			t.Fatalf("repository stopper accepted %q", value)
-		}
-	}
 }

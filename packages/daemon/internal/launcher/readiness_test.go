@@ -138,21 +138,3 @@ func TestAStartWhoseReturnWasCancelledOpensNoSessionStore(t *testing.T) {
 		})
 	}
 }
-
-func TestAPrivateLauncherRefusesAStartWithoutPrivateReadiness(t *testing.T) {
-	t.Parallel()
-	var dials atomic.Int64
-	g := newSessionRig(t, Config{Placement: "private", SessionDatabase: testDatabase,
-		SessionDialer: func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
-			dials.Add(1)
-			return nil, errors.New("a missing readiness must not reach this dial")
-		}})
-	marker := filepath.Join(t.TempDir(), "child")
-	got := g.start(g.childStart(1, marker, nil))
-	if got.OK || !strings.Contains(got.Error, "privateReadiness") || dials.Load() != 0 {
-		t.Fatalf("missing private readiness = %#v; dialer builds %d", got, dials.Load())
-	}
-	if _, err := os.Stat(g.generationDir(1)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing readiness wrote generation files: %v", err)
-	}
-}

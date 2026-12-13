@@ -213,10 +213,8 @@ type Options struct {
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	Namespace, Project string
-	// Both placements share the gate and create lock; confirmation takes the lock exclusively.
-	Privacy          *privacy.Gate
-	PlacementLock    *sync.RWMutex
-	PrivatePlacement bool
+	Privacy            *privacy.Gate
+	PlacementLock      *sync.RWMutex
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -298,15 +296,7 @@ type Options struct {
 	// writes no `memory` block and no experiment of its own names no file in any arm. Nil is none.
 	// The daemon composes arm instructions into the prompt (runtime.ComposePrompt); this
 	// inventory names no instructions for the runtime to mount.
-	// PrivateOptions clears this inventory; private launches probe and record their own selected
-	// safe arms through PrivateArmProbe instead.
 	ExperimentVariants []runtime.Variant
-	// PrivateArmProbe is the boot image probe's prototype, reused under the private pod block
-	// to classify only the safe arms a private launch actually selected. Nil certifies no file.
-	PrivateArmProbe *ImageProbe
-	// RecordOverlaySharedStore merges explicit selected-file verdicts into the daemon's shared
-	// experiment policy. Missing files and failed probes never erase an earlier classification.
-	RecordOverlaySharedStore func(map[string]bool)
 	// ProviderKeys maps each variable Oh My Pi reads to the key of the providers Secret
 	// (ProvidersSecretName) that holds its value. With any, every pod mounts exactly those keys at
 	// ProvidersDir and the worker's shim exports them into Oh My Pi's environment alone; with none,

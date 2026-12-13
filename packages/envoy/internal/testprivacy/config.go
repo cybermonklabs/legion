@@ -40,14 +40,12 @@ type Repository struct {
 }
 
 type Config struct {
-	Root               string       `json:"root"`
-	Git                string       `json:"git"`
-	Captures           string       `json:"captures"`
-	RepositoryCaptures string       `json:"repository_captures"`
-	RefCaptures        string       `json:"ref_captures"`
-	Mint               MintOptions  `json:"mint"`
-	Apps               []App        `json:"apps"`
-	Repositories       []Repository `json:"repositories"`
+	Root         string       `json:"root"`
+	Git          string       `json:"git"`
+	Captures     string       `json:"captures"`
+	RefCaptures  string       `json:"ref_captures"`
+	Apps         []App        `json:"apps"`
+	Repositories []Repository `json:"repositories"`
 }
 
 // Listeners may be held sockets supplied by the process owner. Nil binds zero;
@@ -75,7 +73,6 @@ type privateInventory struct {
 	Credentials []credential      `json:"credentials"`
 	Keys        map[string]string `json:"keys"`
 	CAKeyFile   string            `json:"ca_key_file"`
-	Minted      []credential      `json:"minted,omitempty"`
 }
 
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`)
@@ -83,11 +80,8 @@ var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Z
 var objectPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func validate(c Config) error {
-	if !filepath.IsAbs(c.Root) || !filepath.IsAbs(c.Git) || !filepath.IsAbs(c.Captures) || !filepath.IsAbs(c.RepositoryCaptures) || !filepath.IsAbs(c.RefCaptures) {
+	if !filepath.IsAbs(c.Root) || !filepath.IsAbs(c.Git) || !filepath.IsAbs(c.Captures) || !filepath.IsAbs(c.RefCaptures) {
 		return errors.New("root, git and capture paths must be absolute")
-	}
-	if err := c.Mint.validate(); err != nil {
-		return err
 	}
 	if len(c.Apps) == 0 || len(c.Repositories) == 0 {
 		return errors.New("apps and repositories must be explicit and nonempty")
@@ -231,7 +225,7 @@ func makeInventory(c Config) (privateInventory, error) {
 				if _, err := rand.Read(bytes[:]); err != nil {
 					return inventory, err
 				}
-				inventory.Credentials = append(inventory.Credentials, credential{App: a.Name, Owner: owner, ReadOnly: read, Installation: Installation{ID: id, Token: "ghs_" + hex.EncodeToString(bytes[:]), ExpiresAt: time.Now().UTC().Add(normalTokenLifetime)}})
+				inventory.Credentials = append(inventory.Credentials, credential{App: a.Name, Owner: owner, ReadOnly: read, Installation: Installation{ID: id, Token: "ghs_" + hex.EncodeToString(bytes[:]), ExpiresAt: time.Now().UTC().Add(time.Hour)}})
 			}
 		}
 	}

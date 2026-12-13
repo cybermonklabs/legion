@@ -117,14 +117,6 @@ type Deps struct {
 	AccessAccounts []string
 	// ClosingConfirmers binds each declared stopper to its projected-token subject.
 	ClosingConfirmers map[string]string
-	// PrivacyReaders binds each DISPATCH_PRIVACY_READERS subject, a projected service-account
-	// subject the configured issuer verifies, to the one project key it reads
-	// (ParsePrivacyReaders): such a caller reads that project's privacy and admitted-repositories
-	// answers alone (WithPrivacyReaders). Nil is none, and every
-	// caller is served as before.
-	PrivacyReaders map[string]string
-	// RepositoryStoppers is the validated repository-scoped set, including ci-exchange.
-	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -383,9 +375,6 @@ type DepsInput struct {
 	// AccessAccounts is the service-account list from DISPATCH_ACCESS_ACCOUNTS. See Deps.
 	AccessAccounts    []string
 	ClosingConfirmers map[string]string
-	// PrivacyReaders is DISPATCH_PRIVACY_READERS parsed (ParsePrivacyReaders). See Deps.
-	PrivacyReaders     map[string]string
-	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -586,8 +575,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Admins:                 input.Admins,
 		AccessAccounts:         input.AccessAccounts,
 		ClosingConfirmers:      input.ClosingConfirmers,
-		PrivacyReaders:         input.PrivacyReaders,
-		RepositoryStoppers:     input.RepositoryStoppers,
 		NewIssueLabel:          newIssue.Label,
 		NewIssueSession:        newIssue.Session,
 		SpecForm:               *specForm,
@@ -1556,9 +1543,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// just inside it (withViewer): outside every layer that reads the request store - the as_of
 	// gate's clock, the scope gate, an id prefix's lookup, the project and session checks, the
 	// keyed layer and the handler - so each of them reads under that viewer, and inside
-	// decideBrokerToken, whose decision of a broker token's caller it reads. WithPrivacyReaders
-	// also guards a table mounted without routes.New, before the viewer or any project read.
-	handler = s.decideBrokerToken(routeContext(s.withPrivacyReaders(s.withViewer(handler)).ServeHTTP))
+	// decideBrokerToken, whose decision of a broker token's caller it reads.
+	handler = s.decideBrokerToken(routeContext(s.withViewer(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1663,12 +1649,6 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var viewer model.Viewer
-		_, reader := privacyAuthorization(r)
-		route, _ := mountedRoute(r.Context())
-		if reader || (route != nil && strings.HasSuffix(route.Pattern, "/admitted-repositories")) {
-			handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
-			return
-		}
 		if system := s.deps.System; system != nil && system.Pool != nil {
 			if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 				r = s.withResolvedCaller(r)
@@ -1975,12 +1955,6 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// resolve it (decideBrokerToken), which is why a refusal rides along — a proof spent on
 	// the first resolution cannot answer the second.
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
-		if caller.err == nil {
-			if subject, projected := projectedServiceSubject(caller.actor); projected {
-				// The outer reader boundary verified before the route's log recorder existed.
-				accesslog.Note(r.Context(), accesslog.KindService, subject)
-			}
-		}
 		return caller.actor, caller.human, caller.err
 	}
 	return s.uncachedActor(r)

@@ -339,11 +339,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if parentKey != "" {
 		writer = s.specWriterOf(r, actor)
 	}
-	repositoryID, err := s.repositoryWriteID(r.Context(), input.Project, repo)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -378,10 +373,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := s.admitRepositoryWrite(r.Context(), tx, input.Project, repo, repositoryID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -694,7 +685,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, repositoryJoinNotReady(err))
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A seeded spec never passed through a live edit, so nothing has queued the document

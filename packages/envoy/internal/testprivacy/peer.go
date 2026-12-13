@@ -35,23 +35,16 @@ type RefChange struct {
 }
 
 type Event struct {
-	Kind                string      `json:"kind"`
-	Method              string      `json:"method,omitempty"`
-	Origin              string      `json:"origin,omitempty"`
-	Path                string      `json:"path,omitempty"`
-	Status              int         `json:"status"`
-	CredentialClass     string      `json:"credential_class,omitempty"`
-	Repository          string      `json:"repository,omitempty"`
-	Refs                []RefChange `json:"refs,omitempty"`
-	Command             []string    `json:"command,omitempty"`
-	Failure             string      `json:"failure,omitempty"`
-	Mint                *Mint       `json:"mint,omitempty"`
-	Arm                 string      `json:"arm,omitempty"`
-	Nonce               string      `json:"nonce,omitempty"`
-	At                  time.Time   `json:"at,omitzero"`
-	BarrierReleasedAt   time.Time   `json:"barrier_released_at,omitzero"`
-	CredentialHash      string      `json:"credential_hash,omitempty"`
-	CredentialExpiresAt time.Time   `json:"credential_expires_at,omitzero"`
+	Kind            string      `json:"kind"`
+	Method          string      `json:"method,omitempty"`
+	Origin          string      `json:"origin,omitempty"`
+	Path            string      `json:"path,omitempty"`
+	Status          int         `json:"status"`
+	CredentialClass string      `json:"credential_class,omitempty"`
+	Repository      string      `json:"repository,omitempty"`
+	Refs            []RefChange `json:"refs,omitempty"`
+	Command         []string    `json:"command,omitempty"`
+	Failure         string      `json:"failure,omitempty"`
 }
 
 type Ready struct {
@@ -81,16 +74,13 @@ type Peer struct {
 	failures     []string
 	connections  map[net.Conn]bool
 	closed       bool
-	mintOptions  MintOptions
-	mints        []Mint
-	held         map[string]*heldReceivePack
 	closeOnce    sync.Once
 }
 
 // Start takes ownership of the supplied listeners, including on a failed start.
 func Start(c Config, sockets Listeners) (_ *Peer, err error) {
 	// Register caller-owned sockets before any fallible setup.
-	p := &Peer{config: c, keys: map[string]*rsa.PrivateKey{}, repositories: map[string]*gitRepository{}, certificates: map[string]*tls.Certificate{}, connections: map[net.Conn]bool{}, mintOptions: c.Mint, held: map[string]*heldReceivePack{}}
+	p := &Peer{config: c, keys: map[string]*rsa.PrivateKey{}, repositories: map[string]*gitRepository{}, certificates: map[string]*tls.Certificate{}, connections: map[net.Conn]bool{}}
 	for _, l := range []net.Listener{sockets.API, sockets.Git, sockets.Proxy, sockets.Control} {
 		if l != nil {
 			p.listeners = append(p.listeners, l)
@@ -234,9 +224,6 @@ func (p *Peer) record(e Event) {
 	}
 	text := string(body)
 	for _, c := range p.inventory.Credentials {
-		text = strings.ReplaceAll(text, c.Token, "[credential]")
-	}
-	for _, c := range p.inventory.Minted {
 		text = strings.ReplaceAll(text, c.Token, "[credential]")
 	}
 	if _, err = p.evidence.WriteString(text + "\n"); err != nil {

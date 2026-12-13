@@ -53,8 +53,7 @@ type routeTour struct {
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
 	accessToken                 string
-	// privacyToken proves the declared closing/return and repository-join confirmer subject.
-	privacyToken string
+	privacyToken                string
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
@@ -97,7 +96,7 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		admins:            []string{"alice"},
 		oidc:              issuer.verifier(t),
 		accessAccounts:    []string{serviceTokenSubject},
-		closingConfirmers: map[string]string{"store-fence": tourPrivacySubject, "ci-exchange": tourPrivacySubject},
+		closingConfirmers: map[string]string{"store-fence": tourPrivacySubject},
 		dashboardAssets:   holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}

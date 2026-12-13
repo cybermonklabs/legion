@@ -28,15 +28,13 @@ func TestLastPublicExperimentDrawsSurviveAnOutageWhileLaunchesHold(t *testing.T)
 	cfg.Projects[cfg.Project] = project
 	cfg.Runtime.Kubernetes.Pod.Volumes = []corev1.Volume{{Name: "overlays", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "overlays"}}}}}
 	cfg.Runtime.Kubernetes.Pod.VolumeMounts = []corev1.VolumeMount{{Name: "overlays", MountPath: "/pod-only"}}
-	cfg.InitExperimentPolicy()
-	cfg.RecordOverlaySharedStore(map[string]bool{"/pod-only/shared.yml": true})
 	clock := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	client := dispatch.New(cfg.DispatchURL, dispatch.BearerTransport(workflowDispatchToken, http.DefaultTransport))
 	gate := privacy.New(cfg.Project, client, privacy.Options{Clock: clock})
 	if read := gate.Refresh(t.Context()); read.Err != nil {
 		t.Fatal(read.Err)
 	}
-	policy := experimentPolicy(cfg, gate)
+	policy := cfg.ExperimentsDeclared
 	draw := func(current func() []config.Experiment) string {
 		t.Helper()
 		for _, declared := range current() {
@@ -90,9 +88,5 @@ func TestLastPublicExperimentDrawsSurviveAnOutageWhileLaunchesHold(t *testing.T)
 	})
 	if starts := privacyStarts(rt); starts != 0 {
 		t.Fatalf("a launch escaped the failed-state gate: %d starts", starts)
-	}
-	unknown := privacy.New(cfg.Project, client, privacy.Options{Clock: clock})
-	if got := draw(experimentPolicy(cfg, unknown)); got != "" {
-		t.Fatalf("a first-unread state admitted a shared-store arm: %q", got)
 	}
 }

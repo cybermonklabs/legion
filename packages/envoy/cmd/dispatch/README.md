@@ -201,30 +201,16 @@ The `member-kind` operator command does not need this setting.
 When it is unset, no caller can read those answers and existing routes behave as before.
 The setting does not grant an account access to any other route.
 
-`DISPATCH_CLOSING_CONFIRMERS` declares comma-separated `stopper=subject` pairs.
-Names contain only lower-case letters, digits and hyphens; `daemon` and `broker` are reserved.
+`DISPATCH_CLOSING_CONFIRMERS` declares comma-separated `stopper=subject` pairs for `session-watch` and `store-fence`.
+The names `daemon`, `broker` and every other stopper are refused.
 Malformed names, empty subjects and repeated stopper names refuse startup.
 Only a projected service-account token verified by the configured issuer and audience can confirm a declared stopper.
 A broker-issued token whose service happens to name that subject cannot confirm it.
-The declaration also lets that subject read whole privacy answers, but does not make it an access account for the repositories route.
-The subject declared for `session-watch`, and no other declared subject, also reads the admitted-repositories route of every project.
+The declaration also lets that subject read whole privacy answers.
 
-`DISPATCH_PRIVACY_READERS` holds whitespace-separated `<subject>=<KEY>` entries, each binding a private session watch's exact, non-default projected service-account subject (`system:serviceaccount:<namespace>:<name>`) to one project key.
-A malformed entry, a wildcard, a namespace's default account and a subject listed twice refuse startup; unset, the setting changes no caller.
-A token the configured issuer and audience verify for a listed subject reads `GET /api/v1/projects/{KEY}/privacy`, `GET /api/v2/projects/{KEY}/privacy` and `GET /api/v1/access/projects/{KEY}/admitted-repositories` for its own key, in every state of that project.
-Another key, a public project's included, is `404 PROJECT_NOT_FOUND` before Dispatch reads any project, and every other route or method, `HEAD` of those three included, is `403 PRIVACY_READER_ROUTE`: the router refuses it a path or a method no route serves too, and no generic viewer of the public projects is resolved for it.
-The entry binds that projected subject whatever other setting names it; a broker-issued token whose service names the same subject is no reader and keeps its own permissions.
-The projected reader needs no broker exchange entry, access-account entry or confirmer entry.
-The global `/api/v1` retirement and its response headers remain authoritative, including for reader refusals.
-
-Every switch needs `session-watch`, `store-fence`, `scheduler`, `scheduler-transcripts` and `ctx-publish`, plus each other declared stopper.
-It needs `ci-exchange` only when its fenced repository set is non-empty.
-A missing declaration for a needed stopper keeps the project closing.
-`DISPATCH_REPOSITORY_STOPPERS` lists the declared stoppers whose confirmations must also name the fenced repository set; `ci-exchange` is always repository-scoped.
-An undeclared or repeated name in that setting refuses startup.
-Count-bearing stoppers send `resources`, a whole number from 0 through 2147483647.
-`daemon`, `broker`, `session-watch`, `store-fence` and `ci-exchange` carry no inventory count.
-
+Every switch needs `broker`, `session-watch` and `store-fence` confirmations.
+It also needs the daemon's confirmation when the broker's fence reports `daemon_listed: true`.
+A missing declaration for `session-watch` or `store-fence` keeps the project closing.
 
 `DISPATCH_SERVER_URL` is Dispatch's canonical address, the first of the addresses it serves.
 `DISPATCH_SERVED_ORIGINS` lists the others (below).
@@ -2270,7 +2256,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Expand-then-contract across two releases (Database migrations, below), unchanged.
 
 - **Row security.**
-  The names of the viewer's settings (`dispatch.viewer_sees`, `dispatch.viewer_person`, `dispatch.viewer_open`, `dispatch.viewer_session`, `dispatch.viewer_private`, `dispatch.viewer_admitted` and `dispatch.viewer_credential`) and of the functions that read them (`dispatch_viewer_sees()` and the others, Database migrations, below) are a surface the two builds share.
+  The names of the viewer's settings (`dispatch.viewer_sees`, `dispatch.viewer_person`, `dispatch.viewer_open`, `dispatch.viewer_session`, `dispatch.viewer_private` and `dispatch.viewer_credential`) and of the functions that read them (`dispatch_viewer_sees()` and the others, Database migrations, below) are a surface the two builds share.
   The policies are the database's, so both builds' requests meet the same ones, and a setting a build does not send reads as its fail-closed default, which hides every row of a project.
   So a build that renames a setting or a reader adds the new name first, keeps the old one working beside it, and drops the old one only in a later release, once no running build sends or reads it.
   While the release that brought row security rolls, the build before it runs as the login that owns the tables, so it meets no policy and reads and writes every row as it did.
@@ -2891,23 +2877,22 @@ The pool table (Running more than one process, above) gives each pool's size.
 
 **Each transaction of the request pool begins with the viewer's settings.**
 A request's viewer is what `access.Resolve` answers for its caller (`model.Viewer`), and `store.WithViewer` puts it on the request's context (Routes, below).
-The first statement of each transaction sets the role and seven settings, each local to the transaction:
+The first statement of each transaction sets the role and six settings, each local to the transaction:
 `dispatch.viewer_sees`, the projects the viewer sees, joined with commas;
 `dispatch.viewer_person`;
 `dispatch.viewer_open`, false for a limited member;
 `dispatch.viewer_session`;
 `dispatch.viewer_private`, whether the deployment holds a private project;
-`dispatch.viewer_credential`, the request's caller, which only the going rule reads;
-and `dispatch.viewer_admitted`, whether any closing or private project retains a repository admission.
+and `dispatch.viewer_credential`, the request's caller, which only the going rule reads.
 A statement of `Query`, `QueryRow` or `Exec`, or a batch of `SendBatch`, runs in a transaction of its own: its begin, the settings, the statement and the commit go as one pipelined round trip.
 A transaction that `Begin` or `BeginTx` opens sends the settings in the round trip of its begin, and so does the read-only transaction of a read at a past time.
 A context that carries no viewer is refused before any SQL (`store.ErrNoViewer`), unless it carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool as the owner.
 The server marks its lifetime and the contexts of the API's background loops, and clears the mark on every request's context, so a request that lost its viewer fails rather than reading as the owner.
 A read that must run under a viewer on a context taken from the lifetime, such as a live subscription's start, calls `store.RequireViewer` first.
 So does a hedged search, whose meaning read and keyword read run on connections of their own beside the request that made it, so neither runs as the server's own work (`runHedgedMeaningSearch`).
-One function of schema `public` reads each setting: `dispatch_viewer_sees()`, `dispatch_viewer_person()`, `dispatch_viewer_open()`, `dispatch_viewer_session()`, `dispatch_viewer_private()`, `dispatch_viewer_credential()` and `dispatch_viewer_admitted()`, with `dispatch_viewer()` for the viewer as one object and `dispatch_request_role()` for whether the statement runs as `dispatch_app`.
+One function of schema `public` reads each setting: `dispatch_viewer_sees()`, `dispatch_viewer_person()`, `dispatch_viewer_open()`, `dispatch_viewer_session()`, `dispatch_viewer_private()` and `dispatch_viewer_credential()`, with `dispatch_viewer()` for the viewer as one object and `dispatch_request_role()` for whether the statement runs as `dispatch_app` (migration `20261128165628_row_security_functions`).
 The policies and the functions below read the viewer through these alone.
-Each reads an unset or empty setting as its fail-closed default: no project, not open, no person, no session, a deployment that holds a private project or a repository admission, and no caller.
+Each reads an unset or empty setting as its fail-closed default: no project, not open, no person, no session, a deployment that holds a private project, and no caller.
 So a statement sent past the settings, on a bare connection of the request pool, reads no row of a table with a policy.
 The two builds of a release share these names ("Two builds at once", above).
 
@@ -7516,54 +7501,19 @@ Each item below names a path with its method and identity, then its purpose.
   A missing project is `404 PROJECT_NOT_FOUND`.
   An authenticated caller that is not an allowed service account is refused with `403 ACCESS_ACCOUNT_REQUIRED`.
 
-- `/api/v1/access/projects/{key}/repositories` and `/api/v2/access-answers/{key}/repositories` (GET; verified access-account bearer)
-
-  Answer `{project, repositories}`, with canonical names sorted byte-wise and listed once.
-  A public project's set is every repository that an issue of any status resolves to: its own, its nearest ancestor's in the project, or the default.
-  A project with no issue answers `[]`, even if it has a default.
-  An unresolved or excessively deep chain fails the whole answer, never returning a shorter list.
-  A closing or private project instead answers its durable fenced set, including its default, departed repositories and open joins.
-  That answer also carries `repository_ids`, each `{repository, repository_id}`, sorted by name and then id.
-  Only subjects in `DISPATCH_ACCESS_ACCOUNTS` may read it; every other authenticated caller is `403 ACCESS_ACCOUNT_REQUIRED`.
-
-- `/api/v1/access/projects/{key}/admitted-repositories` (GET; verified access-account bearer, the `session-watch` confirmer's verified subject, or the project's privacy reader)
-
-  Answer exactly `{project, repositories}`, the names sorted byte-wise and listed once, and `[]` for none, read from the database at each request with `Cache-Control: private, no-store`.
-  A closing or private project answers its admitted repositories, the default and departed repositories and both names of a renamed one included, and never a repository that only an open join names: a joining repository is listed once its join is ready and a write has made it a member.
-  A public project answers what `/api/v1/access/projects/{key}/repositories` lists.
-  A read that fails before or after it began is `503 DATABASE_UNAVAILABLE` with no list.
-  Readers are the subjects in `DISPATCH_ACCESS_ACCOUNTS`, the subject `DISPATCH_CLOSING_CONFIRMERS` declares for `session-watch`, and a `DISPATCH_PRIVACY_READERS` subject for its own key, each a directly verified projected token; another key of a privacy reader is `404 PROJECT_NOT_FOUND`, and every other authenticated caller, another declared confirmer and a broker-issued token among them, is `403 ACCESS_ACCOUNT_REQUIRED`.
-  Its successor `/api/v2/access-answers/{key}/admitted-repositories` serves access accounts alone; the additional watch permissions grant only the v1 GET.
-  The global `/api/v1` retirement and its headers apply to these watch reads too.
-
-- `/api/v1/access/projects/{key}/held-issues` and `/api/v2/access-answers/{key}/held-issues` (GET; verified access-account bearer)
-
-  Answer only `{project, held_issues}`, with the asked project's own issue keys sorted byte-wise and listed once.
-  An empty list is `[]`.
-  A closing or private project lists every own issue.
-  A public project lists each issue whose parent chain reaches an issue of another closing or private project, through any number of projects within 32 parent links (`refs.IssueDepthCap`).
-  A loop or a chain beyond that cap also holds the issue while any other project is closing or private.
-  With every project public, the answer is empty, even for a loop or excessive depth.
-  One database statement reads project existence, current states and ancestry on each request; no earlier copier read is required.
-  Other authenticated callers receive `403 ACCESS_ACCOUNT_REQUIRED` before any project read, and an authorized caller's missing project receives `404 PROJECT_NOT_FOUND`.
-  A failed read returns `503 DATABASE_UNAVAILABLE` without `held_issues` or a partial answer, so the copier must hold the whole project.
-  Ordinary issue reads still mask a hidden parent as `null`; that value is not proof of complete ancestry.
-
 - `/api/v1/projects/{key}/privacy` and `/api/v2/projects/{key}/privacy` (GET)
 
   Answer `{project, state, closing_since, confirmations, public_since, return_confirmations}`.
-  Every reader of the project sees both confirmation lists whole, and declared confirmer subjects can read the answer on the system pool, as a `DISPATCH_PRIVACY_READERS` subject can for its own key alone.
+  Every reader of the project sees both confirmation lists whole, and declared confirmer subjects can read the answer on the system pool.
   Only proofs of the current generation appear.
-  Closing and private answers also give `admitted_repositories` and `repository_joins`, with the verified GitHub ids.
   A hidden or missing project is `404 PROJECT_NOT_FOUND`.
 
 - `/api/v1/projects/{key}/privacy/confirmations/{stopper}` and `/api/v2/projects/{key}/privacy/confirmations/{stopper}` (PUT)
 
-  Send `{closing_since}`, adding `repositories` for a repository-scoped stopper and `resources` for a count-bearing one.
-  A field required by the stopper must be present, and either extra field on another stopper is refused.
+  Send `{closing_since}`.
   Only the declared projected-token subject may confirm that stopper; the project's daemon instead uses its own proven broker session with `legion-status`.
   Every caller is refused on `broker`, which only Dispatch's successful fence call records.
-  Wrong callers receive `403 CLOSING_CONFIRMER_REQUIRED`, malformed proof input `400 CLOSING_CONFIRMATION_INPUT`, a different generation `409 CLOSING_STATE_CHANGED`, and a different repository set `409 CONFIRMED_REPOSITORIES_CHANGED`.
+  Wrong callers receive `403 CLOSING_CONFIRMER_REQUIRED`, malformed proof input `400 CLOSING_CONFIRMATION_INPUT`, and a different generation `409 CLOSING_STATE_CHANGED`.
   Accepted proofs are durable before Dispatch tries completion.
 
 - `/api/v1/projects/{key}/privacy/return-confirmations/{stopper}` and `/api/v2/projects/{key}/privacy/return-confirmations/{stopper}` (PUT)
@@ -7571,27 +7521,6 @@ Each item below names a path with its method and identity, then its purpose.
   Only `daemon` and `store-fence` confirm a return, with `{public_since}` and the same identities as their closing proofs.
   A stale return or a project that closed again is `409 RETURN_STATE_CHANGED`.
   A project that never closed has no public generation to confirm.
-
-- `/api/v2/projects/{key}/privacy/repository-joins` (POST; project writer)
-
-  Send exactly `{"repository":"owner/name"}`.
-  After GitHub verifies the name and id, a new request returns `201` with `{project, repository, repository_id, requested_at, state, confirmations}`.
-  Repeating the same open name/id returns `200` with that join.
-  Its identity is project, repository and `requested_at`, not an additional join id.
-  GitHub unavailability records nothing and answers `503 REPOSITORY_ID_UNAVAILABLE`; an unverified name is `409 REPOSITORY_ID_UNVERIFIED`.
-  A public project is `409 PROJECT_PUBLIC`, and the same admitted name/id is `409 REPOSITORY_ALREADY_ADMITTED`.
-  Hidden and missing projects both answer `404 PROJECT_NOT_FOUND` before any join is read.
-
-- `/api/v2/projects/{key}/privacy/repository-joins/confirmations/{stopper}` (PUT; the repository stopper's declared projected-token subject)
-
-  Send `{repository, requested_at, count}`, with a whole non-negative 32-bit count.
-  `requested_at` is compared as an instant and may not have nonzero precision below a microsecond.
-  Every repository-scoped stopper must confirm that exact request before it is ready.
-  A pending join authorizes no issue create, issue repository write or default change.
-  Such a write reads GitHub before its transaction, rechecks the same name/id and ready proof under the project lock, then consumes the join with its write.
-  Without that proof it is `409 REPOSITORY_JOIN_NOT_READY`, naming the repository and request route.
-  A used-up or stale request is `404 REPOSITORY_JOIN_NOT_FOUND`.
-  A return to public deletes all joins, memberships and repository fences of the project together.
 
 - `/api/v1/access/person` and `/api/v2/access/person` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
 
@@ -9863,10 +9792,6 @@ Each item below names a status and code, then its meaning.
 
   The caller does not own the visible project, does not own the group, is a limited member who lists, changes or deletes a group, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
 
-- `403 PRIVACY_READER_ROUTE`
-
-  A `DISPATCH_PRIVACY_READERS` subject called a route or a method other than `GET` of its own project's two privacy routes and its admitted-repositories route, `HEAD` of those and a path no route serves included.
-
 - `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`, `404 PROJECT_TOKEN_NOT_FOUND`
 
   The project is not visible or does not exist, or the group does not exist where required.
@@ -10138,8 +10063,7 @@ go test -c -tags switchharness -o "$TMPDIR/switchharness.test" ./internal/dispat
 cd internal/dispatch/api
 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-DISPATCH_CLOSING_CONFIRMERS='session-watch=system:serviceaccount:harness:watch,store-fence=system:serviceaccount:harness:fence,ci-exchange=system:serviceaccount:harness:reader,scheduler=system:serviceaccount:harness:scheduler,scheduler-transcripts=system:serviceaccount:harness:transcripts,ctx-publish=system:serviceaccount:harness:ctx,lane-writes-h=system:serviceaccount:harness:lane' \
-DISPATCH_REPOSITORY_STOPPERS=lane-writes-h \
+DISPATCH_CLOSING_CONFIRMERS='session-watch=system:serviceaccount:harness:watch,store-fence=system:serviceaccount:harness:fence' \
   "$TMPDIR/switchharness.test" -test.run '^TestSwitchHarnessServes$' -test.v -test.timeout 0
 ```
 
@@ -10150,8 +10074,7 @@ Set a port to `0` to let the kernel choose it.
 The harness reports the three bound URLs before printing exactly `switchharness ready` on a line of its own.
 It serves until `POST /harness/stop`, `SIGTERM` or `SIGINT`.
 
-`DISPATCH_CLOSING_CONFIRMERS` is the comma-separated `stopper=subject` setting, and `DISPATCH_REPOSITORY_STOPPERS` is the comma-separated repository-scoped subset.
-`DISPATCH_PRIVACY_READERS` holds the private watches' `<subject>=<KEY>` entries, and the harness holds those subjects to their reads, on a path or method no route serves too, as the router does.
+`DISPATCH_CLOSING_CONFIRMERS` is the comma-separated `stopper=subject` setting.
 The harness uses the production parsers and refuses a bad setting before serving.
 `SWITCH_HARNESS_ACCESS_ACCOUNTS`, when set, supplies the access-account subjects.
 Otherwise every declared confirmer subject is an access account.
@@ -10160,32 +10083,24 @@ The default broker subject is `system:serviceaccount:harness:broker`; process-pr
 The harness includes it even when `SWITCH_HARNESS_ACCESS_ACCOUNTS` is set.
 An access account that is a declared confirmer can confirm its own stopper, never another subject's.
 
-The privacy, confirmation, return-confirmation, repository and join routes are Dispatch's real routes and use their real authorization and durable records.
+The privacy, confirmation and return-confirmation routes are Dispatch's real routes and use their real authorization and durable records.
 Only the following controls are added:
 
 | Method and path | Request or answer |
 | --- | --- |
 | `POST /harness/projects` | `{"project":"KEY","default_repository":"owner/name"}` seeds a public project owned by `harness-owner@example.com`, with `harness-writer@example.com` able to write it. |
-| `POST /harness/projects/{KEY}/close` | Starts the real owner's closing transition, including fresh GitHub id verification. |
+| `POST /harness/projects/{KEY}/close` | Starts the real owner's closing transition. |
 | `POST /harness/projects/{KEY}/switch` | Runs the real owner's `answerSwitchToPrivate` path. |
 | `POST /harness/projects/{KEY}/complete` | Tries the real `completeSwitch` once. |
 | `POST /harness/projects/{KEY}/public` | Runs the real owner's return to public. |
-| `POST /harness/github/repositories` | Changes the fake GitHub response for one name, as below. |
-| `GET /harness/confirmers` | `{"confirmers":{"<stopper>":"<subject>"},"repository_stoppers":[...]}`. |
+| `GET /harness/confirmers` | `{"confirmers":{"<stopper>":"<subject>"}}`. |
 | `POST /harness/stop` | Stops serving and runs the test's cleanups. |
 
 `SWITCH_HARNESS_PROJECTS` seeds a comma-separated list of project keys at startup.
 Each gets the default repository `example/<lowercase key>`.
 Control responses are the real privacy answer or Dispatch's refusal.
-The harness never fabricates a completed switch or a ready join.
+The harness never fabricates a completed switch.
 It preserves the 60-second settle floor and production token lifetimes.
-
-The fake GitHub serves installation lookup, installation token and repository reads, using a disposable App key generated for the run.
-Every lower-case repository name has a stable positive id unless a control overrides it.
-`POST /harness/github/repositories` takes `repository` and one of `repository_id` (a positive integer), `full_name`, or `unavailable: true` (a 503).
-Send `unavailable: false` to restore repository reads.
-The other controls remain set until another request changes them.
-This lets a driver model name reuse, a name that GitHub does not verify, and an unanswered read without any real GitHub credential.
 
 The issuer serves `/.well-known/openid-configuration` and its advertised key set.
 The minter serves `POST /v1/tokens`.
@@ -10203,12 +10118,12 @@ Default subject tokens retain their one-hour lifetime.
 
 ### Process dependencies and restart
 
-The default invocation above, `c-switch-harness` and the `ciexchange` consumer keep their existing behavior.
+The default invocation above and `c-switch-harness` keep their existing behavior.
 Set `SWITCH_HARNESS_PROCESS_PROOF=1` to use dependencies that the driver owns.
 In that mode the harness neither starts nor consults an in-process broker, and starts no broker, NATS or issuer subprocess.
 Counts and closing fences cross HTTP to the supplied `cmd/cipherd`; project access crosses HTTP back to this Dispatch.
 The outbox publishes through the supplied NATS connection while local event fanout remains active.
-Bucket reconciliation and the automatic closing, membership, recovery and rename passes run against those real dependencies.
+Bucket reconciliation and the automatic closing and rename passes run against those real dependencies.
 
 Every input marked required below must be non-empty in process-proof mode:
 
@@ -10233,7 +10148,7 @@ Every input marked required below must be non-empty in process-proof mode:
 
 The port variables retain the defaults `18180`, `18181` and `18182`, and each accepts `0`.
 Process-proof mode uses no local issuer port.
-The ready file contains `dispatch_url`, `issuer_url`, `minter_url`, `broker_url`, `nats_url`, `github_url`, process-id fields, `database_owned` and `process_proof`.
+The ready file contains `dispatch_url`, `issuer_url`, `minter_url`, `broker_url`, `nats_url`, process-id fields, `database_owned` and `process_proof`.
 It is written before the unchanged `switchharness ready` line.
 Remove an old ready file before a launch and wait for the replacement, rather than reading a previous process's file as ready.
 
@@ -10281,15 +10196,13 @@ Cleanup drops only databases whose create succeeded in this run, and only after 
 A supplied database is never dropped, on a harness stop, service restart or final cleanup.
 
 `SWITCH_HARNESS_PROJECTS` selects the fixture projects, `PRIV,OTHER` by default in this library.
-Each has an own-project daemon exchange entry fixing `legion-daemon:<KEY>`, a pod in `legion-<lowercase key>`, the daemon-to-pod registrar pair, and renewed broker, exchange and NATS audience token files as applicable.
 The library registers the worker's actual pod token through `POST /v1/oauth/exchange/pod-sessions`.
 Its shared outside account has no fixed project, and a separate job entry lists `public` and the fixture projects.
 `BROKER_API_ACCOUNTS` lists the actual Dispatch and listener accounts.
 The broker's separate access-answer account is admitted by the harness.
 The library's API accounts are `system:serviceaccount:harness:dispatch` and `system:serviceaccount:harness:listener`; its access-answer account is `system:serviceaccount:example-ns:example-broker`.
 Its broker API, exchange, NATS and listener audiences are respectively `legion-broker-pod`, `legion-broker-exchange`, `envoy-nats` and `legion-envoy-listener`, with `dispatch` reserved for Dispatch's access answers and stopper tokens.
-NATS uses the retained auth-callout service, issuer and curve seeds, and real `listener`, `dispatch`, project-scoped `daemon`, `operator` and dedicated `private-projects` reader service entries.
-The infrastructure reader is not an exchange account.
+NATS uses the retained auth-callout service, issuer and curve seeds, and real `listener`, `dispatch`, project-scoped `daemon` and `operator` service entries.
 For additional fixture identities, append issuer flags to `PROJECT_PRIVACY_ISSUER_ARGS` after preparation and before startup.
 `PROJECT_PRIVACY_BROKER_ENV` and `PROJECT_PRIVACY_HARNESS_ENV` are arrays of extra `NAME=value` settings retained across subsequent service starts.
 
@@ -10348,7 +10261,7 @@ The dependency call is bounded by `privatebucket.WriteTimeout`, five seconds.
 
 `TestTheSwitchHarnessServesOverHTTP`, under the same tag, reads `SWITCH_HARNESS_DISPATCH_URL`, `SWITCH_HARNESS_ISSUER_URL` and `SWITCH_HARNESS_MINTER_URL`.
 Every variable is required.
-It obtains credentials from the minter and drives the production routes over HTTP, including the joining write refused until every repository-scoped stopper confirms.
+It obtains credentials from the minter and drives the production routes over HTTP.
 Its completion case waits out the unchanged 60-second floor.
 `TestTheSwitchHarnessPortsDefault` checks the default and overridden port settings.
 

@@ -6,11 +6,6 @@ paths: [packages/daemon/internal/runtime, packages/daemon/internal/supervise, pa
 ---
 `internal/supervise` holds the fenced role-claim state machine and task delivery. `internal/stream`, `internal/shim`, and `internal/shimwire` hold the worker stream and the shim. `internal/runtime` is the pluggable runtime. Its `tmux` runtime runs each agent as a pane on the private tmux server of the daemon, and its `sandbox` runtime runs each issue in one Agent Sandbox. Tmux stays a supported runtime (LEGION-206). `workspace.Provision` (`internal/workspace`) provisions the jj working copy of an issue: the daemon calls it on its own host, and the init container of a Sandbox pod calls it through `legion workspace-init provision`. An open phase's agent remains reachable through Envoy and resumes as the same session on demand. Under the Sandbox runtime, when the deployment sets `runtime.kubernetes.agent_secrets`, the state machine of a claim can also enroll the key of its role's process with the secrets broker (`ensureEnrolled`). It enrolls a process only where its pod carries the broker's token volume and the role's own key volume (`enrollsIn`). A role in a kept pod that was built without those volumes has no key and no enrollment until the update round replaces the pod. A claim whose hold of its session's names is refused is not enrolled (`holdRecorded`). An enrolled role of a pod has a key of its own and an enrollment of its own, whose slot names the role and the generation of the role's claim (`<role>-g<generation>`). The machine enrolls a fresh launch when the agent registers, and a resumed claim when the shim sends its hello (`heldIdentity`). It revokes that enrollment at every path that lets the role's process go (`letGo`), after the claim write that records that path (`awaitRecord`). These paths include a relaunch that replaces the process (after a death, for example), the registration deadline, a suspension, a stop, a failure of the claim, the agent's own exit, and the close of the tree or of the issue. So the end of one role's process revokes the enrollment of that role alone, while the pod stays. Where the store refuses the claim write that records a path, nothing is revoked: the machine is built again over the claim's row and holds the enrollment that row records, if any (`rebuild`).
 
-`internal/runtime/placement` routes two namespace-specific Sandbox runtimes.
-Locators select their namespace; issue-keyed operations inspect both placements under the same issue-selection lock, and mutations share a context-reentrant issue turn.
-The separate selection lock lets the existing launch-round callbacks read their issue without deadlocking a launch.
-The router preserves every optional runtime capability, merges observations and token counts, splits orphan claims by namespace and composes launcher authentication through each runtime's current-pod UID check.
-
 The privacy gate covers every Sandbox create and every patch that makes an issue or cache Sandbox Running, including probes and controller pods.
 Closing drains public work before its daemon confirmation; a public return drains private work before its daemon confirmation.
 Each confirmation takes the shared create lock exclusively and requires both authoritative API lists, Sandboxes and pods, to be empty, including terminating objects.
@@ -21,7 +16,8 @@ The current store-fence confirmation opens new work only for its exact transitio
 The round asks its roles to push and keeps a pod with unpushed or unreadable work without changing credentials, Secrets, session URLs or transcripts.
 The next sweep reopens the placement round even after a keep or a role's decline.
 Only a clean workspace read permits deleting the old Sandbox.
-The supervisor holds every new task into a retained wrong-placement pod after a keep as well as during a round; the round's own update request is exempt.
+The supervisor withholds new tasks from a pod while the privacy gate holds it, both during a round and after a keep.
+The round's own update request is exempt.
 Every privacy read retries pending deliveries as well as held launches.
 
 Launcher starts append optional public and private readiness and the hello advertises each guarantee separately.

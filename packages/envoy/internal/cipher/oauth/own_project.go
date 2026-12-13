@@ -16,18 +16,9 @@ import (
 // rule DaemonListed reads. decide, projectAccess and MintGrantToken call it, so each mint and
 // gate writes the claim by the same rule.
 //
-// A token is a project's own when it lists that project and no other, and:
-//   - it is a results token (oauthwire.ProjectScopeResults): a result entry's run, and each token
-//     minted from that run's grant, which writes results alone;
-//   - it is named (oauthwire.ProjectScopeNamed) and its entry is the project's daemon's, the one
-//     that fixes oauthwire.LegionDaemonSessionPrefix + the project;
-//   - or its principal is a Kubernetes account in one of the project's private-placement namespaces
-//     (ExchangeConfig.PrivatePlacements), whose entry gave its tokens that project alone, a named
-//     entry's or a job entry's.
-//
-// Every other token is outside every project it lists: a machine login's, a Dispatch sign-in's, a
-// person's sign-in on a machine, a job entry's in any other namespace, a full workflow token's, a
-// Google VM entry's and a Kubernetes account's of any other namespace.
+// A token is a project's own when it lists that project and no other, it is named
+// (oauthwire.ProjectScopeNamed), and its entry fixes oauthwire.LegionDaemonSessionPrefix + the
+// project. Every other token is outside every project it lists.
 func (p *Provider) ownProject(extra map[string]any, principal string) string {
 	own := p.ownProjectOf(extra, principal)
 	if own == "" {
@@ -48,15 +39,10 @@ func (p *Provider) ownProjectOf(extra map[string]any, principal string) string {
 	project := projects[0]
 	word, _ := extra[ClaimProjectScope].(string)
 	switch oauthwire.BaseProjectScope(word) {
-	case oauthwire.ProjectScopeResults:
-		return project
 	case oauthwire.ProjectScopeNamed:
 		if p.reservations[oauthwire.LegionDaemonSessionPrefix+project] == principal && p.DaemonListed(project) {
 			return project
 		}
-	}
-	if namespace, ok := p.podNamespace(principal); ok && p.exchange.PrivatePlacements.Holds(project, namespace) {
-		return project
 	}
 	return ""
 }

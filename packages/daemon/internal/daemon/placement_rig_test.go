@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
@@ -35,10 +34,6 @@ import (
 )
 
 const transitionPrivateNamespace = "legion-legion"
-
-// transitionRepositoryID is the GitHub id of the rig's one repository (podUpdateRepo), which the
-// board admits while closing or private and the rig's GitHub answers.
-const transitionRepositoryID int64 = 7031
 
 type transitionConfirmation struct {
 	returning bool
@@ -66,9 +61,6 @@ func (b *transitionBoard) set(state dispatch.PrivacyState, since *time.Time, fen
 		if since != nil && fenced {
 			p.ReturnConfirmations = append(p.ReturnConfirmations, dispatch.PrivacyReturnConfirmation{Stopper: "store-fence", PublicSince: *since, ConfirmedAt: time.Now()})
 		}
-	}
-	if state != dispatch.PrivacyPublic {
-		p.AdmittedRepositories = []dispatch.AdmittedRepository{{Repository: podUpdateRepo, RepositoryID: transitionRepositoryID}}
 	}
 	b.state = p
 }
@@ -196,20 +188,6 @@ func newTransitionRig(t *testing.T, state dispatch.PrivacyState, since *time.Tim
 	board.set(state, since, fenced)
 	r := newPlacementRig(t, "LEGION", board, edit...)
 	r.board = board
-	// Every start of a closing or private project asks its repository's admission
-	// (privacy.Gate.AdmitsRepository): the board admits the rig's one repository at its GitHub id,
-	// resolves every issue to it, and the rig's GitHub answers that id, through the daemon's own
-	// reads (admissionReads).
-	github := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && req.URL.Path == "/repos/"+podUpdateRepo {
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": transitionRepositoryID, "full_name": podUpdateRepo})
-			return
-		}
-		githubtest.Unexpected(t, w, req)
-	}})
-	r.gate.SetRepositoryReads(admissionReads(r.client, outboxTokens{}, github, nil, func(context.Context, string) (ghrepo.Repository, string, error) {
-		return ghrepo.MustParse(podUpdateRepo), "main", nil
-	}, quietLogger()))
 	board.beforeConfirm = func(returning bool) error {
 		namespace := sandboxNamespace
 		if returning {
@@ -244,7 +222,6 @@ func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...f
 	t.Cleanup(dispatchServer.Close)
 	r.client = dispatch.New(dispatchServer.URL, dispatch.BearerTransport("own-daemon", dispatchServer.Client().Transport))
 	r.gate = privacy.New(project, r.client, privacy.Options{})
-	r.gate.SetPrivatePlacement(true)
 	if read := r.gate.Refresh(ctx); read.Err != nil {
 		t.Fatal(read.Err)
 	}

@@ -1353,13 +1353,6 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, flag), logTail)
 	}
 	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
-	overlayReport, overlayErr := bootprobe.OverlaySharedStore(logTail)
-	// Classification is not a public-image compatibility gate. Missing or
-	// malformed reports leave arms unknown; the private experiment policy
-	// withholds those arms until a successful report classifies their files.
-	if overlayErr == nil {
-		report.OverlaySharedStore = overlayReport
-	}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", r.image, "sandbox", name, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", flag, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}

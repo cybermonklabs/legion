@@ -251,12 +251,6 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	repo = s.renamedRepo(repo)
-	repositoryID, err := s.repositoryWriteID(r.Context(), key, repo)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -298,7 +292,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	// The default repository last: its write reads the project row back in tx, so its event
 	// carries the row as every field of this patch left it.
 	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo, repositoryID)
+		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, s.renamedRepo(repo))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -308,7 +302,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, repositoryJoinNotReady(err))
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), events...)

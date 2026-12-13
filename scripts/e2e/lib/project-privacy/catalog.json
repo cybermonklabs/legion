@@ -3,7 +3,6 @@
   "verification_version": 39,
   "verification_sha256": "e2dbc80100bf44e35d61731b45333cef9a65ee79e38844a4d9b883970fe61e10",
   "selected_identity_count": 384,
-  "count_note": "Verification v39 selects 384 identities (45 for c-token-gate, 39 under v37). The older 378 count refers to v37; v39 adds four cached-use and two carried-call identities. All v39 selectors are retained in command order.",
   "checks": [
     {
       "id": "c-token-gate",
@@ -23,66 +22,12 @@
         "TestTheApproversMemberKindIsCheckedAsOnMainThroughAnOutage/keptFullMemberAfterTheHour",
         "TestTheApproversMemberKindIsCheckedAsOnMainThroughAnOutage/restrictedApprover",
         "TestADaemonRegistersPrivatePodsOfItsOwnKeyAlone",
-        "TestAResultsTokenOfAPrivateProjectWritesResultsAlone",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/oneAdmittedRepositoryServed",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/publicNamespaceJobUsesRestrictedService",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/privateNamespaceReturnJobUsesRestrictedService",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/formerPrivateRepositoryRefusedAfterReturn",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/currentPublicRepositoryServedAfterReturn",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/servedThroughClosingAndPrivate",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/repositoryOfAPendingJoinRefusedUntilItIsAdmitted",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/caseVariantOfAnAdmittedRepositoryServed",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/noTargetRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/ownerTargetRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/twoRepositoriesRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/repositoryOutsideTheProjectRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/anotherProjectsServiceRefusedThisProjectsRepository",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/installationsSourceRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/nameThatIsNoGitHubProfileRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/legacyGithubAppAnswerHeld",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/airlockReleaseHeld",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/laterReleaseAfterTheAnswerDropsTheRepositoryRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/laterReleaseWhileTheAnswerIsUnreadableRefused",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/unreadableAnswerReleasesNothing",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/mintRequestNamesTheOneRepository",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/cachedProxyUseReauthorizesBeforeForwarding",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/cachedProxyUseOfRemovedRepositoryDoesNotForward",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/cachedProxyUseDuringR13OutageDoesNotForward",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/authorizedCachedValueIsReusedWithoutRemint",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/carriedProxyCallSurvivesRemovedRepositoryOnCacheMiss",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/carriedProxyCallSurvivesR13OutageOnCacheMiss",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/otherServicesServedAsOnMain",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/malformedPatternRefusedAtLoad",
-        "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/unsetSettingServesAsOnMain"
+        "TestAResultsTokenOfAPrivateProjectWritesResultsAlone"
       ],
-      "behavior": "Only a project's own identities get a credential that lists it once it is closing, each project's daemon is a broker identity of its own, and the broker trades by the state it read last. Drive the actual broker process's trades, renewals, pod registration, count and fence APIs against the Dispatch process. Own and outside identities, every listed token kind, both replicas, outage states and restart behavior retain their existing assertions. Inspect issued token scope through the real introspection path. Each project's session preservation service gets a GitHub credential only for one repository that R13 lists for the project, on every release path, also while the project is closing or private. Read the repository of each installation-token mint from the fake GitHub's record, not from the broker's answer. Enrol both actual Job accounts as the configured preservation service. After a public return, prove former A is refused and current B is served through each account, with no project-reading permission given to the Jobs. Warm the real broker's proxy cache, then send another actual upstream request under the same preservation grant and connection. Observe both the fresh R13 call and whether the upstream server receives a request. Exercise withdrawn-target and unreadable-R13 transitions before token expiry without a policy reload. An allowed cached request must reuse its valid value without another installation-token mint. The required `otherServicesServedAsOnMain` case includes the ordinary-service cached path under the same R13 outage, so omitting that control fails the case.",
-      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. A token listing a closing or private project minted or renewed for an identity outside it (one that held a token before closing included, another project's daemon among them); a refusal of the project's daemon or private account; a daemon service that the broker reads as two projects' daemon; a daemon that loses an ability its login has today (enrolling its public pods, which keep every grant of `legion-daemon`, or registering its pods); a private pod of `legion-<key>` that reads a secret of `legion-daemon`; a daemon registering a pod of another key's private accounts. With Dispatch unreachable: a token of a project last read public refused, or minted but not recorded for R2's count (lastReadPublicDuringOutage); a token of a project last read closing minted for an outside identity (lastReadClosingDuringOutage); any token minted before the broker's first read of that project since it started (noReadSinceStart). A results token of a workflow that `BROKER_EXCHANGE_RESULT_WORKFLOWS` lists refused for a closing or private project, unable to record a result there, or answered anything but `403 RESULTS_ONLY_TOKEN` when it reads the project's issue; a full token of a workflow that `BROKER_EXCHANGE_WORKFLOWS` lists minted for a closing project. With Dispatch unreachable and the project last read public: a machine-login or Dispatch sign-in trade refused while its approver's kept full-member answer is within `KeptAnswerTTL`, minted after it, or minted for an approver kept as anything but a full member. Any of these fails the named test, and a subtest missing from the output fails the check. Also, for K's session preservation service, with fixture GitHub profiles broad enough that every profile rule, the service's authentication and the broker's start would pass the request: a GitHub credential released to it for a repository that R13 does not list for K (a repository of an open join, another project's, an owner target, two repositories or no target), from a `github-installations` source, or for a name that is no GitHub profile; such a release through the legacy `github_app` answer or the airlock's proxy, or by a later release of an earlier grant after R13 drops the repository or while it cannot be read; a release while R13's answer for K cannot be read; a release of an admitted repository refused while K is closing or private; another service's release changed by the setting; or a malformed `BROKER_SESSION_PRESERVE_SERVICES` pattern loaded: the matching process case fails. For each release path, the deliberately wrong build skips the preservation limit on that path alone, and the case counts as a control only when the fake GitHub's record shows the installation-token mint for the repository outside K: a refusal by a profile rule, by authentication or at start is not that failure. For cached-proxy-use controls, first obtain a valid token while A is admitted and warm its proxy value cache. Keep the grant, proxy connection, valid token and policy version unchanged. Then withdraw A from the current R13 answer, or make R13 unavailable. The correct code sends no later upstream request using that credential. The wrong build skips only preservation authorization on a cached-use path. The matching assertion must fail on the actual upstream server receiving the request with the held credential. No new mint is required or expected for this control. A startup/authentication error or an unexecuted request is not evidence. The existing mint-scope controls above still require their actual mint observation. Keep an allowed cached-use case that reauthorizes but does not mint again, and an ordinary-service cached-use case that keeps working without preservation-only R13 checks. For each required carried-call cache-miss case, use a separate wrong build that lets the preservation R13 denial end the already-running call. Change only that carried-call R13 handling, not the grant or its other cut conditions. Run both the withdrawn-repository and unreadable-R13 variants. The matching assertion must fail because the actual upstream observes a premature cut before its controlled response completes. Correlate that cut with the original call and its cache-miss release preflight. The fake GitHub must record no additional installation-token mint. A proxy stop, an expired or revoked grant, a changed policy, an inactive watcher, an early-completed call or a missing carry/cache-miss observation is not this control.",
+      "behavior": "Only a project's own identities get a credential that lists it once it is closing, each project's daemon is a broker identity of its own, and the broker trades by the state it read last. Drive the actual broker process's trades, renewals, pod registration, count and fence APIs against the Dispatch process. Own and outside identities, every listed token kind, both replicas, outage states and restart behavior retain their existing assertions. Inspect issued token scope through the real introspection path.",
+      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. A token listing a closing or private project minted or renewed for an identity outside it (one that held a token before closing included, another project's daemon among them); a refusal of the project's daemon or private account; a daemon service that the broker reads as two projects' daemon; a daemon that loses an ability its login has today (enrolling its public pods, which keep every grant of `legion-daemon`, or registering its pods); a private pod of `legion-<key>` that reads a secret of `legion-daemon`; a daemon registering a pod of another key's private accounts. With Dispatch unreachable: a token of a project last read public refused, or minted but not recorded for R2's count (lastReadPublicDuringOutage); a token of a project last read closing minted for an outside identity (lastReadClosingDuringOutage); any token minted before the broker's first read of that project since it started (noReadSinceStart). A results token of a workflow that `BROKER_EXCHANGE_RESULT_WORKFLOWS` lists refused for a closing or private project, unable to record a result there, or answered anything but `403 RESULTS_ONLY_TOKEN` when it reads the project's issue; a full token of a workflow that `BROKER_EXCHANGE_WORKFLOWS` lists minted for a closing project. With Dispatch unreachable and the project last read public: a machine-login or Dispatch sign-in trade refused while its approver's kept full-member answer is within `KeptAnswerTTL`, minted after it, or minted for an approver kept as anything but a full member. Any of these fails the named test, and a subtest missing from the output fails the check.",
       "source": "Verification v39, c-token-gate",
-      "required_controls": [
-        {
-          "id": "cached-use-skips-authorization",
-          "cases": [
-            "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/cachedProxyUseOfRemovedRepositoryDoesNotForward",
-            "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/cachedProxyUseDuringR13OutageDoesNotForward"
-          ],
-          "source": "plan v57 a21 line 1020 and a29 line 1212"
-        },
-        {
-          "id": "carried-withdrawal-cuts-call",
-          "cases": [
-            "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/carriedProxyCallSurvivesRemovedRepositoryOnCacheMiss"
-          ],
-          "source": "plan v57 a21 line 1020; overlay mechanism pending corrected a29"
-        },
-        {
-          "id": "carried-outage-cuts-call",
-          "cases": [
-            "TestTheSessionPreservationServiceIsHeldToItsProjectsRepositories/carriedProxyCallSurvivesR13OutageOnCacheMiss"
-          ],
-          "source": "plan v57 a21 line 1020; overlay mechanism pending corrected a29"
-        }
-      ]
+      "required_controls": []
     },
     {
       "id": "c-switch-barrier",
@@ -226,24 +171,6 @@
       "required_controls": []
     },
     {
-      "id": "c-daemon-features",
-      "executor": "grade",
-      "client": "daemon.sh",
-      "requiredCases": [
-        "TestTheDaemonTurnsOffEachFeatureThatCannotRunPrivate",
-        "TestTheDaemonTurnsOffEachFeatureThatCannotRunPrivate/tmux",
-        "TestTheDaemonTurnsOffEachFeatureThatCannotRunPrivate/dispatchTokenTransition",
-        "TestTheDaemonTurnsOffEachFeatureThatCannotRunPrivate/slackChannels",
-        "TestTheDaemonTurnsOffEachFeatureThatCannotRunPrivate/spendRelay",
-        "TestTheDaemonTurnsOffEachFeatureThatCannotRunPrivate/evalsToken",
-        "TestTheDaemonTurnsOffEachFeatureThatCannotRunPrivate/sharedStoreArm"
-      ],
-      "behavior": "Each feature of the daemon's own that cannot run private (runtime tmux, `dispatchTokenTransition`, Slack channels, the spend relay, the evals token, an experiment arm that names a shared store) is off while the project is closing or private. Start the daemon executable with each affected feature configured on. Drive public, closing and private state. Observe actual external calls, worker-start requests and output. The runtime-tmux case must exercise the executable's actual refusal.",
-      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. Each subtest turns its feature on in the configuration and sets the project closing, then private: the feature reaching a pod, a pod's environment or a run fails that subtest (`sharedStoreArm`: an experiment arm whose overlays name `memory.backend`, `hindsight.apiUrl`, `session.storage` or `session.sql.dsnFile` applied to a role of the project), and a subtest missing from the output fails the check.",
-      "source": "Verification v39, c-daemon-features",
-      "required_controls": []
-    },
-    {
       "id": "c-daemon-envoy-credential",
       "executor": "grade",
       "client": "daemon.sh",
@@ -262,26 +189,6 @@
       "behavior": "The daemon presents on each listener route the credential its last read allows, never the shared bearer after a read of closing or private, and the listener accepts each call in each state. Run the daemon against the real listener and broker. Record the credentials that reach the listener through an external recording proxy without exposing their values. Verify each publish, role read, registration read and stop-delete response and its authorized identity across states and outages.",
       "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. Daemon side: after a read of public, a call that does not present the credential it presents on the base; after a read of closing or private, a publish, role read or registration read that presents the shared bearer or a broker token instead of the platform token, or a clean stop that presents anything but the platform token; before the first read since start, a publish (new work) sent, or a clean stop's read or delete held; a pod of a closing or private project that receives the shared bearer. Listener side: the daemon's recorded request for each route, with the credential the daemon presents in that state, answered 401, 403 or 503 by the listener at the base with the project's view public, then closing or private; or a recorded request that differs from what the daemon sends (its fixture test fails). Any of these fails the named test, and a subtest missing from the output fails the check.",
       "source": "Verification v39, c-daemon-envoy-credential",
-      "required_controls": []
-    },
-    {
-      "id": "c-daemon-output",
-      "executor": "grade",
-      "client": "daemon.sh",
-      "requiredCases": [
-        "TestTheDaemonWritesNoContentWhileItsProjectIsClosingOrPrivate",
-        "TestTheDaemonsOutputFollowsTheStateItReadLast",
-        "TestAnUnrecoveredPanicsReportPassesTheOutputGate",
-        "TestTheDaemonsOutputFollowsTheStateItReadLast/lastReadPublic",
-        "TestTheDaemonsOutputFollowsTheStateItReadLast/lastReadClosingOrPrivate",
-        "TestTheDaemonsOutputFollowsTheStateItReadLast/noReadSinceStart",
-        "TestTheDaemonsOutputFollowsTheStateItReadLast/failedReadWhilePipeFull",
-        "TestTheDaemonsOutputFollowsTheStateItReadLast/stopWhilePipeFull",
-        "TestTheDaemonsOutputFollowsTheStateItReadLast/stopDuringStoreOutage"
-      ],
-      "behavior": "The daemon's output, a panic's report included, follows the state it read last, and a held line is written whole or as identifiers by the next read, never lost. Drive real daemon child output, state reads, store writes and shutdown. Read process output and durable rows. Exercise full-pipe recovery, failed inserts, no-read startup, panic output, normal stop and persistent store outage with no lost required line or leaked content.",
-      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. Running work's output carries a sentinel content string. lastReadPublic: during an outage after a read of public, the sentinel not written at once fails. lastReadClosingOrPrivate: the sentinel in the output before the next read, in the output after a next read of closing or private, or missing whole after a next read of public, fails. noReadSinceStart: the sentinel in the output before the first read, or a held line lost, fails. While the state reads closing or private, the sentinel in the output fails. An unrecovered panic in the daemon's child whose value carries the sentinel: the sentinel on the parent's standard error after a read of closing or private or before the first read, or the panic's report missing after a read of public, fails.",
-      "source": "Verification v39, c-daemon-output",
       "required_controls": []
     },
     {
@@ -350,18 +257,6 @@
       "required_controls": []
     },
     {
-      "id": "c-bucket-grant",
-      "executor": "builds",
-      "client": "listener.sh",
-      "requiredCases": [
-        "TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone"
-      ],
-      "behavior": "Only the identities the deployment names for it, the operators' infrastructure, may watch the bucket, and the grant reads nothing more. The test gives the grant to fixture identities, as `natscallout/jsread_test.go` injects `settings.Services`. Run the broker's actual NATS auth callout with the run's NATS process. Connect each declared kind and assert the allowed and refused bucket operations through the network, using the actual grants and the custom inbox. Keep the complete kind inventory and unrelated-operation refusals.",
-      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. A grant of the bucket to a daemon, a session, a project's pod or the edge listener, or a bucket grant that admits more than a watch of that one bucket and a subscribe on the kind's own reply inbox prefix (`_INBOX.>` among them): the matching process case fails.",
-      "source": "Verification v39, c-bucket-grant",
-      "required_controls": []
-    },
-    {
       "id": "c-bucket-exists",
       "executor": "builds",
       "client": "listener.sh",
@@ -415,91 +310,6 @@
       "required_controls": []
     },
     {
-      "id": "c-repositories-route",
-      "executor": "builds",
-      "client": "dispatch.sh",
-      "requiredCases": [
-        "TestTheRepositoriesRouteAnswersWhatTheBrokerReads",
-        "TestOnlyAccessAccountsReadTheRepositoriesRoute",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/defaultAlwaysListed",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/openJoinListedFromItsRequest",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/leftRepositoryStillListed",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/renamedRepositoryListedUnderBothNames",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/sortedEachOnce",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/publicProjectAsBefore",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/repositoryIdsBesideEachName",
-        "TestTheRepositoriesRouteOfAClosingOrPrivateProject/brokerReadsEachIdBesideItsName"
-      ],
-      "behavior": "Dispatch serves the repositories route that the broker reads, to the access accounts alone. For a closing or private project it lists the fenced repositories of R2. Beside the names, it gives the GitHub ids that Dispatch recorded, and the broker reads them. Read the real access-account route over HTTP through production authorization. Exercise public and fenced sets, ids, duplicates, sorting and the actual broker client decoder against that server. The decoder is a client, not a substitute server.",
-      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. An answer that the broker's own `projectrepos.Client` refuses (a key missing, added, repeated or in another case; a repository unsorted or repeated; `null` for none), or a 200 to a caller outside `DISPATCH_ACCESS_ACCOUNTS`: the matching process case fails. For a public project: a repository that no issue of the project resolves to, or one that an issue resolves to left out: the matching process case fails. For a closing or private project: an answer other than exactly the sorted, deduplicated union of every repository that has been a member since the closing began, the default included, and each repository of an open join, a repository that left or the old and new names of a renamed one among them: the matching process case fails. For a closing or private project: a `repository_ids` key missing, or an entry whose name, order or id differs from R2's record, or a broker whose `projectrepos.Client` refuses that answer or loses an id: the matching process case fails. A public project's answer with a `repository_ids` key: the matching process case fails.",
-      "source": "Verification v39, c-repositories-route",
-      "required_controls": []
-    },
-    {
-      "id": "c-held-issues-route",
-      "executor": "builds",
-      "client": "dispatch.sh",
-      "requiredCases": [
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor",
-        "TestOnlyAccessAccountsReadTheHeldIssuesRoute",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/parentlessPublicIssueNotHeld",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/publicChildOfAHiddenPrivateParentHeld",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/publicDescendantHeldAtEveryDepth",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/neverReadIssueHeldOnItsFirstRead",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/closingAncestorHeld",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/loopOrDepthCapHeld",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/closingOrPrivateProjectListsEveryIssue",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/answerNamesTheAskedProjectsKeysAlone",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/ordinaryReaderStillReadsTheParentAsNull",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/returnToPublicReleasesTheHold",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/allPublicAnswersEmpty",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/allPublicLoopOrDepthCapNotHeld",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/failedReadIs503AndListsNothing",
-        "TestTheHeldIssuesRouteNamesEveryIssueUnderAClosingOrPrivateAncestor/failureAfterTheReadBeganIs503AndListsNothing"
-      ],
-      "behavior": "Dispatch tells the access accounts which issues of a project a copier must hold, by keys of that project alone, live at each read. Read the real access-account endpoint over HTTP. Seed public roots, hidden ancestry, descendants, loops and depth boundaries. Fail the SQL connection before and during row streaming through an external PostgreSQL proxy. Require the actual 503 response without a partial or empty successful answer.",
-      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. An issue of the asked project that is held left out: a public child of a hidden private parent, a public descendant of it at any depth, a child of a closing project's issue, an issue never read before, or, while another project is closing or private, an issue whose chain loops or passes the depth cap. A parentless public issue held. A key of another project, or any title, text, field or count of a closing or private project's issue, in the answer. A closing or private project's answer that leaves out one of its issues. An issue still held after the return to public. A 200 to a caller outside `DISPATCH_ACCESS_ACCOUNTS`. An ordinary reader that now reads the hidden parent, or reads anything other than `null` for it. A read that fails, before or after it has begun to read the chains or the projects' states, answered otherwise than `503` with no `held_issues`: a `200`, an empty list or a partial list among them. An answer other than `[]`, or any other change, in an all-public deployment, an issue whose chain loops or passes the depth cap there among them: the matching process case fails.",
-      "source": "Verification v39, c-held-issues-route",
-      "required_controls": []
-    },
-    {
-      "id": "c-admitted-repositories-route",
-      "executor": "builds",
-      "client": "dispatch.sh",
-      "requiredCases": [
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone",
-        "TestOnlyAccessAccountsReadTheAdmittedRepositoriesRoute",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/sharedWatchWithoutAccessAccountEntry",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/privateReaderOwnKey",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/privateReaderForeignPublicKeyRefused",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/privateReaderForeignPrivateKeyRefused",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/otherCorrectlyAuthenticatedConfirmerRefused",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/claimedStopperNameRefused",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/brokerServiceNameDoesNotImpersonateProjectedCaller",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/sharedWatchGetsNoOtherAccessRoute",
-        "TestTheAdmittedRouteUsesOnlyItsDeclaredCallerPermissions/sharedWatchRefusedDuringUnreadableRepositoryRead",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/publicProjectAnswersAsR7",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/closingProjectListsMembersAndDefault",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/privateProjectListsAdmittedRepositories",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/openJoinNotListed",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/readyJoinListedOnceAWriteMakesItAMember",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/leftRepositoryStillListed",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/renamedRepositoryListedUnderBothNames",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/returnToPublicAnswersAsR7",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/answerHoldsTheTwoKeysAlone",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/failedReadIs503AndListsNothing",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/failureAfterTheReadBeganIs503AndListsNothing",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/allPublicAnswersAsR7",
-        "TestTheAdmittedRepositoriesRouteListsAdmittedRepositoriesAlone/r7AnswerUnchanged"
-      ],
-      "behavior": "Dispatch tells the access accounts which repositories a project has admitted, so the broker can hold a session preservation service to them. Read the route through the Dispatch process with real access-account credentials, the actual configured shared-watch projected credential, private readers' own projected credentials and an ordinary caller. Keep the shared watch outside the access-account list. Exercise a correctly authenticated different confirmer with no access entry and require R13 refusal. The legacy case label `TestOnlyAccessAccountsReadTheAdmittedRepositoriesRoute` now checks the complete caller list stated in R13, not access accounts alone. Drive closing, joins, a ready join and the write that uses it, a left repository, a rename and the return to public through the real routes, and fail the SQL connection before and during the read through an external PostgreSQL proxy. Require the actual `503` without an empty or partial `200` for each allowed caller. Wrong-build controls that accept any confirmer or a caller-supplied stopper name must fail on actual data returned to that caller.",
-      "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. A closing or private project's answer that lists a repository that only an open join names, or that leaves out an admitted repository: a member, the default, a repository that left, or either name of a renamed one. A ready join's repository listed before a write makes it a member. A public project's answer, or the answer after the return to public, that differs from R7's. A key other than `project` and `repositories`, a list out of order, or a name twice. A 200 to a caller who is neither an access account, the directly verified configured `session-watch` confirmer, nor a directly verified R14 reader of the asked key. A grant from any other confirmer entry, from a claimed stopper name or from a broker token matching the service name also fails. A read that fails, before or after it has begun, answered otherwise than `503` with no `repositories`: a `200`, an empty list or a partial list among them. R7's answer changed in any state, or any change in an all-public deployment: the matching process case fails. A wrong build that gives the shared-watch subject R7, R12, the access answer, another access route or a non-GET method must fail the corresponding route-boundary assertion on actual HTTP success, not an unrelated authentication or startup failure.",
-      "source": "Verification v39, c-admitted-repositories-route",
-      "required_controls": []
-    },
-    {
       "id": "c-listener-text-reads",
       "executor": "builds",
       "client": "listener.sh",
@@ -523,80 +333,6 @@
       "behavior": "The listener gives a caller not scoped to a closing or private project no title or directory of its sessions, on every read that answers text. Use the actual listener executable and verified broker credentials for every role, session, registration, filter and capability-refusal read. Lose the real source connection for unknown-view cases. Check scoped and public controls, identifiers, sentinel absence and rejection of matching hidden filters.",
       "negative_control": "Run the following deliberately wrong behavior through the same process surface. A startup or compilation failure is not this negative control. A session of a closing or private project carries a title sentinel and a directory sentinel. Read through the shared bearer and through another project's daemon principal: either sentinel in any answer of the role read, the session list, the full or the stopped registration view; a title or directory filter that matches on a sentinel; or `?view=registration` losing an identifier. With the listener's view of the bucket unable to tell the project (before its first answer, and after it has lost the hub), read through the shared bearer: either sentinel in an answer, or a filter that matches on one. Read through the project's broker token or its own daemon's principal, or of a session of a project the view reads public: a sentinel missing where `main` answers it. Any of these fails its subtest, and a subtest missing from the output fails the check.",
       "source": "Verification v39, c-listener-text-reads",
-      "required_controls": []
-    },
-    {
-      "id": "c-private-watch-reads",
-      "executor": "builds",
-      "client": "dispatch.sh",
-      "requiredCases": [
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownPublicV1",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownClosingV1",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownPrivateV1",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownReturnToPublicV1",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownPublicV2",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownClosingV2",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownPrivateV2",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownReturnToPublicV2",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/transitionTimesAndConfirmationsAreCurrent",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/returnPublicAnswerOmitsAdmittedList",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/admittedListExcludesOpenJoins",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/otherPrivateProjectRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/otherPublicProjectRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/otherKeyRefusedBeforeProjectRead",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/closingConfirmationRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/returnConfirmationRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/projectMutationRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/otherReadsRefusedWithoutGenericFallback",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/otherAccessAndRepositoryRoutesRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/unlistedSubjectCannotReadPrivateK",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/brokerTokenWithoutKDoesNotGetReaderPermission",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/sharedBearerDoesNotGetReaderPermission",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/exactSubjectNotNamespacePrefixOrCase",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/headAndWriteMethodsRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/wildcardEntryRefusesStart",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownR13WhilePublic",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownR13WhileClosing",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/ownR13WhilePrivate",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/freshR13AfterPublicReturn",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/foreignPublicR13RefusedBeforeRead",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/foreignPrivateR13RefusedBeforeRead",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/brokerTokenListingKDoesNotGainR13Permission",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/wrongIssuerRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/wrongAudienceRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/expiredTokenRefused",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/malformedEntryRefusesStart",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/duplicateSubjectRefusesStart",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/defaultAccountRefusesStart",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/unsetSettingAddsNoPermission",
-        "TestAPrivateSessionWatchReadsOnlyItsProjectsPrivacy/otherCallersUnchanged"
-      ],
-      "behavior": "Use the actual switch-harness Dispatch process, real PostgreSQL and the fixture issuer's signed projected tokens. Configure two projects, one mapped watch and existing authorized callers. Drive the privacy transitions through real routes. Read both privacy API versions with the watch's direct token. Check current transition fields in every state, the admitted-only list while closing/private, and the public response's omission of that list after return. Read R13 with the same projected token in each state and after restart. For former A and current B after return, the direct R13 response must list B and not A. The integration check below proves the real watch consumes it. Exercise other public and private keys on both API versions. Record database-proxy traffic to prove a rejected key causes no project read. Use a correctly signed, unexpired same-issuer, same-audience token for another account of the watch's namespace as the unlisted-subject control. It must receive the non-reader `404` on private K with no K data. Send otherwise valid closing and return confirmations, project writes, ordinary reads, R7 and other repository reads with the mapped token and require their refusal. Include HEAD and other methods. Use a valid broker token that does not list private K, and the shared bearer, for the credential-kind cases. Neither gains the mapped projected reader permission. Do not demand refusal of an independently authorized K-listed broker token. Existing broker permissions do not change. Keep the watch outside the access-account and confirmer lists. Use the existing caller controls to prove those permissions did not change. Run in `builds`, with no user-namespace workload.",
-      "negative_control": "Run deliberately wrong authorization through the same Dispatch process and real token verifier. A correctly signed mapped watch token that cannot read its own key on any of the three supported GETs, in any state, fails the matching positive assertion. For the confidentiality control, make that identity pass the generic public viewer or another key's privacy authorization. Also make a wrong build authorize another public or private key on R13, or read that key's project data before refusing it. The foreign-key R13 assertion must fail on the database proxy's observed read for that request, even if the final HTTP response is `404`. The matching assertion must fail on an actual foreign answer or an observed foreign-project database read, not on authentication, startup or a malformed request. For the exact-identity control, deliberately match a different same-namespace account, a subject prefix or a subject with different letter case. Use correctly signed, unexpired projected tokens for the configured issuer and audience. The matching assertion must fail on an actual answer for private K. For the credential-kind control, deliberately treat a valid broker token that does not list private K, or a shared bearer, as the configured projected reader. The assertion must fail on an actual private-K answer, not a token verification error. For the write control, make a privacy-reader entry authorize a correctly formed closing or return confirmation. Require the assertion to fail on the HTTP success or recorded transition mutation. Do not count a refusal from some other missing permission as this control. A wrong answer that includes a pending-join repository as admitted, loses an admitted repository or transition field, or changes public answer shape fails its matching assertion. A malformed, wildcard, duplicate-subject or default-account entry accepted at start fails its configuration case. Existing callers and unset-setting behavior must stay unchanged. Missing or skipped cases fail the run.",
-      "source": "Verification v39, c-private-watch-reads",
-      "required_controls": []
-    },
-    {
-      "id": "c-return-destination-integration",
-      "executor": "paired-ci",
-      "client": "return.sh",
-      "requiredCases": [
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/cachedAIsNotRetriedAfterReturnAndRestart",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/sharedClosingWatchReadsR13AsItsOwnSubject",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateReturnWatchReadsR13AsItsOwnSubject",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/publicNamespacePreservationJobIsRestricted",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/privateNamespacePreservationJobIsRestricted",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/unreadableListKeepsWork",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/emptyListKeepsWork",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/membershipChangeAfterSelectionCausesFreshRead",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/successfulPushPrecedesDiskDeletion",
-        "TestTheActualWatchUsesCurrentDestinationsForEverySave/returnCompletesWithCurrentBAndNoWorkLoss"
-      ],
-      "behavior": "Run through deployment repository's `.github/workflows/unit-tests.yaml`, shard 1 integration layer, on the related work's pull request carrying `group-only-on-pr`. Its implementer maintains that existing label for the proof. Require the step `Whether this run runs the integration tests` to answer true and require the actual tagged consumer execution. A false decision or green unit-only run is no result. If the label is absent, request it from the related work's implementer. Its Verification document must name the same label and input. Its new integration consumer reads `sessions/testdata/project-privacy-head.json` (`legion_head`), clones public `cybermonklabs/legion` at that full pushed SHA, and invokes this check's exact command from the cloned checkout. Reuse the related work's actual `c-watches` preservation scene rather than a second implementation. This issue's driver starts the switch-harness Dispatch and broker built from this issue's exact head. The same CI run builds and locally loads the sessions image from its exact deployment repository source tree with the existing sessions image recipe. `PRIVACY_E2E_PRIVATE_WATCH_IMAGE` may be that same-job local image's immutable ID, with `PRIVACY_E2E_PRIVATE_WATCH_REVISION` set to its actual source revision. It contains the real shared watch, private watch, preservation command and store fence. Record the image ID, running image IDs, source revision, deployment repository pull-request head and tested base/merge tree, this issue's cloned head and base, commands and rendered identities. No published registry digest or merged the related work build is required. No fixture implements a watch's choice, preservation, drain or return completion. Use the scene's real kube-apiserver admission, pinned agent-sandbox controller and CRD, rendered namespace policies, real projected ServiceAccount tokens, PostgreSQL stores and real Git origins. Remove previously admitted repository A, make B current, return to public, and restart the private watch. Its own projected R13 request must discover B. The actual broker must refuse A and permit B through the actual return Job's restricted preservation identity. The save must reach B's test origin before disk deletion, and the return must complete with every fixture write preserved. Exercise the corresponding shared-watch closing save with its own subject and public-namespace Job. Record the same physical scene once with both source heads, and record this issue's check at this issue's tested head. A sibling's result line alone proves nothing here. After a relevant push to this issue, the role needing proof sends the new SHA to the related work's implementer, which updates the data-only input and pushes its pull request. Its normal synchronization event runs the paired inputs. The the related work tester records this check at the cloned Legion head and links that exact CI job. See the spec's integration-order Design paragraphs.",
-      "negative_control": "Run the same actual watch processes with narrowly scoped wrong builds. A watch that restores the old ConfigMap list after return or restart and repeatedly selects A must fail the current-B completion assertion after the real broker refuses A. A watch that uses an access-account credential, borrows the other watch's token, skips a fresh R13 read after membership refusal or after restart, deletes a disk before its successful push, or continues from an unreadable or empty list must fail the matching actual HTTP, broker, Git-origin or Kubernetes assertion. A preservation Job not enrolled as the restricted service must fail the identity/scope assertion even if its push succeeds. Build, startup, authentication and controller-setup errors are not negative-control evidence. No missing, skipped or simulated watch case counts.",
-      "source": "Verification v39, c-return-destination-integration",
       "required_controls": []
     }
   ]

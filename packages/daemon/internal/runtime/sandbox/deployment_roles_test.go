@@ -301,10 +301,10 @@ func TestAPodsLogAndBoundCountItsDeploymentsRoles(t *testing.T) {
 func TestAnOperatorVolumeMayNotTakeADeploymentRolesVolumeName(t *testing.T) {
 	t.Parallel()
 	pod := Pod{Volumes: []corev1.Volume{{Name: "launcher-checker", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
-	if err := CheckPod("runtime.kubernetes.pod", pod, append(slices.Clone(claim.Roles), "checker"), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); !refusalNaming(err, podVolumeField, "launcher-checker") {
+	if err := CheckPod(pod, append(slices.Clone(claim.Roles), "checker"), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); !refusalNaming(err, podVolumeField, "launcher-checker") {
 		t.Errorf("CheckPod with the checker among the roles = %v, want a refusal naming %s launcher-checker", err, podVolumeField)
 	}
-	if err := CheckPod("runtime.kubernetes.pod", pod, claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
+	if err := CheckPod(pod, claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
 		t.Errorf("CheckPod with no checker among the roles = %v, want no refusal", err)
 	}
 }

@@ -15,7 +15,6 @@ import (
 	"authelia.com/provider/oauth2"
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -24,16 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// The identities the gate's tests trade as, beside the exchange fixture's own. gatePlacements is
-// BROKER_PRIVATE_PLACEMENT_NAMESPACES as the deployment sets it, so legion-acme and
-// legion-acme-sessions are ACME's private placement; privatePodAccount and privateSessionsAccount
-// are an account of each, listed for ACME and its person with no fixed session, as a private pod's
-// account is; otherPlacementAccount is an account of OTHER's private placement whose entry names
-// ACME, an account of another namespace than ACME's. The job entries are one of each setting: a
-// pod account named for ACME alone, and for each of the three settings a public list that names
-// ACME and one that names no project.
+// The identities the gate's tests trade as, beside the exchange fixture's own. The job entries
+// are one of each setting: a pod account named for ACME alone, and for each of the three settings
+// a public list that names ACME and one that names no project.
 const (
-	gatePlacements         = "legion-{key} legion-{key}-sessions"
 	privatePodAccount      = "system:serviceaccount:legion-acme:legion-worker"
 	privateSessionsAccount = "system:serviceaccount:legion-acme-sessions:legion-session"
 	otherPlacementAccount  = "system:serviceaccount:legion-other:legion-worker"
@@ -51,7 +44,7 @@ const (
 
 // newGateFixture is a sign-in fixture whose exchange lists every kind of identity the gate's
 // inventory trades as (gateKinds): the exchange fixture's pod, daemon, workflow and result entries,
-// ACME's private placement and OTHER's, the job entries above, the sign-in fixture's fleet and
+// pod accounts in other namespaces, the job entries above, the sign-in fixture's fleet and
 // pinnedMachine's, which names ACME and its person; with the gate's settings (gateSettings).
 // adjust is applied to the configuration last, so a test gives it its reader of Dispatch.
 func newGateFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
@@ -85,21 +78,15 @@ func newGateFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
 	})
 }
 
-// gateSettings are the settings every gate fixture's broker runs with, a replica's too: ACME's
-// private placement read from gatePlacements, the Dispatch sign-in served and the airlock a result
-// entry's run is granted a placeholder for.
+// gateSettings are the settings every gate fixture's broker runs with, a replica's too: the
+// Dispatch sign-in served and the airlock a result entry's run is granted a placeholder for.
 func gateSettings(t *testing.T, c *oauth.Config) {
 	t.Helper()
-	placements, err := exchange.ParsePrivatePlacements(gatePlacements)
-	if err != nil {
-		t.Fatal(err)
-	}
 	c.DispatchSignIn = true
 	c.Airlock = &oauth.AirlockSettings{
 		ProxyURL: airlockProxyURL, ProxyRoots: func() string { return airlockRoots },
 		ResultHosts: []string{resultsHost}, EntryDigest: resultsEntryDigest,
 	}
-	c.Exchange.PrivatePlacements = placements
 }
 
 // gateAnswer is what one trade of the gate's inventory was answered: the token it minted, or the
@@ -173,9 +160,9 @@ var gateRuns atomic.Int64
 // written here or in gateListsNoProject.
 var gateKinds = []gateKind{
 	podKind("daemon", "pod-entry", true, daemonAccount, ""),
-	podKind("privatePlacement", "pod-entry", true, privatePodAccount, "acme-private-worker"),
-	podKind("privateSessions", "pod-entry", true, privateSessionsAccount, "acme-private-session"),
-	{name: "resultsWorkflow", stands: "result", own: true, start: func(t *testing.T, f *signInFixture) func(t *testing.T) gateAnswer {
+	podKind("privatePlacement", "pod-entry", false, privatePodAccount, "acme-private-worker"),
+	podKind("privateSessions", "pod-entry", false, privateSessionsAccount, "acme-private-session"),
+	{name: "resultsWorkflow", stands: "result", start: func(t *testing.T, f *signInFixture) func(t *testing.T) gateAnswer {
 		key := newKey(t)
 		return func(t *testing.T) gateAnswer {
 			answer := answerOf(f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, strconv.FormatInt(gateRuns.Add(1), 10))), key))
@@ -319,8 +306,7 @@ func storedOwnProject(t *testing.T, f *signInFixture, token string) string {
 
 // TestTheBrokerIssuesAClosingProjectsTokenToItsOwnIdentitiesAlone holds R1 over the inventory
 // (gateKinds): while Dispatch answers ACME public every kind mints a token that lists it, and each
-// of ACME's own identities, its daemon, the two accounts of its private placement and its results
-// workflow's token, mints one in each state and records ACME as its own project; while Dispatch
+// of ACME's own identities mints one in each state and records ACME as its own project; while Dispatch
 // answers ACME closing or private, each outside kind is refused invalid_target naming ACME and
 // stores nothing. The public-scope job token that lists ACME, of the Kubernetes, workflow and VM
 // job settings, is refused in closing and private, and so is its renewal once ACME closes; the
@@ -357,8 +343,8 @@ func TestTheBrokerIssuesAClosingProjectsTokenToItsOwnIdentitiesAlone(t *testing.
 				own = append(own, kind.name)
 			}
 		}
-		if want := []string{"daemon", "privatePlacement", "privateSessions", "resultsWorkflow"}; !slices.Equal(own, want) {
-			t.Errorf("the inventory's own identities are %v, want %v: R1's daemon, the accounts of the private placement and, for results alone, the results workflow", own, want)
+		if want := []string{"daemon"}; !slices.Equal(own, want) {
+			t.Errorf("the inventory's own identities are %v, want %v", own, want)
 		}
 	})
 
@@ -463,8 +449,7 @@ func TestTheBrokerRenewsNoClosingProjectsTokenForAnOutsideIdentity(t *testing.T)
 
 // TestAFullWorkflowTokenOfAClosingProjectIsRefused holds R1's last paragraph: while ACME is
 // closing, and while it is private, a full token of a workflow BROKER_EXCHANGE_WORKFLOWS lists for
-// ACME is refused invalid_target naming ACME, while the results token of its results workflow
-// mints, recording ACME as its own project.
+// ACME is refused invalid_target naming ACME, and so is its results workflow's token.
 func TestAFullWorkflowTokenOfAClosingProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
@@ -474,7 +459,7 @@ func TestAFullWorkflowTokenOfAClosingProjectIsRefused(t *testing.T) {
 		t.Run(state.name, func(t *testing.T) {
 			setState(access, state)
 			requireClosedRefusal(t, full(t), "a full workflow token while "+project+" is "+state.name)
-			requireMinted(t, f, results(t), []string{project}, project, "the results workflow's token while "+project+" is "+state.name)
+			requireClosedRefusal(t, results(t), "the results workflow's token while "+project+" is "+state.name)
 		})
 	}
 }
@@ -526,8 +511,7 @@ func TestTheCountReadsEveryKindOfToken(t *testing.T) {
 	}
 }
 
-// TestTheIntrospectionAnswerCarriesNoOwnProject: the token of ACME's daemon and its results token
-// each store ACME as their own project, and the introspection answer of neither carries the
+// TestTheIntrospectionAnswerCarriesNoOwnProject: the introspection answer carries no own_project
 // claim, in its fields or in its JSON, so it reaches no resource server.
 func TestTheIntrospectionAnswerCarriesNoOwnProject(t *testing.T) {
 	t.Parallel()
@@ -541,7 +525,11 @@ func TestTheIntrospectionAnswerCarriesNoOwnProject(t *testing.T) {
 	for _, name := range []string{"daemon", "resultsWorkflow"} {
 		t.Run(name, func(t *testing.T) {
 			answer := kindNamed(t, name).start(t, f)(t)
-			requireMinted(t, f, answer, []string{project}, project, name)
+			own := ""
+			if name == "daemon" {
+				own = project
+			}
+			requireMinted(t, f, answer, []string{project}, own, name)
 			raw, err := json.Marshal(f.introspected(t, answer.token))
 			if err != nil {
 				t.Fatal(err)

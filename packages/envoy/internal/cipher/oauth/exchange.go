@@ -201,11 +201,6 @@ type ExchangeConfig struct {
 	// again (hold.Gate.Decide), built on the Dispatch client Projects is, so the two share one
 	// cache of person answers. Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
-	// PrivatePlacements is BROKER_PRIVATE_PLACEMENT_NAMESPACES: each project's private-placement
-	// namespaces, whose Kubernetes accounts are the project's own identities where their entry
-	// gives their tokens that project alone (ownProject). The zero value names none, so a
-	// project's daemon and its results workflow are its only own identities.
-	PrivatePlacements exchange.PrivatePlacements
 }
 
 // validate refuses a configuration the exchange could not serve: a configured type that mints a
@@ -1513,7 +1508,7 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 // identity outside the project: invalid_target naming the project, and nothing of the rest of the
 // trade, since a list an entry fixes is refused whole and never cut.
 func projectClosed(project string) error {
-	return oauth2.ErrInvalidTarget.WithHintf("The token names the project %s, which is private or turning private, and only the project's own identities get a token that lists it: its daemon, the accounts of its private placement and, for its results alone, its results workflow.", project)
+	return oauth2.ErrInvalidTarget.WithHintf("The token names the project %s, which is private or turning private, and only the project's daemon gets a token that lists it.", project)
 }
 
 // projectFenced is the refusal of a token that lists a project whose closing state this broker

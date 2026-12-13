@@ -1,8 +1,0 @@
-{
-  "status": 400,
-  "code": "CLOSING_CONFIRMATION_INPUT",
-  "body": {
-    "code": "CLOSING_CONFIRMATION_INPUT",
-    "error": "resources must be a whole number from 0 to 2147483647"
-  }
-}

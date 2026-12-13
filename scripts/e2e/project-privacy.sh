@@ -6,11 +6,10 @@
 # checkout is not enough); bash, git, bun with this repository's node_modules and go; and a TMPDIR
 # and evidence directory outside the checkout. Its component clients start the run's own
 # PostgreSQL databases, natsd, cmd/cipherd broker, switchharness-tagged Dispatch, listener and
-# legion daemon, and generate every fixture credential in the run. The six c-daemon-* checks and
-# c-all-public run in a grade Job whose launchers can create new user, mount and IPC namespaces,
-# the other standalone checks in a builds Job, and c-return-destination-integration only in the
-# deployment repository's paired-head integration CI with the consumer-prepared
-# PRIVACY_E2E_SCENE_DIR. Its row in .github/e2e-scripts.json is therefore under `elsewhere`.
+# legion daemon, and generate every fixture credential in the run. The c-daemon-* checks and
+# c-all-public run in a grade Job whose launchers can create new user, mount and IPC namespaces;
+# the other checks run in a builds Job.
+# Its row in .github/e2e-scripts.json is therefore under `elsewhere`.
 set -euo pipefail
 root=$(realpath "$(dirname "${BASH_SOURCE[0]}")/../..")
 if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
