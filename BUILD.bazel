@@ -84,6 +84,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The checkout marker oci_archive (bazel/oci/defs.bzl) finds the real checkout through, as
+# bazel/sh/checkout.sh finds it through //:bazel_pins: an implicit attribute of the rule, so its
+# visibility is checked from the package that defines the rule.
+exports_files(
+    [".bazelrc"],
+    visibility = ["//bazel/oci:__pkg__"],
+)
+
 # The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
 # `go run` itself holds them beside the go_srcs of what it builds (bazel/go/srcs.bzl).
 filegroup(
