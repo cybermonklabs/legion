@@ -4505,6 +4505,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
+	var streamPoint func(context.Context) (intake.StreamPoint, error)
 	var architectStalls architectStallReader
 	var stateRun string
 	var catchUps *catchUpPacing
@@ -4531,6 +4532,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
+		streamPoint = workflow.streamAt
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
 		// A replay applies a stored message through the handlers a live delivery runs, on the
@@ -4569,6 +4571,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Ready:                ready.serving,
 		Supervisor:           s.supervisor,
 		AwaitStream:          s.awaitStream,
+		StreamPoint:          streamPoint,
 		PodUpdateRounds:      s.podUpdateRoundsView,
 		RequestPodUpdate:     s.requestPodUpdate,
 		BootTokens:           s.tokens,

@@ -182,19 +182,31 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 
 // consumerRun is what consumeMessage reads beside the message: the consumers' spec, the
 // repositories GitHub intake hears now, the decoder's index of the pull requests the issues link
-// (linkIndex), the pool, how long the stream keeps a message (its MaxAge, 0 for ever), the issue
-// names the consumer read (issueNames), the open failures of the consumers made again in this boot
-// (remadeFailures), and the checks settlements whose drop the consumer logged
-// (droppedSettlements).
+// (linkIndex), the pool, how long the stream keeps a message (its MaxAge, 0 for ever), when the
+// stream was created (a kept fact's stream position, kept.go), the issue names the consumer read
+// (issueNames), the open failures of the consumers made again in this boot (remadeFailures), and
+// the checks settlements whose drop the consumer logged (droppedSettlements).
 type consumerRun struct {
 	spec         ConsumerSpec
 	repositories []ghrepo.Repository
 	links        *linkIndex
 	pool         store.TxPool
 	maxAge       time.Duration
+	created      time.Time
 	names        *issueNames
 	remade       *remadeFailures
 	dropped      *droppedSettlements
+}
+
+// streamMessage is what the keep and the recording read of a delivery (kept.go): its stream
+// position on the stream the consumer opened, and the consumer's clock as it handles it. Metadata
+// that did not parse carries none.
+func (r consumerRun) streamMessage(ctx context.Context, metadata *jetstream.MsgMetadata) context.Context {
+	if metadata == nil {
+		return ctx
+	}
+	return withStreamMessage(ctx, streamMessage{project: r.spec.Project, point: StreamPoint{Created: r.created, Seq: metadata.Sequence.Stream},
+		renames: r.spec.Renames, at: r.spec.Now()})
 }
 
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with

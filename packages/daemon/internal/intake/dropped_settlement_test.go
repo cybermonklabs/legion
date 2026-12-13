@@ -256,25 +256,18 @@ func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
 	}
 }
 
-// A checks settlement of a pull request the daemon does not record is acknowledged with no
-// transaction, as before, and the consumer logs one INFO line for it, the one the workflow writes
-// for a settlement no recorded pull request matches (NoRecordedPullRequestLine), naming the
-// repository, the number, and the settlement's head, generation and snapshot. The same
-// settlement delivered three times writes the one line and takes no transaction each time;
-// another settlement of the same head, at a new generation, writes a line of its own.
+// A checks settlement of a pull request the daemon does not record is kept for the path that
+// records the pull request (kept.go), in one fact transaction that writes its mark and its kept row
+// and runs no handler, with no read of GitHub, and it is acknowledged; it is no longer dropped, so
+// the consumer writes no NoRecordedPullRequestLine for it. The same settlement delivered three times
+// is kept once, its next two deliveries answered as already applied; another settlement of the same
+// head, at a new generation, is kept beside it.
 //
-// Negative control: at ac57d598 such a settlement is acknowledged with a DEBUG line alone.
-func TestAConsumedSettlementOfAnUnrecordedPullRequestLogsOneLine(t *testing.T) {
+// Negative control: at main 49c6a355 such a settlement is acknowledged with no transaction and the
+// INFO drop line, and nothing is kept.
+func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	locks := &factLocks{}
-	traced := pool.Config().Copy()
-	traced.ConnConfig.Tracer = locks
-	counted, err := pgxpool.NewWithConfig(context.Background(), traced)
-	if err != nil {
-		t.Fatalf("open the counted pool: %v", err)
-	}
-	t.Cleanup(counted.Close)
 	logs := &lockedBuffer{}
 	ctx, spec, names, dropped := dropConsumer(t, logs)
 	settlement := func(generation int) map[string]any {
@@ -285,33 +278,39 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestLogsOneLine(t *testing.T) {
 	var acks atomic.Int64
 	message := settlementDelivery(t, "checks-unrecorded", settlement(3), &acks)
 	for delivery := 1; delivery <= 3; delivery++ {
-		if !consumeDropped(ctx, message, spec, counted, names, dropped) {
+		if !consumeDropped(ctx, message, spec, pool, names, dropped) {
 			t.Fatalf("delivery %d was not handled, want it acknowledged; the consumer's log:\n%s", delivery, logs)
 		}
 		if got := acks.Load(); got != int64(delivery) {
 			t.Fatalf("after delivery %d the message was acknowledged %d times, want once for each delivery", delivery, got)
 		}
 	}
-	if got := strings.Count(logs.String(), NoRecordedPullRequestLine); got != 1 {
-		t.Fatalf("%d lines for the settlement delivered three times, want 1:\n%s", got, logs)
+	if kept := keptSettlements(t, pool); kept != 1 {
+		t.Fatalf("%d kept settlements after the settlement was delivered three times, want 1:\n%s", kept, logs)
 	}
-	requireLogLine(t, logs, "level=INFO", `msg="`+NoRecordedPullRequestLine+`"`, "repo=sjawhar/legion", "number=42", " head="+statusesHead,
-		"generation=3", "snapshot=snapshot-3", "subject="+statusesSubject)
-
 	next := settlementDelivery(t, "checks-unrecorded-next", settlement(4), &acks)
-	if !consumeDropped(ctx, next, spec, counted, names, dropped) {
+	if !consumeDropped(ctx, next, spec, pool, names, dropped) {
 		t.Fatalf("the next settlement was not handled, want it acknowledged; the consumer's log:\n%s", logs)
 	}
-	if got := strings.Count(logs.String(), NoRecordedPullRequestLine); got != 2 {
-		t.Fatalf("%d lines after the head's next settlement, want 2:\n%s", got, logs)
+	if kept := keptSettlements(t, pool); kept != 2 {
+		t.Fatalf("%d kept settlements after the head's next settlement, want 2:\n%s", kept, logs)
 	}
-	requireLogLine(t, logs, NoRecordedPullRequestLine, "generation=4", "snapshot=snapshot-4")
-	if taken := locks.taken.Load(); taken != 0 {
-		t.Fatalf("the settlements took the fact lock %d times, want never: no transaction was to open", taken)
+	if processed := processedEvents(t, pool); processed != 2 {
+		t.Fatalf("%d processed events, want one for each settlement kept", processed)
 	}
-	if processed := processedEvents(t, pool); processed != 0 {
-		t.Fatalf("%d processed events, want none", processed)
+	if got := strings.Count(logs.String(), NoRecordedPullRequestLine); got != 0 {
+		t.Fatalf("%d drop lines for kept settlements, want none:\n%s", got, logs)
 	}
+}
+
+// keptSettlements is the count of checks settlements kept for a pull request no path recorded.
+func keptSettlements(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where kind = 'checks'`).Scan(&count); err != nil {
+		t.Fatalf("count the kept settlements: %v", err)
+	}
+	return count
 }
 
 // Each set of the drop lines remembers the last DroppedSettlementsKept settlements it logged, and

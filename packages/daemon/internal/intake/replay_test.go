@@ -296,10 +296,12 @@ func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.
 }
 
 // A message the live handling acknowledges with no transaction closes, replayed, as no fact: a
-// review of a pull request the daemon does not record, a GitHub event of a repository the daemon
-// no longer hears (the replay decodes against the repositories GitHub intake hears now, as a live
-// delivery would), and a message that decodes to no fact at all. No handler runs, nothing is
-// marked processed, and the record closes by its caller.
+// GitHub event of a repository the daemon no longer hears (the replay decodes against the
+// repositories GitHub intake hears now, as a live delivery would), and a message that decodes to no
+// fact at all. No handler runs, nothing is marked processed, and the record closes by its caller. A
+// review of a pull request the daemon does not record is no longer such a message: the replay keeps
+// it, as a live delivery does (kept.go), and closes as applied
+// (TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt).
 func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -311,8 +313,9 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 		// message was given up while sjawhar/legion was heard (storedGiveUp).
 		heard []ghrepo.Repository
 	}{
-		{name: "a review of a pull request the daemon does not record", consumer: githubConsumerName("CAPTURE"),
-			subject: "notifications.github.sjawhar.legion.pr.42.review", data: func(t *testing.T, _ *dispatchFeed) []byte { return capturedGitHubEnvelope(t, "review.json") }},
+		{name: "a review of another repository's pull request, which decodes to no fact", consumer: githubConsumerName("CAPTURE"),
+			subject: "notifications.github.sjawhar.legion.pr.42.review", data: func(t *testing.T, _ *dispatchFeed) []byte { return capturedGitHubEnvelope(t, "review.json") },
+			heard: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}},
 		{name: "a GitHub event of a repository the daemon no longer hears", consumer: githubConsumerName("CAPTURE"),
 			subject: "notifications.github.sjawhar.legion.pr.42", data: func(t *testing.T, _ *dispatchFeed) []byte { return capturedGitHubEnvelope(t, "pr-opened.json") },
 			heard: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}},
@@ -345,6 +348,41 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 				t.Errorf("the record = %+v, want it closed as no fact by the operator at %s", closed, replayNow)
 			}
 		})
+	}
+}
+
+// A replay of a review of a pull request the daemon does not record keeps the review, as a live
+// delivery keeps it (kept.go), at the stream position of the message the record holds: the record
+// closes as applied, the review's fact is marked, no handler runs, and the kept row stands for the
+// path that records the pull request. On main such a replay answered no fact and the review was
+// lost.
+func TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	feed := newDispatchFeed()
+	spec := replaySpec(t, &lockedBuffer{}, feed)
+	handler := &keysHandler{}
+	given := storedGiveUp(t, pool, githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.review",
+		capturedGitHubEnvelope(t, "review.json"), 7, 21)
+	answer, err := giveUpsOf(t, pool, spec, handler).Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
+	if err != nil {
+		t.Fatalf("replay give-up %d: %v", given.ID, err)
+	}
+	if want := (ReplayedGiveUp{ID: given.ID, Consumer: githubConsumerName("CAPTURE"), StreamSeq: 7, Outcome: ReplayApplied}); len(answer.Replayed) != 1 || answer.Replayed[0] != want {
+		t.Fatalf("the replay answered %+v, want %+v", answer, want)
+	}
+	if handled := handler.handled(); len(handled) != 0 {
+		t.Errorf("the handler was handed %d facts, want none: a kept fact runs no handler", len(handled))
+	}
+	var kept int
+	if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where kind = 'review' and number = 42`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 {
+		t.Fatalf("%d kept reviews of #42, want the replayed one", kept)
+	}
+	if closed := replayedRecord(t, pool, given.ID); closed.ClosedHow != record.IntakeApplied || closed.ClosedBy != "operator" {
+		t.Errorf("the record = %+v, want it closed as applied by the operator", closed)
 	}
 }
 

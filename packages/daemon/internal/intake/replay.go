@@ -33,14 +33,18 @@ const discardReasonRunes = storetext.FarSideErrorRunes
 
 // Records is what the replay and the discard of give-ups read of the intake (Consumers.Records):
 // the pool the records and every fact are kept in, the consumers' spec, the repositories GitHub
-// intake hears now, and the decoder's index of the pull requests the issues link (linkIndex), which
-// a replay decodes a GitHub event against as a delivery is decoded. Records built by hand hold no
-// index, and a replay through them decodes as one of a project whose issues link no pull request.
+// intake hears now, the decoder's index of the pull requests the issues link (linkIndex), which
+// a replay decodes a GitHub event against as a delivery is decoded, and when the notification
+// stream the consumers opened was made, the first part of a replayed message's stream position
+// (kept.go). Records built by hand hold no index, and a replay through them decodes as one of a
+// project whose issues link no pull request; with no stream time, a replayed message's position
+// orders before every message of the stream.
 type Records struct {
 	Pool         store.TxPool
 	Spec         ConsumerSpec
 	Repositories func() []ghrepo.Repository
 	links        *linkIndex
+	created      time.Time
 }
 
 // GiveUps replays and discards a project's give-ups, the messages the intake gave up and keeps
@@ -54,6 +58,7 @@ type GiveUps struct {
 	spec         ConsumerSpec
 	repositories func() []ghrepo.Repository
 	links        *linkIndex
+	created      time.Time
 	handlers     []Handler
 	dropped      *droppedSettlements
 }
@@ -71,8 +76,8 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, handlers: handlers,
-		dropped: newDroppedSettlements()}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, created: records.created,
+		handlers: handlers, dropped: newDroppedSettlements()}, nil
 }
 
 // RequestError is a replay or a discard refused for what it asks, before any statement: a
@@ -179,6 +184,15 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
+	// The replayed message keeps its stream position, so a kept fact keeps its place in stream
+	// order and an opened records its pull request at its own place. A message stored before the
+	// stream the consumers opened was made is of an earlier stream, before all of this one.
+	created := g.created
+	if given.StoredAt.Before(created) {
+		created = time.Time{}
+	}
+	work = withStreamMessage(work, streamMessage{project: g.spec.Project, point: StreamPoint{Created: created, Seq: given.StreamSeq},
+		renames: g.spec.Renames, at: g.spec.Now()})
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
 	switch outcome.kind {
 	case outcomeNak:

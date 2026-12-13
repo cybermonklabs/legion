@@ -1,0 +1,750 @@
+package intake
+
+// The facts of a pull request the daemon does not record yet (dispatch://INFRA-9065, task U1). A
+// synchronize, a close, a merge, a dequeue, a review or a checks settlement of such a pull request,
+// delivered by a durable consumer, is kept in kept_pull_request_facts in place of being dropped,
+// with its message's stream position (StreamPoint), and with no read of GitHub. The path that
+// records the pull request - an opened from the stream, or the opened, branch read or link read that
+// stands for a read of GitHub (PullRequestOpened.StreamAt, PullRequestBranchReadDone.StreamAt,
+// PullRequestLinkReadDone.StreamAt, the boot's link reads) - records it at a recording point: its
+// message's stream position, or the stream's last sequence read just before its read of GitHub. In
+// the recorder's own transaction, after its handlers, the kept facts apply in stream order
+// (replayRecorded), so no later fact of the pull request comes between:
+//
+//   - a synchronize, a close or a merge, which change the head, the base, the state or the merge
+//     the recording holds, applies only where it is newer than the recording point, and an older
+//     one does nothing, as a live one that commits after the recording does nothing either
+//     (keepOrJudge, stateKinds);
+//   - a checks settlement, a dequeue and a review apply whether older or newer, as main applies one
+//     delivered after the recording: a read recorder carries no checks and no reviews, and a
+//     dequeue only asks for a read of the merge queue;
+//   - a review applies by its own content, with its body restored and its author's permission read
+//     as a recorded pull request's review is (ResolveReview), and those reads are made before the
+//     recorder's transaction (resolveKeptReviews), never inside it.
+//
+// The fact that keeps and every recorder of one pull request run in series on the pull request's
+// identity (legion_take_pull_request_keys), so no fact is lost between its read of "not recorded"
+// and a recorder's commit. A review kept after the recorder's reads and before its transaction is
+// one the transaction cannot apply, so the recorder runs again (keptReviewAttempts); its last
+// attempt first records its intent to record (pull_request_recording_intents), after which a
+// keeper waits for the recording to end rather than keep (errWaitForRecording), so that attempt
+// commits. Kept facts of a pull request no path records are deleted once they are older than the
+// stream's MaxAge (Consumers.DeleteExpiredKeptFacts).
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// StreamPoint is a position on the notification stream: the stream's creation time and a sequence
+// on it. A stream made again starts its sequences again at 1 under a later creation time, so points
+// are ordered by the creation time first (Before). The zero point is unknown.
+type StreamPoint struct {
+	Created time.Time
+	Seq     uint64
+}
+
+// Known says whether p names a position.
+func (p StreamPoint) Known() bool { return p.Seq > 0 }
+
+// Before says whether p is strictly before q. The creation times are compared at the microseconds
+// PostgreSQL keeps, since one side is often read back from the store (a kept fact's, a row's
+// recording point) and the other is JetStream's, in nanoseconds.
+func (p StreamPoint) Before(q StreamPoint) bool {
+	pc, qc := p.Created.Truncate(time.Microsecond), q.Created.Truncate(time.Microsecond)
+	if !pc.Equal(qc) {
+		return pc.Before(qc)
+	}
+	return p.Seq < q.Seq
+}
+
+// streamMessageKey is the context key of the message a durable consumer delivered (streamMessage).
+type streamMessageKey struct{}
+
+// streamMessage is what the keep and the recording read of the message a consumer delivered, or a
+// give-up replay replays: the consumer's project, the message's stream position, the configured
+// renames its pull request is named under (ConsumerSpec.Renames), and the consumer's clock when it
+// was handled, which a kept fact's bound is counted from.
+type streamMessage struct {
+	project string
+	point   StreamPoint
+	renames ghrepo.Renames
+	at      time.Time
+}
+
+func withStreamMessage(ctx context.Context, m streamMessage) context.Context {
+	return context.WithValue(ctx, streamMessageKey{}, m)
+}
+
+func streamMessageOf(ctx context.Context) (streamMessage, bool) {
+	m, ok := ctx.Value(streamMessageKey{}).(streamMessage)
+	return m, ok && m.point.Known()
+}
+
+// unresolvedReviewKey marks the context of a review the consumer applies with no read of GitHub,
+// because its pull request was not recorded when it looked (handleMessage).
+type unresolvedReviewKey struct{}
+
+// errWaitForRecording is the failure of a fact that must wait for its pull request's recording to
+// end: a keeper that finds a recorder's intent (recordingIntentLife), and a review the consumer
+// applied unread whose pull request a path recorded after the consumer looked. It is a RetryLater
+// that is Waiting, so it is naked at its delay; a consumer records no failure for it
+// (waitsForRecording), so it counts toward no give-up, and its next delivery finds the pull
+// request recorded and applies, a review with its reads made then.
+var errWaitForRecording = errors.New("the fact's pull request is being recorded")
+
+// recordingWait is errWaitForRecording as the RetryLater a fact's transaction fails with, naming why.
+func recordingWait(why string) error {
+	return &RetryLater{After: time.Second, Waiting: true, Err: fmt.Errorf("%w: %s", errWaitForRecording, why)}
+}
+
+// waitsForRecording says whether err is a fact's wait for its pull request's recording.
+func waitsForRecording(err error) bool { return errors.Is(err, errWaitForRecording) }
+
+// recordingIntentLife is how long a recorder's intent (pull_request_recording_intents) holds keepers
+// off: past it, an intent is stale, the leftover of a recorder that stopped between its intent and
+// its commit with its cleanup lost too (a crash), and keepers keep again. It is
+// defaultHandlerLimit, the bound a consumer's handling of one message runs within when none is
+// configured (HandlerLimitFor), longer than any recorder's reads and transaction take, so a live
+// recorder's intent is never stale.
+const recordingIntentLife = defaultHandlerLimit
+
+// keptReviewAttempts is how many times ApplyFact runs a recorder whose transaction found a review
+// kept after its reads (errKeptReviewUnresolved). The last attempt records its intent first, so no
+// keep lands between its reads and its transaction, and it commits.
+const keptReviewAttempts = 3
+
+// errKeptReviewUnresolved is the failure of a recorder's attempt whose transaction found a review
+// kept for the pull request it records that its reads before the transaction did not read.
+var errKeptReviewUnresolved = errors.New("a review was kept for the pull request after the recorder read its kept reviews")
+
+// Kept fact kinds, as kept_pull_request_facts.kind names them.
+const (
+	keptSynchronize = "synchronize"
+	keptClosed      = "closed"
+	keptMerged      = "merged"
+	keptDequeued    = "dequeued"
+	keptReview      = "review"
+	keptChecks      = "checks"
+)
+
+// stateKinds are the kinds that change what a recording holds of the pull request (its head, its
+// base, its state or its merge), so one older than the recording point does nothing.
+var stateKinds = []string{keptSynchronize, keptClosed, keptMerged}
+
+// keptKindOf is the kind, repository and number of a fact that is kept while its pull request is
+// not recorded, and false for every other fact.
+func keptKindOf(fact Fact) (kind, repo string, number int, ok bool) {
+	switch f := fact.(type) {
+	case PullRequestSynchronized:
+		return keptSynchronize, f.Repo, f.Number, true
+	case PullRequestClosed:
+		return keptClosed, f.Repo, f.Number, true
+	case PullRequestMerged:
+		return keptMerged, f.Repo, f.Number, true
+	case PullRequestDequeued:
+		return keptDequeued, f.Repo, f.Number, true
+	case PullRequestReview:
+		return keptReview, f.Repo, f.Number, true
+	case PullRequestChecks:
+		return keptChecks, f.Repo, f.Number, true
+	}
+	return "", "", 0, false
+}
+
+// decodeKept is the fact a kept row holds.
+func decodeKept(kind string, raw []byte) (Fact, error) {
+	var fact Fact
+	var err error
+	switch kind {
+	case keptSynchronize:
+		var f PullRequestSynchronized
+		err = json.Unmarshal(raw, &f)
+		fact = f
+	case keptClosed:
+		var f PullRequestClosed
+		err = json.Unmarshal(raw, &f)
+		fact = f
+	case keptMerged:
+		var f PullRequestMerged
+		err = json.Unmarshal(raw, &f)
+		fact = f
+	case keptDequeued:
+		var f PullRequestDequeued
+		err = json.Unmarshal(raw, &f)
+		fact = f
+	case keptReview:
+		var f PullRequestReview
+		err = json.Unmarshal(raw, &f)
+		fact = f
+	case keptChecks:
+		var f PullRequestChecks
+		err = json.Unmarshal(raw, &f)
+		fact = f
+	default:
+		return nil, fmt.Errorf("a kept fact of kind %q, which no release keeps", kind)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("decode a kept %s fact: %w", kind, err)
+	}
+	return fact, nil
+}
+
+// pullRequestNamesOf is repo and the other name of the configured rename pair that names it, the
+// names one pull request's facts can carry.
+func pullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
+	names := []string{repo}
+	if partner, paired := renames.Partner(repo); paired {
+		names = append(names, partner.String())
+	}
+	return names
+}
+
+// recordedPullRequests is the repository and number of each pull request a recorder fact can record:
+// an opened's, a link read's, each pull request a branch read found open, and each pull request
+// the boot's link reads read. Every other fact records none.
+func recordedPullRequests(fact Fact) []PullRequestLink {
+	switch f := fact.(type) {
+	case PullRequestOpened:
+		return []PullRequestLink{{Repo: f.Repo, Number: f.Number}}
+	case PullRequestLinkReadDone:
+		return []PullRequestLink{{Repo: f.Repo, Number: f.Number}}
+	case PullRequestBranchReadDone:
+		prs := make([]PullRequestLink, 0, len(f.Open))
+		for _, opened := range f.Open {
+			prs = append(prs, PullRequestLink{Repo: opened.Repo, Number: opened.Number})
+		}
+		return prs
+	case DaemonBooted:
+		if f.Links == nil {
+			return nil
+		}
+		prs := make([]PullRequestLink, 0, len(f.Links.Reads))
+		for _, read := range f.Links.Reads {
+			prs = append(prs, PullRequestLink{Repo: read.Repo, Number: read.Number})
+		}
+		return prs
+	}
+	return nil
+}
+
+// pullRequestNumbers is the numbers of the pull requests a fact can keep a fact of or record, whose
+// identity locks ApplyFact takes before anything else of the fact. Every other fact names none.
+func pullRequestNumbers(fact Fact) []int {
+	if _, _, number, ok := keptKindOf(fact); ok {
+		return []int{number}
+	}
+	var numbers []int
+	for _, pr := range recordedPullRequests(fact) {
+		numbers = append(numbers, pr.Number)
+	}
+	return numbers
+}
+
+// recordingPoints is, by pull request number, the point at which the fact records each pull request
+// it can record: the stream position of the message that delivered it, and for a fact that stands
+// for a read of GitHub, the stream position read just before that read (StreamAt). A number absent
+// has no known point.
+func recordingPoints(ctx context.Context, fact Fact) map[int]StreamPoint {
+	points := map[int]StreamPoint{}
+	if message, ok := streamMessageOf(ctx); ok {
+		for _, number := range pullRequestNumbers(fact) {
+			points[number] = message.point
+		}
+		return points
+	}
+	switch f := fact.(type) {
+	case PullRequestOpened:
+		points[f.Number] = f.StreamAt
+	case PullRequestLinkReadDone:
+		points[f.Number] = f.StreamAt
+	case PullRequestBranchReadDone:
+		for _, opened := range f.Open {
+			points[opened.Number] = f.StreamAt
+		}
+	case DaemonBooted:
+		if f.Links != nil {
+			for _, read := range f.Links.Reads {
+				points[read.Number] = read.StreamAt
+			}
+		}
+	}
+	for number, point := range points {
+		if !point.Known() {
+			delete(points, number)
+		}
+	}
+	return points
+}
+
+// ReviewResolver is the handler that makes a kept review's reads of GitHub before the recorder's
+// transaction applies it (the workflow engine, with the daemon's readers): ResolveKeptReview
+// answers the review with its body restored and its author's permission read, as the consumer
+// resolves a recorded pull request's review (resolveReviewBody, resolveReviewPermission), and
+// PullRequestNames answers the names a pull request of repo can be kept under, repo and the other
+// name of its configured rename pair. A recorder whose handlers hold none applies kept reviews as
+// they were kept, as a daemon with no review readers applies every review.
+type ReviewResolver interface {
+	ResolveKeptReview(ctx context.Context, review PullRequestReview) (PullRequestReview, error)
+	PullRequestNames(repo string) []string
+}
+
+// resolvingKeptReviewKey marks the context of a kept review's reads (resolveKeptReviews).
+type resolvingKeptReviewKey struct{}
+
+// ResolvingKeptReview says whether ctx is the context of a kept review's reads, made just before
+// the transaction that records its pull request: a reader that skips a review of a pull request the
+// record does not hold (the daemon's reviewedRepository) reads this one all the same.
+func ResolvingKeptReview(ctx context.Context) bool {
+	resolving, _ := ctx.Value(resolvingKeptReviewKey{}).(bool)
+	return resolving
+}
+
+// ResolveReview is review with its body restored by body, where the normalizer capped a review with
+// an id and an author (restoreReviewBody), and then its author's write access read by permission
+// (ResolveAuthorCanWrite): the reads a review takes before it applies, which the consumer makes for a
+// recorded pull request's review and a recorder makes for a kept one. A nil reader reads nothing.
+func ResolveReview(ctx context.Context, review PullRequestReview, body func(context.Context, PullRequestReview) (string, error),
+	permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
+	review, err := restoreReviewBody(ctx, review, body)
+	if err != nil {
+		return review, err
+	}
+	return ResolveAuthorCanWrite(ctx, review, permission)
+}
+
+// restoreReviewBody is review with its full body read by body where the normalizer capped it
+// (BodyTruncated) and it names the id and the author to read it by; every other review as it is.
+func restoreReviewBody(ctx context.Context, review PullRequestReview, body func(context.Context, PullRequestReview) (string, error)) (PullRequestReview, error) {
+	if body == nil || !review.BodyTruncated || review.ID == 0 || review.Author == "" {
+		return review, nil
+	}
+	restored, err := body(ctx, review)
+	if err != nil {
+		return review, err
+	}
+	review.Body, review.BodyTruncated = restored, false
+	return review, nil
+}
+
+// keptResolution is what a recorder's reads before its transaction made of the reviews kept for the
+// pull requests it can record: each review resolved, by its kept row's id, and the resolver, nil
+// where its handlers hold none.
+type keptResolution struct {
+	resolver ReviewResolver
+	reviews  map[int64]PullRequestReview
+}
+
+// reviewResolverOf is the ReviewResolver among handlers, nil for none.
+func reviewResolverOf(handlers []Handler) ReviewResolver {
+	for _, handler := range handlers {
+		if resolver, ok := handler.(ReviewResolver); ok {
+			return resolver
+		}
+	}
+	return nil
+}
+
+// resolveKeptReviews reads, in a read-only transaction of its own, the reviews kept for the pull
+// requests fact can record, under each pull request's names, and resolves each with resolver,
+// outside any transaction. A fact that records nothing, and handlers with no resolver, read nothing.
+func resolveKeptReviews(ctx context.Context, pool store.TxPool, fact Fact, resolver ReviewResolver) (keptResolution, error) {
+	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
+	prs := recordedPullRequests(fact)
+	if resolver == nil || len(prs) == 0 {
+		return resolution, nil
+	}
+	var kept []record.KeptPullRequestFact
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, pr := range prs {
+			rows, err := record.KeptReviews(ctx, tx, resolver.PullRequestNames(pr.Repo), pr.Number)
+			if err != nil {
+				return err
+			}
+			kept = append(kept, rows...)
+		}
+		return nil
+	}); err != nil {
+		return resolution, err
+	}
+	reading := context.WithValue(ctx, resolvingKeptReviewKey{}, true)
+	for _, row := range kept {
+		fact, err := decodeKept(row.Kind, row.Fact)
+		if err != nil {
+			return resolution, err
+		}
+		resolved, err := resolver.ResolveKeptReview(reading, fact.(PullRequestReview))
+		if err != nil {
+			return resolution, fmt.Errorf("read the kept review %s/%s of %s#%d before its recording: %w", row.Source, row.EventID, row.Repo, row.Number, err)
+		}
+		resolution.reviews[row.ID] = resolved
+	}
+	return resolution, nil
+}
+
+// registerRecordingIntents records, in a transaction of its own that takes the identity locks of
+// numbers first, so it waits out every keeper of them in flight, the intent to record each: a keeper
+// that comes after waits for the recording rather than keep (keepOrJudge). It answers the intents'
+// ids, which the recorder's transaction deletes, or its cleanup on failure (clearRecordingIntents).
+func registerRecordingIntents(ctx context.Context, pool store.TxPool, numbers []int) ([]int64, error) {
+	var ids []int64
+	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := takePullRequestKeys(ctx, tx, &recording{held: map[int]bool{}}, numbers); err != nil {
+			return err
+		}
+		var err error
+		ids, err = record.InsertRecordingIntents(ctx, tx, numbers)
+		return err
+	})
+	return ids, err
+}
+
+// clearRecordingIntents deletes ids, the intents of a recorder whose transaction did not commit, in
+// a transaction of its own. A delete that fails is logged: the intent is stale after
+// recordingIntentLife, and keepers keep again then.
+func clearRecordingIntents(ctx context.Context, pool store.TxPool, ids []int64) {
+	if len(ids) == 0 {
+		return
+	}
+	if err := store.Transact(context.WithoutCancel(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.DeleteRecordingIntents(ctx, tx, ids)
+	}); err != nil {
+		slog.Warn("intake: the intent of a recorder that did not commit was not deleted; keepers of its pull requests wait until it is stale",
+			"intents", ids, "stale_after", recordingIntentLife, "error", err)
+	}
+}
+
+// recordingKey is the context key of a fact's recording (recording).
+type recordingKey struct{}
+
+// recording is what ApplyFact keeps of one fact's transaction for its recorders: the identity locks
+// it holds, the point at which it records each pull request, the kept reviews its reads resolved,
+// its intents, and the pull requests its handlers recorded (NoteRecorded), whose kept facts it
+// applies after them (replayRecorded).
+type recording struct {
+	held     map[int]bool
+	points   map[int]StreamPoint
+	resolved keptResolution
+	intents  []int64
+	recorded []newRecord
+}
+
+type newRecord struct {
+	names  []string
+	number int
+	point  StreamPoint
+}
+
+// takePullRequestKeys takes the identity locks of numbers that rec does not hold yet, in ascending
+// order, in one statement (legion_take_pull_request_keys).
+func takePullRequestKeys(ctx context.Context, tx pgx.Tx, rec *recording, numbers []int) error {
+	var take []int
+	for _, number := range numbers {
+		if !rec.held[number] && !slices.Contains(take, number) {
+			take = append(take, number)
+		}
+	}
+	if len(take) == 0 {
+		return nil
+	}
+	slices.Sort(take)
+	if _, err := tx.Exec(ctx, `select legion_take_pull_request_keys($1::int[])`, take); err != nil {
+		return fmt.Errorf("take the identity locks of pull requests %v: %w", take, err)
+	}
+	for _, number := range take {
+		rec.held[number] = true
+	}
+	return nil
+}
+
+// keepOrJudge applies the rule of a kept kind's fact that a durable consumer delivered, once its
+// identity lock is held: where no row of its pull request exists under either name of its pair, it
+// keeps the fact (kept true), unless a recorder's live intent stands for that pull request, when it
+// waits for the recording instead (errWaitForRecording); where the row's recording point is not
+// before the fact's and the fact is a state kind, the fact is older than the recording and does
+// nothing (older true). Any other fact applies as before. A fact with no stream position (the
+// daemon's own reads of a recorded pull request) is neither kept nor judged.
+func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fact) (kept, older bool, err error) {
+	kind, repo, number, ok := keptKindOf(fact)
+	if !ok {
+		return false, false, nil
+	}
+	message, ok := streamMessageOf(ctx)
+	if !ok {
+		return false, false, nil
+	}
+	names := pullRequestNamesOf(message.renames, repo)
+	created, seq, found, err := record.PullRequestRecordingPoint(ctx, tx, names, number)
+	if err != nil {
+		return false, false, err
+	}
+	if hook := testHooks.Load(); hook != nil && hook.AfterKeptRead != nil {
+		hook.AfterKeptRead(ctx, source, eventID, fact, found)
+	}
+	if found {
+		if _, unread := ctx.Value(unresolvedReviewKey{}).(bool); unread && kind == keptReview {
+			return false, false, recordingWait("the review's pull request was recorded after the consumer read it unrecorded; its next delivery reads its body and its author's permission")
+		}
+		recordedAt := StreamPoint{Created: created, Seq: seq}
+		if slices.Contains(stateKinds, kind) && recordedAt.Known() && !recordedAt.Before(message.point) {
+			store.OnCommit(ctx, func() {
+				slog.Debug("intake: a fact older than its pull request's recording does nothing",
+					"source", source, "event_id", eventID, "kind", kind, "repo", repo, "number", number,
+					"stream_seq", message.point.Seq, "recorded_seq", seq)
+			})
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+	intended, err := record.RecordingIntended(ctx, tx, number, recordingIntentLife)
+	if err != nil {
+		return false, false, err
+	}
+	if intended {
+		return false, false, recordingWait(fmt.Sprintf("a recorder of #%d holds its intent; the fact applies once that recording ends", number))
+	}
+	raw, err := json.Marshal(fact)
+	if err != nil {
+		return false, false, fmt.Errorf("encode the %s fact %s/%s to keep it: %w", kind, source, eventID, err)
+	}
+	if err := record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: message.project, Repo: repo, Number: number, Kind: kind,
+		Source: source, EventID: eventID, StreamCreated: message.point.Created, StreamSeq: message.point.Seq, Fact: raw, KeptAt: message.at}); err != nil {
+		return false, false, err
+	}
+	store.OnCommit(ctx, func() {
+		slog.Debug("intake: a fact of a pull request the daemon does not record yet is kept",
+			"source", source, "event_id", eventID, "kind", kind, "repo", repo, "number", number, "stream_seq", message.point.Seq)
+	})
+	return true, false, nil
+}
+
+// Keeper is a handler that acts on a fact kept for a pull request the daemon does not record yet,
+// in place of applying it (Handler.Apply): the workflow queues the read of a linked pull request
+// its close or merge names (workflow.Engine's KeptFact). ApplyFact calls it for each kept fact, and
+// a replay applies the fact itself once its pull request is recorded.
+type Keeper interface {
+	KeptFact(ctx context.Context, tx pgx.Tx, fact Fact) error
+}
+
+// ErrPullRequestKeyNotHeld is the refusal of a fact that records a pull request its own key set did
+// not name (pullRequestNumbers): every pull-request key is taken in sorted order before any handler
+// runs and before any leaf lock, so a key taken late would be out of that order. The attempt is
+// refused with nothing written, and the fact applies again only once its key set names the pull
+// request. A recorder of this package names each pull request it can record
+// (TestEveryRecorderNamesItsPullRequests), so this refusal says that a new recorder was added
+// without its row there.
+var ErrPullRequestKeyNotHeld = errors.New("the fact records a pull request whose identity key it did not take before its handlers")
+
+// NoteRecorded tells the fact's transaction that its handlers recorded pull request number, under
+// names, as a new row: ApplyFact writes the row's recording point and applies the pull request's
+// kept facts after its handlers (replayRecorded). A fact that did not take that pull request's
+// identity key is refused (ErrPullRequestKeyNotHeld); the key is never taken late, since every key
+// comes before the handlers and before any leaf lock. A record written outside ApplyFact keeps no
+// point and applies nothing.
+func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) error {
+	rec, ok := ctx.Value(recordingKey{}).(*recording)
+	if !ok {
+		return nil
+	}
+	if !rec.held[number] {
+		return fmt.Errorf("%w: %s#%d", ErrPullRequestKeyNotHeld, strings.Join(names, ","), number)
+	}
+	point := rec.points[number]
+	if point.Known() {
+		if err := record.SetPullRequestRecordedAt(ctx, tx, names, number, point.Created, point.Seq); err != nil {
+			return err
+		}
+	}
+	rec.recorded = append(rec.recorded, newRecord{names: names, number: number, point: point})
+	return nil
+}
+
+// replayRecorded applies, after the handlers of the fact that recorded them, the kept facts of each
+// pull request rec recorded, in stream order and through the same handlers, each with its own
+// settlers: a state kind only where it is newer than the recording point, a settlement, a dequeue
+// and a review whatever their point, a review as the recorder's reads resolved it. A kept review
+// those reads did not read was kept after them, and the attempt fails (errKeptReviewUnresolved) for
+// ApplyFact to run again. Every kept fact of the pull request is deleted. A pull request recorded at
+// no known point (a test that applies an opened with no position) applies every kept fact, so none
+// is lost.
+func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []Handler) error {
+	for _, pr := range rec.recorded {
+		kept, err := record.TakeKeptPullRequestFacts(ctx, tx, pr.names, pr.number)
+		if err != nil {
+			return err
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		slices.SortStableFunc(kept, func(a, b record.KeptPullRequestFact) int {
+			pa, pb := StreamPoint{Created: a.StreamCreated, Seq: a.StreamSeq}, StreamPoint{Created: b.StreamCreated, Seq: b.StreamSeq}
+			switch {
+			case pa.Before(pb):
+				return -1
+			case pb.Before(pa):
+				return 1
+			}
+			return 0
+		})
+		var applied, older int
+		for _, row := range kept {
+			point := StreamPoint{Created: row.StreamCreated, Seq: row.StreamSeq}
+			if slices.Contains(stateKinds, row.Kind) && pr.point.Known() && !pr.point.Before(point) {
+				older++
+				continue
+			}
+			fact, err := decodeKept(row.Kind, row.Fact)
+			if err != nil {
+				return err
+			}
+			if row.Kind == keptReview && rec.resolved.resolver != nil {
+				resolved, ok := rec.resolved.reviews[row.ID]
+				if !ok {
+					return fmt.Errorf("%w: %s/%s of %s#%d", errKeptReviewUnresolved, row.Source, row.EventID, row.Repo, row.Number)
+				}
+				fact = resolved
+			}
+			settleCtx, settle := OpenSettlers(ctx, handlers...)
+			if _, err := ApplyHandlers(settleCtx, tx, fact, handlers); err != nil {
+				return fmt.Errorf("apply the kept %s fact %s/%s of %s#%d: %w", row.Kind, row.Source, row.EventID, row.Repo, row.Number, err)
+			}
+			if err := settle(settleCtx, tx); err != nil {
+				return err
+			}
+			applied++
+		}
+		store.OnCommit(ctx, func() {
+			slog.Info("intake: a pull request was recorded, and the facts kept for it applied in stream order",
+				"repo", strings.Join(pr.names, ","), "number", pr.number, "recorded_seq", pr.point.Seq, "applied", applied, "older", older)
+		})
+	}
+	return nil
+}
+
+// TestHooks are the seams the tests of kept facts hold a fact where it stands with. Each is nil, and
+// Unserialized false, in production: UseTestHooks refuses outside a test binary.
+type TestHooks struct {
+	// BeforeTransaction runs at the start of ApplyFact, before the fact lock and the transaction;
+	// an error it answers fails the apply, as a handler's failure does, so a consumer naks it.
+	BeforeTransaction func(ctx context.Context, source, eventID string, fact Fact) error
+	// AfterKeptReviewsResolved runs after a recorder's reads of its kept reviews (resolveKeptReviews)
+	// and before its transaction, with the attempt it is of, from 1 to keptReviewAttempts.
+	AfterKeptReviewsResolved func(ctx context.Context, source, eventID string, fact Fact, attempt int)
+	// AfterPullRequestKeys runs right after the fact took its pull requests' identity locks.
+	AfterPullRequestKeys func(ctx context.Context, source, eventID string, fact Fact)
+	// AfterKeptRead runs after a kept kind's read of whether its pull request is recorded (found),
+	// before the fact keeps or applies.
+	AfterKeptRead func(ctx context.Context, source, eventID string, fact Fact, found bool)
+	// Unserialized takes away the fact lock and the pool's turn, so only the identity lock can put a
+	// fact that keeps and a recorder in series.
+	Unserialized bool
+	// NoRecordingIntent takes away a recorder's intent on its last attempt (the control of the test
+	// that the last attempt commits).
+	NoRecordingIntent bool
+}
+
+var testHooks atomic.Pointer[TestHooks]
+
+// UseTestHooks sets the process's hooks until restore. It panics outside a test binary.
+func UseTestHooks(hooks TestHooks) (restore func()) {
+	if !testing.Testing() {
+		panic("intake.UseTestHooks is a test seam")
+	}
+	previous := testHooks.Swap(&hooks)
+	return func() { testHooks.Store(previous) }
+}
+
+// WithStreamPositionForTests is ctx carrying a stream message of project at point, as a consumer's
+// delivery carries one, for a test that applies a stream fact itself. It panics outside a test
+// binary.
+func WithStreamPositionForTests(ctx context.Context, project string, point StreamPoint, at time.Time) context.Context {
+	if !testing.Testing() {
+		panic("intake.WithStreamPositionForTests is a test seam")
+	}
+	return withStreamMessage(ctx, streamMessage{project: project, point: point, at: at})
+}
+
+// StreamPoint is the notification stream's position now: its creation time and its last sequence,
+// read fresh from JetStream through a handle of its own, as DispatchTarget reads it. A read of
+// GitHub that can record a pull request reads it just before it begins (PullRequestOpened.StreamAt
+// and the other read facts' StreamAt), so every message stored before the read is at or before it.
+func (c *Consumers) StreamPoint(ctx context.Context) (StreamPoint, error) {
+	stream, err := c.js.Stream(ctx, notificationStream)
+	if err != nil {
+		return StreamPoint{}, fmt.Errorf("read the position of %s: %w", notificationStream, err)
+	}
+	info := stream.CachedInfo()
+	return StreamPoint{Created: info.Created, Seq: info.State.LastSeq}, nil
+}
+
+// KeptFactsDeletedLine is the line a deletion pass writes when it deleted kept facts: the facts of
+// pull requests no path recorded within the kept facts' bound (DeleteExpiredKeptFacts).
+const KeptFactsDeletedLine = "intake: kept facts of pull requests no path recorded were deleted after their bound"
+
+// KeptFactsBoundWithoutMaxAge is the kept facts' bound on a stream that deletes nothing (a MaxAge
+// of 0): the production MaxAge, so the table cannot grow without a bound of its own. A stream that
+// keeps every message for ever still delivers a message of any age, and a fact of one older than
+// this bound finds its pull request unrecorded and is kept again.
+const KeptFactsBoundWithoutMaxAge = 72 * time.Hour
+
+// keptFactsBound is how long a kept fact is held: the stream's MaxAge as the consumers read it when
+// they opened (consumerRun.maxAge), after which JetStream itself keeps no message, and
+// KeptFactsBoundWithoutMaxAge where the stream deletes nothing.
+func (c *Consumers) keptFactsBound() time.Duration {
+	if c.maxAge <= 0 {
+		return KeptFactsBoundWithoutMaxAge
+	}
+	return c.maxAge
+}
+
+// DeleteExpiredKeptFacts is one deletion pass: it deletes this project's kept facts kept at or
+// before the consumers' clock less the kept facts' bound (keptFactsBound), and answers how many it
+// deleted. A pass that deletes any writes KeptFactsDeletedLine with the count.
+func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
+	bound := c.keptFactsBound()
+	before := c.spec.Now().Add(-bound)
+	var deleted int64
+	if err := store.Transact(store.ForConcurrentWorker(ctx), c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		deleted, err = record.DeleteExpiredKeptFacts(ctx, tx, c.spec.Project, before)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	if deleted > 0 {
+		c.spec.Logger.Info(KeptFactsDeletedLine, "project", c.spec.Project, "deleted", deleted, "bound", bound, "max_age", c.maxAge,
+			"kept_at_or_before", before.UTC().Format(time.RFC3339Nano))
+	}
+	return deleted, nil
+}
+
+// sweepKeptFacts runs a deletion pass every sweepEvery, the failure sweep's period, until ctx ends.
+// A pass that fails is logged and the next one tries again.
+func (c *Consumers) sweepKeptFacts(ctx context.Context) error {
+	ticker := time.NewTicker(c.sweepEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if _, err := c.DeleteExpiredKeptFacts(ctx); err != nil && ctx.Err() == nil {
+				c.spec.Logger.Warn("intake: a deletion pass of kept facts failed; the next pass tries again", "error", err)
+			}
+		}
+	}
+}

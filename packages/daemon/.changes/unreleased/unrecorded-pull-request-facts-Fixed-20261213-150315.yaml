@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A fact of a pull request the daemon does not record yet is no longer lost. A synchronize, a close,
+  a merge, a dequeue, a review or a checks settlement of such a pull request is kept, with no read of
+  GitHub, and when the opened, a handoff's read, a branch read, a link read or the boot's link reads
+  record the pull request, the kept facts apply in stream order in that same transaction: a head,
+  base, state or merge older than the recording does nothing, and a settlement, a dequeue and a
+  review apply whether older or newer, a review with its body restored and its author's permission
+  read just before the recording. A fact and its recorder serialize on the pull request's number.
+  Kept facts no path records are deleted after the stream's MaxAge, and each deletion pass that
+  deletes any logs the count. A checks settlement of an unrecorded pull request is kept rather than
+  dropped, so the consumer no longer writes the "a checks settlement was dropped" line for it.
+time: 2026-12-13T15:03:15Z
+custom:
+    Issue: INFRA-9065

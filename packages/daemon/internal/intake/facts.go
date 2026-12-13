@@ -1288,6 +1288,11 @@ type PullRequestOpened struct {
 	// heldImplementationReady); it still moves the issue on one held at its head. False for the
 	// webhook's opened and the daemon's per-issue read.
 	ForCompletion bool
+	// StreamAt is, for an opened that stands for a read of GitHub (OpenedOn: the per-issue read and
+	// the handoff's read), the notification stream's position read just before that read began, the
+	// point at which it records its pull request (kept.go); zero for the webhook's opened, whose own
+	// message's position is its point.
+	StreamAt StreamPoint
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
@@ -1847,6 +1852,9 @@ type PullRequestLinkReadDone struct {
 	NotFound  bool
 	Unserved  string
 	Cleared   bool
+	// StreamAt is the notification stream's position read just before the read of GitHub began,
+	// the point at which the read records its pull request (kept.go).
+	StreamAt StreamPoint
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
@@ -1919,6 +1927,9 @@ type PullRequestBranchReadDone struct {
 	Number     int
 	Open       []PullRequestOpened
 	Unread     string
+	// StreamAt is the notification stream's position read just before the first branch's read of
+	// GitHub began, the point at which the read records each pull request of Open (kept.go).
+	StreamAt StreamPoint
 }
 
 func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
@@ -3769,12 +3780,66 @@ func LookIDLine(id string) string {
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
+	hooks := testHooks.Load()
+	if hooks != nil && hooks.BeforeTransaction != nil {
+		if err := hooks.BeforeTransaction(ctx, source, eventID, fact); err != nil {
+			return Result{}, err
+		}
+	}
 	joins := store.CommitScoped(ctx)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	// A recorder whose transaction finds a review kept after its reads runs again, each attempt
+	// reading the kept reviews afresh; the last records its intent first, so it commits (kept.go).
+	// A fact that joins a transaction already open on ctx never runs again.
+	resolver := reviewResolverOf(handlers)
+	for attempt := 1; ; attempt++ {
+		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, handlers, hooks, joins, resolver, attempt)
+		if errors.Is(err, errKeptReviewUnresolved) && !joins && attempt < keptReviewAttempts {
+			continue
+		}
+		if attempt > 1 {
+			slog.Info("intake: a recorder ran again because a review was kept for its pull request after it read the kept reviews",
+				"source", source, "event_id", eventID, "attempts", attempt, "attempts_bound", keptReviewAttempts, "error", err)
+		}
+		return result, err
+	}
+}
+
+// applyFactAttempt is one attempt of ApplyFact: a recorder's reads of the reviews kept for the pull
+// requests it can record, made before its turn and its transaction (resolveKeptReviews), on the
+// last attempt after its intent (registerRecordingIntents), and then the fact's transaction.
+func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks,
+	joins bool, resolver ReviewResolver, attempt int) (Result, error) {
+	serial := hooks == nil || !hooks.Unserialized
+	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
+	var intents []int64
+	if !joins {
+		if numbers := pullRequestNumbers(fact); attempt == keptReviewAttempts && resolver != nil && len(recordedPullRequests(fact)) > 0 &&
+			(hooks == nil || !hooks.NoRecordingIntent) {
+			var err error
+			if intents, err = registerRecordingIntents(ctx, pool, numbers); err != nil {
+				return Result{}, fmt.Errorf("record the intent to record pull requests %v of fact %s/%s: %w", numbers, source, eventID, err)
+			}
+		}
+		var err error
+		if resolution, err = resolveKeptReviews(ctx, pool, fact, resolver); err != nil {
+			clearRecordingIntents(ctx, pool, intents)
+			return Result{}, err
+		}
+		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recordedPullRequests(fact)) > 0 {
+			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
+		}
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			clearRecordingIntents(ctx, pool, intents)
+		}
+	}()
 	turn := func() {}
-	if turns, ok := pool.(factTurns); ok && !joins {
+	if turns, ok := pool.(factTurns); ok && !joins && serial {
 		release, err := turns.FactTurn(ctx)
 		if err != nil {
 			return Result{}, fmt.Errorf("wait for the pool's turn to apply fact %s/%s: %w", source, eventID, err)
@@ -3783,14 +3848,31 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	defer turn()
 	var result Result
+	all := handlers
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
 		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.
 		ctx, handOn := beforeNextFact(ctx, joins, turn)
 		store.OnCommit(ctx, handOn)
-		if err := SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
+		if serial {
+			if err := SerializeFacts(ctx, tx); err != nil {
+				return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
+			}
+		}
+		// The identity locks of the pull requests the fact can keep a fact of or record come
+		// right after the fact lock and before anything the fact reads (kept.go). A recorder's
+		// intents go in its own commit, which keepers of its pull requests wait for.
+		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution, intents: intents}
+		ctx = context.WithValue(ctx, recordingKey{}, rec)
+		if err := takePullRequestKeys(ctx, tx, rec, pullRequestNumbers(fact)); err != nil {
+			return err
+		}
+		if err := record.DeleteRecordingIntents(ctx, tx, intents); err != nil {
+			return err
+		}
+		if hooks != nil && hooks.AfterPullRequestKeys != nil {
+			hooks.AfterPullRequestKeys(ctx, source, eventID, fact)
 		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
@@ -3814,6 +3896,25 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			result = Result{Duplicate: true}
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}
+		// A fact of a pull request the record holds no row of is kept for the path that records
+		// it, and its handlers only see it kept (Keeper); a state fact older than its pull
+		// request's recording does nothing (kept.go).
+		kept, older, err := keepOrJudge(ctx, tx, source, eventID, fact)
+		if err != nil {
+			return err
+		}
+		if kept {
+			for _, handler := range all {
+				if keeper, ok := handler.(Keeper); ok {
+					if err := keeper.KeptFact(ctx, tx, fact); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if kept || older {
+			return closeReplayed(ctx, tx, record.IntakeApplied)
+		}
 
 		fact, apply, outdatedBy, err := settleObserved(ctx, tx, fact)
 		if err != nil {
@@ -3830,6 +3931,11 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		result = applied
 		result.OutdatedBy = outdatedBy
 		if err := settle(ctx, tx); err != nil {
+			return err
+		}
+		// The pull requests the handlers recorded take the facts kept for them now, in this
+		// transaction, so no later fact of them overtakes those facts.
+		if err := replayRecorded(ctx, tx, rec, all); err != nil {
 			return err
 		}
 		// A refused report of a production check leaves its event unmarked, so a report sent
@@ -3850,6 +3956,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}); err != nil {
 		return Result{}, err
 	}
+	committed = true
 	return result, nil
 }
 
