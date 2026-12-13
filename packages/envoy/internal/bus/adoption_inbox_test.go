@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,7 +9,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A push candidate's deliver subject is a reply inbox of the adopting connection's own inbox prefix
@@ -26,12 +27,12 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 	t.Parallel()
 	const edge, otherEdge = "_INBOX_envoy_edge_m", "_INBOX_envoy_edge_n"
 	_, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	js, err := jetstream.New(owner.Connection())
+	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,20 +53,21 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 		{name: "control: an edge candidate at a default client", held: edge + ".PRECREATED"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			ctx, _ := clock.WithShownDeadline(testwait.Context(t))
 			var options []ConnectOption
 			if c.prefix != "" {
 				options = append(options, WithInboxPrefix(c.prefix))
 			}
-			client, err := Connect([]string{uri}, options...)
+			client, err := Connect([]string{uri}, answered(t, options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
 			name := fmt.Sprintf("adoption-inbox-%d", i)
-			if _, err := js.CreatePushConsumer(context.Background(), Stream, push(name, c.held)); err != nil {
+			if _, err := js.CreatePushConsumer(ctx, Stream, push(name, c.held)); err != nil {
 				t.Fatalf("create %s delivering to %s: %v", name, c.held, err)
 			}
-			err = client.ConsumerAdoptable(context.Background(), name, push(name, client.Connection().NewInbox()))
+			err = client.ConsumerAdoptable(ctx, name, push(name, client.Connection().NewInbox()))
 			if c.adopted {
 				if err != nil {
 					t.Fatalf("the adoption of %s delivering to %s, by a client of prefix %q = %v; want it adopted", name, c.held, c.prefix, err)
