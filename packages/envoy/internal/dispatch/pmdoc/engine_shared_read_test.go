@@ -332,18 +332,18 @@ func TestAStrictReadWithSyntaxAnswersTheSameTreeRefusalAndBudgetAsWithout(t *tes
 	}
 }
 
-// TestSharedReadsKeepSyntaxImmutableAcrossOffsetShifts: unshifting a front-matter-free read does
-// not move the offsets held in sharedReads, so a second read gets the same offsets.
+// A read that keeps a leading U+FEFF unshifts its places without moving the cached syntax, so a
+// second read gets the same offsets.
 func TestSharedReadsKeepSyntaxImmutableAcrossOffsetShifts(t *testing.T) {
-	const text = "---\ntitle: hi\n---\n\nParagraph.\n"
+	const text = "\ufeff---\ntitle: hi\n---\n\nParagraph.\n"
 	cache := freshSharedReads()
 	var first, second *SyntaxNode
 	reads := engineReadsWith(t, cache, func() {
-		r1, err := readMarkdown(text, readOptions{frontmatter: false, budget: readBackBudget(), at: fromStart, syntax: true})
+		r1, err := readMarkdown(text, readOptions{frontmatter: false, budget: readBackBudget(), at: fromStart, syntax: true, leading: keepLeadingMark})
 		if err != nil {
 			t.Fatalf("first read: %v", err)
 		}
-		r2, err := readMarkdown(text, readOptions{frontmatter: false, budget: readBackBudget(), at: fromStart, syntax: true})
+		r2, err := readMarkdown(text, readOptions{frontmatter: false, budget: readBackBudget(), at: fromStart, syntax: true, leading: keepLeadingMark})
 		if err != nil {
 			t.Fatalf("second read: %v", err)
 		}
@@ -427,5 +427,62 @@ func TestWithoutSharedReadsSendsEveryReadToTheEngine(t *testing.T) {
 	}
 	if got := engineReads(t) - before; got != 1 {
 		t.Errorf("measured read after warm call made %d engine reads, want 1", got)
+	}
+}
+
+func TestNoFrontMatterReadsKeepTheirTreePlacesAndElements(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, mark, ending string }{
+		{"LF", "", "\n"}, {"BOM LF", "\ufeff", "\n"},
+		{"CRLF", "", "\r\n"}, {"BOM CRLF", "\ufeff", "\r\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			markdown := row.mark + strings.Join([]string{"---", "x", "---", ""}, row.ending)
+			start, end := len(row.mark), len(markdown)-len(row.ending)
+			for _, inline := range []bool{false, true} {
+				for _, frontmatter := range []bool{false, true, false} {
+					policy := serverRead
+					policy.Inline = inline
+					reading, err := readMarkdown(markdown, readOptions{policy: policy, frontmatter: frontmatter, at: fromStart, syntax: true, measure: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					types, syntaxTypes, elements := []string{"hr", "heading"}, []string{"thematicBreak", "heading"}, 7
+					spans := []mdengine.BlockSpan{{Path: []int{0}, From: start, To: start + 3}, {Path: []int{1}, From: start + 3 + len(row.ending), To: end}}
+					if inline {
+						types, syntaxTypes, elements = []string{"paragraph"}, []string{"paragraph"}, 6
+						spans = []mdengine.BlockSpan{{Path: []int{0}, From: start, To: end}}
+					} else if frontmatter {
+						types, syntaxTypes, elements = []string{"frontmatter"}, []string{"yaml"}, 0
+						spans = []mdengine.BlockSpan{{Path: []int{0}, From: start, To: end}}
+					}
+					if len(reading.doc.Children) != len(types) || reading.syntax == nil || len(reading.syntax.Children) != len(types) || len(reading.spans) != len(spans) || reading.elements != elements {
+						t.Fatalf("frontmatter=%t inline=%t: tree=%+v syntax=%+v spans=%+v elements=%d, want %v and %d elements", frontmatter, inline, reading.doc, reading.syntax, reading.spans, reading.elements, types, elements)
+					}
+					for index, typ := range types {
+						block, syntax, span := reading.doc.Children[index], reading.syntax.Children[index], reading.spans[index]
+						want := spans[index]
+						if block.Type != typ || syntax.Type != syntaxTypes[index] || syntax.From != want.From || syntax.To != want.To || span.From != want.From || span.To != want.To || len(span.Path) != 1 || span.Path[0] != index {
+							t.Errorf("frontmatter=%t inline=%t block %d: type=%s syntax=%+v span=%+v, want %s %s %+v", frontmatter, inline, index, block.Type, syntax, span, typ, syntaxTypes[index], want)
+						}
+					}
+					wantText := "--- x ---"
+					if row.ending == "\r\n" {
+						wantText = "---\r x\r ---"
+					}
+					if inline && TextContent(reading.doc) != wantText {
+						t.Errorf("inline text=%q, want %q", TextContent(reading.doc), wantText)
+					}
+				}
+			}
+			refused := row.mark + strings.Join([]string{"---", "::leaf", "---", ""}, row.ending)
+			_, err := readMarkdown(refused, readOptions{at: fromStart, syntax: true})
+			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "line 2") {
+				t.Errorf("content read: %v, want the line-2 schema refusal", err)
+			}
+			if _, err := readMarkdown(refused, readOptions{frontmatter: true, at: fromStart, syntax: true}); err != nil {
+				t.Errorf("front-matter read: %v, want the leaf line kept in front matter", err)
+			}
+		})
 	}
 }

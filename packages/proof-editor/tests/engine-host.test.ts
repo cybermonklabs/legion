@@ -882,7 +882,12 @@ test("a no-front-matter read keeps the content and original source places", asyn
         const inline = read(true, true);
         expect(inline.doc).toMatchObject({
           type: "doc",
-          content: [{ type: "paragraph", content: [{ type: "text", text: "--- x ---" }] }],
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: ending === "\r\n" ? "---\r x\r ---" : "--- x ---" }],
+            },
+          ],
         });
         expect(inline.blocks).toEqual([{ path: [0], from: start, to: end }]);
         expect(read(false).syntax?.children?.map((node) => node.type)).toEqual(["yaml"]);

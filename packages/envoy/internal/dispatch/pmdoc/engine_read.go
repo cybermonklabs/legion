@@ -201,20 +201,13 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 		policy = serverRead
 	}
 	policy.Within = options.within
-	// The engine reads a closed front-matter block opening the markdown as front matter, and drops
-	// one U+FEFF the markdown starts with as a byte order mark. A piece of a text whose first
-	// character is U+FEFF, and a read that takes no front matter, read the markdown after a line
-	// ending, which opens no block, so the mark stands at no text's first byte and is read as the
-	// character it is, and a front-matter block's lines read as they read anywhere after a
-	// document's start; every place the engine answers is moved back over it.
+	policy.NoFrontMatter = policy.NoFrontMatter || !options.frontmatter || policy.Inline
+	// A piece's leading U+FEFF is text, not a byte order mark, so the engine reads it after
+	// a line ending; every returned place is moved back over that encoding-only prefix.
 	source, inserted := markdown, -1
-	switch {
-	case options.leading == keepLeadingMark && strings.HasPrefix(markdown, plain.ByteOrderMark):
+	if options.leading == keepLeadingMark && strings.HasPrefix(markdown, plain.ByteOrderMark) {
 		inserted = 0
 		source = "\n" + markdown
-	case (!options.frontmatter || policy.Inline) && opensFrontMatter(markdown):
-		_, inserted = plain.WithoutLeadingMark(markdown)
-		source = markdown[:inserted] + "\n" + markdown[inserted:]
 	}
 	// A write that counts elements has the engine weigh the syntax tree against what its budget
 	// has left, before the engine builds the document (element-budget.ts in packages/proof-editor),
@@ -314,14 +307,6 @@ func elementsPassedAt(err error) (at int, stopped, ok bool) {
 		return 0, false, false
 	}
 	return passed.At, passed.Stopped, true
-}
-
-// opensFrontMatter reports whether markdown, past a byte-order mark, opens with a line the engine
-// may read as a front-matter block's opening fence: `---` and nothing after it but spaces and tabs.
-func opensFrontMatter(markdown string) bool {
-	markdown = strings.TrimPrefix(markdown, "\ufeff")
-	line, _, _ := strings.Cut(markdown, "\n")
-	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t") == "---"
 }
 
 // refusalLinePrefix is the line a strict reader's refusal names at the start of its words.

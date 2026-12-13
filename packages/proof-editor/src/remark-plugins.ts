@@ -120,6 +120,7 @@ interface ParseRemarkOptions {
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
   readonly displayHTML?: boolean;
+  readonly noFrontMatter?: boolean;
   /** The document service's own checks of a strict read (./server-checks.ts): the blocks it
    *  refuses that the editor reads are refused, and a typed block whose content breaks its rule is
    *  kept as written for the service's content check rather than drawn as its lines. */
@@ -360,7 +361,7 @@ export function applyParseRemarkPlugins<P extends RemarkProcessor>(
   options: ParseRemarkOptions
 ): P {
   processor.use(
-    STEPS.map(
+    STEPS.filter((step) => step.plugin !== remarkFrontmatter || options.noFrontMatter !== true).map(
       (step): Pluggable => [step.plugin, step.fromPolicy ? step.fromPolicy(options) : step.option]
     )
   );
