@@ -75,7 +75,8 @@ async function editorTabTyping(markdown: string, index: number, typed: string) {
 // editor holds an empty paragraph before that sublist, where the caret at the start of the outer
 // item's words, right before the inner marker, stands. Words typed there go into that paragraph,
 // so the box writes them on the outer item's line and moves the inner marker to a line of its own
-// at the outer item's content column, inside the line's quotes; the caret ends after them. Where
+// at the outer item's content column, inside the line's quotes, where a quote with no blank after
+// its `>` takes one before the spaces after it; the caret ends after them. Where
 // the inner item cannot start right after a paragraph's line, as an item with nothing after its
 // marker or one numbered other than 1, a blank line goes between, as the editor writes one. GFM
 // reads the box's text with the items of the Markdown the editor writes. `|` marks the caret, and
@@ -90,12 +91,15 @@ for (const [before, item, after] of [
   ["- |- [ ] Bravo", 0, "- Zed\n  - [ ] Bravo"],
   ["> - |- Bravo", 0, "> - Zed\n>   - Bravo"],
   [">- |- Bravo", 0, ">- Zed\n>   - Bravo"],
+  [">- > - |- Bravo", 1, ">- > - Zed\n>   >   - Bravo"],
   ["-\t|- Bravo", 0, "-\tZed\n    - Bravo"],
   ["- Alpha\n  - |- Bravo", 1, "- Alpha\n  - Zed\n    - Bravo"],
   ["- |- Bravo\n  - Charlie\n- Delta", 0, "- Zed\n  - Bravo\n  - Charlie\n- Delta"],
   ["- |- ", 0, "- Zed\n\n  - "],
   ["- |-", 0, "- Zed\n\n  -"],
   ["> - |- ", 0, "> - Zed\n>\n>   - "],
+  ["- > - |- ", 1, "- > - Zed\n  >\n  >   - "],
+  ["- > - |2. Bravo", 1, "- > - Zed\n  >\n  >   2. Bravo"],
   ["- |-\n  - Bravo", 0, "- Zed\n\n  -\n  - Bravo"],
   ["- |- - Bravo", 0, "- Zed\n  - - Bravo"],
   ["- - |- Bravo", 1, "- - Zed\n    - Bravo"],

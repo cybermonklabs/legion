@@ -3,6 +3,8 @@ import {
   afterTaskBox,
   type Block,
   boxBlocks,
+  caretLineItem,
+  type Located,
   lineStart,
   markerAt,
   markerLineBox,
@@ -10,15 +12,37 @@ import {
   sourceLine,
 } from "./textarea-list-source";
 
+/** How `blocks`, a reading of the whole of `written`, read the marker, `token` long, that starts at
+ *  `at`, where they read it as the item the newline key means: in the holder of the item `found`
+ *  reads, as deep, in as many quotes and in the item whose marker starts at `parent`, if any
+ *  (`emptyMarkerEdit` in `textarea-list-newline.ts`). */
+export function intendedItem(
+  written: string,
+  blocks: readonly Block[],
+  at: number,
+  token: number,
+  found: Located,
+  parent: number | undefined
+): Located | undefined {
+  const read = caretLineItem(written, lineStart(written, at), at + token, blocks);
+  return read?.head.at === at &&
+    read.found.depth === found.depth &&
+    read.found.quotes === found.quotes &&
+    read.found.parent?.position?.start.offset === parent
+    ? read.found
+    : undefined;
+}
+
 /**
  * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
  * Shift+Tab over a caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection
  * (`selectionTabEdit` in `textarea-list-tab.ts`), and the newline key on an empty item
  * (`emptyItemEdit` in `textarea-list-newline.ts`). A new item whose marker line has no words
  * checks only later blocks originally outside the split item (`keepsLaterBlocks`), whether the
- * split ends the item or just its line. Its inside blocks can move into the new item. Every
- * newline edit is read again with words typed at the caret it leaves (`keepsTypedBlocks`). The
- * guards read the box's text through `boxBlocks`.
+ * split ends the item or just its line. Its inside blocks can move into the new item. A blank line
+ * the newline key puts before an empty marker's line checks every block outside the split item
+ * (`keepsOtherBlocks`). Every newline edit is read again with words typed at the caret it leaves
+ * (`keepsTypedBlocks`). The guards read the box's text through `boxBlocks`.
  */
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
@@ -274,11 +298,37 @@ export function keepsLaterBlocks(
   edits: readonly SourceEdit[],
   splitItemAt: number
 ): boolean {
+  return keepsOutsideBlocks(text, edits, splitItemAt, false);
+}
+
+/** Whether every block outside the item whose marker stands at `splitItemAt` in `text`, before it
+ *  and after it, the blocks that hold it included, reads as before once `edits` are made, as
+ *  `keepsLaterBlocks` reads the later ones: the blank line the newline key puts before the line of
+ *  an empty marker it leaves or writes (`emptyMarkerEdit` in `textarea-list-newline.ts`) may
+ *  change no reading but that item's. */
+export function keepsOtherBlocks(
+  text: string,
+  edits: readonly SourceEdit[],
+  splitItemAt: number
+): boolean {
+  return keepsOutsideBlocks(text, edits, splitItemAt, true);
+}
+
+/** Whether each block outside the item whose marker stands at `splitItemAt`, after it, and before
+ *  it where `earlier`, keeps its reading and stands in the image of its holder once `edits` are
+ *  made. */
+function keepsOutsideBlocks(
+  text: string,
+  edits: readonly SourceEdit[],
+  splitItemAt: number,
+  earlier: boolean
+): boolean {
   const before = outline(text);
   if (before === undefined) return false;
   const split = before.find((block) => block.holds && block.at === splitItemAt);
   if (split === undefined) return false;
-  if (!before.some((block) => block.at >= split.end)) return true;
+  const outside = (block: ReadBlock) => block.at >= split.end || (earlier && block.at < split.at);
+  if (!before.some(outside)) return true;
   const plan = readPlan(text, edits, before);
   if (plan === undefined) return false;
   const images = new Map<ReadBlock, ReadBlock>();
@@ -292,7 +342,7 @@ export function keepsLaterBlocks(
     return found;
   };
   for (const block of before) {
-    if (block.at >= split.end && imageOf(block) === undefined) return false;
+    if (outside(block) && imageOf(block) === undefined) return false;
   }
   return true;
 }

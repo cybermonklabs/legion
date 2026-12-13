@@ -2722,7 +2722,9 @@ test("Tab keeps a caret inside an unknown name after `&`", () => {
 // On a line of two markers, a caret past the place after the first marker stands in the inner
 // item, as the editor's does, and the keys move that item. It is the first item of its list, so
 // Tab moves nothing, and Shift+Tab lifts it out after the item it stood in, which is left empty,
-// with the items after it in its list as its children. An item after it moves by it.
+// with the items after it in its list as its children. An item after it moves by it. The lifted
+// item's new line keeps the line's quotes, and a quote with no blank after its `>` takes one there
+// where spaces follow it, so the lifted item stays in each item the line stands in.
 for (const [before, caret, outdent, after, place, items] of [
   [
     "- One\n- - Bravo",
@@ -2872,6 +2874,29 @@ for (const [before, caret, outdent, after, place, items] of [
     [
       ["", null, 1, null],
       ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    ">- - Bravo",
+    5,
+    true,
+    ">-\n>- Bravo",
+    6,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    ">- > - - Bravo",
+    9,
+    true,
+    ">- > -\n>   > - Bravo",
+    15,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
     ],
   ],
   [

@@ -18,8 +18,8 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * opens an item's words there (`markerLineBox`), a marker and its columns (`markerLine`, `marker`,
  * `selectionMarker`), the probes that show a bare marker's list context (`withProbes`), the lines
  * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
- * paragraph an item's line opens right after (`lineParagraph`), the blank line inside a line's
- * quotes (`quotedBlankLine`), the
+ * whole text as Dispatch's readers read it, without those empty items (`readerBlocks`), the blank
+ * line inside a line's quotes (`quotedBlankLine`), the
  * lines that are no list item line (`blockLines`), and every line's structural pieces and block
  * content start (`sourceLine`). It plans no edit, but
  * names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan
@@ -142,9 +142,10 @@ export interface Located {
   readonly depth: number;
   /** The block right before the first quote or list that `item`'s line opens, in the blocks that
    *  hold it, as `before` is `list`'s; undefined where the line first opens an item of a list that
-   *  an earlier line opened. Dispatch's readers hold a paragraph or indented code there open across
-   *  every container the line opens, so they read an empty item anywhere on the line as words
-   *  (`lineParagraph`, `isIndentedCode`). */
+   *  an earlier line opened. Dispatch's readers hold a paragraph, a definition or indented code
+   *  there open across every container the line opens, so they read an empty item anywhere on the
+   *  line as words; a blank line before the line ends the first two, but not indented code
+   *  (`isIndentedCode`). */
   readonly lineOpensAfter: Block | undefined;
   /** How many of the quotes around `item` its line goes on with from earlier lines rather than
    *  opens: those that a blank line before the line keeps (`quotedBlankLine`). */
@@ -253,6 +254,11 @@ interface Reading {
   readonly blocks: readonly Block[];
   readonly indentedCode: ReadonlySet<number> | undefined;
   readonly lines: ReadonlyMap<number, SourceLine>;
+  /** The blocks as micromark reads them, before `blocks` takes in the box's own empty items. */
+  readonly tree: readonly Block[];
+  /** Where each line starts that `blocks` reads as a chain of empty items under an item's words
+   *  and `tree` does not. */
+  readonly chains: ReadonlySet<number>;
 }
 
 /** The last readings made: a key reads its text many times while it plans, and its read-back
@@ -511,32 +517,38 @@ function sourceReading(text: string): Reading {
   const tree = fromMarkdown(text, BOX_READING).children;
   let { indentedCode, lines } = readLines(text);
   const candidates: { readonly at: number; readonly probe: Probe }[] = [];
+  // Each line is judged with the chains of the lines above it in place: a line of markers inside
+  // an earlier chain's empty item is that item's content, not words to read as a chain again.
+  let read = tree;
   let number = 0;
   for (const line of lines.values()) {
     number++;
     const at = line.pieces.find((piece) => piece.kind === "list")?.start ?? line.contentStart;
-    if (!underItemWords(tree, number) || !emptyItemChain(text.slice(at, line.end))) continue;
+    if (!emptyItemChain(text.slice(at, line.end)) || !underItemWords(read, number)) continue;
     let quote = line.pieces.length - 1;
     while (quote >= 0 && (line.pieces[quote].kind !== "quote" || line.pieces[quote].end > at))
       quote--;
     const quotes = text.slice(line.start, line.pieces[quote]?.end ?? line.start);
     candidates.push({ at, probe: { at: line.start, text: `${quotes}\n` } });
-  }
-  let blocks: readonly Block[] = tree;
-  if (candidates.length > 0) {
-    const probed = probedBlocks(
+    read = probedBlocks(
       text,
       candidates.map(({ probe }) => probe)
     );
+  }
+  let blocks: readonly Block[] = tree;
+  let chains: ReadonlySet<number> = new Set();
+  if (candidates.length > 0) {
+    const probed = read;
     const nested = nestedItems(probed);
     const accepted = candidates.filter(({ at }) => nested.has(at)).map(({ probe }) => probe);
     if (accepted.length > 0) {
+      chains = new Set(accepted.map(({ at }) => at));
       blocks = accepted.length === candidates.length ? probed : probedBlocks(text, accepted);
       const { inserted, original, source } = withProbes(text, accepted);
       ({ indentedCode, lines } = readLines(text, source, original, inserted));
     }
   }
-  const reading = { blocks, indentedCode, lines };
+  const reading = { blocks, chains, indentedCode, lines, tree };
   for (const old of readings.keys()) {
     if (readings.size < KEPT_READINGS) break;
     readings.delete(old);
@@ -587,15 +599,26 @@ export function lineView(line: SourceLine, quotes: number) {
   return { baseColumn, indent: column - baseColumn, needsQuoteSpace, prefixEnd, quotes: count };
 }
 
-/** What goes before a marker at `to` on a new line of `line`'s containers: each quote's `>` as
- *  written, and every other piece before `to` as spaces of its columns. A piece that starts at `to`
- *  is past it even where it holds no byte: the columns of a tab after a quote's blank are counted
- *  in the indent the caller writes after this lead. */
-export function sourceLead(line: SourceLine, to: number): string {
+/** What goes before a marker at `to` on a new line of `line`'s containers, from the pieces that
+ *  start at `from` on: each quote's `>` as written, and every other piece before `to` as spaces of
+ *  its columns. A quote takes the first blank after it as its own, so one that has none on `line`,
+ *  as `>` right before a marker, gets a space before the spaces of the pieces after it, which keep
+ *  their columns past its content. A piece that starts at `to` is past it even where it holds no
+ *  byte: the columns of a tab after a quote's blank are counted in the indent the caller writes
+ *  after this lead, and so is the blank of a last quote that has none. */
+export function sourceLead(line: SourceLine, to: number, from = line.start): string {
   let lead = "";
-  for (const piece of line.pieces) {
+  for (const [index, piece] of line.pieces.entries()) {
     if (piece.start >= to) break;
-    lead += piece.kind === "quote" ? piece.bytes : " ".repeat(piece.columns);
+    if (piece.start < from) continue;
+    if (piece.kind !== "quote") {
+      lead += " ".repeat(piece.columns);
+      continue;
+    }
+    const next = line.pieces[index + 1];
+    const blank =
+      next !== undefined && next.start < to && next.kind !== "quote" && next.role !== "quoteSpace";
+    lead += blank ? `${piece.bytes} ` : piece.bytes;
   }
   return lead;
 }
@@ -858,13 +881,6 @@ export function endingParagraph(item: Item): number | undefined {
   const end = last?.position?.end.offset;
   if (start === undefined || end === undefined) return undefined;
   return start < end ? end : undefined;
-}
-
-/** Where the paragraph ends that the line of the item `found` opens right after: the block right
- *  before the line's first quote or list (`lineOpensAfter`), where that is a paragraph. */
-export function lineParagraph(found: Located): number | undefined {
-  const before = found.lineOpensAfter;
-  return before?.type === "paragraph" ? before.position?.end.offset : undefined;
 }
 
 /** Whether the line of the marker `head` opens right after a paragraph that ends at
@@ -1187,6 +1203,21 @@ export function boxBlocks(text: string): readonly Block[] {
   return sourceReading(text).blocks;
 }
 
+/** The blocks of the whole of `text` as Dispatch's readers read them: micromark with the box's
+ *  GFM extensions (`BOX_READING`), with none of the empty items the box reads in a line of markers
+ *  alone under an item's words (`sourceReading`). Where the box writes an empty item that it
+ *  means to be one, these readers must read it so, as they read the stored text. */
+export function readerBlocks(text: string): readonly Block[] {
+  return sourceReading(text).tree;
+}
+
+/** Whether the box reads the line that starts at `start` in `text` as a chain of empty items
+ *  under an item's words, where Dispatch's readers read its markers as words or a heading's
+ *  underline (difference (2) of R7). */
+export function isEmptyItemChain(text: string, start: number): boolean {
+  return sourceReading(text).chains.has(start);
+}
+
 /** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
  *  deep, where a quote, a list and a list item each count one, as the Proof editor's
  *  `subtreeFits` counts them. */
@@ -1321,8 +1352,9 @@ export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
 
 /** What goes before a marker of the list of the item whose marker `head` reads, where that marker
  *  follows other markers on the line that starts at `start`: the line's quotes, every piece before
- *  them as spaces of its columns, and the item's indent, where a quote that takes no blank first
- *  takes one, so a marker after them stands at the item's column past its quotes. */
+ *  them as spaces of its columns, and the item's indent, where each quote that takes no blank on
+ *  the line, the last included, first takes one (`sourceLead`), so a marker after them stands at
+ *  the item's column past its quotes, in each item the line stands in. */
 export function innerLead(text: string, start: number, head: ListMarker): string {
   const quotes = sourceLead(sourceLine(text, start), start + head.prefixEnd);
   const quoteSpace = head.needsQuoteSpace && head.indent > 0 ? 1 : 0;
@@ -1331,7 +1363,8 @@ export function innerLead(text: string, start: number, head: ListMarker): string
 
 /** A blank line inside the quotes of the line that starts at `start` that end by `prefixEnd`, as a
  *  marker (`ListMarker`) or `lineView` reads them: those quotes, with no blank after the last, and
- *  a line break. */
+ *  a line break. A list marker before a quote is written as spaces of its columns (`sourceLead`),
+ *  since on the blank line it would open another item. */
 export function quotedBlankLine(
   text: string,
   start: number,
@@ -1342,7 +1375,7 @@ export function quotedBlankLine(
   for (let index = line.pieces.length - 1; index >= 0; index--) {
     const piece = line.pieces[index];
     if (piece.kind === "quote" && piece.end <= limit) {
-      return `${text.slice(start, piece.end)}\n`;
+      return `${sourceLead(line, piece.end)}\n`;
     }
   }
   return "\n";

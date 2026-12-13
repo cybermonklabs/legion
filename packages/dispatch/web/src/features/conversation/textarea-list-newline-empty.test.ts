@@ -329,6 +329,22 @@ for (const [before, at, after, caret, items, typed] of [
   });
 }
 
+// Under a line of markers alone that the box reads as an empty item under an item's words
+// (difference (2) of R7), Dispatch's readers read that line as words, so they hold an item split
+// under it in another item; the box's own reading of the chain decides, and the key splits there
+// as anywhere else.
+for (const [before, at, after, caret] of [
+  ["- Alpha\n  - \n    - Bravo", 19, "- Alpha\n  - \n    - \n    - Bravo", 26],
+  ["- Alpha\n  - \n    - Bravo", 24, "- Alpha\n  - \n    - Bravo\n    - ", 31],
+  ["- a\n  1.\t\n     - kid", 10, "- a\n  1.\t\n     - \n     - kid", 25],
+  ["- a\n  1.\t\n     - kid", 16, "- a\n  1.\t\n     - \n     - kid", 25],
+  ["- a\n  1.\t\n     - kid", 17, "- a\n  1.\t\n     - \n     - kid", 25],
+] as const) {
+  test(`the newline key splits an item under a chain of empty items: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+  });
+}
+
 // Where the parent of an empty last item of a sublist holds blocks after that sublist, such as a
 // paragraph, code, a quote, a rule or another list, the newline key changes nothing, wherever the
 // caret stands on the line: the editor's Enter lifts the item and puts those blocks in a new item
@@ -763,6 +779,34 @@ for (const [before, carets, after, items, [kept, typed, checked]] of [
     "- [x]\n\n  more",
     [0, 1, 2, 3, 4, 5],
     "- [ ] \n- [x] |\n\n  more",
+    firstLevelItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "-\t[x]\n\n    more",
+    [0, 1, 2, 3, 4, 5],
+    "- [ ] \n-\t[x] |\n\n    more",
+    firstLevelItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "-   [x]\n\n    more",
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    "- [ ] \n-   [x] |\n\n    more",
+    firstLevelItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "- [ ] Zero\n  - [ ] Alpha\n  -\t[x]\n\n    more\n- [x] Bravo",
+    [25, 26, 27, 28, 29, 30],
+    "- [ ] Zero\n  - [ ] Alpha\n  - [ ] \n  -\t[x] |\n\n    more\n- [x] Bravo",
+    sublistItems,
+    ["[x]", "Zed", true],
+  ],
+  [
+    "9.  [x]\n\n    more",
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    "9. [ ] \n10. [x] |\n\n    more",
     firstLevelItems,
     ["[x]", "Zed", true],
   ],

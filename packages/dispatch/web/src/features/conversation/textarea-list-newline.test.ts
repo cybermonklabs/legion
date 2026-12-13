@@ -350,6 +350,32 @@ for (const [id, before, caret, after, placed, items] of [
       ["", null, 1, null],
     ],
   ],
+  // The new empty item stays in the outer item past a quote with no blank after its `>`, and so
+  // does a lazy line of the split words that the new item takes, which gets the line's quotes.
+  [
+    "Q-nospace-end",
+    ">- > - b",
+    8,
+    ">- > - b\n>   > - ",
+    17,
+    [
+      ["", null, 1, null],
+      ["b", "", 2, null],
+      ["", "", 2, null],
+    ],
+  ],
+  [
+    "Q-nospace-lazy",
+    ">- > - a\nlazy",
+    8,
+    ">- > - a\n>   > - \n>   >   lazy",
+    17,
+    [
+      ["", null, 1, null],
+      ["a", "", 2, null],
+      ["lazy", "", 2, null],
+    ],
+  ],
 ] as const) {
   test(`${id}: an empty new item preserves originally outside blocks only`, () => {
     const made = pressNewline(before, caret);
@@ -2524,6 +2550,184 @@ for (const [before, at, after, caret, items, typed] of [
     15,
     "para\n- >\n  > - \n  > - b",
     22,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  // Dispatch's readers hold a link reference definition open as they hold a paragraph, so the
+  // blank line goes before an emptied line right after one too: at the top level, on an item's
+  // line whose quote opens a list, before a quote the line opens, and in a quote and in an item
+  // that hold the definition. Where a blank line already stands after the definition, none goes in.
+  [
+    "[r]: /u\n- b",
+    10,
+    "[r]: /u\n\n- \n- b",
+    14,
+    [
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zedb", null, 1, null],
+    ],
+  ],
+  [
+    "[r]: /u\n- > - b",
+    14,
+    "[r]: /u\n\n- > - \n  > - b",
+    22,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    "[r]: /u\n> - b",
+    12,
+    "[r]: /u\n\n> - \n> - b",
+    18,
+    [
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zedb", null, 1, null],
+    ],
+  ],
+  [
+    "> [r]: /u\n> - b",
+    14,
+    "> [r]: /u\n>\n> - \n> - b",
+    21,
+    [
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zedb", null, 1, null],
+    ],
+  ],
+  [
+    "- [r]: /u\n  - b",
+    14,
+    "- [r]: /u\n\n  - \n  - b",
+    20,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    "[r]: /u\n\n- b",
+    11,
+    "[r]: /u\n\n- \n- b",
+    14,
+    [
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zedb", null, 1, null],
+    ],
+  ],
+  // A quote with no blank after its `>`, as in `>-`, takes the first space after it on the new
+  // marker line as its blank, so that line writes one more there, and the new item stays in each
+  // item the line stands in: before a bullet, a number and a tab, and inside an item. A quote that
+  // takes its blank, as in `> -`, gets none more.
+  [
+    ">- > - b",
+    7,
+    ">- > - \n>   > - b",
+    16,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    ">1. > 1. b",
+    9,
+    ">1. > 1. \n>    > 2. b",
+    20,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    ">-\t> - b",
+    7,
+    ">-\t> - \n>    > - b",
+    17,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    "- >- > - b",
+    9,
+    "- >- > - \n  >   > - b",
+    20,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["b", "", 3, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["Zedb", "", 3, null],
+    ],
+  ],
+  [
+    "> - > - b",
+    8,
+    "> - > - \n>   > - b",
+    17,
     [
       ["", null, 1, null],
       ["", "", 2, null],
