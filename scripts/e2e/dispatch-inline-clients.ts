@@ -48,24 +48,37 @@ const control = {
   binary: "INLINE_CLIENTS_PREDECESSOR_BIN",
   provenance: "negative control: the serving predecessor's binary again, on a fresh database",
 };
-const clients = [
-  {
-    label: "released-21.115.0",
-    build: "@sjawhar/pi-envoy@21.115.0",
-    argv: [required("INLINE_CLIENTS_RELEASED")],
-  },
-  {
-    label: "predecessor",
-    build: predecessor,
-    argv: [process.execPath, required("INLINE_CLIENTS_PREDECESSOR_CLI")],
-  },
-  {
-    label: "comparison-main",
-    build: comparison,
-    argv: [process.execPath, required("INLINE_CLIENTS_COMPARISON_CLI")],
-  },
-  { label: "switch", build: head, argv: [process.execPath, required("INLINE_CLIENTS_SWITCH_CLI")] },
-];
+interface Client {
+  label: string;
+  build: string;
+  argv: string[];
+}
+/** The matrix's four client builds, read where a matrix mode needs them: the continuation mode
+ *  runs no client. */
+function matrixClients(): Client[] {
+  return [
+    {
+      label: "released-21.115.0",
+      build: "@sjawhar/pi-envoy@21.115.0",
+      argv: [required("INLINE_CLIENTS_RELEASED")],
+    },
+    {
+      label: "predecessor",
+      build: predecessor,
+      argv: [process.execPath, required("INLINE_CLIENTS_PREDECESSOR_CLI")],
+    },
+    {
+      label: "comparison-main",
+      build: comparison,
+      argv: [process.execPath, required("INLINE_CLIENTS_COMPARISON_CLI")],
+    },
+    {
+      label: "switch",
+      build: head,
+      argv: [process.execPath, required("INLINE_CLIENTS_SWITCH_CLI")],
+    },
+  ];
+}
 // What each server's start gives it (start_server, lib/two-builds.sh), less its secrets.
 const profile: Record<string, string> = {
   DISPATCH_IDENTITY: "cookie",
@@ -285,7 +298,7 @@ async function builds(): Promise<void> {
       }))
     ),
     clients: await Promise.all(
-      clients.map(async (client) => ({
+      matrixClients().map(async (client) => ({
         ...client,
         bundle_sha256: sha256(await readFile(client.argv.at(-1) ?? "")),
       }))
@@ -380,9 +393,26 @@ async function storage(issue: string) {
   };
 }
 
+/** The issue's storage once settlement has indexed every ask block of BLOCKS, the live text's
+ *  blocks: an upload queues that settlement after its transaction commits, on a two-second timer,
+ *  so a read right after the upload sees whichever side of the timer won. */
+async function settledStorage(issue: string, blocks: readonly { id: string; type: string }[]) {
+  let held = await storage(issue);
+  const asks = blocks.filter((block) => block.type === "ask");
+  const until = Date.now() + 30_000;
+  while (
+    !asks.every((block) => held.asks.some((ask) => ask.block_id === block.id)) &&
+    Date.now() < until
+  ) {
+    await Bun.sleep(250);
+    held = await storage(issue);
+  }
+  return held;
+}
+
 async function runCell(
   label: string,
-  client: (typeof clients)[number],
+  client: Client,
   input: Input,
   proxy: { url: string; wire: Wire[] }
 ): Promise<Cell> {
@@ -448,16 +478,7 @@ async function runCell(
     live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, {
       "Dispatch-Asks": "1",
     });
-    // An upload queues settlement after its transaction commits; that settlement indexes its
-    // ask blocks. Read the completed effect, not whichever side of that two-second timer won.
-    const askBlocks = (live.blocks ?? []).filter((block) => block.type === "ask");
-    const indexed = () =>
-      askBlocks.every((block) => after.asks.some((ask) => ask.block_id === block.id));
-    const until = Date.now() + 30_000;
-    while (!indexed() && Date.now() < until) {
-      await Bun.sleep(250);
-      after = await storage(issue);
-    }
+    after = await settledStorage(issue, live.blocks ?? []);
     live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, {
       "Dispatch-Asks": "1",
     });
@@ -534,7 +555,7 @@ async function runCell(
 async function cells(label: string): Promise<void> {
   const all = await readJSON<Input[]>("inputs.json");
   const rows = await Promise.all(
-    clients.map(async (client) => {
+    matrixClients().map(async (client) => {
       const wire: Wire[] = [];
       const proxy = Bun.serve({
         hostname: "127.0.0.1",
@@ -637,7 +658,7 @@ async function checkControl(file: string, expected: string[]): Promise<void> {
   const all = await readJSON<Input[]>("inputs.json");
   const baselines = await readJSON<Cell[]>("rows-serving-predecessor.json");
   const rows = classified(await readJSON<Cell[]>(file), baselines);
-  need(rows.length === all.length * clients.length, `${file} ran ${rows.length} cells`);
+  need(rows.length === all.length * matrixClients().length, `${file} ran ${rows.length} cells`);
   const changed = rows
     .filter((row) => row.class === "class 2" || row.class === "class 3")
     .map((row) => `${row.client} ${row.input} ${row.class}`);
@@ -652,7 +673,10 @@ async function report(): Promise<void> {
   const rows: Cell[] = [];
   for (const server of servers) {
     const read = await readJSON<Cell[]>(`rows-${server.label}.json`);
-    need(read.length === all.length * clients.length, `${server.label} ran ${read.length} cells`);
+    need(
+      read.length === all.length * matrixClients().length,
+      `${server.label} ran ${read.length} cells`
+    );
     rows.push(...classified(read, baselines));
   }
   const base = (client: string, input: string) => {
@@ -775,6 +799,140 @@ async function report(): Promise<void> {
   );
 }
 
+// The paragraph-continuation pair of pmdoc/testdata/typed-block-parity.json, by its case names,
+// held to the bytes it had when the pair was chosen: a typed opening four columns into a quote's
+// paragraph, with two spaces after its `}`, and the same line with none.
+const continuationCases = [
+  {
+    id: "quote-two-spaces",
+    case: "R1: a typed opening then two spaces, as a line continuing a paragraph four columns in, inside a quote, with a later line after it",
+    sha256: "0c12ad39808d79d6838291ebdf6bd96d01f5962c59527c148c82e3b20ef3d6de",
+  },
+  {
+    id: "quote-unspaced-control",
+    case: "R1 control: a typed opening with nothing after it, as a line continuing a paragraph four columns in, inside a quote, with a later line after it",
+    sha256: "2cbcbb3279318a48885276ff624d1f5a65e63a191f3f386f34c890de5ed86540",
+  },
+];
+
+/** Each continuation input written once to the server under LABEL through its public upload,
+ *  POST /api/v1/issues/{key}/artifacts with JSON content, with no client and no client guard,
+ *  and what that write left in storage. */
+async function continuation(label: string): Promise<void> {
+  const server = serverNamed(label);
+  const fixture = z
+    .object({ rows: z.array(z.object({ case: z.string(), markdown: z.string() }).passthrough()) })
+    .parse(
+      JSON.parse(
+        await readFile(
+          join(
+            import.meta.dir,
+            "../../packages/envoy/internal/dispatch/pmdoc/testdata/typed-block-parity.json"
+          ),
+          "utf8"
+        )
+      )
+    );
+  const out = `continuation/${label}`;
+  await mkdir(join(evidence, out), { recursive: true });
+  await save(`${out}/healthz.json`, await request("/healthz"));
+  const actor = { kind: "session", id: "inline-client-proof" };
+  for (const input of continuationCases) {
+    const rows = fixture.rows.filter((row) => row.case === input.case);
+    need(rows.length === 1, `the fixture holds ${rows.length} rows named ${input.case}`);
+    const markdown = rows[0]?.markdown ?? "";
+    need(sha256(markdown) === input.sha256, `${input.id}'s fixture bytes are not the chosen ones`);
+    await writeFile(join(evidence, out, `${input.id}.input.md`), markdown);
+    const created = await request("/api/v1/issues", "POST", {
+      project: "INLN",
+      title: `${label} ${input.id}`,
+      force: true,
+      actor,
+    });
+    need(
+      created.status === 201,
+      `the input's issue was refused: ${created.status} ${created.response}`
+    );
+    const { key: issue } = z.object({ key: z.string() }).parse(JSON.parse(created.response));
+    const before = await storage(issue);
+    const route = `/api/v1/issues/${issue}/artifacts`;
+    const body = { name: "probe.md", content: markdown, actor };
+    const write = await request(route, "POST", body);
+    let after = await storage(issue);
+    const artifact = after.artifacts.find((row) => row.name === "probe.md");
+    need(
+      (write.status === 201) === Boolean(artifact),
+      `${input.id}: the upload answered ${write.status} and the issue holds ${artifact ? "a" : "no"} document`
+    );
+    let effects: Record<string, unknown> = {};
+    let stored: string | null = null;
+    if (artifact) {
+      const trees = { "Dispatch-Asks": "1", "Dispatch-Trees": "1" };
+      let live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, trees);
+      after = await settledStorage(issue, live.blocks ?? []);
+      live = await get(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, textSchema, trees);
+      const metadata = await get(`/api/v1/artifacts/${artifact.id}`, artifactSchema);
+      const numbers = (metadata.versions ?? []).map((row) => row.number);
+      need(numbers.length > 0, `${input.id}: the stored document lists no version`);
+      const version = Math.max(...numbers);
+      const bytes = await request(
+        `/api/v1/artifacts/${artifact.id}/versions/${version}?download=true`
+      );
+      need(bytes.status === 200, `${input.id}: the stored bytes answered ${bytes.status}`);
+      stored = bytes.response;
+      await writeFile(join(evidence, out, `${input.id}.stored.md`), stored);
+      const versionRead = await request(
+        `/api/v1/artifacts/${artifact.id}/versions/${version}?blocks=true`,
+        "GET",
+        undefined,
+        trees
+      );
+      effects = { metadata, live, version, version_read: versionRead };
+    } else {
+      need(
+        JSON.stringify(before) === JSON.stringify(after),
+        `${input.id}: an upload that stored no document changed the issue's documents or asks`
+      );
+    }
+    const record = {
+      input: input.id,
+      case: input.case,
+      input_sha256: input.sha256,
+      input_bytes: markdown,
+      server: label,
+      server_build: server.commit,
+      effective_profile: profile,
+      route: `POST ${route}`,
+      request: body,
+      status: write.status,
+      response: write.response,
+      stored_sha256: stored === null ? null : sha256(stored),
+      stored_length: stored === null ? 0 : Buffer.byteLength(stored),
+      stored_equals_input: stored === null ? null : stored === markdown,
+      before,
+      after,
+      ...effects,
+    };
+    await save(`${out}/${input.id}.json`, record);
+    console.log(
+      JSON.stringify({
+        continuation: label,
+        build: server.commit,
+        input: input.id,
+        input_sha256: input.sha256,
+        route: record.route,
+        status: write.status,
+        response: write.status === 201 ? "stored" : write.response,
+        stored_sha256: record.stored_sha256,
+        stored_length: record.stored_length,
+        stored_equals_input: record.stored_equals_input,
+        stored_bytes: stored,
+        asks: after.asks,
+      })
+    );
+  }
+}
+
 const [mode, label = "", ...rest] = process.argv.slice(2);
 if (mode === "builds") await builds();
 else if (mode === "generate") await generate(label);
@@ -782,7 +940,8 @@ else if (mode === "inputs") await inputs();
 else if (mode === "cells") await cells(label);
 else if (mode === "report") await report();
 else if (mode === "check-control") await checkControl(label, rest);
+else if (mode === "continuation") await continuation(label);
 else
   throw new Error(
-    "the mode is builds, generate <server>, inputs, cells <server>, report or check-control <file> [<expected cell>...]"
+    "the mode is builds, generate <server>, inputs, cells <server>, report, check-control <file> [<expected cell>...] or continuation <server>"
   );

@@ -82,3 +82,29 @@ Its exit says the matrix was collected, not that the callers are compatible: a c
 - `control-predecessor-as-switch`: the predecessor's own binary in the switch's place, on a freshly emptied database, must give no class 2 or class 3 cell; a comparison of anything but behaviour, such as a random id, fails it.
 
 - One stored digest of that control changed by hand, for the predecessor client's final-line-feed cell, must be caught as class 3, and nothing else may be.
+
+## The two-input continuation mode
+
+`bash scripts/e2e/dispatch-inline-clients.sh --continuation` builds only the serving predecessor and this checkout's server.
+It uses the same database reset, login and server lifecycle as the matrix, but runs none of the matrix cells or client builds.
+Use an empty evidence directory so the earlier matrix's receipts and inputs stay unchanged.
+
+It reads two rows of `pmdoc/testdata/typed-block-parity.json` by their case names and checks their SHA-256 before sending them:
+
+- `quote-two-spaces`: `> a\n>     :::ask{urgency="med"}  \n> b\n`, SHA-256 `0c12ad39808d79d6838291ebdf6bd96d01f5962c59527c148c82e3b20ef3d6de`;
+
+- `quote-unspaced-control`: `> a\n>     :::ask{urgency="med"}\n> b\n`, SHA-256 `2cbcbb3279318a48885276ff624d1f5a65e63a191f3f386f34c890de5ed86540`.
+
+Each goes once through `POST /api/v1/issues/{key}/artifacts`, the public whole-document Markdown upload with JSON `content`, on each server.
+No inline CLI stored-spelling guard stands before this write, and no test hook or alternate parser policy is enabled.
+The evidence under `continuation/<server>/` keeps the exact input, request and answer, the issue's storage before and after, and, for an accepted write, the stored bytes, live text and blocks, display tree, version read and approval.
+`continuation-builds.txt` records the actual two commits and binary digests.
+
+For the accompanying parser measurement, use `build_dump` and `go_dump` from `scripts/engine-parity/lib.sh` on the same two inputs, with the existing `api/written_test.go`, `api/render_test.go` and `api/parse_test.go` registrations.
+The dump's `reads.written` is the actual `ParseWritten` result, `facts.written_rendering` is its rendering, and `write.read_back` is the read-back of the rendered parse tree.
+The output also keeps error sentinels, wrapped Go error types and the exact refusal message.
+Check that the `parse` and `written` trees are the same before using that `write.read_back` for the written tree, or pass the written rendering through the same dump again.
+The dump runs in a disposable archive; neither the shared parity helpers nor parser code changes.
+
+These Markdown surfaces say nothing about native-tab, browser-editor or Yjs behavior.
+Those surfaces are unmeasured by this mode.
