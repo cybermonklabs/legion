@@ -1,15 +1,12 @@
 name: Scratch capture
 on:
   push:
-    branches: [scratch/capture]
+    branches: [scratch/inventory]
 env:
-  HEAD_SHA: abcad969e841731bb9cabbd6bc1f6fab7140fa75
-  BODY: scripts/e2e/lib/shfmt/responses/82596eb42887ee8b701a1ae93cf5665f53119ad0f827c0eaeadba197502b1feb
-  ROW_PATH: /lookup/github.com/google/renameio/v2@v2.0.2
-  ROW_SHA256: 82596eb42887ee8b701a1ae93cf5665f53119ad0f827c0eaeadba197502b1feb
-  REMOVED_SKILL: asd-ste100
+  BASE_HEAD: abcad969e841731bb9cabbd6bc1f6fab7140fa75
+  GOMAXPROCS: "2"
 jobs:
-  shfmt-refusal:
+  native-amd64:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -18,179 +15,181 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
-          ref: ${{ env.HEAD_SHA }}
-          path: head
+          ref: ${{ env.BASE_HEAD }}
+          path: baseline
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: baseline/tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
       - uses: ./.github/actions/setup-bazel
         with:
           restore-cache: 'false'
-      - name: Warm both trees from the unchanged locks
-        working-directory: head
+          restore-disk-cache: 'false'
+      - name: Capture native amd64 host analyses
+        id: native
+        working-directory: baseline
         run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          mkdir -p "$out"
-          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(uname -m)" = x86_64
+          out="$RUNNER_TEMP/host-amd64"
+          mkdir -p "$out" "$RUNNER_TEMP/capture"
           git rev-parse HEAD > "$out/head.txt"
-          jq -e --arg p "$ROW_PATH" --arg s "$ROW_SHA256" --arg f "${BODY#scripts/e2e/lib/shfmt/}" \
-            '[.responses[] | select(.path == $p and .sha256 == $s and .file == $f)] | length == 1' \
-            scripts/e2e/lib/shfmt/sumdb.lock.json
-          sha256sum "$BODY" | tee "$out/body-before.sha256"
-          bazel build @shfmt_proxy//:tree @shfmt_sumdb//:tree 2>&1 | tee "$out/1-warm.log"
-          bazel info output_base > "$out/output-base.txt"
-      - name: Change one byte of the committed body and build again
-        working-directory: head
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          python3 - "$BODY" <<'PY'
-          import sys
-          path = sys.argv[1]
-          data = bytearray(open(path, "rb").read())
-          data[0] ^= 0x01
-          open(path, "wb").write(data)
+          test "$(cat "$out/head.txt")" = "$BASE_HEAD"
+          for configuration in default-amd64 pulumilive-amd64; do
+            flags=()
+            if [ "$configuration" = pulumilive-amd64 ]; then flags=(--config=pulumilive); fi
+            for kind in aquery cquery; do
+              if [ "$kind" = aquery ]; then
+                args=(bazel aquery --config=ci --jobs=2 "${flags[@]}" --include_artifacts=true --include_commandline=true --include_param_files=false --output=jsonproto --noshow_progress 'mnemonic("TestRunner", //packages/envoy/infra/host:host_test)')
+                stdout="$configuration.json"
+                stderr="$configuration.stderr"
+              else
+                args=(bazel cquery --config=ci --jobs=2 "${flags[@]}" --output=label --noshow_progress 'deps(labels(data, //packages/envoy/infra/host:host_test))')
+                stdout="$configuration.cquery.txt"
+                stderr="$configuration.cquery.stderr"
+              fi
+              printf '%s\0' "${args[@]}" > "$out/$configuration.$kind.argv0"
+              set +e
+              timeout 300 "${args[@]}" > "$out/$stdout" 2> "$out/$stderr"
+              status=$?
+              set -e
+              printf '%s\n' "$status" > "$out/$configuration.$kind.status"
+            done
+          done
+          OUT="$out" python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          out = Path(os.environ['OUT'])
+          analyses = []
+          for configuration in ('default-amd64', 'pulumilive-amd64'):
+              for kind in ('aquery', 'cquery'):
+                  stdout = configuration + ('.json' if kind == 'aquery' else '.cquery.txt')
+                  stderr = configuration + ('.stderr' if kind == 'aquery' else '.cquery.stderr')
+                  analyses.append({'configuration': configuration, 'kind': kind,
+                      'argv': (out / f'{configuration}.{kind}.argv0').read_bytes().decode().rstrip('\0').split('\0'),
+                      'stdout': stdout, 'stderr': stderr,
+                      'exit_code': int((out / f'{configuration}.{kind}.status').read_text()),
+                      'stdout_sha256': hashlib.sha256((out / stdout).read_bytes()).hexdigest()})
+          manifest = {'schema': 1, 'head': (out / 'head.txt').read_text().strip(), 'architecture': 'amd64', 'analyses': analyses}
+          (out / 'host-analyses.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          print(json.dumps(manifest, indent=2))
+          raise SystemExit(int(any(row['exit_code'] != 0 for row in analyses)))
           PY
-          sha256sum "$BODY" | tee "$out/body-changed.sha256"
-          changed=$(cut -d' ' -f1 "$out/body-changed.sha256")
-          test "$changed" != "$ROW_SHA256"
-          git diff --stat -- scripts/e2e/lib/shfmt/sumdb.lock.json | tee "$out/lock-diff.txt"
-          test ! -s "$out/lock-diff.txt"
-          status=0
-          bazel build @shfmt_proxy//:tree @shfmt_sumdb//:tree > "$out/2-changed.log" 2>&1 || status=$?
-          echo "build status: $status" | tee "$out/2-changed.status"
-          test "$status" -ne 0
-          grep -F "$ROW_PATH" "$out/2-changed.log"
-          grep -F "$ROW_SHA256" "$out/2-changed.log"
-          grep -F "$changed" "$out/2-changed.log"
-          grep -F "${BODY#scripts/e2e/lib/shfmt/}" "$out/2-changed.log"
-          status=0
-          bazel build --nobuild //scripts/e2e/lib:bun_test > "$out/3-changed-test-analysis.log" 2>&1 || status=$?
-          echo "test analysis status: $status" | tee "$out/3-changed-test-analysis.status"
-          test "$status" -ne 0
-          grep -F "$changed" "$out/3-changed-test-analysis.log"
-          if grep -E '^(PASSED|FAILED|NO STATUS)|Executed [1-9]' "$out/3-changed-test-analysis.log"; then exit 1; fi
-      - name: Restore the byte and build again
-        working-directory: head
+      - name: Keep the host analyses
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-amd64
+          path: ${{ runner.temp }}/host-amd64
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check the carried workflow surface
+        if: ${{ !cancelled() }}
+        working-directory: baseline
         run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          git checkout -- "$BODY"
-          sha256sum "$BODY" | tee "$out/body-restored.sha256"
-          test "$(cut -d' ' -f1 "$out/body-restored.sha256")" = "$ROW_SHA256"
-          bazel build @shfmt_proxy//:tree @shfmt_sumdb//:tree 2>&1 | tee "$out/4-restored.log"
-          bazel build --nobuild //scripts/e2e/lib:bun_test 2>&1 | tee "$out/5-restored-test-analysis.log"
-          bazel info output_base > "$out/output-base-after.txt"
-          cmp "$out/output-base.txt" "$out/output-base-after.txt"
+          python3 .github/scripts/ci_citations.py
+          bash .github/scripts/ci-workflow-rules.test.sh
+          bash .github/scripts/check-image-trigger-paths.sh
+      - name: Check the carried module metadata lock
+        if: ${{ !cancelled() }}
+        working-directory: baseline
+        run: |
+          TMPDIR="$RUNNER_TEMP" go run ./tools/proxyreplay/cmd/proxy-info-lock "$PWD/packages/daemon/docker/go-proxy-info.lock"
+          git diff --binary > "$RUNNER_TEMP/capture/carried-lock.patch"
+          git diff --exit-code
+      - name: Generate the carried Bazel declarations
+        if: ${{ !cancelled() }}
+        working-directory: baseline
+        run: |
+          bazel --output_user_root="$RUNNER_TEMP/gazelle-bazel" --host_jvm_args=-Xmx1536m run --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 //:gazelle
+          git diff --binary -- '*BUILD.bazel' > "$RUNNER_TEMP/capture/carried-build.patch"
+          bazel --output_user_root="$RUNNER_TEMP/gazelle-bazel" shutdown
+          git diff --exit-code -- '*BUILD.bazel'
       - name: Keep the capture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: shfmt-refusal
+          name: capture-amd64
           path: ${{ runner.temp }}/capture
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 7
-
-  skill-links:
+  inventory-arm64:
+    needs: native-amd64
+    if: ${{ !cancelled() && needs.native-amd64.result != 'skipped' }}
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
-          ref: ${{ env.HEAD_SHA }}
-          path: head
+          ref: ${{ env.BASE_HEAD }}
+          path: baseline
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: baseline/tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
       - uses: ./.github/actions/setup-bazel
         with:
           restore-cache: 'false'
-      - uses: ./.github/actions/setup-bun
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Read the image target's test action with every link, one removed, and restored
-        working-directory: head
+          restore-disk-cache: 'false'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: host-amd64
+          path: ${{ runner.temp }}/host-analysis-amd64
+      - name: Inspect the approved baseline declarations
+        id: inventory
         run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          mkdir -p "$out"
-          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          git ls-files -s | awk '$1 == "120000" { print $4 }' | tee "$out/committed-symlinks.txt"
-          for l in packages/claude-envoy/skills/*; do printf '%s -> %s\n' "$l" "$(readlink "$l")"; done | tee "$out/skill-links.txt"
-          action() {
-            bazel aquery --output=text 'mnemonic("TestRunner", //packages/daemon:worker_image)' > "$out/$1.aquery" 2> "$out/$1.aquery.stderr"
-            bazel cquery //packages/claude-envoy:skill_names --output=starlark \
-              --starlark:expr='providers(target)["TemplateVariableInfo"].variables' > "$out/$1.variables" 2> "$out/$1.cquery.stderr"
-            grep -m1 'ActionKey:' "$out/$1.aquery" | tee "$out/$1.key"
-            grep -o 'CLAUDE_ENVOY_SKILLS=[^ ]*' "$out/$1.aquery" | tee "$out/$1.arg"
-            cat "$out/$1.variables"
-          }
-          action before
-          test -s "$out/before.key"
-          expected=$(find packages/claude-envoy/skills -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | paste -sd , -)
-          grep -qx "CLAUDE_ENVOY_SKILLS=$expected'\?" "$out/before.arg"
-          git rm -q "packages/claude-envoy/skills/$REMOVED_SKILL"
-          action removed
-          if cmp -s "$out/before.key" "$out/removed.key"; then echo "::error::removing a link left the action key unchanged"; exit 1; fi
-          if grep -q "$REMOVED_SKILL" "$out/removed.arg"; then exit 1; fi
-          git reset -q HEAD -- "packages/claude-envoy/skills/$REMOVED_SKILL"
-          git checkout -- "packages/claude-envoy/skills/$REMOVED_SKILL"
-          action restored
-          cmp "$out/before.key" "$out/restored.key"
-      - name: Install the workspace
-        working-directory: head
-        run: bun install --frozen-lockfile
-      - name: Check image triggers against the image target's data
-        working-directory: head
-        run: .github/scripts/check-image-trigger-paths.sh 2>&1 | tee "$RUNNER_TEMP/capture/check-image-trigger-paths.log"
-      - name: Check each image stage copies every file its Bun builds read
-        working-directory: head
-        run: .github/scripts/check-image-build-inputs.sh 2>&1 | tee "$RUNNER_TEMP/capture/check-image-build-inputs.log"
-      - name: Build the plugin stage from the skill names
-        working-directory: head
+          test "$(uname -m)" = aarch64
+          mkdir -p "$RUNNER_TEMP/capture"
+          git rev-parse HEAD HEAD^ > "$RUNNER_TEMP/capture/revisions.txt"
+          sha256sum .github/scratch/infra8857/inventory.py .github/scratch/infra8857/targets-v3.json > "$RUNNER_TEMP/capture/inspector.sha256"
+          set +e
+          TMPDIR="$RUNNER_TEMP" python3 .github/scratch/infra8857/inventory.py --targets .github/scratch/infra8857/targets-v3.json --root "$GITHUB_WORKSPACE/baseline" --mode baseline --expected-head "$BASE_HEAD" --host-analysis-dir "$RUNNER_TEMP/host-analysis-amd64" --out "$RUNNER_TEMP/capture/inventory" --bazel bazel
+          status=$?
+          set -e
+          printf '%s\n' "$status" > "$RUNNER_TEMP/capture/inventory.status"
+          test "$status" -ne 2
+      - name: Refuse host analyses of another head
+        if: ${{ !cancelled() && steps.inventory.outcome != 'skipped' }}
         run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          names=$(find packages/claude-envoy/skills -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | paste -sd , -)
-          echo "$names" > "$out/names.txt"
-          docker buildx build --file packages/daemon/docker/worker.Dockerfile --platform linux/amd64 \
-            --provenance=false --target plugin --build-arg "CLAUDE_ENVOY_SKILLS=$names" --load -t scratch-plugin . \
-            2>&1 | tee "$out/plugin-build.log"
-          docker run --rm --entrypoint sh scratch-plugin -c \
-            'cd /repo/packages/claude-envoy/skills && for l in *; do printf "%s -> %s\n" "$l" "$(readlink "$l")"; done' \
-            | tee "$out/stage-links.txt"
-          diff "$out/skill-links.txt" <(sed 's|^|packages/claude-envoy/skills/|' "$out/stage-links.txt")
-          docker run --rm --entrypoint sh scratch-plugin -c \
-            'cd /out/claude-envoy/skills && find . -type l | wc -l && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2' \
-            > "$out/stage-skill-files.txt"
-          test "$(head -1 "$out/stage-skill-files.txt")" = 0
-          (cd skills && for n in $(tr ',' ' ' < "$out/names.txt"); do find "$n" -type f -exec sha256sum {} +; done | sed 's|  |  ./|' | LC_ALL=C sort -k2) > "$out/checkout-skill-files.txt"
-          diff <(tail -n +2 "$out/stage-skill-files.txt") "$out/checkout-skill-files.txt"
-      - name: Refuse a skill name with no directory
-        working-directory: head
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/capture"
-          status=0
-          docker buildx build --file packages/daemon/docker/worker.Dockerfile --platform linux/amd64 \
-            --provenance=false --target plugin --build-arg "CLAUDE_ENVOY_SKILLS=envoy,no-such-skill" . \
-            > "$out/plugin-refusal.log" 2>&1 || status=$?
-          echo "status: $status" | tee "$out/plugin-refusal.status"
-          test "$status" -ne 0
-          grep -F 'CLAUDE_ENVOY_SKILLS names no-such-skill, which names no directory under /repo/skills' "$out/plugin-refusal.log"
+          cp -R "$RUNNER_TEMP/host-analysis-amd64" "$RUNNER_TEMP/host-analysis-wrong-head"
+          python3 - "$RUNNER_TEMP/host-analysis-wrong-head/host-analyses.json" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          document = json.load(open(path))
+          document['head'] = '0' * 40
+          open(path, 'w').write(json.dumps(document, indent=2) + '\n')
+          PY
+          set +e
+          TMPDIR="$RUNNER_TEMP" python3 .github/scratch/infra8857/inventory.py --targets .github/scratch/infra8857/targets-v3.json --root "$GITHUB_WORKSPACE/baseline" --mode baseline --expected-head "$BASE_HEAD" --host-analysis-dir "$RUNNER_TEMP/host-analysis-wrong-head" --out "$RUNNER_TEMP/capture/wrong-head" --bazel bazel
+          status=$?
+          set -e
+          printf '%s\n' "$status" > "$RUNNER_TEMP/capture/wrong-head.status"
+          test "$status" -eq 2
+          grep -F "host-analyses.json head '0000000000000000000000000000000000000000' is not the checkout head $BASE_HEAD" "$RUNNER_TEMP/capture/wrong-head/inventory.json"
       - name: Keep the capture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: skill-links
+          name: capture-arm64
           path: ${{ runner.temp }}/capture
           if-no-files-found: error
           include-hidden-files: true

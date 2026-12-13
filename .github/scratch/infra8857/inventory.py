@@ -23,7 +23,7 @@ import time
 sys.dont_write_bytecode = True
 
 PLAN_SHA256 = "276265a9d3c0f2309bb358189923fe79e62aa1be6f2d0470dd9e9e28598b410e"
-BASELINE = "c14040a488500b06ed7e8b6f81e28af0f5ce2185"
+BASELINE = "abcad969e841731bb9cabbd6bc1f6fab7140fa75"
 LIST_URI = "dispatch://INFRA-7803/artifact/child-sandbox-targets-json@v3"
 PLAN_SOURCE = "approved plan.md v40, target inventory:321-345, acquisitions:376-442, network:446-495, shapes:537-554"
 MIB = 1024 * 1024
