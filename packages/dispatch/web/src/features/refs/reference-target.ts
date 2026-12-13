@@ -383,16 +383,19 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
     queryFn: (context: QueryFunctionContext) => {
       const refresh = context.client.getQueryData(context.queryKey) !== undefined;
       if (!refresh) {
-        const sibling = context.client.getQueryCache().find({
-          predicate: (query) =>
-            query.meta?.referenceRead === read &&
-            query.meta?.referenceReadAnswersSiblings === true &&
-            query.state.status === "success" &&
-            query.state.fetchStatus === "idle" &&
-            !query.state.isInvalidated &&
-            !owesRefresh(context.client, query) &&
-            query.state.data !== undefined,
-        });
+        const sibling = context.client
+          .getQueryCache()
+          .getAll()
+          .find(
+            (query) =>
+              query.meta?.referenceRead === read &&
+              query.meta?.referenceReadAnswersSiblings === true &&
+              query.state.status === "success" &&
+              query.state.fetchStatus === "idle" &&
+              !query.state.isInvalidated &&
+              !owesRefresh(context.client, query) &&
+              query.state.data !== undefined
+          );
         if (sibling !== undefined) return sibling.state.data;
       }
       // The member is the single read's own body, the data the query's own function answers: the
