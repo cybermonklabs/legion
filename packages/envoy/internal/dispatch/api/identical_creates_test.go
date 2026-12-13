@@ -277,7 +277,7 @@ func TestIdenticalCreatesCallNoPolicyForEachRow(t *testing.T) {
 			database := storetest.Open(t)
 			tracer := &identicalTracer{}
 			options := testServerOptions{store: database, system: database, tracer: tracer, duplicateBound: nearCopyVerdictBound(t)}
-			handler, _, deps, served := newRegisteredTestServer(t, options)
+			handler, traced, deps, served := newRegisteredTestServer(t, options)
 			copiedProjectExec(t, database.Pool, `insert into people (email, member_kind) values ('alice', 'full'), ('`+rlsMember+`', 'full'), ('`+rlsListed+`', 'restricted')
 				on conflict (email) do update set member_kind = excluded.member_kind;
 				insert into session_projects_filled default values`)
@@ -316,7 +316,7 @@ func TestIdenticalCreatesCallNoPolicyForEachRow(t *testing.T) {
 			}
 			counter := newRuleProjectCounter(t, database)
 			viewer := model.Viewer{Person: "alice", Open: true, AnyPrivate: private, Sees: []string{"OPEN"}}
-			request := storetest.Request(t, database)
+			request := storetest.Request(t, traced)
 			ctx := store.WithViewer(t.Context(), viewer)
 			tx, err := request.Pool.Begin(ctx)
 			if err != nil {
@@ -403,17 +403,23 @@ func TestIdenticalCreatesCallNoPolicyForEachRow(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select update from doc_updates where artifact_id=$1::uuid order by version desc limit 1`, issue.PrimaryArtifactID).Scan(&update); err != nil {
 				t.Fatal(err)
 			}
-			appendRecord := &explaintest.RecordedTx{Tx: tx}
+			appendCtx := context.WithValue(ctx, identicalTraceMark{}, true)
+			tracer.take()
 			copiedProjectExec(t, tx, `savepoint append_capture`)
-			if _, _, err := docs.NewPgVersioned(request).AppendRoomUpdatesTx(ctx, appendRecord, issue.PrimaryArtifactID, nil, []docs.BrowserUpdate{{Update: update, ContentChanged: true, Observed: time.Now()}}); err != nil {
+			_, stored, err := docs.NewPgVersioned(request).AppendRoomUpdatesTx(appendCtx, tx, issue.PrimaryArtifactID, nil, []docs.BrowserUpdate{{Update: update, ContentChanged: true, Observed: time.Now()}})
+			if err != nil {
 				t.Fatal(err)
 			}
+			if stored != 1 {
+				t.Fatalf("actual append stored %d updates, want 1", stored)
+			}
+			appended := tracer.take()
 			copiedProjectExec(t, tx, `rollback to savepoint append_capture`)
 			found := map[string]bool{}
-			for _, sent := range appendRecord.Sent {
+			for _, sent := range appended {
 				for _, table := range []string{"doc_updates", "doc_settlements_pending"} {
 					if strings.Contains(sent.SQL, "insert into "+table) {
-						identicalCountStatement(t, ctx, tx, counter, table+"_batch", "force_custom_plan", sent, false)
+						identicalCountStatement(t, ctx, tx, counter, table+"_batch", "force_custom_plan", sent.Statement, false)
 						found[table] = true
 					}
 				}
