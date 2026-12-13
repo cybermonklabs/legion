@@ -2,7 +2,6 @@
 
 Derivations of `.github/workflows/ci-job-text-checks.yaml`.
 The citations that point here name the sections below.
-The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Why no step of the job runs in the harness pool
 
@@ -24,7 +23,7 @@ Keep the compiled `//packages/envoy/infra/core` and `//packages/envoy/infra/gcp`
 
 ## Which Go caches the job restores, and for which targets
 
-The job restores two Go families, each in a step of its own, before setup-bazel, whose `export-go-env` runs `go env`, and before the module download, since go makes the module files it writes read-only and tar cannot replace them (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+The job restores two Go families, each in a step of its own, before setup-bazel, whose `export-go-env` runs `go env`, and before the module download, since go makes the module files it writes read-only and tar cannot replace them.
 
 go-daemon, typecheck's family on this job's runner, fills the runner's module cache (`~/go/pkg/mod`) and build cache (`~/.cache/go-build`), which `.bazelrc` passes to the tests (`test:ci --test_env=GOMODCACHE` and `--test_env=GOCACHE`).
 Its readers are the unit's host-go targets that declare no `go_modules` tool, and so run go on the job's caches: among them the daemon's `api_census_test` and `supervise_table_pins_test`, Envoy's `textcheck_go_list_test`, the infra module's `textcheck_test`, the move tool's tests that run go, and legion-carry's offline build, whose module cache the download step completes.
@@ -32,5 +31,5 @@ Its readers are the unit's host-go targets that declare no `go_modules` tool, an
 go-textcheck-trimpath, which `.github/workflows/ci-caches.yaml`'s textcheck-trimpath job fills, holds what the daemon's `textcheck_claims_walk_test` and `textcheck_go_list_test` compile under `-trimpath`.
 Those two targets set `LEGION_GO_BUILD_CACHE=job`, so with-tools.sh, which runs each of them as a with_tools_test, keeps the job's GOCACHE and builds with `-trimpath -count=1`, while their module cache is their own, filled from the declared closure (`bazel/tools/with-tools.sh`).
 The job restores that family into the same `~/.cache/go-build`, after go-daemon, so every other target keeps the job's build cache as it was.
-A second restore of a build cache loses nothing, since Go names each file of it by a hash (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+A second restore of a build cache loses nothing: Go names an action file by its inputs and an output file by its bytes, so a file both entries hold has the same contents.
 On an empty build cache of their own the two targets took 476.6 s and 390.9 s, and the job passed inside its 15 minutes (run 48892836948), so a run that finds no entry of the family still fits (.github/ci-notes/ci-caches.md#what-the-go-textcheck-trimpath-fill-builds).
