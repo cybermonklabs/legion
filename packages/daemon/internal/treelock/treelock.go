@@ -52,8 +52,11 @@ type Scope struct {
 	Kind                                  Kind
 	Issues, OptionalIssues, Trees, Claims []string
 	PullRequests                          []PullRequestRef
-	Heads                                 []HeadRef
-	Base                                  *BaseRef
+	// OptionalPullRequests are pull requests whose tree the scope takes where the record holds them,
+	// and no tree where it does not (ForPullRequestIfRecorded, recordedPullRequests).
+	OptionalPullRequests []PullRequestRef
+	Heads                []HeadRef
+	Base                 *BaseRef
 	// unfenced is SharedUnfencedForTests: the shared barrier with no write fence and no read
 	// fence.
 	unfenced bool
@@ -62,7 +65,8 @@ type Scope struct {
 // needsResolve is whether the scope names something other than tree roots, which a take reads
 // the issues, pull requests, heads or claims to resolve.
 func (s Scope) needsResolve() bool {
-	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0 || len(s.Heads) != 0
+	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.OptionalPullRequests) != 0 ||
+		len(s.Claims) != 0 || len(s.Heads) != 0
 }
 
 // Exclusive is the scope of a write that crosses trees: the barrier exclusive.
@@ -291,6 +295,9 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return fmt.Errorf("take exclusive barrier: %w", err)
 		}
 	} else {
+		if scope, err = recordedPullRequests(ctx, tx, scope); err != nil {
+			return err
+		}
 		repos, numbers, err := pullRequestArgs(scope.PullRequests)
 		if err != nil {
 			return err
@@ -354,6 +361,10 @@ func headArgs(heads []HeadRef) ([]string, []string) {
 }
 
 func resolve(ctx context.Context, tx pgx.Tx, scope Scope) ([]string, error) {
+	scope, err := recordedPullRequests(ctx, tx, scope)
+	if err != nil {
+		return nil, err
+	}
 	repos, numbers, err := pullRequestArgs(scope.PullRequests)
 	if err != nil {
 		return nil, err
@@ -428,8 +439,8 @@ func ProjectRead(ctx context.Context) error {
 }
 
 // ProjectReadOfBase guards the read of the open pull requests on base branch of repo: nil where
-// the held scope names that base (ForPullRequestHead's Base, the repository compared without
-// case), and ProjectRead otherwise. The read crosses trees, so the writes it leads to on a pull
+// the held scope names that base (ForPullRequestHead's or ForBase's Base, the repository compared
+// without case), and ProjectRead otherwise. The read crosses trees, so the writes it leads to on a pull
 // request of a tree the scope does not hold trip the write fence (LGT01), and the merge-state
 // read a shared fact owes for a pull request it moves onto that base or reopens on it is asked
 // in the same write (workflow's putPullRequest), so a pull request this read missed is read after
@@ -454,7 +465,7 @@ func AllowProjectRead(ctx context.Context, reason string) context.Context {
 }
 
 // Fallback names why the runner ran a write again under another scope: "fence", "placement",
-// "unrecorded", "needs exclusive", "aborted" or "deadlock".
+// "unrecorded", "needs exclusive", "aborted", "deadlock" or "condition" (ErrConditionFailed).
 type Fallback string
 
 // MaxAttempts is the most attempts the runner makes of one write.
@@ -471,13 +482,16 @@ var fallbacks = map[string]struct {
 }
 
 // Next is the scope of the attempt after one that failed with err: LGT02, 40P01 and 40001 keep the
-// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02 and ErrNeedsExclusive
-// move to Exclusive at once. An Exclusive scope, an AfterTake hook's error, any other error, or
-// attempt >= MaxAttempts answers ok = false.
+// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02, ErrNeedsExclusive and
+// ErrConditionFailed move to Exclusive at once. An Exclusive scope, an AfterTake hook's error, any
+// other error, or attempt >= MaxAttempts answers ok = false.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var hookErr afterTakeError
 	if errors.As(err, &hookErr) || scope.Kind == KindExclusive || attempt >= MaxAttempts {
 		return Scope{}, "", false
+	}
+	if errors.Is(err, ErrConditionFailed) {
+		return Exclusive(), "condition", true
 	}
 	if errors.Is(err, ErrNeedsExclusive) {
 		return Exclusive(), "needs exclusive", true
