@@ -2,6 +2,8 @@
 
 Read it when the pull request is queued, the queue removed it, or its merge group failed.
 
+For `cybermonklabs/legion` on `main`, Dispatch's merge bot alone enters and removes queue entries (INFRA-7964). Do not take the queue actions below there. Make the current head ready and wait for the bot. Report a defect to the architect.
+
 ## Read the entry
 
 Read its state, its position and the head of its merge group. Read its removals in the pull request's timeline: each `RemovedFromMergeQueueEvent`'s `id`, `createdAt`, `reason` and `beforeCommit`. Use only a removal after the newest entry, because an older one belongs to an entry that no longer stands. A removal's `beforeCommit` is its merge group's commit, never the head. The head is the one that the daemon's message names.

@@ -33,8 +33,7 @@
 // What is stood in for lies outside what a session decides. GitHub is versionNewsGitHub, the
 // repositories as the package's repositoriesGitHub answers them and the pull request of each member
 // a reviewer is launched from, and no session has a GitHub credential. The two Apps' tokens are
-// workflowTokenRecorder's placeholders, or those of a token source a run gives in their place
-// (sessionsRun.workflowTokens). The daemon's own notices go to the package's
+// workflowTokenRecorder's placeholders. The daemon's own notices go to the package's
 // noticeListener, so a session hears what the daemon sends only as a task on its worker stream,
 // and what it hears over Envoy is another session's message. The runtime launches only the claims
 // a run seeds: a phase the daemon starts beyond them (the implementer a stale reviewer's move back
@@ -171,7 +170,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -235,8 +233,6 @@ const (
 
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
-// Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
-// one proof's runs (sessionsProof) is given to newSessionsLive, and the rest it fills in.
 type sessionsLive struct {
 	sessionsProof
 	t        *testing.T
@@ -470,15 +466,6 @@ type sessionsRun struct {
 	pulls map[int]versionNewsPull
 	// deadline is the run's bound.
 	deadline time.Time
-	// beforePanes, where a run sets it, runs in boot once the daemon's boot has written the
-	// panes' launcher directory and its prompt snapshot, and the base arm's prompts over it, and
-	// before any pane starts: a stand-in a pane must find first on its PATH goes in there.
-	beforePanes func(stateDir string) error
-	// workflowTokens, where a run sets it, is the token source boot gives the run's daemon in place
-	// of a workflowTokenRecorder, whose leases name each App's bot with no email: a run whose
-	// sessions commit and push gives one whose leases carry an identity a commit can be authored by
-	// (merger_queued_conflict_live_test.go's queuedTokens).
-	workflowTokens appauth.Source
 }
 
 // sessionsMember is one issue of a run's trees: its key, its tree's root, its parent ("" for a

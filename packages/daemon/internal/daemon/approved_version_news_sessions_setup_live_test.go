@@ -31,15 +31,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -636,7 +633,7 @@ func plainStartRefusal(name string, entry, given int64) string {
 		"which its first phase start queues, raises no entry and gives none", name, entry, given)
 }
 
-// boot starts the daemon, installs any beforePanes fixture, and waits for the seeded panes.
+// boot starts the daemon and waits for the seeded panes.
 // The base arm passes the archived role parts to the launcher without changing the head snapshot.
 func (r *sessionsRun) boot() {
 	t := r.t
@@ -649,23 +646,7 @@ func (r *sessionsRun) boot() {
 		launches.base = r.s.base
 	}
 	o := r.rt.daemonOverrides(launches)
-	wired := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
-		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
-		// before the runtime exists.
-		if r.beforePanes != nil {
-			if err := r.beforePanes(r.cfg.StateDir); err != nil {
-				return nil, err
-			}
-		}
-		return wired(ctx, listener, address, apps, roleApps, repository, st, cached)
-	}
-	o.workflowTokens = r.workflowTokens
-	if o.workflowTokens == nil {
-		o.workflowTokens = &workflowTokenRecorder{}
-	}
+	o.workflowTokens = &workflowTokenRecorder{}
 	// The repositories as repositoriesGitHub answers them, and the pull request of each member a
 	// reviewer is launched from, whose base that launch reads (versionNewsGitHub).
 	if o.githubAPI == "" {

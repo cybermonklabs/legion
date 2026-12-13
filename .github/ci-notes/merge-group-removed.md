@@ -95,8 +95,8 @@ then.
 
 ## How to prove it
 
-GitHub runs a `delete` workflow only from the default branch, so the trigger and the job's token
-are proven on main, by two commands.
+GitHub runs a `delete` workflow only from the default branch, so prove the trigger and the job's
+token on main with the report and an observed removal.
 
 The report counts the queue branches deleted since a time, the canceller runs that acted on them,
 and each cancel's latency:
@@ -137,18 +137,19 @@ the job's limit is 5 minutes, so such a run spent most of those 1,800 s waiting 
 GitHub's runners, or GitHub did not end it at that limit. The report exits 2 for it all the same,
 so that an outage of GitHub's runners cannot read as a pass.
 
-A planted removal proves one cancel end to end, on the production queue:
+An observed removal proves one cancel end to end on the production queue:
 
-1. Open a ready-for-review pull request whose diff is one line of this file, and have it approved
-   as the repository's rules require.
-2. Queue it: `gh pr merge <n> --repo cybermonklabs/legion --auto`.
-3. Wait for its group run:
-   `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event merge_group --json databaseId,headBranch,status --jq '.[] | select(.headBranch | test("/pr-<n>-")) | select(.status == "in_progress")'`.
-4. Read `date -u`, then take it out of the queue while that run is still going:
-   `gh api graphql -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' -f id="$(gh pr view <n> --repo cybermonklabs/legion --json id --jq .id)"`.
-5. Run the report with `<since>` a minute before step 2, since the report finds a group by its run's
-   creation and that run can wait many minutes before it starts, and at least 600 s after the
-   cancelled run's last update, since the report judges only a deletion that old. It passes when the
-   group's run concluded `cancelled`, the report prints its row, and the row's processing is at
-   most 45 s or names its cause. The act never reads why a group was removed, so a person's dequeue
+1. Open a ready-for-review pull request whose diff is one line of this file. Make its current head
+   ready: its review approves that head, its required checks other than `merge-bot` pass, and issue
+   acceptance passes.
+2. Read `date -u` and retain the time as `<since>`. Wait for Dispatch's merge bot to group, test
+   and enter the head (INFRA-7964).
+3. Identify the merge group containing the pull request and its `ci.yaml` merge-group run.
+   If the bot removes that group while its run is in progress, record the run and its branch.
+   Do not remove the entry yourself. If the group lands instead, wait for another bot-removed
+   group with an in-progress run; without one, the cancellation proof remains incomplete.
+4. Run the report with `<since>` from before the group run's creation and at least 600 s after the
+   cancelled run's last update, since the report judges only a deletion that old. It passes when
+   the group's run concluded `cancelled`, the report prints its row, and the row's processing is
+   at most 45 s or names its cause. The act never reads why a group was removed, so a bot removal
    proves the conflict case too.
