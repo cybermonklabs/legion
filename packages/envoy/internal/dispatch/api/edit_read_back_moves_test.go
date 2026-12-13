@@ -29,8 +29,8 @@ const readBackMovesProjectKey = "RBACK"
 //   - a delete, which takes one away and is named in the place it stood;
 //   - a replace that splits a paragraph in two, which writes one block and adds another.
 //
-// Each row holds the lines the base answers, so the test passes in both trees. The read-back's
-// other two answers have their rows in edit_read_back_test.go: a block the batch emptied
+// Each row pins the exact read-back lines. Other answers have rows in edit_read_back_test.go:
+// a block the batch emptied
 // (TestDocumentEditReadBackNamesAnEmptiedBlock) and the 2,000 code point bound
 // (TestDocumentEditReadBackStopsAtItsBound, TestDocumentEditReadBackBoundIsCharactersNotBytes).
 func TestDocumentEditReadBackNamesEachTopLevelChange(t *testing.T) {
@@ -47,7 +47,7 @@ func TestDocumentEditReadBackNamesEachTopLevelChange(t *testing.T) {
 		blocks   int
 		// ops is the batch, built from the document's blocks as it stood.
 		ops func(blocks []model.ArtifactBlock) []map[string]any
-		// want is the read-back the base answers for that batch.
+		// want is the required read-back for that batch.
 		want func(blocks []model.ArtifactBlock) string
 		// order is the document's block ids once the batch landed, where every block of it kept
 		// its id; nil for a batch that wrote blocks of its own.

@@ -7,11 +7,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The test hooks of the read point of a live write (speculation.go): where a commit can be
-// applied between the read point and everything the
-// write does after it, and the clock the write judges that state by.
-// docs/read_point_test.go reaches both by reflection, so no file of that test names a symbol only
-// the head has.
+// Read-point test hooks inject a commit after capture and expose the write's judgement clock.
+// read_point_test.go discovers both methods by reflection so job.sh can copy its source into
+// a comparison checkout without these implementation symbols.
 
 // SetAfterFirstSpeculationForTest makes every live write of this service from now on call run
 // once its first speculation has returned and let go of ygo's write lock, and before the write's

@@ -36,7 +36,7 @@ func inStoredStateTx(ctx context.Context, db StoredOrderDB, what string, read fu
 }
 
 // MarkdownTreesAtVersions is the state at each of cursors read back from the stored markdown of
-// the version recorded there, in the order the cursors were asked for: the reading
+// the earliest version recorded there, in the order the cursors were asked for: the reading
 // TreesAtVersions takes for a cursor the stored history no longer folds to (treeFromStoredMarkdown),
 // taken here for every cursor, whatever the fold of the stored updates would reach. Each state
 // comes back marked FromMarkdown, since the parse of a rendering is not the tree that rendering

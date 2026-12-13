@@ -2957,17 +2957,11 @@ func transactEdit(t *testing.T, doc *crdt.Doc, what string, edit docEdit) {
 	}
 }
 
-// parkOnTheWritesItems parks in the room, through peer, a browser's update that waits on what the
-// joined transaction's write to the room's document is to make, before that write's first
-// operation reads its fork (forkLive). It opens the write (JoinWrite), whose client id each of its
-// operations authors its items under (openLiveWrite, warmFork); makes on scratch - the room's state
-// decoded as that client, as a fork's decode is built (buildFork) - what the write's operations
-// will make (predict), whose items are the write's own, of the same ids, since an operation's
-// change is the same on the same state; and makes the browser's edit (browse) on a copy holding
-// scratch. The update carries what browse made alone, and the room parks all of it: a struct that
-// waits on the write's items and every later struct of the browser's, since a client's structs
-// integrate in clock order, and a deletion of the write's items. It returns once the room has
-// logged the commit that parked it.
+// parkOnTheWritesItems opens a joined write before its first read (JoinWrite), then predicts
+// its operation on scratch decoded under that write's client (buildFork).
+// The browser makes browse on a copy holding predict's items, but sends only its own update.
+// Its structs and deletes depend on the write's unpublished items, so the room parks them.
+// It returns after the room logs that parked commit.
 func parkOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoom, peer *docstest.Peer, predict, browse docEdit) {
 	t.Helper()
 	if err := room.service.JoinWrite(ctx, room.artifactID); err != nil {

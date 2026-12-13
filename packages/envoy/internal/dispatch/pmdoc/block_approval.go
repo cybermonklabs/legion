@@ -37,17 +37,15 @@ type checkBlockMarks struct {
 	ids   []string
 }
 
-// checkBlockType is the typed block a check is, and CheckMarkNames its two marks: `subject`,
-// what the check reads, and `program`, the program it reads. The names are the schema's
-// (schema/blocks.json), which declares no flag for a mark, so they are spelled here, once for
-// the fleet: this package reads them off a block it records (checkMarked) and docs reads them
-// off the blocks a carry neutralises (its withoutGainedCheckMarks and checkBlockMarked).
+// askBlockType and checkBlockType name the typed blocks whose approval state the layout records.
 const (
 	askBlockType   = "ask"
 	checkBlockType = "check"
 )
 
-// CheckMarkNames are the two marks of a check block, in the schema's order.
+// CheckMarkNames are the two marks of a check block, in the schema's order: subject names what
+// the check reads, and program names the program it reads. schema/blocks.json declares no
+// mark flag, so checkMarked names the two attributes explicitly.
 var CheckMarkNames = [...]string{"subject", "program"}
 
 // checkMarked reports whether node, a check block, carries a mark: `subject` or `program` held

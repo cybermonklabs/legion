@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The tests here hold the reuse of renderings (the room's commit note, roomRendering.note;
-// warmFork's forkMarkdown; applyLive's before-rendering) to what rendering would have answered.
+// These tests compare reused renderings (roomRendering.note, liveWrite.pointRendering and
+// applyLive's starting rendering) with independent whole renders of the same state.
 // Every expected value comes from a render of its own, never from the code under test: a shadow of
 // each room (renderShadow) opens a second update log on the room's document, applies the logged
 // base and every logged update in commit order to a copy of its own, and renders that copy after
@@ -116,8 +116,8 @@ type renderShadow struct {
 	// opCtx is the transaction of the operation under way (op), reads its fork reads.
 	opCtx context.Context
 	reads []shadowRead
-	// forkMarkdownChecks counts the fork reads whose forkMarkdown was compared with a render of
-	// the fork.
+	// forkMarkdownChecks counts read-point renderings compared with an independent render
+	// of that point's state (liveWrite.pointRendering).
 	forkMarkdownChecks int
 	// onForkRead is the test's own action at a fork read, run after the shadow has copied the fork.
 	onForkRead func()
@@ -1222,8 +1222,8 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	}
 	ledger.publish()
 	sh.check(t)
-	// A cold write starts from the rendering its load made (loadRendering), not from one the
-	// operation renders, as it did at the base.
+	// A cold write takes its starting rendering from loadRendering rather than rendering it
+	// again inside the operation.
 	m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 	sh.versions(t, write)
 }
@@ -1354,8 +1354,8 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 		t.Fatal("the write forked the room behind the head, so nothing here is tested")
 	}
 	sh.check(t)
-	// A cold write starts from the rendering its load made (loadRendering), not from one the
-	// operation renders, as it did at the base.
+	// A cold write takes its starting rendering from loadRendering rather than rendering it
+	// again inside the operation.
 	m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 	sh.versions(t, write)
 }

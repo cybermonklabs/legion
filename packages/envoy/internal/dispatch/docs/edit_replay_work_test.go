@@ -1,14 +1,8 @@
 package docs
 
-// The work the replay's block replacements record: the replay's own rows assert the version,
-// the token and the
-// read-back, which both trees answer alike; this file asserts what the head's recorder counted
-// for those same edits, which is the head's alone.
-//
-// This is a head-only test: the block-work recorder is the head's (section 4), so the file
-// compiles at the base and the test fails there naming the recorder it cannot find, reaching it
-// by reflection through readBlockWork (edit_cost_helpers_test.go) and naming no head-only
-// symbol.
+// Replay tests check stored versions, tokens and read-back. This file checks recorder work
+// for the same block replacements. readBlockWork discovers the required recorder by reflection,
+// keeping the file compilable in job.sh's comparison checkout without its implementation types.
 
 import (
 	"context"

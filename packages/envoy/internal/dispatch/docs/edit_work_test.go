@@ -1,16 +1,9 @@
 package docs
 
-// What an agent edit touches: for each row
-// of the tests that compare an answer with the base's, the same fixture and the same operations,
-// with the assertion that row's text makes on the recorder - the blocks it read, the blocks it
-// rendered, the whole reads and renders it made and the stored histories it loaded - as a row of
-// its own, named `<test>/<row>`.
-//
-// This is a head-only test: the block-work recorder is the head's (section 4), so those
-// assertions cannot be made at the base at all, and the tests that own these fixtures keep only
-// the answer rows, which pass in both trees. The file compiles at the base and this test fails
-// there naming the recorder it cannot find, reaching it by reflection through readBlockWork
-// (edit_cost_helpers_test.go) and naming no head-only symbol.
+// Recorder work for the same fixtures and operations as the answer-parity tests: block reads,
+// copies and renders, whole work and stored-history loads, each named `<test>/<row>`.
+// readBlockWork discovers the required recorder by reflection, keeping copied test source
+// compilable in job.sh's comparison checkout without instrumentation types.
 
 import (
 	"context"
@@ -23,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An agent edit touches the blocks it changes and no other: each row is one row of one of the
-// tests the plan lists, run again here for what it recorded.
+// An agent edit touches only the blocks its operations require; each answer-test fixture is
+// replayed here for its recorder assertions.
 func TestAgentEditsTouchOnlyTheirBlocks(t *testing.T) {
 	t.Parallel()
 	for _, row := range editWorkRows() {
@@ -67,8 +60,8 @@ type editWorkRow struct {
 	// the renderer stamp it was built with. Every other row's latest version is stamped with
 	// this build's renderer version before the edit it measures: the version createDocument
 	// wrote stamps none, and the first edit after a version no renderer version stamped - or
-	// another build's - reads and renders that version whole (the plan's section 6, the cause
-	// `other renderer`), which is work of the re-read and not of the edit the row is about.
+	// another build's - reads and renders that version whole with cause `other renderer`.
+	// That re-read is not work of the edit being measured.
 	rereads bool
 	// between runs between the row's first operation, committed on its own, and the rest.
 	between func(t *testing.T, service *Service, artifactID string)
@@ -201,8 +194,7 @@ func editWorkReplace(find, with string) func(*testing.T, *Service, string) []mod
 	}
 }
 
-// editWorkRows is every row this test makes: each one row of one of the tests the plan lists,
-// named `<test>/<row>`.
+// editWorkRows lists recorder cases named `<answer test>/<row>`.
 func editWorkRows() []editWorkRow {
 	rows := editWorkGuardedRows()
 	rows = append(rows, editWorkTouchedBlockRows()...)

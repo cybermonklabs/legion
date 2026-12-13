@@ -24,9 +24,8 @@ import (
 	"time"
 )
 
-// AgentEditMessage is the `msg` of the line a committed agent edit writes (the plan's section 15,
-// H13), which `agent-edit-share --tally` counts. It keeps of such a line the same fields as of a
-// request's: the tally reads its `path` and its `whole_causes`.
+// AgentEditMessage is the msg a committed agent edit logs. agent-edit-share --tally counts
+// those lines, retaining only path and whole_causes rather than caller-identifying fields.
 const AgentEditMessage = "dispatch: agent edit"
 
 // maxLineBytes bounds a line this reads. A request's line is a few hundred bytes - every

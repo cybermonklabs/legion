@@ -53,9 +53,9 @@ func (c CodeAt) FenceLine() string {
 // block's end stands inside it - the range codeRanges reads for the block (CodeRanges), its
 // opening line included.
 //
-// It walks the body once and allocates its answer and nothing else: no range is kept for a code
-// block the offsets do not fall in, so a document of a thousand code blocks costs a reader
-// asking after one block what a document of one costs.
+// It walks the body once, allocating its answer and sink plus any container stack the walk
+// needs. It keeps no range per code block, so asking after one offset does not allocate in
+// proportion to the number of code blocks.
 func CodeAtOffsets(body string, offsets []int) []CodeAt {
 	if len(offsets) == 0 {
 		return nil

@@ -14,14 +14,11 @@ import (
 	"testing"
 )
 
-// The route inventory: which of Dispatch's handlers open
-// two or more live operations on one document inside one ledger, and which of those later
-// operations can meet a guard once this issue's head installs one. A later text operation can
-// meet a guard; a later margin operation (ProjectMark, which writes only the marks map outside
-// the document's fragment) cannot.
-//
-// This file reaches nothing only the head has: it reads the two packages' own source with
-// go/parser, so it runs in both trees.
+// The route inventory records handlers that open two or more live operations on one document
+// inside one ledger, and which later operations can meet a stored-state conflict guard.
+// Text operations can meet that guard; ProjectMark writes only the margin, outside the fragment.
+// The inventory parses source with go/parser instead of importing implementation symbols, so
+// it can also run in the edit-cost Job's comparison checkout.
 
 // inventoryOpenerFunc is the docs call every live operation goes through: Service.ApplyOps,
 // Service.ProjectMark and the rest reach it, and a docs method that does not reach it opens no
@@ -105,17 +102,11 @@ type inventoryListing struct {
 	guarded []bool
 }
 
-// twoOperationRoutes is the inventory: every handler that opens two or more live operations on
-// one document in one ledger. A handler the parse finds and this table does not list fails the
-// test, and so does a row of this table the parse does not find: the table is the inventory, and
-// the handoff names from it the routes that can answer 503 for a conflict (plan section 9).
-//
-// The operations of one handler are read as being on one document: a handler names its document
-// by whatever expression it holds it in, and the same document is named `artifact.ID` where it is
-// resolved and `comment.Anchor.ArtifactID` once the comment row carries it (api/anchors.go:47,
-// api/comment_create.go:1055), which no parse of the source alone can tell from two documents. So
-// each row names every operation with the expression it names its document by, and a row with two
-// documents in it says so in those expressions.
+// twoOperationRoutes lists every handler opening multiple live operations on one document.
+// A handler missing from the table, or a listed handler missing from the source, fails the test.
+// Each row records the document expression of every operation: a source parse cannot prove
+// that artifact.ID in resolveAnchor and comment.Anchor.ArtifactID in writeComment name the
+// same document. Expressions therefore also distinguish a handler's separate documents.
 var twoOperationRoutes = []inventoryListing{
 	// A rewrite reaches the ask writer through its decision-block and ordinary-ask
 	// branches (api/ask_rewrite.go, applyAskRewrite). The source census lists both.
@@ -129,7 +120,7 @@ var twoOperationRoutes = []inventoryListing{
 	},
 	// POST /api/v1/comments/{id}/resolve, /accept and /reject, and PUT
 	// /api/v2/comments/{id}/state: the accept or the reject writes the document's text, and the
-	// comment's margin record follows it (api/comment_actions.go:442-446, :549-552, :635-645).
+	// comment's margin record follows it (commentActionAs, projectThreadMark).
 	{
 		handler: "server.commentActionAs",
 		operations: []string{
@@ -141,7 +132,7 @@ var twoOperationRoutes = []inventoryListing{
 	},
 	// DELETE /api/v1/comments/{id} and /api/v2/comments/{id}: a deleted comment's suggestion is
 	// rejected in the document, and the margin record of the thread it hung on follows
-	// (api/comment_delete.go:141, api/comment_projection.go:72).
+	// (deleteCommentAs, projectThreadMark).
 	{
 		handler: "server.deleteCommentAs",
 		operations: []string{
@@ -151,7 +142,7 @@ var twoOperationRoutes = []inventoryListing{
 		guarded: []bool{false},
 	},
 	// The ask repair of an issue, which writes the ask states of its documents twice in one
-	// ledger (api/issue_ask_lifecycle.go:268, :486).
+	// ledger (repairIssueAsksOf).
 	{
 		handler: "server.repairIssueAsksOf",
 		operations: []string{
@@ -161,8 +152,8 @@ var twoOperationRoutes = []inventoryListing{
 		guarded: []bool{true},
 	},
 	// POST /api/v1/comments and /api/v2/comments: the anchor's quote is marked in the document
-	// (resolveAnchor, api/anchors.go:53-86), and the comment's margin record, and its root's
-	// where the comment reopened a thread, follow (api/comment_create.go:1055, :1108).
+	// (resolveAnchor), followed by the comment's margin record and, when reopening a thread,
+	// its root's record (writeComment).
 	{
 		handler: "server.writeComment",
 		operations: []string{
@@ -173,7 +164,7 @@ var twoOperationRoutes = []inventoryListing{
 		guarded: []bool{false, false},
 	},
 	// The issue write, which writes the ask states of the issue's documents in three places of
-	// one ledger (api/issue_ask_lifecycle.go:90, :268, :486).
+	// one ledger (writeIssue).
 	{
 		handler: "server.writeIssue",
 		operations: []string{
@@ -270,7 +261,7 @@ type inventoryFunction struct {
 	decl           *ast.FuncDecl
 }
 
-// parsePackageFunctions parses the non-test .go files of dir and returns its functions by
+// inventoryParsePackage parses the non-test .go files of dir and returns its functions by
 // `<receiver>.<name>`, or `<name>` for a plain function.
 func inventoryParsePackage(tb testing.TB, fset *token.FileSet, dir string) map[string]inventoryFunction {
 	tb.Helper()
@@ -323,7 +314,7 @@ func (f inventoryFunction) receiverName() string {
 	return f.decl.Recv.List[0].Names[0].Name
 }
 
-// typeName is the name of a receiver's type, without its pointer.
+// inventoryTypeName is the name of a receiver's type, without its pointer.
 func inventoryTypeName(expr ast.Expr) string {
 	switch typed := expr.(type) {
 	case *ast.StarExpr:
@@ -338,9 +329,8 @@ func inventoryTypeName(expr ast.Expr) string {
 	return ""
 }
 
-// inventoryOpenerFuncs is every exported method of docs.Service that reaches openLiveOperation,
-// each the name a handler calls it by. It fails the test when openLiveOperation is gone, rather
-// than answering an empty set.
+// inventoryOpeners finds every exported docs.Service method reaching openLiveOperation.
+// A missing openLiveOperation fails the test rather than producing an empty inventory.
 func inventoryOpeners(tb testing.TB, functions map[string]inventoryFunction) map[string]bool {
 	tb.Helper()
 	if _, held := functions[inventoryOpenerFunc]; !held {
@@ -394,7 +384,7 @@ type inventoryCall struct {
 	pos                token.Pos
 }
 
-// functionCalls is every call the function's body makes, in source order, each resolved inside
+// inventoryFunctionCalls is every call the function's body makes, in source order, each resolved inside
 // the function's own package where it can be: a call on the function's own receiver resolves to a
 // method of that receiver's type, and a plain call to a function of the package.
 func inventoryFunctionCalls(function inventoryFunction) []inventoryCall {
@@ -428,7 +418,7 @@ func inventoryFunctionCalls(function inventoryFunction) []inventoryCall {
 	return calls
 }
 
-// joinsALedger reports whether the function joins a document ledger (docs.API.Join on the
+// inventoryJoinsALedger reports whether the function joins a document ledger (docs.API.Join on the
 // handler's document service).
 func inventoryJoinsALedger(function inventoryFunction) bool {
 	for _, call := range inventoryFunctionCalls(function) {
@@ -478,7 +468,7 @@ func inventoryDocumentOf(call inventoryCall) string {
 	return "the document of " + call.name
 }
 
-// kindOf is whether a later operation after this one can meet a guard.
+// inventoryKindOf reports whether a later operation after this one can meet a guard.
 func inventoryKindOf(method string) inventoryKind {
 	if inventoryMarginOperations[method] {
 		return marginOperation
@@ -486,13 +476,13 @@ func inventoryKindOf(method string) inventoryKind {
 	return textOperation
 }
 
-// position is where pos is written, as `<file>:<line>`.
+// inventoryPosition is where pos is written, as `<file>:<line>`.
 func inventoryPosition(fset *token.FileSet, pos token.Pos) string {
 	at := fset.Position(pos)
 	return filepath.Base(filepath.Dir(at.Filename)) + "/" + filepath.Base(at.Filename) + ":" + fmt.Sprint(at.Line)
 }
 
-// sortedKeys is the keys of held, sorted.
+// inventorySortedKeys is the keys of held, sorted.
 func inventorySortedKeys[V any](held map[string]V) []string {
 	keys := make([]string, 0, len(held))
 	for key := range held {

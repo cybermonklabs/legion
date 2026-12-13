@@ -177,18 +177,10 @@ type storedVersion struct {
 // history itself breaks is in the report.
 func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return report, fmt.Errorf("begin stored-order check: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := checkStoredOrderTx(ctx, tx, artifactID, since, &report); err != nil {
-		return report, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return report, fmt.Errorf("commit stored-order check: %w", err)
-	}
-	return report, nil
+	err := inStoredStateTx(ctx, db, "stored-order check", func(tx pgx.Tx) error {
+		return checkStoredOrderTx(ctx, tx, artifactID, since, &report)
+	})
+	return report, err
 }
 
 func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, report *StoredOrderReport) error {
@@ -727,7 +719,7 @@ type StoredTree struct {
 // too). It folds the stored base and the updates after it, as the stored-order check folds them,
 // and takes the tree at each cursor the fold reaches. A cursor the stored base already folds past
 // - one a compaction left below the base (Compact) - is read instead from the stored markdown of
-// the version recorded at it, parsed with pmdoc.ParseRendering and marked FromMarkdown; where
+// the earliest version recorded at that cursor, parsed with pmdoc.ParseRendering and marked FromMarkdown; where
 // pmdoc refuses that markdown, or no version stands at that cursor, the state comes back with no
 // tree.
 //
@@ -753,7 +745,7 @@ func TreesAtVersions(ctx context.Context, db StoredOrderDB, artifactID string, c
 
 // treesAtVersionsTx reads each state of trees inside one transaction: the cursors the stored
 // history still reaches are folded in one pass (foldTreesAtVersions), and every other one is read
-// back from the markdown of the version stored at it (treeFromStoredMarkdown).
+// back from the earliest version recorded at that cursor (treeFromStoredMarkdown).
 func treesAtVersionsTx(ctx context.Context, tx pgx.Tx, artifactID string, trees []StoredTree) error {
 	var base int64
 	if err := tx.QueryRow(ctx, `
@@ -834,8 +826,8 @@ func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, artifactID string, fold
 	return nil
 }
 
-// treeFromStoredMarkdown reads one state back from the stored markdown of the version recorded at
-// its cursor, the one reading left of a state the stored history no longer folds to, and keeps
+// treeFromStoredMarkdown reads one state back from the stored markdown of the earliest version
+// recorded at its cursor, when the stored history no longer folds to that state, and keeps
 // that markdown and the renderer version stamped on it beside the tree. A cursor no version
 // stands at comes back with no tree and no markdown, and markdown pmdoc refuses comes back
 // carrying its refusal and the bytes refused.

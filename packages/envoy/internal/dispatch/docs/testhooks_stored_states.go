@@ -6,12 +6,9 @@ import (
 	"strconv"
 )
 
-// The test hooks of the two readings of a document's stored state beside TreesAtVersions
-// (stored_states.go): the parse of the stored
-// version markdown at a cursor, and the fold of the whole stored history. The diagnostic of
-// `envoy-dispatch agent-edit-share` reads a document through both, and
-// docs/stored_states_test.go holds them to a seeded history through these two methods, found by
-// reflection, so no file of that test names a symbol only the head has.
+// Hooks for MarkdownTreesAtVersions and CurrentStoredTree, the stored-markdown parse and
+// current-history fold read by agent-edit-share's diagnostic. stored_states_test.go discovers
+// them by reflection so copied tests compile in checkouts without those API symbols.
 
 // storedStateForTest is one state as the hooks of this file answer it.
 type storedStateForTest struct {

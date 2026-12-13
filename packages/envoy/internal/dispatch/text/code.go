@@ -216,11 +216,10 @@ func InCode(ranges []CodeRange, offset int) bool {
 	return found
 }
 
-// codeSink is what one walk of a body's lines reports (walkCodeLines): each fenced and indented
-// code block, with the code context its opening line opened - the fence's character and width,
-// or an indented block - and the start of each line that ends the paragraph above it. A sink
-// that wants only one of the two keeps nothing of the other, so a walk made for it allocates
-// nothing per code block it does not want.
+// codeSink receives three reports from walkCodeLines: each fenced or indented code block with
+// its opening code context; the start of each line that ends the paragraph above it; and each
+// line that continues a paragraph behind a block quote's marker. A sink ignores reports it
+// does not need, so it allocates no record for an unwanted code block.
 type codeSink interface {
 	codeBlock(block CodeRange, opened CodeAt)
 	paragraphEnds(at int)
@@ -269,10 +268,6 @@ func walkCodeLines(body string, sink codeSink) {
 	start, last := 0, 0
 	var fenceChar byte
 	fenceWidth := 0
-	// A block's range reaches the sink beside the code context its opening line opened: a
-	// fenced block's character and width, an indented block's Indented. Both are read where the
-	// block ends, off the walk's own variables, so the walk holds nothing in a closure.
-
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
 		matched, content, col := matchContainers(body, at, end, stack)

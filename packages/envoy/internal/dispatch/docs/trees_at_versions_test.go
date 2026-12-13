@@ -1,17 +1,14 @@
 package docs
 
-// The trees a document's versions fold to: each version of a seeded history folds to a tree whose render
-// is that version's stored markdown; after a compaction, each version below the compaction's
-// base comes back from the parse of its stored markdown; and a version whose stored markdown
-// pmdoc refuses to parse comes back refused, with no tree.
+// A seeded history folds each version's cursor to the expected rendering. A cursor below the
+// retained base is read from the earliest version recorded there, and refused stored markdown
+// comes back with a refusal and no tree.
 //
-// This is a head-only test: TreesAtVersions is a function of the head alone, with no behaviour at
-// the base to compare against, so the file compiles at the base and the test fails there naming
-// the method it cannot find (section 3's rule, the round-93 decision). It reaches the function
-// through the exported method the head puts on *Service, found by reflection
-// (callServiceHookForTest, edit_cost_helpers_test.go), and names no head-only symbol.
+// These tests require StoredTreesForTest through callServiceHookForTest. Reflection keeps the
+// copied source compilable in job.sh's comparison checkout without TreesAtVersions; a missing
+// required hook fails by name.
 //
-// The contract this test holds the head to, beside the ones edit_cost_helpers_test.go lists:
+// The hook contract, beside edit_cost_helpers_test.go:
 //
 //   - StoredTreesForTest(artifactID string, versions []int) []byte: TreesAtVersions over the
 //     document's versions, named by their own numbers and in the order asked for, as the JSON
@@ -24,8 +21,8 @@ package docs
 //
 //     version is the version asked for, which stands at the cursor it records; markdown is the
 //     render of the tree that cursor folded to, and the empty string where it folded to none;
-//     from_markdown says the tree is the parse of that version's stored markdown rather than a
-//     fold of the stored history, which is what a version below a compaction's base comes back
+//     from_markdown says the tree parses the earliest version stored at that cursor rather
+//     than folding the stored history, which is what a version below the retained base comes back
 //     as, and what a version that records no cursor at all comes back as; refused is the text of
 //     pmdoc's refusal of that markdown, and the empty string where it refused nothing. A refused
 //     cursor carries no tree, so its markdown is empty and its refusal is not.
@@ -40,8 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedTreeCursor is one version's cursor as StoredTreesForTest answers it: the tests' own type,
-// so no file of this package names a type only the head has.
+// storedTreeCursor is the tests' own decoded StoredTreesForTest result.
 type storedTreeCursor struct {
 	Version      int    `json:"version"`
 	Markdown     string `json:"markdown"`
@@ -49,9 +45,8 @@ type storedTreeCursor struct {
 	Refused      string `json:"refused"`
 }
 
-// Each version of a document folds to a tree whose render is that version's stored markdown, and
-// a version the compaction left below its base comes back as the parse of that markdown. This is
-// a head-only test: at the base it fails naming the method the head holds and the base does not.
+// Each seeded version folds to its stored rendering, or reads the earliest version's markdown
+// at its cursor when compaction has removed that part of the history.
 func TestTreesAtVersionsRenderEachVersionsMarkdown(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -143,9 +138,7 @@ func TestTreesAtVersionsRenderEachVersionsMarkdown(t *testing.T) {
 	}
 }
 
-// storedTrees is TreesAtVersions over the document's versions, reached through the head's
-// exported StoredTreesForTest method. At the base no such method exists, and the test says so:
-// this test runs at the head alone.
+// storedTrees requires StoredTreesForTest and reads the states of the requested versions.
 func storedTrees(t *testing.T, service *Service, artifactID string, versions []int) []storedTreeCursor {
 	t.Helper()
 	method, held := serviceMethodForTest(service, "StoredTreesForTest")

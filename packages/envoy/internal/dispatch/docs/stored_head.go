@@ -26,7 +26,7 @@ import (
 // flushOtherRooms has every other envoy-dispatch process that holds a room of artifactID store the
 // updates that room has applied (a flush query, room_query.go), and waits for their answers, for
 // at most roomQueryWait. A write forked after it - from the store, or from this process's room once
-// it is at the head (forkLive) - then holds every update any process applied before it asked: an
+// it is at the head (readFork) - then holds every update any process applied before it asked: an
 // edit whose target a person on another process has just deleted fails as it would on one process
 // (ErrQuoteNotFound), rather than writing into a paragraph that is gone.
 //
@@ -192,8 +192,8 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 	if lost, judged, err := s.lostAtTheWritesOwnCommit(ctx, write); judged || err != nil {
 		return lost, err
 	}
-	// The stored head's own load, which a cold write whose head stands where its commit left it
-	// never reaches: the base's whole load, counted `loaded` and tagged loss.
+	// Load the stored head when neither a current room nor the write's own document can
+	// answer the judgement. Count this whole load with the loss tag.
 	currentBlockWork().loadedState(blockWorkLossState)
 	loaded, err := s.persistence.Load(ctx, room)
 	if err != nil {
@@ -213,13 +213,12 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 // updates applied, and judged true where that document is the stored head: the write's last
 // append is the greatest stored version, so nothing has been appended since its commit and the
 // head is the state the write left. It reads that state in one speculation that restores the
-// document, so a cold write whose head is its own loads nothing here, the second load the base
-// makes of a history it already holds.
+// document, so a cold write still at its own commit needs no second load.
 //
 // It answers judged false where the write holds no document of its own, where it appended
 // nothing, and where the head has moved since its last append - another process stored an update
-// after the commit - and the verdict is then read from the stored head's load, as the base reads
-// it. The head is read after the other processes have stored their rooms' updates
+// after the commit - and the verdict then loads the stored head. That cursor is read after
+// the other processes have stored their rooms' updates
 // (recordPublishedLoss), so an update one of them held is already in it; the read is one row of
 // the stored history's numbering and no load of the document.
 func (s *Service) lostAtTheWritesOwnCommit(ctx context.Context, write *liveWrite) ([]int, bool, error) {

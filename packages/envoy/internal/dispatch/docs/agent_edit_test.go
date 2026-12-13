@@ -6,11 +6,9 @@ package docs
 // both trees. The rows that measure allocation live beside this file in
 // agent_edit_alloc_test.go, which the race build leaves out.
 //
-// Each test here is one of the three kinds section 3 names, and says which it is on its first
-// line: a parity test (a pass in both trees), a new-behaviour test (a named failure at the base,
-// printed through failAsExpectedAtBase) or a head-only test (one the base has no seam for, whose
-// file still compiles at the base because it reaches what only the head has by reflection:
-// readBlockWork and callServiceHookForTest, edit_cost_helpers_test.go).
+// job.sh classifies these as parity, new-behaviour or probe-specific tests in its verdict table.
+// Reflection through readBlockWork and callServiceHookForTest keeps copied test source
+// compilable in comparison checkouts without the probe methods.
 
 import (
 	"bytes"
@@ -136,11 +134,9 @@ const editCostFrontMatter = "---\ntitle: a spec\n---\n\n"
 
 // A guarded edit - one of a document whose touched blocks other blocks can read differently -
 // answers what this tree's own operations answer on the same document, and stores their bytes
-// (editCostGuardedRows, every splice decline). This is a parity test: a pass in both trees. Each
-// assertion on the recorder that list suggests - that the edit rendered the document whole, and
-// the cause it recorded - is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks on the
-// same fixture, not an assertion here, since the base has no recorder to make it with (section
-// 3).
+// (editCostGuardedRows, every splice decline). This is a parity test, a pass in both trees.
+// Work assertions on these fixtures belong to TestAgentEditsTouchOnlyTheirBlocks; this test
+// checks the stored bytes, read-back and refusals independently of recorder availability.
 //
 // Each row names the document it edits and the operation it sends, and holds the service to the
 // answer editCostAnswer makes of the same document out of the same operations: the stored bytes
@@ -229,7 +225,7 @@ func editCostRefusalClass(err error) string {
 // markdown or as the tree a row seeds whose table's spans the document must hold unpadded, and the
 // operations sent to it. splices says the row's document holds text the renderer writes as it
 // stands that reads back at its place, which the narrowed verbatim-text rule splices beside, and
-// cause names the one cause the head's whole render must record, "" where any cause will do.
+// cause names the whole-render cause the recorder must report, "" when any cause will do.
 type editCostGuardedRow struct {
 	name     string
 	markdown string
@@ -466,8 +462,8 @@ func editCostGuardedRows() []editCostGuardedRow {
 	}
 	// A block replacement reaches the write's read-back verdict before the growth weigh.
 	// Literal HTML can emit padding the table-node walk misses; its refusal remains classified.
-	// The cause is the head's wholeCauseBlocksUndecided (edits.go), written out as the row above
-	// writes its own: the Job copies this file onto the base tree, which holds no such constant.
+	// Spell out wholeCauseBlocksUndecided so the Job's copied test source does not import
+	// a constant unavailable in its comparison checkout.
 	literalPadding := "|" + strings.Repeat(" h |", 1001) + "\n|" + strings.Repeat(" - |", 1001) + "\n" + strings.Repeat("| b |\n", 101)
 	rows = append(rows, editCostGuardedRow{
 		name:  "literal HTML tables past the read-back padding budget",
@@ -625,9 +621,8 @@ func editCostParagraphs(t *testing.T, markdown string) []*pmdoc.Node {
 // An edit refused after it changed the document, one whose change panics, and one whose
 // transaction rolls back after its write phase each leave the live room, a connected browser and
 // the store exactly as they were, and the operation after each sees the document those hold
-// (parity test: a pass in both trees). The panic is raised where each tree can raise one: at the
-// head through the test hook named in edit_cost_helpers_test.go, at the base in a text observer
-// on the write's own fork, as docs/panicked_fork_test.go raises one.
+// (parity test: a pass in both trees). A speculation hook raises the panic where available;
+// the comparison checkout instead uses a text observer on its private write document.
 func TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged(t *testing.T) {
 	t.Parallel()
 	// The operation after the refusal, which must see the document the room holds.
@@ -680,9 +675,7 @@ func TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged(t *testing.T) {
 				const marker = "PANICKED"
 				rolled := errors.New("the row rolls its transaction back, so nothing it took commits")
 				err := joinedWrite(service, func(ctx context.Context) error {
-					// One operation first, so the transaction holds a live write: at the base its
-					// fork, which the base's observer is installed on; at the head the speculation
-					// hook panics instead, and the write keeps no fork.
+					// Open the live write before installing a document observer or speculation hook.
 					if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph firmly holds"}}, editCostActor, nil); err != nil {
 						t.Fatalf("the operation before the panic: %v", err)
 					}
@@ -849,7 +842,7 @@ type editCostGrowthRow struct {
 }
 
 // editCostNestedQuote is a paragraph under depth blockquotes, the shape a browser can write and
-// the parse of its markdown refuses (pmdoc/nesting_test.go:411-419).
+// the parse of its markdown refuses at the nesting limit.
 func editCostNestedQuote(depth int) *pmdoc.Node {
 	node := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Quoted."}}}
 	for range depth {
@@ -859,7 +852,7 @@ func editCostNestedQuote(depth int) *pmdoc.Node {
 }
 
 // The growth weigh answers what pmdoc.MeasureDocument answers of the markdown before the edit and
-// the markdown after it - the base's rule, computed by the test with weigh - for every edit a row
+// the markdown after it, computed independently with weigh, for every edit a row
 // sends through ApplyOps (parity test: a pass in both trees). The rows cover each arm of that
 // rule: a counted document that grows, an uncounted one that lengthens, a document already past
 // the limit, an edit that crosses it, and the measure's own answers where it counts nothing.
@@ -1029,9 +1022,8 @@ func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
 
 // An edit whose find selects a list item by its marker is taken as this tree's own operations
 // take it, and stores their bytes: `5. deploy` replacing `1. deploy` beside an untouched
-// paragraph (docs/edits_test.go:3259-3276). This is a parity test: a pass in both trees. That the
-// edit reads no block but the list's is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks
-// on the same fixture, since the base has no recorder to read it with.
+// paragraph. The answer is compared independently; TestAgentEditsTouchOnlyTheirBlocks checks
+// that only the selected list was read.
 func TestAListItemSelectorEditsWithoutAWholeRead(t *testing.T) {
 	t.Parallel()
 	const markdown = "1. deploy\n\nAn untouched paragraph stands beside the list.\n"
@@ -1103,8 +1095,7 @@ func editCostTreeIDs(tree *pmdoc.Node) []string {
 // A write whose first operation leaves the document reading back otherwise is refused there, and
 // the operation after it does not take the refusal away: a replace writing a list beside a stored
 // table whose spans pad 100,899 cells, with a delete of that table after it, is refused on `with`
-// naming the read-back limit, and writes no version, warm and cold (docs/edits_test.go:2597-2611
-// through ApplyOps). This is a parity test: a pass in both trees.
+// naming the read-back limit, and writes no version, warm and cold through ApplyOps.
 func TestAnEarlierOperationsReadBackRefusalStands(t *testing.T) {
 	t.Parallel()
 	for _, mode := range forkReadsModes {
@@ -1155,7 +1146,7 @@ const editCostCalloutID = "11111111-1111-4111-8111-111111111111"
 // touched: a `with` or an `insert` naming the held callout's id is refused with this tree's own
 // words, the callout rewritten under its own id is written, and a batch that deletes the callout
 // before it inserts one under that id is written, since operation 1 is judged on the tree
-// operation 0 left (docs/edits_test.go:2503-2541 through ApplyOps). Warm and cold, with the held
+// operation 0 left. Warm and cold, with the held
 // callout standing among untouched blocks far from the edit. This is a parity test: a pass in
 // both trees.
 func TestARepeatedBlockIDIsJudgedOverTheWholeDocument(t *testing.T) {
@@ -1229,8 +1220,7 @@ func TestARepeatedBlockIDIsJudgedOverTheWholeDocument(t *testing.T) {
 
 // A move of one paragraph past another of the same type is named in the read-back as this tree
 // names it, and leaves the document's top-level child list as long as it was with the two touched
-// ids swapped. This is a parity test: a pass in both trees. That the move reads the touched
-// blocks alone is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks on this fixture.
+// ids swapped. TestAgentEditsTouchOnlyTheirBlocks checks the touched-block work separately.
 func TestAMoveInPlaceIsNamedWithoutReadingUntouchedBlocks(t *testing.T) {
 	t.Parallel()
 	const markdown = "Alpha paragraph opens the document.\n\nMiddle paragraph stands between them.\n\nBravo paragraph closes it.\n"
@@ -1262,11 +1252,9 @@ func TestAMoveInPlaceIsNamedWithoutReadingUntouchedBlocks(t *testing.T) {
 	}
 }
 
-// The digest comparison of two ask wordings answers what the exact comparison answers
-// (askBlock.asks), field for field: this is a parity test, a pass in both trees. Where the tree
-// holds no digest - the base, whose *Service has no AskWordingDigestForTest method - the exact
-// comparison stands in for it, as every corpus parity test stands the whole computation in for a
-// primitive the tree lacks (section 3).
+// The wording digest agrees with the exact askBlock.asks comparison, field for field.
+// In comparison checkouts without AskWordingDigestForTest the exact comparison supplies
+// the stand-in, allowing the same parity test source to run.
 func TestTheAskWordingDigestMatchesAsTheWordingMatch(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -1301,9 +1289,8 @@ func TestTheAskWordingDigestMatchesAsTheWordingMatch(t *testing.T) {
 	}
 }
 
-// editCostWordingDigestsMatch reports whether the two wordings carry one digest, through the head's
-// AskWordingDigestForTest; in a tree whose service has no such method the exact comparison stands
-// in for it, so the row holds the same premise in both trees.
+// editCostWordingDigestsMatch compares digests through AskWordingDigestForTest, or falls back
+// to the exact wording comparison when that probe method is unavailable.
 func editCostWordingDigestsMatch(t *testing.T, service *Service, held, candidate model.AskEditPrevious) bool {
 	t.Helper()
 	digest := func(wording model.AskEditPrevious) ([]byte, bool) {
@@ -1422,9 +1409,8 @@ func seedEditCostCopySource(t *testing.T, service *Service, artifactID, blockID 
 	}
 }
 
-// An answered copy whose stored attributes need no change costs an ordinary edit no read or
-// copy of its holder. The base fails first on its whole-fork read count, before the head's
-// recorder is read; the same marker identifies an extra holder read at the head.
+// An answered copy with unchanged stored attributes needs no holder read or copy.
+// The test first checks whole-state reads, then checks recorder data for extra holder reads.
 func TestAnOrdinaryEditDoesNotReadAMatchedAskCopy(t *testing.T) {
 	t.Parallel()
 	row := editCostCopyWordingRows()[0]
@@ -1472,10 +1458,8 @@ func TestAnOrdinaryEditDoesNotReadAMatchedAskCopy(t *testing.T) {
 // A paragraph edit of a document holding ask blocks that carry stored attributes writes the
 // bytes this tree's own whole render of the edited tree writes, with the ask blocks' attributes
 // as that render leaves them - on a fleet of one build, and while another build serves. This is
-// a parity test: a pass in both trees, where at the head the splice writes the version and at
-// the base the whole render does, and the bytes are the same. That the edit reads and renders
-// the edited paragraph and the ask blocks alone is a row of the head-only
-// TestAgentEditsTouchOnlyTheirBlocks on this fixture.
+// a parity test comparing the stored bytes to a whole render. TestAgentEditsTouchOnlyTheirBlocks
+// separately checks that only the paragraph and required ask blocks were read and rendered.
 func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1596,11 +1580,9 @@ func editCostChecksDocument(paragraph, marks, words string) string {
 	return paragraph + "\n\n:::check{#c-first " + firstCheck + marks + "}\n" + words + "\n:::\n"
 }
 
-// An approval carries over a check a browser marked and an agent never touched, and does not
-// carry where the check's words changed too or where another block's words stand changed (the
-// base's rule, docs/approval_carry_marks_test.go:85-96). This is a parity test: a pass in both
-// trees. Each row approves version 1, has a browser write, has the agent restore the approved
-// paragraph through ApplyOps, and reads the carry the version that edit named made.
+// Approval carries over an untouched check gaining marks, but not over changed check words
+// or unrelated changed text. Each row approves version 1, applies a browser change, restores
+// the approved paragraph through ApplyOps, and inspects that edit's carried approval.
 func TestAnApprovalCarriesOverAnUntouchedMarkedCheck(t *testing.T) {
 	t.Parallel()
 	const approvedParagraph = "Intro paragraph stands as the approval found it."
@@ -1756,9 +1738,8 @@ func editCostContentRows() []editCostContentRow {
 			types: []string{"ContentFormat"},
 			name:  "a format marker",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
-				// A mark's attributes are an object, as the schema reads one
-				// (format_replay_test.go:192), so the row flags the content type and not a
-				// malformed mark.
+				// Use a valid mark-attribute object so this row flags the content type,
+				// not a malformed mark.
 				text.Format(txn, 0, 5, crdt.Attributes{"strong": crdt.Attributes{"marker": "**"}})
 			},
 		},
@@ -1822,8 +1803,7 @@ func editCostContentRows() []editCostContentRow {
 // Every text content type ygo holds has a row here, and each row says whether the layout flags
 // the block whose text holds it for a reader the transaction refuses. The inventory is built from
 // ygo's own source at the tag this build pins, so a type a later ygo adds fails this test until
-// it has a row. Head only: the per-block flag is the head's (section 3); at the base this test
-// fails naming the method the head holds.
+// it has a row. The test requires LayoutFlagsForTest rather than a whole-document stand-in.
 func TestEveryTextContentTypeHasAFlagRow(t *testing.T) {
 	t.Parallel()
 	held := editCostYgoContentTypes(t)
@@ -2043,9 +2023,8 @@ func editCostYgoContentTypes(t *testing.T) []string {
 	return types
 }
 
-// editCostLayoutFlags is the per-block flag the room's layout holds for a reader the transaction
-// refuses, through the head's LayoutFlagsForTest, and false in a tree whose service has no such
-// method, which is the base.
+// editCostLayoutFlags reads the room's per-block transaction-reader flags through
+// LayoutFlagsForTest, returning false when the method is unavailable.
 func editCostLayoutFlags(t *testing.T, service *Service, artifactID string) (map[string]bool, bool) {
 	t.Helper()
 	values, held := callServiceHookForTest(t, service, "LayoutFlagsForTest", artifactID)
@@ -2148,12 +2127,9 @@ func editCostAgentEditLine(t *testing.T, logs *storetest.LockedLog, mark int) (m
 	return editCostLogFields(t, lines[0]), true
 }
 
-// Every committed agent edit logs one Info line naming the room, whether a room was resident at
-// the read point, the path it took, its whole renders and fork reads, the cause of each whole
-// render and the stored-state path's cause where it took one, and no text of the document
-// (section 15, H13). A refused edit logs none. Head only: the line's counts are the recorder's,
-// and the recorder is the head's (section 3); at the base this test fails naming the line the
-// head writes.
+// Each committed agent edit logs one Info line with its room, residency, path, whole-work counts,
+// state reads and causes, but no document text. Refused edits log none. This test requires
+// those log fields and the recorder's counts.
 func TestAnAgentEditLogsItsPath(t *testing.T) {
 	t.Parallel()
 	// Every paragraph of the fixtures carries this marker, which no field of the line may hold.
@@ -2387,10 +2363,8 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 	})
 }
 
-// The recorder sees a whole render wherever one is made: a render put at the read-back's place
-// and one put at writtenRendering's place each show in `whole` (section 4's control). Head only:
-// the recorder and the sites it counts are the head's (section 3); at the base this test fails
-// naming the method the head holds.
+// Whole renders injected at read-back and writtenRendering must both appear in `whole`.
+// The test requires the recorder and its site-control method.
 func TestTheRecorderSeesAWholeRenderOnEveryPath(t *testing.T) {
 	t.Parallel()
 	for _, site := range []string{"read-back", "writtenRendering"} {
@@ -2419,12 +2393,9 @@ func TestTheRecorderSeesAWholeRenderOnEveryPath(t *testing.T) {
 	}
 }
 
-// The per-block values this issue adds to the layout are weighed on the 1 MiB prose fixture, and
-// the test posts what they hold so the Job can compare them with the room's own heap bound
-// (TestAnEditedRoomHoldsOneCopyOfItsDocument, which this layout
-// must leave passing). Head only: those values exist only at the head (section 3); at the base
-// this test fails naming the method the head holds. It holds a 1 MiB document, so the Job runs
-// it, never a pod shared with other work.
+// Weigh the layout's per-block metadata on the 1 MiB prose fixture and report its parts beside
+// TestAnEditedRoomHoldsOneCopyOfItsDocument's heap bound. The required LayoutAddedBytesForTest
+// method supplies the measurement; job.sh runs this large fixture away from shared issue pods.
 func TestTheLayoutsAddedBytesOnTheProseFixture(t *testing.T) {
 	t.Parallel()
 	service, artifactID := editCostRoom(t, proseFixture1MiB(t))
@@ -2470,12 +2441,10 @@ func TestTheLayoutsAddedBytesOnTheProseFixture(t *testing.T) {
 	}
 }
 
-// A document whose paragraph holds content the transaction reader refuses takes the whole path:
-// an edit of another block answers the base's refusal, a write deleting the paragraph stores the
-// base's text, and the recorder holds each with the cause `refused content`, which the committed
-// delete's `dispatch: agent edit` line names and the refused edit logs no line for. Head only:
-// `whole` and its cause are the recorder's, which is the head's (section 3); at the base this test
-// fails naming the method the head holds.
+// A document with transaction-reader-refused text takes the whole path. An edit elsewhere
+// returns the reader's refusal; deleting the offending paragraph stores the expected remaining
+// text. The recorder reports `refused content`, as does the committed delete's log line;
+// the refused edit logs nothing. Recorder and log observations are required.
 func TestARefusedContentDocumentTakesTheWholePath(t *testing.T) {
 	t.Parallel()
 	const cause = "refused content"
@@ -2501,7 +2470,7 @@ func TestARefusedContentDocumentTakesTheWholePath(t *testing.T) {
 					}
 				}
 
-				// An edit of paragraph B: the base's refusal, and no log line.
+				// Editing paragraph B is refused and logs no committed edit.
 				mark := logs.Len()
 				edit := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}
 				if _, err := editCostApply(service, artifactID, edit, nil); err == nil {
@@ -2520,7 +2489,7 @@ func TestARefusedContentDocumentTakesTheWholePath(t *testing.T) {
 					t.Fatalf("the recorder holds %+v for the refused edit, want a whole render with the cause %q", work.Whole, cause)
 				}
 
-				// A write deleting paragraph A: the base's text, and a line naming the cause.
+				// Deleting paragraph A stores the remaining text and logs its whole-work cause.
 				mark = logs.Len()
 				alpha := editCostAlphaBlock(t, service, artifactID)
 				if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "delete", Block: alpha}}, nil); err != nil {
@@ -2566,10 +2535,9 @@ func editCostHoldsCause(work blockWork, cause string) bool {
 // unselected paragraph between its operations, and a batch of two replaces at occurrence 0 on
 // two paragraphs that each hold the text. This is a parity test: a pass in both trees.
 //
-// That the edit reads the chosen block alone is a row of the head-only
-// TestAgentEditsTouchOnlyTheirBlocks on these fixtures, and what one unselected match costs is
-// the head-only TestARepeatedPhraseAllocatesNothingPerUnselectedMatch: no allocation and no
-// recorder assertion stands here.
+// TestAgentEditsTouchOnlyTheirBlocks checks that only the chosen block was read.
+// TestARepeatedPhraseAllocatesNothingPerUnselectedMatch measures unselected-match allocations;
+// neither work nor allocation assertions belong to this answer test.
 func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 	t.Parallel()
 	const phrase = "the shared phrase"

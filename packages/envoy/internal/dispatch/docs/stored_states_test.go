@@ -6,13 +6,11 @@ package docs
 // The diagnostic of `envoy-dispatch agent-edit-share` reads each state it cannot flag through
 // the first, and what the document holds today through the second.
 //
-// This is a head-only test: both functions are the head's, with no behaviour at the base to
-// compare against, so the file compiles at the base and the test fails there naming the method
-// it cannot find (section 3's rule, the round-93 decision). It reaches them through the
-// exported methods the head puts on *Service, found by reflection (callServiceHookForTest,
-// edit_cost_helpers_test.go), and names no head-only symbol.
+// These tests require both stored-state readers through exported *Service hooks discovered by
+// callServiceHookForTest. Reflection keeps the copied source compilable in job.sh's comparison
+// checkout without those APIs; missing required methods fail by name.
 //
-// The contract this test holds the head to, beside the ones edit_cost_helpers_test.go lists:
+// The hook contracts, beside edit_cost_helpers_test.go:
 //
 //   - StoredMarkdownTreesForTest(artifactID string, cursors []int64) []byte: the states read
 //     back from the stored version markdown at each of the cursors, in the order asked for, as
@@ -23,8 +21,8 @@ package docs
 //	  {"cursor": 9, "markdown": "", "from_markdown": false, "refused": ""}
 //	]
 //
-//     cursor is the stored update asked for; markdown is the render of the tree the stored
-//     markdown of the version standing there parsed to, and the empty string where no tree came
+//     cursor is the stored update asked for; markdown renders the parse of the earliest
+//     version stored there, and is empty where no tree came
 //     back; from_markdown says a version stood there, which every cursor whose markdown was read
 //     comes back as, whatever the fold of the stored updates would have reached; refused is
 //     pmdoc's refusal of that markdown, and the empty string where it refused nothing. A cursor
@@ -45,8 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedStateCursor is one state as the two hooks answer it: the tests' own type, so no file of
-// this package names a type only the head has.
+// storedStateCursor is the tests' own decoded hook result, independent of production types.
 type storedStateCursor struct {
 	Cursor       int64  `json:"cursor"`
 	Markdown     string `json:"markdown"`
@@ -54,10 +51,8 @@ type storedStateCursor struct {
 	Refused      string `json:"refused"`
 }
 
-// The markdown read of a cursor is the parse of the stored markdown of the version standing
-// there, and the current state is the fold of the stored history through its newest update,
-// which this fixture's front-matter node makes differ from that parse. This is a head-only
-// test: at the base it fails naming the methods the head holds and the base does not.
+// A cursor's markdown state parses the earliest version recorded there. The current state folds
+// the full stored history instead; the fixture's later front-matter node makes them differ.
 func TestTheStoredMarkdownAndTheCurrentFoldOfADocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -177,16 +172,14 @@ func TestTheStoredMarkdownAndTheCurrentFoldOfADocument(t *testing.T) {
 	}
 }
 
-// storedMarkdownTrees is MarkdownTreesAtVersions over cursors, reached through the head's
-// exported StoredMarkdownTreesForTest method.
+// storedMarkdownTrees calls MarkdownTreesAtVersions through StoredMarkdownTreesForTest.
 func storedMarkdownTrees(t *testing.T, service *Service, artifactID string, cursors []int64) []storedStateCursor {
 	t.Helper()
 	return storedStatesThroughHook(t, service, "StoredMarkdownTreesForTest",
 		reflect.TypeOf(func(string, []int64) []byte { return nil }), artifactID, cursors)
 }
 
-// currentStoredTree is CurrentStoredTree of the document, reached through the head's exported
-// CurrentStoredTreeForTest method.
+// currentStoredTree calls CurrentStoredTree through CurrentStoredTreeForTest.
 func currentStoredTree(t *testing.T, service *Service, artifactID string) storedStateCursor {
 	t.Helper()
 	states := storedStatesThroughHook(t, service, "CurrentStoredTreeForTest",
@@ -197,9 +190,7 @@ func currentStoredTree(t *testing.T, service *Service, artifactID string) stored
 	return states[0]
 }
 
-// storedStatesThroughHook calls the head's hook name, whose type is want, and decodes the states
-// it answers. At the base no such method exists, and the test says so: this test runs at the
-// head alone.
+// storedStatesThroughHook requires method name with signature want and decodes its results.
 func storedStatesThroughHook(t *testing.T, service *Service, name string, want reflect.Type, args ...any) []storedStateCursor {
 	t.Helper()
 	method, held := serviceMethodForTest(service, name)

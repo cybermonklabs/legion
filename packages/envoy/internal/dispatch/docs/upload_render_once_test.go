@@ -85,9 +85,8 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 	// The seed's settlement stamps the block ids and writes the first version, and the upload
 	// before the measured one leaves the room's rendering state holding the state it wrote, as any
 	// room a browser or an earlier upload has written stands. The measured upload therefore meets a
-	// settled document in a warm room, as a real upload does: its read of the fork takes the room's
-	// rendering (warmFork), so the rendering of the document before it is known without rendering
-	// it, and the room's update observer classifies its update by the rendering it published.
+	// settled document in a warm room. warmPoint supplies the exact starting rendering,
+	// and the room's update observer can classify the upload by its published rendering.
 	settleCurrentGeneration(t, service, artifactID)
 	const beforeUpload = "The quick brown fox jumps.\n"
 	if _, err := joinedReplaceText(service, artifactID, beforeUpload, model.Actor{Kind: "user", ID: "alice"}); err != nil {

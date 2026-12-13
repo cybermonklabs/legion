@@ -1,11 +1,6 @@
 package main
 
-// The outcome table lists the edit-cost tests and benchmarks and the result each tree must give.
-// Parity tests pass in both trees. New-behaviour tests fail on a named EDITCOST-EXPECTED row at
-// the base, and pass at the acceptance head. Head-only tests require production symbols or
-// accounting absent at the base. Benchmarks require a passing package and are measured separately.
-// A baseline head contains no production change, so its new-behaviour tests must still fail.
-// Existing tests and child-cost tests not listed here must pass wherever they run.
+// testKind selects the outcome contract for a test or benchmark.
 type testKind int
 
 const (
@@ -48,7 +43,12 @@ const (
 	verdictPkg   = "./scripts/edit-cost-job/verdict/"
 )
 
-// plannedTests is every test and benchmark the verdict holds to an outcome, by area.
+// plannedTests lists the tests and benchmarks and each tree's required outcome.
+// Parity tests pass in both trees. New-behaviour tests emit a named EDITCOST-EXPECTED failure
+// in the base tree and pass at the acceptance head. Head-only tests require production symbols
+// or accounting absent at the base. Benchmarks require a passing package and are judged
+// separately. In baseline mode new-behaviour tests still fail in both trees.
+// Existing tests and child-cost tests not listed here must pass wherever they run.
 var plannedTests = []plannedTest{
 	// Document edits and allocation.
 	{"BenchmarkAgentEdit", docsPkg, benchmark, "", nil},

@@ -1,8 +1,7 @@
 package docs
 
-// The agent edit replay: over every shape
-// of pmdoc's corpus and over the shapes the plan names beside it, every edit kind that applies,
-// warm and cold, with what the edit stored and what it answered written as one JSON line per edit
+// The agent edit replay runs applicable edits over pmdoc's corpus and named edge-case fixtures,
+// warm and cold, writing stored results and caller answers as one JSON line per edit
 // to $AGENT_EDIT_REPLAY_OUT. The Job runs it in both trees and compares the two files
 // (scripts/edit-cost-job/verdict, replay-compare); this is a parity test, a pass in both trees,
 // and it holds no allocation, recorder or splice-decision assertion.
@@ -28,11 +27,9 @@ package docs
 //
 // The ids: each shape is seeded through pmdoc.ParseWithBlockIDs with a generator of its own that
 // mints `seed-%08d` from 1, so both trees seed the same ids; the edits mint from
-// pmdoc.SetBlockIDGenerator, which gives `edmint-%08d` from 1 for each shape. A temporary parse
-// consumes the edits' generator differently in the two trees (the base's insert reads the whole
-// document back and mints an id for every block its markdown leaves unnamed), so the compare
-// renames each minted id by the order it first appears in a tree's file and compares the columns
-// after that rename; a seeded id, a stored id and a browser-made one keep their bytes.
+// pmdoc.SetBlockIDGenerator, which gives `edmint-%08d` from 1 for each shape. Different parse
+// paths can consume that generator differently, so the comparison renames minted ids by first
+// appearance in each output. Seeded, stored and browser-made ids keep their original bytes.
 //
 // Each row holds its own two digests to their own bytes before it is written - the version's
 // document_token to the version's TokenJSON, and the outcome's Token to the post-edit tree's -
@@ -123,8 +120,7 @@ type replayShape struct {
 
 // replayEdit is one edit of one shape: the operations the API's sequence runs, the summary it
 // names the version with (empty: the unnamed snapshot the route takes), the precondition it
-// sends, and whether the row expects the edit to answer no error - the plan's "an edit that
-// errors where the row expects none", which fails the test here rather than the compare.
+// sends, and whether it expects success. An unexpected error fails the row before comparison.
 type replayEdit struct {
 	name string
 	ops  []model.EditOp
@@ -140,15 +136,12 @@ type replayEdit struct {
 	mustApply bool
 }
 
-// replayRooms are the two rooms every edit is run against: a resident room the write forks, and
-// none, where the write forks the store.
+// replayRooms covers a resident room and a document read cold from the store.
 var replayRooms = []string{"warm", "cold"}
 
-// Every agent edit stores the bytes, the token and the read-back the base stores: the replay runs
-// each edit kind over each shape, warm and cold, and writes the line the Job compares between the
-// trees. This is a parity test: a pass in both trees. The assertions it makes itself are the ones
-// both trees keep - each row's two digests over its own bytes, an edit that answered an error
-// where its row expects none, and a run that wrote no row at all.
+// Replay each edit kind on each shape, warm and cold, for job.sh's byte-for-byte comparison.
+// Each run also checks its own version/outcome digests, unexpected refusals and nonempty output,
+// independently of what the other checkout reports.
 func TestAgentEditsStoreTheBasesVersions(t *testing.T) {
 	// Not parallel: the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the
 	// process's.
@@ -518,9 +511,8 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// replayShapes is every shape the replay edits: each document of pmdoc's corpus, the verbatim
-// cases of P7 (editCostGuardedRows, whose documents are the ones whose touched blocks other
-// blocks can read differently), and the shapes the plan names of their own.
+// replayShapes combines the corpus, guarded verbatim-text cases from editCostGuardedRows,
+// and the named fixtures built by replayNamedShapes.
 func replayShapes(t *testing.T) []replayShape {
 	t.Helper()
 	shapes := replayCorpusShapes(t)
@@ -575,8 +567,7 @@ func replayCorpusShapes(t *testing.T) []replayShape {
 	return shapes
 }
 
-// replayGuardedShapes is one shape per guarded case of P7: a document whose touched blocks other
-// blocks can read differently, edited as its own row edits it (editCostGuardedRows).
+// replayGuardedShapes turns each editCostGuardedRows case into a replay shape with its own edit.
 func replayGuardedShapes() []replayShape {
 	var shapes []replayShape
 	for _, row := range editCostGuardedRows() {
@@ -756,8 +747,7 @@ func replayValidToken(t *testing.T, service *Service, artifactID string) *model.
 	return &model.EditPrecondition{Document: outcome.Token}
 }
 
-// replayNamedShapes are the shapes the plan names of their own beside the corpus: the rows whose
-// document no corpus shape holds, each with the edits that row runs.
+// replayNamedShapes lists edge cases absent from the corpus, each with its applicable edits.
 func replayNamedShapes() []replayShape {
 	first := 0
 	paragraphs := "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
@@ -780,8 +770,8 @@ func replayNamedShapes() []replayShape {
 			},
 		},
 		{
-			// Moves decided by the base's Changed: in paragraphs A, B, A the last A moved before
-			// the first, with a summary and without one.
+			// Moving the last A before the first in A, B, A tests token-based Changed,
+			// with a summary and without one.
 			name:     "named/repeated-paragraph-moved",
 			markdown: "Alpha paragraph.\n\nBravo paragraph.\n\nAlpha paragraph.\n",
 			edits: func(seed *pmdoc.Node) []replayEdit {
@@ -808,8 +798,7 @@ func replayNamedShapes() []replayShape {
 			},
 		},
 		{
-			// A block replacement of a loose list beside untouched blocks: its spreads and stored
-			// bytes are the base's.
+			// A loose-list replacement beside untouched blocks must preserve spreads and bytes.
 			name:     "named/loose-list-replaced",
 			markdown: "Intro paragraph.\n\n- one\n\n- two\n\nOutro paragraph.\n",
 			edits: func(seed *pmdoc.Node) []replayEdit {
@@ -826,7 +815,7 @@ func replayNamedShapes() []replayShape {
 		},
 		{
 			// An insert of `Intro.` before a document that opens with a front-matter delimiter and
-			// a body paragraph, which the base refuses, and a delete of the first paragraph of a
+			// a body paragraph, which is refused, and a delete of the first paragraph of a
 			// document whose second block is that delimited text.
 			name:     "named/front-matter-opening",
 			markdown: "---\nx\n---\n\nBody paragraph stands under it.\n",
@@ -875,7 +864,7 @@ func replayNamedShapes() []replayShape {
 		},
 		{
 			// A batch that orphans a comment anchor and leaves the words as they were, which the
-			// token sees and the markdown does not (docs/edits.go:783-784): the edit writes the
+			// token sees and the markdown does not: the edit writes the
 			// marked words again, so the mark goes and no byte of the markdown moves.
 			name:     "named/anchor-only-orphan",
 			markdown: paragraphs,
@@ -916,8 +905,7 @@ func replayNamedShapes() []replayShape {
 			},
 		},
 		{
-			// An untouched typed block whose id holds U+0000 beside the edit, which the base
-			// mints again (docs/block_pointer_links_test.go:469-479).
+			// Repair an untouched typed block's NUL-containing id beside the edited block.
 			name: "named/typed-block-id-holding-nul",
 			tree: func() *pmdoc.Node {
 				return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
@@ -946,9 +934,8 @@ func replayNamedShapes() []replayShape {
 			},
 		},
 		{
-			// The same-stamp respelling of docs/mutation_test.go:535-549: the stored spelling
-			// changed with no content-changing update since, so the edit that changes nothing
-			// writes no version, in both trees.
+			// A stored rendering respelled under the same renderer stamp, with no content
+			// change since it: an edit changing nothing must write no version.
 			name:     "named/respelled-stored-version",
 			markdown: "snake_case here\n",
 			prepare: func(t *testing.T, service *Service, artifactID string) {
@@ -969,7 +956,7 @@ func replayNamedShapes() []replayShape {
 		},
 		{
 			// Two renderings that differ only at their start, a leading empty paragraph, which
-			// no markdown writes: the version decision equals the base's.
+			// no markdown writes: both checkouts must agree on the version decision.
 			name: "named/leading-empty-paragraph",
 			tree: func() *pmdoc.Node {
 				return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
@@ -998,7 +985,7 @@ func replayNamedShapes() []replayShape {
 			// A primary document holding task items beside a paragraph whose inline html the
 			// writer rule marks and which reads back at its place, so the narrowed rule splices
 			// the edit that checks a task item: the issue's task progress reaches the edit's
-			// version, as the base's whole render records it.
+			// version, as independently counted from the whole tree.
 			name:     "named/primary-tasks-beside-inline-html",
 			markdown: "- [ ] first task\n- [ ] second task\n\nA paragraph beside <span>x</span> here.\n",
 			primary:  true,

@@ -2,10 +2,9 @@ package pmdoc
 
 import "slices"
 
-// The read-back of touched blocks (P8, P8b and P9): a
-// write reads back the blocks it changed, and takes every other block's read-back from the
-// layout the render that wrote it recorded (blockRecord), so its verdict is the whole
-// read-back's and it renders no whole document.
+// A write reads back the blocks it changed and takes every other block's read-back from the
+// layout recorded by its render (blockRecord). This yields the whole read-back's verdict
+// without rendering a whole document where the block records decide it.
 
 // blockPaddingCounts is the cells the parser pads reading block's own rendering, written with no
 // cell for its tables' spans (renderSpanless) and written with them, each counted on a
@@ -382,9 +381,9 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 	return out, true
 }
 
-// readBackWindow is the nodes each of doc's blocks first to last reads back as, and false where
-// one of them does not read back at all or the document would not read back whole: the base
-// leaves the tree as it is where ReadBack of the whole document fails (AgreeWithReadBack).
+// readBackWindow is the nodes each of doc's blocks first to last reads back as, and false when
+// any block or the whole document would fail read-back. AgreeWithReadBack leaves the tree
+// unchanged when the whole read-back fails.
 //
 // first to beforeLast is that same window in the document l records, whose blocks the padding of
 // every block outside the window is read from; the two windows differ by what the write added to

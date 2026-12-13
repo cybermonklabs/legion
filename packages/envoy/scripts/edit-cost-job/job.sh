@@ -58,16 +58,13 @@ readonly short=${head:0:12}
 # than measure it.
 readonly testTimeout=60m
 
-# The two benchmark commands outlast testTimeout: each runs its benchmark six times, six iterations
-# a run (runOne's -benchtime=6x -count=6), and each compacts its edited document after every edit,
-# outside the timer. Measured at 4f72435334d1, the head's BenchmarkAgentEdit ran 4,647 s and its
-# BenchmarkAgentEditRoute 3,863 s, and an earlier base run of bench-docs ran 6,091 s. Those two
-# commands take this bound instead; every other command keeps testTimeout.
+# The benchmark commands run six samples of six iterations, each followed by document compaction
+# outside the timer. They have their own longer timeout; other commands keep testTimeout.
 readonly benchTimeout=480m
 
 # The names of internal/dispatch/pmdoc/testdata/corpus that the write corpus driver accepts, by
-# its own rule (docs/write_corpus_test.go, chooseWriteCorpusQuotes at :196-205 and
-# writeCorpusPhrase at :222-226): the driver needs three phrases, each found exactly once in the
+# chooseWriteCorpusQuotes and writeCorpusPhrase in docs/write_corpus_test.go:
+# the driver needs three phrases, each found exactly once in the
 # document (pmdoc.FindQuote) and each the opening of an unmarked text node - its first sentence, at
 # most twelve words and at least five, written in letters, digits, spaces and the punctuation
 # " ,.;:'?!()-" alone - of which at least two stand in top-level paragraphs and the third in a

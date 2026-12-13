@@ -59,7 +59,7 @@ const agentEditRouteWait = 2 * time.Minute
 
 // agentEditRouteRow is one row of BenchmarkAgentEditRoute: the room the edit meets, how many open
 // anchored comments the document holds, and whether the edit carries a summary, which takes the
-// route's named-version path (artifacts.go:1996-2023).
+// route's named-version path (applyEdits).
 type agentEditRouteRow struct {
 	warm    bool
 	anchors int
@@ -72,20 +72,18 @@ type agentEditRouteRow struct {
 // BenchmarkAgentEdit's (docs/agent_edit_bench_test.go): the same prose, the same one-paragraph
 // replace, the same anchored fixtures. What this measures beyond that benchmark is everything the
 // route does around the four document calls - the transaction, the owner's status, the write
-// advice, the event and the answer it writes (artifacts.go:1985-2101).
+// advice, the event and the answer it writes (applyEdits).
 //
 // The rows are warm and cold, each plain, anchored and named:
 //
 //   - warm's room is held through the edit by a read-only peer running in a child copy of this
-//     test binary, so the document that peer decodes lands in that process's heap and not in the
-//     one measured here, and the write forks the room; cold's document has no room, so the write
-//     forks the store;
+//     test binary, so the document it decodes is not in the measured process's heap;
+//     the warm write speculates on that room, while cold decodes stored state;
 //   - the anchored rows hold agentEditRouteAnchors open anchored comments, none of them on the
 //     edited paragraph, so what they measure beyond the plain rows is the refresh of every open
 //     anchor;
-//   - the named rows send the same edit with a summary, which takes NamedVersion and the base's
-//     namedVersionDiff (artifacts.go:1994-2023, server.go's namedVersionDiff: it reads the two
-//     versions' stored markdown and renders nothing).
+//   - the named rows send the same edit with a summary, which takes NamedVersion and
+//     namedVersionDiff: it reads the two versions' stored markdown and renders nothing.
 //
 // Each iteration's setup runs outside the timer on a fresh document of the same shape and
 // history, seeded and versioned once, and the settlement the edit arms stays outside the timed
@@ -693,9 +691,9 @@ func connectAgentEditRoutePeer(serverURL, artifactID, login, scope string) (*doc
 	return peer, nil
 }
 
-// agentEditRoutePeer is a browser holding a room open in a child copy of this test binary, driven
-// by JSON lines on its stdin. It is docs/agent_edit_bench_test.go's benchPeer, written here
-// because a package reads none of another's test helpers.
+// agentEditRoutePeer is a browser holding a room open in a child copy of this test binary,
+// driven by JSON lines on stdin. Its driver belongs to this binary's re-executed peer test;
+// docs' benchPeer drives the corresponding child test in that package's binary.
 type agentEditRoutePeer struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser

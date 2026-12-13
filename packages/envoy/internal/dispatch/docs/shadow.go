@@ -71,9 +71,9 @@ type roomShadow struct {
 	// write's own flush stored ahead of its appends (Ledger.flushThrough) - and none of the
 	// write's own, whose replay as a remote update would drain a delete parked against it
 	// (fold.go). parked is what the room held parked at that read point, which those rows do
-	// not carry (liveWrite.parked), and updates are the write's own updates, applied over them
-	// as the base's fork held them, split at replayed, the write's last abandon rebuild
-	// (applyWriteUpdates). measured are the window's classes this shadow has been
+	// not carry (liveWrite.parked). updates are the write's own, split at its last abandon
+	// boundary so applyWriteUpdates preserves local pending work and retries replayed work.
+	// measured are the window's classes this shadow has been
 	// asked to measure, in seq order with the update each carried: the rows stop at the prefix
 	// and hold none of them, so each measure applies the ones before its own class itself.
 	prefix   persistence.Version
@@ -503,9 +503,8 @@ var errPrefixFolded = errors.New("a compaction folded the rows below a live writ
 // decodes them (buildFork); then what the room held parked at the write's read point
 // (liveWrite.parked); then the write's own updates, applied as the state the write stands on
 // holds them, the boundary of its last abandon rebuild included (applyWriteUpdates), which is
-// how the write's own stored state applies them too: a delete the room parked against the text
-// one of its local operations inserts stayed parked in the base's fork, and one its abandon
-// rebuild replayed did not.
+// how the write's stored state applies them: pending deletes stay parked across local
+// operations and are retried only by replay before an abandon boundary.
 // It is counted as one decode of a stored history, tagged shadow (the recorder's `loaded`). The
 // caller holds sh.mu.
 func (sh *roomShadow) rebuilt(room string) (*crdt.Doc, error) {

@@ -1686,7 +1686,7 @@ const editReadBackBound = 2000
 // The blocks are the document's own, its root's children: a change inside a list or a table reads
 // back as the list or the table the edit left, which is the markdown a caller would read the
 // document for. Every block of both trees carries an id by then - the edit stamps the tree it
-// starts from (stampAskBlockIDs) and the caller stamps the tree it wrote (pmdoc.EnsureBlockIDs) -
+// starts from (stampSparseAskBlockIDs) and the caller stamps the tree it wrote (pmdoc.EnsureBlockIDs) -
 // so the two sides are matched by id.
 func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	// The render reads the document the batch wrote, so a tree only the renderer refuses is the
@@ -1705,7 +1705,7 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 //
 // It costs the batch its own blocks and no other: the blocks it wrote are the ones whose node the
 // tree before the batch did not hold (wroteDocumentBlock), which no walk of an untouched block's
-// body finds; which blocks moved and which were removed is the base's rule over the two trees'
+// body finds; moves and removals are computed over the two trees'
 // block id lists, run only where those lists no longer hold the same ids in the same places
 // (readBackMatch); and the range of each block it prints is filled by one pass over the
 // rendering's offsets, with nothing held for the blocks it does not print.
@@ -1772,8 +1772,8 @@ func (b editBatch) readBackOf(written pmdoc.ValidDocument, markdown string, offs
 // and none was removed - an insert, a delete and a move each leave that list otherwise - so each
 // block is matched with the one standing where it stands, neither id list is built and the rule
 // over them does not run. Where they do not, the id and the type of every top-level block on
-// either side are read, and no block's body (documentBlockNodes), and the base's rule runs over
-// them (removedDocumentBlocks, movedDocumentBlocks).
+// either side are read without any block body (documentBlockNodes), then compared through
+// removedDocumentBlocks and movedDocumentBlocks.
 type readBackMatch struct {
 	// inPlace says the two trees hold the same ids in the same places, where the blocks are read
 	// off written and before child by child.
@@ -1784,7 +1784,7 @@ type readBackMatch struct {
 	// under each id, both nil where the ids stand alike.
 	after []documentBlock
 	held  map[string]*pmdoc.Node
-	// moved, first and removed are the base's rule over the two id lists: which blocks moved,
+	// moved, first and removed describe the two id lists: which blocks moved,
 	// the removed blocks that stood before any block the write kept, and the removed blocks
 	// behind each kept one. All three are empty where the ids stand alike.
 	moved   map[string]bool
@@ -2162,7 +2162,7 @@ func agree(count int, one, other string) string {
 // the held result, its refusal included, so an edit validates each of its trees once rather than
 // once a call (pmdoc.ValidDocument). Nothing changes a tree while a batchTree holds it: the
 // operations copy, so each operation's output is a new tree and a new batchTree, and the stamp an
-// edit makes (stampAskBlockIDs) runs before the batch starts.
+// edit makes (stampSparseAskBlockIDs) runs before the batch starts.
 //
 // It also holds the quote finder over that tree, which flattens the tree's text once for every
 // quote the batch resolves against it (pmdoc.QuoteFinder), and, for an agent edit's batch, the
@@ -2403,7 +2403,7 @@ func (t *batchTree) repeatedBlockID(next, named *pmdoc.Node) error {
 // over a whole tree pmdoc's own render and parse of both, and over an agent edit's sparse
 // document the layout's per-block read-back of the blocks the operation changed
 // (pmdoc.Layout.RefuseMisreadWrite). A batch whose write holds no layout has nothing to take the
-// per-block verdict over, so it reads its blocks and takes the whole one, as the base does.
+// per-block verdict over, so it fills the sparse document and takes the whole verdict.
 func (t *batchTree) refuseMisreadWrite(next *pmdoc.Node) error {
 	if t.sparse == nil {
 		return pmdoc.RefuseMisreadWrite(t.node, next)
@@ -2429,15 +2429,14 @@ func (t *batchTree) refuseMisreadWrite(next *pmdoc.Node) error {
 
 // wholeCauseBlocksUndecided marks the whole renders a read-back check makes where the blocks
 // cannot decide it: a change that gives the document another first block, a padding budget the
-// blocks cannot sum, a layout that does not read the change. The check then runs exactly as the
-// base runs it, over both whole documents (pmdoc.Layout.RefuseMisreadWrite,
-// pmdoc.Layout.AgreeWithReadBack).
+// blocks cannot sum, a layout that does not read the change. The check then reads both whole
+// documents (pmdoc.Layout.RefuseMisreadWrite, pmdoc.Layout.AgreeWithReadBack).
 const wholeCauseBlocksUndecided = "the blocks do not decide the read-back"
 
 // agreeWithReadBack settles what a block replacement wrote to what its markdown reads back as,
 // over the blocks first to last it has already restricted its changes to: for an agent edit's
 // batch the layout's per-block answer (pmdoc.Layout.AgreeWithReadBackFromBlocks) with the
-// staleSpreads input the base passes, the tree as it stands just before this replacement, and
+// staleSpreads input from the tree immediately before this replacement, and
 // the whole read-back where the blocks do not decide it, which reads the blocks the batch has
 // not read. A fill that fails leaves the tree as it stands, which is the answer the whole
 // read-back gives when it fails.
@@ -2461,7 +2460,7 @@ func (t *batchTree) agreeWithReadBack(before pmdoc.ValidDocument, after *pmdoc.N
 // validate before each. before is the token of start's tree when the caller has already encoded
 // that tree (checkEditPrecondition) or streamed it from the live document (ApplyOps), and "" when
 // it has not, where the batch encodes it itself: the token leaves out block identity, so the
-// stamp between the two (stampAskBlockIDs) cannot change it, and a conditional edit encodes its
+// stamp between the two (stampSparseAskBlockIDs) cannot change it, and a conditional edit encodes its
 // tree once for the check and both runs of its batch. An agent edit's batch always takes it,
 // since a sparse document holds no block to encode.
 //
@@ -3861,7 +3860,7 @@ func matchedNothing(err error) bool {
 // describeQuoteError dresses a quote finder's refusal of quote, written in field, for the caller.
 // The words name what the document holds - the nearest blocks, the table row a quote spanning
 // cells matched - so an agent edit's batch reads the blocks it has not read before it dresses
-// one (batchTree.wholeNode), as the base reads the whole document for every refusal.
+// one (batchTree.wholeNode), so the diagnostic sees every candidate block.
 func describeQuoteError(tree *batchTree, field, quote string, err error) error {
 	node, nodeErr := tree.wholeNode()
 	if nodeErr != nil {

@@ -21,16 +21,13 @@ import (
 // goes through rather than at a caller's own idea of its work, so a path that reads or renders
 // the whole document shows.
 //
-// It records in a test binary and not in a server (recordsBlockWork), and a benchmark run
-// records nothing at all, so the recorder's own rows never join a measured allocation (gap
-// finding 15). Each agent edit starts a fresh record (ApplyOps, through startBlockWork), so what
-// BlockWorkForTest answers is one path's work and not the sum of every edit a test made.
+// It records in a test binary, never in a server or benchmark run, so instrumentation does
+// not enter measured allocations (recordsBlockWork). ApplyOps starts a fresh record through
+// startBlockWork; BlockWorkForTest therefore answers one edit's work, not the test's total.
 //
-// Two counts are kept whether or not the recorder records: the whole reads and renders one write
-// made, and its reads of its fork, which its `dispatch: agent edit` line reports (logAgentEdit,
-// section 15's H13), counted at the very places the recorder counts `whole` and
-// forkTreeCounts.read. They are kept on the write (liveWrite), so a server holds them with the
-// recorder off.
+// Whole reads/renders and reads of the write's state are also kept on liveWrite for the
+// `dispatch: agent edit` log (logAgentEdit). These counters run even with the recorder off,
+// at the same counting points as `whole` and forkTreeCounts.read.
 //
 // What counts where. The counting points this file gives are:
 //
@@ -56,12 +53,9 @@ import (
 // a write, its commit and its publish run on the transaction's own goroutine, so the lookup finds
 // the write that caused the render.
 
-// recordsBlockWork reports whether this process records block work: a test binary running tests,
-// never a server and never a benchmark run, whose allocation measure the recorder's own rows
-// would join (the plan's gap finding 15). A test binary is known by the `test.v` flag the testing
-// package registers; this file does not import that package itself, since importing it would
-// register the `-test.*` flags in the server too. It is read once: the flags a test binary
-// registers are set before the first test runs.
+// recordsBlockWork enables recording only when the testing package has registered test.v
+// and test.bench names no benchmark. Excluding benchmark runs keeps recorder allocations
+// out of their measurements. The result is read once after the test flags are set.
 var recordsBlockWork = sync.OnceValue(func() bool {
 	if flag.Lookup("test.v") == nil {
 		return false
@@ -110,7 +104,7 @@ type blockWorkLoadRow struct {
 }
 
 // blockWorkColdLoad tags the decode of a stored history a write with no room of the document
-// makes (coldFork, rebuildFork, reseatRebuilt).
+// makes (coldFork, reseatRebuilt).
 const blockWorkColdLoad = "cold load"
 
 // blockWorkJSON is the recorder's answer, the shape the tests decode (the doc comment of
@@ -163,7 +157,7 @@ func (r *blockWorkRecorder) renderedBlock(id, tag string) {
 }
 
 // renderedReadBack attributes the render inside ReadBackBlock to its document-level block.
-// It is separate from renderedBlock so existing splice-render counts keep their meaning.
+// It counts separately from splice renders recorded by renderedBlock.
 func (r *blockWorkRecorder) renderedReadBack(id string) {
 	if r == nil {
 		return
@@ -288,10 +282,9 @@ func (s *Service) BlockWorkForTest() []byte {
 	return s.blockWork().encode()
 }
 
-// SetWholeRenderSiteForTest makes every edit of this service from now on render the document
-// whole at site, `read-back` or `writtenRendering`, which the recorder must then hold in `whole`
-// with that site: section 4's own control, which says the recorder sees a whole render wherever
-// one is made. The empty string takes it off.
+// SetWholeRenderSiteForTest makes edits render whole at `read-back` or `writtenRendering`.
+// The recorder must then report that site in `whole`, proving it sees the injected work.
+// The empty string disables the control.
 func (s *Service) SetWholeRenderSiteForTest(site string) {
 	s.blockWorkStateOf().wholeRenderSite.Store(&site)
 }
@@ -407,11 +400,9 @@ func currentBlockWork() *blockWorkRecorder {
 	return scope.service.blockWork()
 }
 
-// countWholeLoad counts a cold write's load as one whole row, at the site `cold load` with the
-// cause `load`: the read of the document it decoded from the store and the render of that same
-// document are that one row's work, counted here together (the plan's section 6, "A cold edit",
-// and H13's `whole_renders`), so neither is counted again where it runs (countWhole). A write
-// that copies a room loads nothing and counts nothing here.
+// countWholeLoad counts the read and render of a cold load together as one whole-work row,
+// at `cold load` with cause `load`. countWhole excludes those components to avoid counting
+// them again. A warm write loads nothing and records no such row.
 func countWholeLoad(write *liveWrite) {
 	write.loadWhole = true
 	write.countWholeWork("load")

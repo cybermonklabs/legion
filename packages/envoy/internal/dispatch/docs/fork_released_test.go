@@ -10,26 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A transaction whose operation abandoned its fork after the transaction had already appended
-// cannot write the document again once the room has committed since its read: the state its
-// appends were made on is nowhere left to be read, so the fork cannot be built again
-// (rebuildFork). What the caller gets then is a refusal to serve this write, not a fault of the
-// server: the retry that follows reads the room afresh, and the route serves it as 503
-// (DOC_SERVICE_UNAVAILABLE) rather than the 500 an error that maps to no status becomes.
-//
-// This pins that refusal through the path that really releases the fork - an edit that appends,
-// a mark the growth weigh refuses after it has moved the fork, a browser edit the room commits,
-// then a second edit - so a refusal that stopped being ErrServiceUnavailable fails here. The
-// handler maps the error this write answers with (documentErrorCode); nothing here asserts on the
-// sentinel itself.
+// Once an operation abandons a change after earlier updates were appended, a concurrent room
+// commit releases the write's next operation (operationDocument). The route maps the release
+// to 503 DOC_SERVICE_UNAVAILABLE, not an unclassified 500.
+// This test exercises an appended edit, a growth-refused mark, a browser commit and another edit,
+// checking the caller-visible ErrServiceUnavailable through documentErrorCode.
 func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n\nThird.\n")
-	// A room holds the document, so the transaction forks the room and its fork can be built
-	// again only while the room stands where that fork read it (rebuildFork); a write with no
-	// room forks the store, which its advisory lock keeps.
+	// Load a warm room so a commit after the read point can release this abandoned write.
+	// A cold write's private stored document has no concurrent room commits.
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}

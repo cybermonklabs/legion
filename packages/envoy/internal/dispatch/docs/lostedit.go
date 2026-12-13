@@ -13,14 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A write to a live document is computed on its transaction's fork of the room, so a change a
-// browser makes while the write is in flight merges with it rather than blocking it. The document
-// outcome of that merge is correct CRDT behaviour: a human's deletion wins over an agent's edit
-// inside the deleted text. What is not correct is telling the agent its edit applied. The merge
-// annihilates the change - pmdoc.Update splices a paragraph's text in place, a browser's paragraph
-// delete is an element delete, and ygo's delete cascades over the element's children, so whichever
-// side merges first the inserted run ends up tombstoned or live under a tombstoned element - and
-// the write still committed, versioned and returned 200 (LEGION-269).
+// A browser's concurrent deletion can remove an agent's inserted text even when both updates
+// merge correctly: pmdoc.Update splices text in place, while an element deletion cascades over
+// its children. The loss checks prevent acknowledging such an edit as successfully applied.
 //
 // lossCheck is what a write carries so it can tell. It records the text the write's own Yjs
 // update inserted, by the block each run landed in, and which operation wrote each of those
@@ -29,12 +24,11 @@ import (
 //
 // Two windows need the answer, both on the same write:
 //
-//   - Before the version is rendered, on a scratch merge of the transaction's fork with what the
-//     room committed since the transaction read it (mergedSinceRead), and on a scratch copy of
-//     that holding what the other processes' rooms have not stored yet (refuseLostWrite): the
-//     version records the fork itself, which takes nothing in after that read, but the write still
-//     has to survive the room it is published into. A loss there refuses the whole batch
-//     (ErrEditLost), and the transaction's rollback leaves no version, durable update, room update
+//   - Before the version is rendered, lostSinceTheRead speculates on the room with the write's
+//     updates and checks the inserted text. If another process shares unstored updates,
+//     lossJudgementDocument builds the write's state and lostWithSharedUpdates judges those
+//     updates over it. The version records only the write's own state. A loss refuses the
+//     whole batch (ErrEditLost), and rollback leaves no version, durable update, room update
 //     or broadcast behind.
 //   - After the committed write is published, on the document at its stored head once every
 //     process has stored its rooms' updates (recordPublishedLoss), where a deletion that landed
@@ -78,13 +72,13 @@ func newLossCheck(client crdt.ClientID, since uint64, blocks []map[string]struct
 // calling transaction's live write what that update inserted and where. since is the clock that
 // write had reached beforehand (the transaction's state vector at authoredClient), and suggestion
 // names the accepted comment when the write is an accept rather than a batch, which has one
-// implicit operation. Outside a transaction there is no fork and no window: the mutation reaches
-// the room inside its own apply, with no later merge to survive, so there is nothing to record.
+// implicit operation. Outside a joined transaction it runs write without recording a check.
 //
-// The Yjs update decides which blocks are in play, and only then does blocks say which operation
-// wrote each of them - a batch that inserted nothing asks nothing of the tree at all. The walk is
-// lock-free, so the conditional edit path can call this from inside the Yjs transaction it holds
-// for the whole batch.
+// only restricts the authored-text read to those block ids; nil reads every block. finishBatch
+// uses nil when a refused transaction read requires the whole updater, which can rewrite text
+// outside the targeted blocks. blocks maps candidate blocks to the operations that wrote them.
+// A batch that inserted nothing asks nothing of blocks. AuthoredTextRuns takes no lock,
+// so this function can run inside the batch's speculation transaction.
 func recordInsertedText(
 	ctx context.Context,
 	artifactID, suggestion string,
@@ -119,24 +113,18 @@ func recordInsertedText(
 	return nil
 }
 
-// refuseLostWrite refuses write, the calling transaction's write to room, when the room's
-// concurrent changes have already removed the text it inserted, before any version records it:
-// the lost write's first window. It reads a scratch merge of the write's fork with what the room
-// committed after the transaction read it (mergedSinceRead), and only when the room committed
-// something since: otherwise there is nothing the write could have lost here. A write that
-// inserted nothing has nothing to lose.
+// refuseLostWrite refuses write before a version records it when concurrent changes have
+// already removed its inserted text. lostSinceTheRead checks a speculation on the room only
+// when it committed after the write's read point; a write that inserted nothing needs no check.
 //
-// A person on another envoy-dispatch process can make that change too, in a room this process
-// never holds, and while the write holds the document's advisory lock - from its fork read to its
-// end - that change cannot reach the store: its append waits for the lock. So every other process
-// is asked to share what its room holds that the store does not (a share query, room_query.go; the
-// member takes no lock to answer, so it cannot wait on this one), and the loss is judged again on
-// a scratch copy with those updates merged in. The copy serves the judgement alone, never the
-// version or the commit: those updates are not durable, and their credits live on the process that
-// holds them. A member's unstored updates depend only on stored rows and its own earlier updates,
-// and the write's fork stands at the stored head (readFork), so the copy is a state the document
-// held plus the write. The refusal names everyone connected to the document on every process who
-// answered, but the writer (lostWriteParticipants).
+// A browser on another process can make that change while this write holds the document's
+// advisory lock, leaving its append waiting. Each process is asked to share its unstored room
+// updates (roomQueryShare), without taking that lock. If the local judgement found no loss and
+// any process shared updates, lossJudgementDocument builds the state to judge and
+// lostWithSharedUpdates speculates over it. Those unstored updates never enter the version or
+// commit: they are not durable and their credits belong to the process that holds them.
+// The refusal names connected participants from every process that answered, except the writer
+// (lostWriteParticipants).
 func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveWrite, actor *model.Actor) error {
 	if write.loss == nil {
 		return nil
@@ -179,10 +167,9 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 // An update that does not apply leaves the speculation refused and the state restored, so the
 // updates are then tried one at a time, in the order they were answered: each is kept where the
 // speculation with the ones kept before it and it applies, and each one left out is logged, to
-// logger, the judging service's (logTo). That is the answer the base reaches by applying them
-// one at a time to a copy and skipping the ones that do not apply, at a cost of one speculation
-// for each update another process shared where any of them is refused, and one in all where
-// none is.
+// logger, the judging service's (logTo). A refused update is skipped without discarding the
+// earlier valid updates. This costs one speculation per shared update when any apply fails,
+// and one speculation in all when none fails.
 func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
 	if check == nil || base == nil {
 		return nil, nil
@@ -226,14 +213,13 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 // lostSinceTheRead is check's lost operations on the room document resident for write's document
 // as it stands now - the document the room holds once the write is published, as far as the room
 // has gone, with the write's own state over it - and nil where no room holds the document or the
-// room has committed nothing since the write read it (committedSince): the room is then the
-// state the write left already, and the base judges nothing there either.
+// room has committed nothing since the write read it (committedSince): then no concurrent
+// change needs a loss judgement.
 //
 // The judgement is one speculation on the room's own document, which restores it, with the
 // updates that bring it to the state the write left as its priors: the write's own updates, and
 // for a write made on a document read from the store, whatever that document holds this room
-// never took. The base copied the room and merged the write into the copy; this copies nothing
-// and reads the blocks the write inserted into alone.
+// never took. It copies no document and reads only the blocks the write inserted into.
 func (s *Service) lostSinceTheRead(write *liveWrite) ([]int, error) {
 	live := s.srv.GetDoc(write.artifactID)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
@@ -265,10 +251,8 @@ func (s *Service) statePastTheRoom(live *crdt.Doc, write *liveWrite) [][]byte {
 // uncontended write never pays for it.
 //
 // It is the write's own state (writeStateDocument, the recorder's `loaded` tagged loss) with,
-// for a write made on a document read from the store while a room of it stands here, whatever
-// that room holds the write's document does not: the state the base judged, which merged the
-// room with the write's fork (the merge mergedSinceRead built). A warm write's own state is the
-// room's document with its updates over it already, so nothing is merged into it.
+// for a cold write while a room stands here, any room updates that state lacks.
+// A warm write's state already includes the room with the write's updates over it.
 func (s *Service) lossJudgementDocument(write *liveWrite) (*crdt.Doc, error) {
 	state, err := s.writeStateDocument(write)
 	if err != nil || state == nil {
@@ -290,10 +274,9 @@ func (s *Service) lossJudgementDocument(write *liveWrite) (*crdt.Doc, error) {
 // speculation restores doc byte for byte, whatever it read. Nothing of doc is copied and nothing
 // of it is left changed.
 //
-// The priors are applied as the document the base judged on applied them: with no format
-// cleanup, which no copy of a room does (newDocumentCopy), and with the pending retry every
-// apply makes, so a change the document holds parked and the priors complete is drained here as
-// it is drained there - a browser's delete waiting on the write's own items among them.
+// Priors are applied without format cleanup, as newDocumentCopy applies room updates.
+// Each apply retries pending work, so a parked browser deletion waiting on the write's own
+// items is drained when the priors supply them.
 // The first error is a prior's apply error; the second is the block reader's error. Keeping them
 // separate prevents a schema refusal from being mistaken for a shared update to skip.
 func lostInState(check *lossCheck, doc *crdt.Doc, priors [][]byte) (lost []int, applyErr, readErr error) {

@@ -16,28 +16,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The helpers the edit-cost tests of this package share: the marker a
-// test of new behaviour fails with at the base, the block-work recorder's JSON contract and its
-// reader, and the one way these tests reach what only the head has.
-//
-// A test of new behaviour runs in both trees and fails at the base on its first row, a named
-// assertion through a seam the base has, printed through failAsExpectedAtBase; it reads the
-// recorder, if at all, only after that row, and never fails on a method the base does not hold.
-// A head-only test runs at the head alone, and its file still compiles at the base because it
-// reaches what only the head has by reflection (readBlockWork, callServiceHookForTest), naming no
-// head-only symbol.
+// The edit-cost helpers share the expected-failure marker, block-work JSON contract and
+// reflection calls used by tests that job.sh copies into its comparison checkout.
+// Expected failures must first assert through an API that checkout provides. Recorder reads
+// follow that assertion; recorder-specific tests require their methods directly.
 
-// failAsExpectedAtBase is the one way a test of new behaviour fails on the assertion the base
-// fails on: its message carries the marker `EDITCOST-EXPECTED <check> <row>`, which the baseline
-// Job's verdict reads to tell the base's expected failure from any other. check names the check
-// the test makes and row the row that failed.
+// failAsExpectedAtBase emits `EDITCOST-EXPECTED <check> <row>` before failing.
+// scripts/edit-cost-job/verdict distinguishes that expected comparison failure from other errors.
 func failAsExpectedAtBase(tb testing.TB, check, row, format string, args ...any) {
 	tb.Helper()
 	tb.Fatalf("EDITCOST-EXPECTED %s %s: %s", check, row, fmt.Sprintf(format, args...))
 }
 
-// baseForkOf is write's fork at the base, read by reflection so that this package compiles at the
-// head, whose live write keeps no fork: nil where write is nil or its type has no fork field.
+// baseForkOf reads a private fork field by reflection, returning nil for a nil write or a
+// type with no such field. The copied comparison tests compile against either write shape.
 func baseForkOf(write *liveWrite) *crdt.Doc {
 	if write == nil {
 		return nil
@@ -50,12 +42,9 @@ func baseForkOf(write *liveWrite) *crdt.Doc {
 	return fork
 }
 
-// blockWork is what the block-work recorder counted for one path, by top-level block id: the
-// tests' own type, decoded from the JSON `Service.BlockWorkForTest()` answers at the head, so no
-// file of this package names a symbol only the head has.
-//
-// This is the schema the head's production code implements, and the contract these tests hold it
-// to. Every count is per top-level block id, and a second read of one block is a count of two:
+// blockWork is the tests' own JSON shape for Service.BlockWorkForTest, avoiding a dependency
+// on its implementation types in copied comparison tests.
+// Counts are per top-level block id; reading a block twice counts two reads:
 //
 //		{
 //		  "read":     {"<block id>": 1},
@@ -117,10 +106,9 @@ type blockWorkLoad struct {
 	Tag string `json:"tag"`
 }
 
-// readBlockWork is the recorder's answer at the head, and false in a tree whose service has no
-// such method, which is the base. A test calls it only after the row it fails the base on, and
-// never fails on the method being missing: a missing method is the base, where the test has
-// already failed, and a head-only test says so in the row that reads it.
+// readBlockWork decodes BlockWorkForTest and reports false when that method is unavailable.
+// Answer tests call it only after their caller-visible assertions; recorder-specific rows
+// explicitly require it.
 func readBlockWork(tb testing.TB, service *Service) (blockWork, bool) {
 	tb.Helper()
 	method, held := serviceMethodForTest(service, "BlockWorkForTest")
@@ -176,31 +164,25 @@ func (w blockWork) plus(later blockWork) blockWork {
 	return sum
 }
 
-// callServiceHookForTest calls the test method name on service with args and returns what it
-// returned, and false where this tree's service holds no such method, which is the base. It is
-// how a test reaches a hook only the head has - `afterSpeculativeMutation` and
-// `StoredTreesForTest` among them - without naming it, so its file compiles in both trees.
-//
-// reflect.Value.MethodByName finds exported methods alone, so every hook a test reaches is an
-// exported method of *Service whose name ends in ForTest. These are the ones the tests of this
-// issue call, and the contract the head implements:
+// callServiceHookForTest invokes a method by name and reports false when it is unavailable.
+// Reflection lets copied tests reach optional hooks without importing their implementation.
+// reflect.Value.MethodByName finds only exported methods, so hooks are exported *Service
+// methods ending in ForTest. Their contracts are:
 //
 //   - BlockWorkForTest() []byte: the block-work recorder, in the JSON blockWork decodes
 //     (readBlockWork).
 //   - SetAfterSpeculativeMutationForTest(func()): runs the function after a write's speculative
-//     mutation and before anything else reads the fork, so a test can panic there; a nil
-//     function takes the hook off (TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged, whose
-//     base row panics in a text observer on the fork instead).
+//     mutation and before anything else reads its state, allowing a panic there; nil disables
+//     the hook (TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged).
 //   - SetWholeRenderSiteForTest(site string): makes the next edit render the document whole at
 //     site, `read-back` or `writtenRendering`, which the recorder must then hold in `whole` with
-//     that site (TestTheRecorderSeesAWholeRenderOnEveryPath, section 4's control).
+//     that site (TestTheRecorderSeesAWholeRenderOnEveryPath).
 //   - LayoutFlagsForTest(room string) []byte: JSON `{"<block id>": true}`, the per-block flag the
 //     room's layout holds for a block whose content the transaction reader refuses
 //     (TestEveryTextContentTypeHasAFlagRow).
 //   - LayoutAddedBytesForTest(room string) []byte: JSON
-//     `{"blocks": N, "bytes": N, "parts": {"<part>": N}}`, the bytes the per-block values this
-//     issue adds to the room's layout hold, by part, the parts summing to bytes
-//     (TestTheLayoutsAddedBytesOnTheProseFixture names each part).
+//     `{"blocks": N, "bytes": N, "parts": {"<part>": N}}`: per-block metadata bytes by part,
+//     with parts summing to bytes (TestTheLayoutsAddedBytesOnTheProseFixture).
 //   - AskWordingDigestForTest(wording []byte) []byte: the digest of one ask wording, the JSON of
 //     a model.AskEditPrevious in and the digest out, so two wordings the exact comparison calls
 //     equal carry one digest (TestTheAskWordingDigestMatchesAsTheWordingMatch, which stands the
@@ -233,9 +215,8 @@ func serviceMethodForTest(service *Service, name string) (reflect.Value, bool) {
 //
 // A row whose subject is the edit's own work stamps this build's renderer version before the
 // edit it measures: the first edit after a version no renderer version stamped, or another's,
-// reads and renders that version whole, which is work of the re-read and not of the edit (the
-// plan's section 6, `other renderer`). The rows that measure that re-read keep the stamp their
-// fixture was built with.
+// reads and renders that version whole with cause `other renderer`. Rows measuring that
+// re-read keep the stamp their fixture was built with.
 func stampLatestVersionRenderer(t *testing.T, service *Service, artifactID string, renderer int) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), `
@@ -296,11 +277,8 @@ func indexSeededVersion(t *testing.T, service *Service, artifactID string) {
 	}
 }
 
-// editCostWroteVersion tells ledger that its transaction wrote version of artifactID, through
-// whichever Ledger.WroteVersion the tree holds: this tree's takes the document and the version,
-// and the base's also takes the version's markdown. The Job copies this file onto the base tree,
-// so the call is made through whichever of the two forms the tree has, and the file compiles and
-// runs in both trees.
+// editCostWroteVersion adapts Ledger.WroteVersion signatures with and without a markdown
+// argument, so job.sh can copy the same test into both comparison checkouts.
 func editCostWroteVersion(ledger *Ledger, artifactID string, version model.Version, markdown string) error {
 	switch wrote := any(ledger.WroteVersion).(type) {
 	case func(string, model.Version):
@@ -354,13 +332,10 @@ func editCostCreatedRoom(t *testing.T, markdown string) (*Service, string) {
 	return fixture.service, artifact.ID
 }
 
-// editCostBrowserWrite has editCostBrowser make one live write to artifactID in its own joined
-// transaction: change is handed the text that opens the first top-level paragraph starting with
-// prefix, and the transaction to change it in. The Job copies this file onto the base tree, whose
-// applyLive hands its callback a document handle and a transact function, where this tree's hands
-// the speculation's transaction, whose document lock the speculation already holds; the write is
-// made through whichever of the two the tree's applyLive takes, so the file compiles and runs in
-// both trees.
+// editCostBrowserWrite runs a joined write authored by editCostBrowser. change receives the
+// first paragraph text opening with prefix and its transaction. The callback adapter supports
+// both applyLive signatures used by job.sh's comparison checkouts: a document/transact pair
+// and an existing speculation transaction whose document lock is already held.
 func editCostBrowserWrite(service *Service, artifactID, prefix string, change func(*crdt.Transaction, *crdt.YXmlText)) error {
 	write := func(txn *crdt.Transaction) error {
 		text := openingTextInTransaction(txn, prefix)

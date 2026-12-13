@@ -9,10 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The sparse document an agent edit's batch runs on. An edit
-// used to read the whole document into a tree inside its speculation, run its operations on that
-// tree and write the whole of it back. The head reads only the top-level blocks its operations
-// touch: the batch starts from a document whose children are stand-ins (pmdoc.StandIn), nodes
+// An agent edit's batch reads only the top-level blocks its operations touch.
+// It starts from a document whose children are stand-ins (pmdoc.StandIn), nodes
 // holding none of their block's content that occupy exactly its ProseMirror positions, and fills
 // a stand-in with the block itself (pmdoc.ReadBlockInTransaction, pmdoc.Node.Fill) as an
 // operation's locator reaches it.
@@ -49,8 +47,6 @@ type sparseBatch struct {
 	// layout is the layout of the rendering the write holds of that document, which the
 	// per-block read-back verdicts are taken over, and nil where the write holds none.
 	layout *pmdoc.Layout
-	// filled counts the blocks read into the document, for the batch's own bookkeeping.
-	filled int
 	// ids is the block id of each live top-level block the read-back has had to name, by index,
 	// read off the element's own attribute and kept so no index is read twice
 	// (blockIDOfStandIn); named holds a bit for each index ids holds. Both are made at the first
@@ -179,16 +175,14 @@ func (b *sparseBatch) fill(index int) error {
 	if err := stand.Fill(block); err != nil {
 		return err
 	}
-	b.filled++
 	id := stand.ID()
 	currentBlockWork().readBlock(id)
 	return nil
 }
 
-// fillAll reads every block the batch has not read. It is the refusal paths' own step: a quote
+// fillAll reads every block the batch has not read for refusal diagnostics: a quote
 // that matched nothing names the document's nearest blocks, and a block id no block carries names
-// the block holding the operation's text, each of which the base reads the whole document for. A
-// batch that is taken reads none of it.
+// the block holding the operation's text. A successful batch needs neither whole-document read.
 func (b *sparseBatch) fillAll() error {
 	for index := range b.stand {
 		if err := b.fill(index); err != nil {
@@ -317,10 +311,10 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 	return id
 }
 
-// operationTouch is what one change did to the document's own blocks: the id of each top-level
-// block it changed, inserted or deleted, and whether it changed the fragment's own children -
-// an insertion or a deletion, which a move is both of. A deleted block is named by the live
-// document's own id at its index, since the new document holds it nowhere.
+// touchedBlocks records the id of each top-level block doc changed, inserted or deleted,
+// and whether it changed the fragment's own children: an insertion or a deletion,
+// which a move is both of. A deleted block is named by the live document's own id at
+// its index, since the new document holds it nowhere.
 //
 // It is what the stored-state guard weighs against the room's commits
 // (Service.refuseStoredStateConflict) and what the lost-write record reads the authored runs of
@@ -423,9 +417,8 @@ func touchedTopLevel(before, after *pmdoc.Node) operationTouch {
 // standing where the runs read it as a deletion and an insertion, and only a block the edit read
 // can be written back (pmdoc.UpdateDocumentBlocks refuses a write of a stand-in).
 //
-// A block the runs read as changed is one the operation's path copy made a node of its own
-// (the plan's P5), which the recorder holds in `copied`; an inserted block is new and no copy of
-// anything.
+// A block the runs read as changed is one the operation's path copy made a node of its own,
+// which the recorder holds in `copied`; an inserted block is new and no copy of anything.
 func (b *sparseBatch) fillWritten(doc *pmdoc.Node) error {
 	runs, _ := b.runs(doc)
 	index := 0
@@ -545,7 +538,7 @@ type sparseLocator struct {
 	doc     *pmdoc.Node
 }
 
-// newSparseLocator is the locator over the document doc stands for.
+// locator is the locator over the document doc stands for.
 func (b *sparseBatch) locator(doc *pmdoc.Node) sparseLocator {
 	return sparseLocator{finder: b.finder(doc), counted: new(int), batch: b, doc: doc}
 }

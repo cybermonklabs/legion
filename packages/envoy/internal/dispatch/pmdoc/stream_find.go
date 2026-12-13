@@ -776,13 +776,12 @@ func (h *headingFilter) add(match quoteMatch) {
 // listItemFilter keeps, of a list-item selector's matches, those that begin where an item the
 // selector names begins its own text, as listItemQuoteMatches keeps them: the first paragraph of
 // a list item of the marker's kind, and of its checked state where the selector carries a task
-// box. The marker's number is not matched, only its kind, as the base matches it.
+// box. Only the marker's kind is matched, not its number.
 //
 // It reads each item's place from the elements the walk is inside, which is what textblockMarker
 // reads of a textblock's path: the paragraph is its item's first child, the item's list gives the
 // kind and the item its checked state. A match lies inside the paragraph it begins, so a match
-// that begins at the open paragraph's text start is one the base keeps, and the base keeps no
-// other.
+// beginning at the open paragraph's text start is therefore a list-item match.
 type listItemFilter struct {
 	pick    *quotePick
 	kind    MarkerKind

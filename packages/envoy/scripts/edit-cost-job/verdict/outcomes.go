@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"text/tabwriter"
 )
@@ -477,6 +476,6 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 		fmt.Fprintf(w, "\noutcomes: %d runs, %d tests and benchmarks, every outcome as the table holds it\n", len(runs), len(counted))
 		return nil
 	}
-	sort.Strings(problems)
+	slices.Sort(problems)
 	return fmt.Errorf("%d outcomes are not what the table holds:\n  %s", len(problems), strings.Join(problems, "\n  "))
 }

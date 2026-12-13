@@ -22,13 +22,10 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// Each per-block primitive an agent edit runs is held to
-// the whole-document computation it stands in for, over every shape of
-// testdata/corpus. They reach the primitives through the probe (blockPrimitives, in
-// edit_cost_probe_test.go), so this file compiles in a tree that holds none of them: there the whole
-// computation stands in for each, and a parity test passes in both trees. A new-behaviour test fails
-// at the base on its first row, through failAsExpectedAtBase; a head-only test fails at the base
-// naming the probe method it lacks (headPrimitive).
+// Each per-block primitive is compared with its whole-document computation over testdata/corpus.
+// blockPrimitives discovers methods by reflection so job.sh can copy this file into a comparison
+// checkout without those implementation symbols. primitive supplies a whole-document stand-in;
+// headPrimitive requires the method. Expected comparison failures use failAsExpectedAtBase.
 
 // editCostShape is one shape of testdata/corpus: its file name, its markdown and its tree as Parse
 // reads it.
@@ -91,8 +88,8 @@ func paragraphOf(inline ...*Node) *Node {
 
 // readingRefusalFixture is the paragraph that writes markdown as its own block after a blank
 // line: the inline html value is written as it stands, so the block's rendering holds it whole.
-// It stands in this file, which the Job copies onto the base tree, because misreadVerdictRows,
-// which the base runs too, takes it beside reading_refusals_test.go's head-only table.
+// job.sh copies this fixture with misreadVerdictRows into its comparison checkout, while
+// reading_refusals_test.go also uses it in tests that require the probe's own methods.
 func readingRefusalFixture(markdown string) *Node {
 	return paragraphOf(textOf("A paragraph whose html writes the fixture."), narrowedHTML("\n\n"+markdown))
 }
@@ -132,7 +129,7 @@ func sameTree(got, want *Node) bool {
 	return readerDump(got) == readerDump(want)
 }
 
-// TestTheStreamedTokenEqualsTokenJSON holds P1, the streamed document token, to "sha256:" and the
+// TestTheStreamedTokenEqualsTokenJSON holds the streamed document token to "sha256:" and the
 // lowercase hex SHA-256 of ValidDocument.TokenJSON(nil) of the document read whole, for every shape
 // of the corpus with every block untouched, every block touched, and each block alone touched (as
 // read and edited), and each block precondition's token to spanTokens': the span of the last holder
@@ -290,14 +287,14 @@ func TestTheStreamedTokenEqualsTokenJSON(t *testing.T) {
 	})
 }
 
-// blockReadAnswer is what P2 answers for one top-level block.
+// blockReadAnswer is the result of reading one top-level block.
 type blockReadAnswer struct {
 	block   *Node
 	refused bool
 	err     error
 }
 
-// TestBlockReadsEqualTheWholeRead holds P2: each top-level block read alone inside a transaction
+// TestBlockReadsEqualTheWholeRead checks that each top-level block read alone inside a transaction
 // equals that block of ReadUnshared of the whole document, and says whether ReadInTransaction would
 // refuse it, over the corpus and the string-embed fixtures of read_unshared_test.go (textScriptCases'
 // "string embeds", "empty string embed", "map embed", and "crafted contents a text ignores"), each
@@ -307,7 +304,7 @@ func TestBlockReadsEqualTheWholeRead(t *testing.T) {
 	probe := editCostProbe(t)
 	read := primitive(t, probe, "ReadBlockInTransaction", wholeReadBlockInTransaction)
 	// check reads every top-level block of fragment and holds each to the whole read, answering
-	// what P2 answered for each.
+	// each block reader's answer.
 	check := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment) []blockReadAnswer {
 		t.Helper()
 		whole, wholeErr := ReadUnshared(fragment)
@@ -470,13 +467,13 @@ func textblockQuotes(doc *Node, limit int) (quotes []string, positions []int) {
 	return quotes, positions
 }
 
-// TestTheLocatorsAnswerWhatTheWholeTreeAnswers holds P3: the block index of every id, nested and
+// TestTheLocatorsAnswerWhatTheWholeTreeAnswers checks the block index of every id, nested and
 // repeated ones included, for an operation (the first holder) and a precondition (the last); and
 // a quote's range, position and error - exact, normalised, a heading, ambiguous with and without
 // occurrence and near, across textblocks, a miss, a list item's selector - as QuoteFinder over the
 // whole tree answers them; and the top-level blocks every located range spans, each quote's and,
 // for every shape, a range ending exactly where the first block ends and one starting there, the
-// position two blocks hold. It holds the rows of section 9 that a streaming pass could get wrong.
+// position two blocks hold. These boundary cases exercise the streaming pass's position rules.
 func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -1038,12 +1035,12 @@ func withListSpread(list *Node, spread bool) *Node {
 	return out
 }
 
-// TestTouchedBlockParseEqualsTheWholeParse holds P4 and P8b: each block's bytes parsed at its
+// TestTouchedBlockParseEqualsTheWholeParse checks that each block's bytes parsed at its
 // position give the nodes the whole ParseRendering reads from them, alone, with every block, and
 // after each single-block change; AgreeWithReadBack and staleSpreads over the touched blocks give the
 // whole ones for every list block of the corpus, loose and tight; and the layout's summed weight,
 // node count and padding give the whole parse's, and MeasureDocument's DocumentSize, before and
-// after each change, with the front-matter, verbatim-text, padding and weight rows of section 9.
+// after each change, including front-matter, verbatim-text, padding and weight cases.
 func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -1278,7 +1275,7 @@ func textblockRanges(doc *Node, limit int) []Range {
 	return ranges
 }
 
-// pathCopyPrimitives is P5's operations: the probe's, or the whole operations they stand for.
+// pathCopyPrimitives holds the probe's path-copying operations, or their whole-document stand-ins.
 type pathCopyPrimitives struct {
 	splice            func(ValidDocument, Range, *Node) (*Node, error)
 	deleteBlock       func(ValidDocument, string) (*Node, error)
@@ -1489,14 +1486,13 @@ func lastBodyRowTable(t testing.TB) (*Node, string) {
 	return doc, doc.Children[1].ID()
 }
 
-// TestPathCopyOperationsEqualTheWholeOperations holds P5: each operation kind of docs'
-// applyOperation, through each pmdoc call it makes, on each shape of the corpus, gives the tree the
+// TestPathCopyOperationsEqualTheWholeOperations checks that each docs' applyOperation kind,
+// through each pmdoc call it makes on every corpus shape, gives the tree the
 // whole operation gives, block ids included, and the same refusal, and leaves the document it was
 // given exactly as it was - its whole reading, the one sameTree compares trees by, equal to the
-// one taken before the call, held after every one of them, since P5 shares the blocks it does not
-// change and a write into one of those is a write into the caller's tree. The whole operation it
-// is held to runs on a copy of that same tree (ownCopy), so no defect of P5's moves both sides
-// together.
+// one taken before the call, held after every operation because unchanged blocks are shared.
+// The whole operation runs on a copy taken before the call (ownCopy), so a mutation of the input
+// cannot change both the result and its expected answer.
 func TestPathCopyOperationsEqualTheWholeOperations(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -1608,10 +1604,9 @@ func sharedUntouched(doc, out *Node) string {
 	return ""
 }
 
-// TestPathCopyOperationsShareUntouchedNodes holds P5's sharing: each operation kind on each shape
-// leaves every top-level block it does not change shared, the same pointer in the tree it answers.
-// At the base, where the whole operation stands in and copies the whole document (cloneNode), its
-// first row fails.
+// TestPathCopyOperationsShareUntouchedNodes checks that each operation on every corpus shape
+// shares every unchanged top-level block by pointer. A whole-document stand-in copies those
+// blocks and fails the first row.
 func TestPathCopyOperationsShareUntouchedNodes(t *testing.T) {
 	t.Parallel()
 	ops := probedPathCopy(t, editCostProbe(t))
@@ -1790,7 +1785,7 @@ func markedDocument(t testing.TB, tree *Node) (*crdt.Doc, *crdt.YXmlFragment) {
 	return doc, fragment
 }
 
-// TestTheStreamedAnchorQuotesEqualFindMarks holds P3's anchor quotes: for every shape of the corpus,
+// TestTheStreamedAnchorQuotesEqualFindMarks checks the streamed anchor quotes: for every corpus shape,
 // anchored as markedDocument anchors it, and for each mark key the document holds and one it does
 // not, the range, quote and attributes the streamed pass builds, and whether it finds the mark at
 // all (an orphan is absent), equal FindMarks over the whole tree; with rows for an anchor across two
@@ -1873,7 +1868,7 @@ func idChanges(doc *Node) []blockChange {
 	return changes
 }
 
-// TestTheIndexedIdsAreTheRenderedOffsets holds P10: the offsets a rendering carries (id, type,
+// TestTheIndexedIdsAreTheRenderedOffsets checks that the offsets a rendering carries (id, type,
 // range and attributes) equal RenderWithBlockOffsets' offsets, in order, for every shape of the
 // corpus after its whole render, and after each single-block change, insert, delete and id-attribute
 // change spliced, by the room's Layout.Splice and by the agent edit's (AgentSplice).
@@ -2103,7 +2098,7 @@ const (
 	wantLabelCause    = "a footnote label added or removed"
 )
 
-// spliceDecisionRow is one decision the agent edit's splice (P7) makes: the change to doc, whether
+// spliceDecisionRow is one decision the agent edit's splice makes: the change to doc, whether
 // it splices, the cause a decline names where the row names one, and on a splice the blocks of the
 // new document it renders beyond the changed ones and the ones it never reads.
 type spliceDecisionRow struct {
@@ -2116,8 +2111,8 @@ type spliceDecisionRow struct {
 	unread   []int
 }
 
-// spliceDecisionRows is TestTheSpliceDecidesAsPlanned's rows, its first the one the base declines
-// first: an already-charged table edited below the budget.
+// spliceDecisionRows lists the splice-decision cases, starting with an already-charged table
+// edited below the budget.
 func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	t.Helper()
 	var rows []spliceDecisionRow
@@ -2191,7 +2186,7 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	return rows
 }
 
-// TestSpliceEqualsTheWholeRender holds P7's answer: spliced, or the caller's whole render where it
+// TestSpliceEqualsTheWholeRender checks the answer: spliced, or the caller's whole render where it
 // declines, it equals RenderWithLayout of the new document - markdown, layout and offsets - for each
 // shape of the corpus and each single-block change, insert and delete, and for every row of
 // TestTheSpliceDecidesAsPlanned; and it leaves the layout and offsets it was given as they were.
@@ -2258,12 +2253,10 @@ func TestSpliceEqualsTheWholeRender(t *testing.T) {
 	}
 }
 
-// TestTheSpliceDecidesAsPlanned holds the agent edit's splice decisions: each positive row
-// splices, rendering exactly the neighbours it names and reading none it names unread, and each
-// negative row declines, a verbatim-text row with the cause "verbatim text": one or more for each
-// case the splice declines for. At the base the stand-in is the base's own Layout.Splice, which
-// declines a table that already charged span cells (layout_test.go's G6 row "a block that charged
-// spans"), so the first row fails there.
+// TestTheSpliceDecidesAsPlanned checks that positive rows splice with exactly the named neighbour
+// renders and no reads of blocks marked unread. Negative rows decline, including verbatim text
+// with cause "verbatim text". A comparison build whose Layout.Splice declines an already-charged
+// table fails the first row.
 func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 	t.Parallel()
 	agentSplice := primitive(t, editCostProbe(t), "AgentSplice", wholeAgentSplice)
@@ -2313,14 +2306,11 @@ func TestTheSpliceDecidesAsPlanned(t *testing.T) {
 	}
 }
 
-// TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender holds Layout.Splice as the room's commit
-// calls it, which keeps the base's guards and takes no verbatim-text decline (P7), on an edit of the
-// block next to each verbatim shape: the base's guards G0 to G8 read no inline HTML, title or code
-// span, so each row splices, and its markdown, layout and offsets equal an independent whole render
-// of the edited document, in both trees. The three shapes whose first block opens front matter its
-// own bytes leave open are the no-splice rule: no splice continues such a
-// document, the room's included, so the room renders it whole; the base splices them, and each
-// fails there through the EDITCOST-EXPECTED marker naming its row.
+// TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender checks Layout.Splice as room commits
+// call it. It applies the room's structural guards without the agent's verbatim-text decline.
+// Each admitted edit beside a verbatim shape must equal an independent whole render, including
+// layout and offsets. A first block opening front matter that its bytes leave open permits no
+// splice, so those rows require a whole render and mark any unexpected splice as a failure.
 //
 // Beside them, the room's commits that enter, keep or leave a layout no splice continues
 // (roomCommitRows): each declines where the rule says so, and splices, equal to the whole render,
@@ -2342,9 +2332,8 @@ func TestTheRoomSpliceBesideVerbatimTextEqualsTheWholeRender(t *testing.T) {
 	}
 }
 
-// checkRoomCommit holds the room's Layout.Splice of change to doc: where declines says so it
-// declines, which the base, splicing, fails through the EDITCOST-EXPECTED marker naming row;
-// otherwise it splices, and its markdown, layout and offsets equal the whole render's.
+// checkRoomCommit requires the room splice to decline exactly when declines says so.
+// Unexpected splices use the EDITCOST-EXPECTED marker; successful splices must equal a whole render.
 func checkRoomCommit(t *testing.T, row string, doc *Node, change blockChange, declines bool) {
 	t.Helper()
 	r := renderingOf(t, doc)
@@ -2439,7 +2428,7 @@ func shortRowTable(width, rows int) *Node {
 	return spanTable(spans...)
 }
 
-// TestLayoutReadBackPaddingIsTheParsersCount holds P8: for each top-level block, the cells the
+// TestLayoutReadBackPaddingIsTheParsersCount checks, for each top-level block, that the cells the
 // parser pads reading that block's spanless rendering and the cells it pads reading its ordinary
 // one are the counts the layout keeps, and their sums are the cells it pads reading the whole
 // document's two renderings; over the corpus and over tables with colspans, rowspans, short rows
@@ -2544,13 +2533,13 @@ func identified(doc *Node) *Node {
 	return doc
 }
 
-// misreadRow is one write the read-back verdict judges: the document before it, the change it
-// makes, the verdict the base gives, and what the base's whole check does on it.
+// misreadRow is one write the read-back verdict judges: its starting document, change,
+// expected refusal and the work the whole check performs.
 type misreadRow struct {
 	name   string
 	before *Node
 	change blockChange
-	// verdict is a phrase the base's refusal holds, or "" where the base stores the write.
+	// verdict is a required refusal phrase, or "" when the write must be stored.
 	verdict string
 	// checks is how many times the write enters the whole read-back check and renders how many
 	// whole documents it renders there, which TestTheReadBackRendersNoWholeDocument counts; -1
@@ -2676,9 +2665,9 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 	return rows
 }
 
-// TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict holds P9: the verdict the touched blocks
-// give, and its refusal text, is RefuseMisreadWrite's whole one, over the corpus and over every
-// row of misreadVerdictRows, each row holding the base's own verdict too.
+// TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict holds the touched-block verdict and its
+// refusal text to RefuseMisreadWrite over whole documents, for every corpus shape and every
+// row of misreadVerdictRows.
 func TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict(t *testing.T) {
 	t.Parallel()
 	verdict := primitive(t, editCostProbe(t), "MisreadVerdict", wholeMisreadVerdict)
@@ -3012,7 +3001,7 @@ func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 // layout recorded with its own markdown stops at the block it was asked for; and it goes on past
 // that block where a block leaves it in another state than the record of the block after it
 // holds. Over the corpus, the carry rows before and after their write, and a layout whose
-// records are another rendering's. It runs at the head alone: the two methods are the head's.
+// records are another rendering's. Both scanned-block methods are required probe methods.
 func TestTheScannedBlocksEqualTheWholeScan(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -3157,8 +3146,7 @@ func firstOfEachQuestion(questions []QuestionBlock) []QuestionBlock {
 // TestTheLayoutSaysWhetherItRecordsTheTasks holds Layout.TasksRecorded: a whole render's layout
 // records every top-level block, so it answers the document's own task counts and true, and a
 // layout holding fewer records than blocks answers none and false, which a caller writing a
-// version's task counts tells from a document that holds no task. It runs at the head alone: the
-// method is the head's.
+// version's task counts tells from a document with no task. TasksRecorded is required by this test.
 func TestTheLayoutSaysWhetherItRecordsTheTasks(t *testing.T) {
 	t.Parallel()
 	tasks := headPrimitive[func(layout *Layout) (TaskProgress, bool)](t, editCostProbe(t), "TasksRecorded")
@@ -3183,7 +3171,7 @@ func TestTheLayoutSaysWhetherItRecordsTheTasks(t *testing.T) {
 // every shape of the corpus and over a document holding every `block[]` attribute the manifest
 // declares, each with a canonical reference, a second one, a value no reference, and beside it a
 // typed block repeating an id, one carrying none, a nested one and a value that is no list of
-// strings. It runs at the head alone: the method is the head's.
+// strings. The test requires BlockPointersOf on its probe.
 func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 	t.Parallel()
 	pointersOf := headPrimitive[func(id, blockType string, attrs Attrs) []BlockPointer](t, editCostProbe(t), "BlockPointersOf")
@@ -3268,11 +3256,10 @@ func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 	}
 }
 
-// askServerAttributes is the attributes the installed schema marks as the server's on an ask
-// block (BlockAttributeSchema.Server), which are the eight docs' askServerAttributeNames froze
-// to: the names an approval carry reads the layout against. This file names none of them: the
-// list is docs' own, and the layout keeps which declared attributes a block's ask blocks carry,
-// whatever a caller asks it for.
+// askServerAttributes reads the attributes the installed ask schema marks Server
+// (BlockAttributeSchema.Server), which an approval carry asks the layout about.
+// No attribute list is duplicated here: the layout records declared attributes independently
+// of which names a caller requests.
 func askServerAttributes(t testing.TB) []string {
 	t.Helper()
 	declared, ok := BlockTypeAttributes("ask")
@@ -3340,7 +3327,7 @@ func wholeMarkedCheckIDs(block *Node) []string {
 // attributes, one attribute of the caller's own, a name no ask block declares and no name at
 // all, and over rows holding an answered ask, an ask carrying an attribute no markdown writes, a
 // check with each mark, one with both, one with neither, a check carrying no id, and two marked
-// checks in one block. It runs at the head alone: the methods are the head's.
+// checks in one block. The test requires the layout approval methods on its probe.
 func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -3413,8 +3400,7 @@ func TestTheBlocksApprovalFactsEqualTheWholeTree(t *testing.T) {
 // compares its two sides with: for every shape of the corpus and
 // every write of corpusWrites, the sum it answers is sha256.Sum256 of the markdown AgentSplice
 // answers for the same change and of the whole render of the written document, and it declines
-// exactly where AgentSplice declines, with its cause. It runs at the head alone: the method is
-// the head's.
+// exactly where AgentSplice declines, with its cause. SpliceSum is required on the probe.
 func TestTheSplicedSumEqualsTheWholeRendersSum(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -3472,8 +3458,7 @@ func TestTheSplicedSumEqualsTheWholeRendersSum(t *testing.T) {
 // list item's marker and one written as a heading, each with every occurrence and with near, its
 // range is Quote's wherever Quote finds one; a quote that matches nothing and an occurrence out
 // of range are a miss errors.Is reads as ErrTargetNotFound, holding Quote's count of the matches
-// and no nearest block; and an ambiguity is Quote's own answer. It runs at the head alone: the
-// method is the head's.
+// and no nearest block; and an ambiguity is Quote's own answer. QuoteBare is required on the probe.
 func TestTheBareQuoteAnswersWhatTheQuoteAnswers(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -3578,10 +3563,9 @@ func TestTheBlocksSinceEqualsDocumentSince(t *testing.T) {
 	}
 }
 
-// TestTheReadBackRendersNoWholeDocument holds P9's work: a write whose touched blocks answer the
-// verdict enters the whole read-back check not at all and renders no whole document, and one that
-// takes the whole check enters it once and renders there the documents newMisread reads back. It
-// runs at the head alone: the two observations it reads are the head's.
+// TestTheReadBackRendersNoWholeDocument checks the read-back's work: a write decided from touched
+// blocks enters no whole check and renders no whole document. A fallback enters the whole check
+// once and renders the documents newMisread reads back. The test requires both work observations.
 func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -3611,7 +3595,7 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 		change := corpusWrites(t, shape.tree)[0]
 		// The whole verdict, an oracle outside the code under test, runs outside the counted
 		// region. A write it refuses does not read back: its touched block reads back otherwise,
-		// so P9 takes the whole check, counted, and answers the whole check's refusal.
+		// so the block verdict takes the counted whole check and returns its refusal.
 		if wholeErr := RefuseMisreadWrite(shape.tree, change.next); wholeErr != nil {
 			var got error
 			if checks, _ := wholeWork(func() { got = verdict(shape.tree, r.layout, change.next, change.runs) }); checks != 1 || !sameRefusal(got, wholeErr) {
@@ -3646,14 +3630,13 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 	}
 }
 
-// TestTheFragmentParseReadsFrontMatterOnlyAtTheStart holds P4's parse of one block's bytes: with
+// TestTheFragmentParseReadsFrontMatterOnlyAtTheStart checks a single block's parse: with
 // front-matter recognition off `---\nx\n---` reads as a rule and a heading, as the whole parse
 // reads it after a paragraph, and with it on as front matter; and every block of every corpus
 // shape but the first, parsed with it off, reads as that block of the whole ParseRendering, apart
 // from a block that calls a footnote label, which reads as a call only beside its definition: that
 // block is parsed through Layout.ParseBlocks, which reads it with front matter off and the
-// layout's labels, and equals that block of the whole ParseRendering too. It runs at the head
-// alone: the option is the head's.
+// layout's labels, and equals that block of the whole ParseRendering too.
 func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -3748,7 +3731,7 @@ func callsALabel(nodes []*Node) bool {
 	return found
 }
 
-// The inventory of P7's seventh case: every node type, mark type, attribute and text field of the
+// The verbatim-writer inventory: every node type, mark type, attribute and text field of the
 // schema, each rendered with each probe value in a document of the probe's block and a sentinel
 // paragraph and parsed whole, with one row for each saying whether the layout flags the block
 // that holds it or the renderer's own syntax holds the probe in.
@@ -4140,15 +4123,15 @@ func verbatimLeak(field verbatimField, value string) string {
 	return ""
 }
 
-// TestEveryVerbatimWriterIsFlagged holds the inventory of P7's seventh case: every node type,
+// TestEveryVerbatimWriterIsFlagged checks the verbatim-writer inventory: every node type,
 // mark type, attribute and text field of the schema has one row, flagged with the rule the layout
 // flags its block by or held with the reason the renderer's own syntax holds a probe in; it fails
 // on a field with no row, on a field that leaks with no flagged row, and on a held row whose
 // probe leaks, and each flagged row's rule is held to the flag the layout writes. Under the
 // narrowed rule each flagged row's leaking probe makes an agent edit of
 // the paragraph after its block decline with the cause `verbatim text`, and where the writer has a
-// probe that reads back (verbatimReadBackProbes) that probe's edit splices. It runs at the head
-// alone: the flag is the head's.
+// probe that reads back (verbatimReadBackProbes) that probe's edit splices. The flag is a
+// required probe method.
 func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -4254,12 +4237,10 @@ func verbatimReadBackBlocks(field verbatimField) []*Node {
 	return nil
 }
 
-// TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument holds the primitives of the sparse
-// document (the plan's section 6) through the probe: a stand-in takes the positions of the block
-// it stands for and the block a read gives it, the change an operation leaves reads as runs and
-// blocks that make the operation's own document of the live one, and the census, the stamp and the
-// repeated-id check answer what the whole document answers. It runs at the head alone: the base
-// has no stand-in, so it can build no sparse document at all.
+// TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument checks that a stand-in occupies its
+// block's positions and can be filled in place; operation runs reconstruct the resulting
+// document; and the census, stamp and repeated-id check equal their whole-document counterparts.
+// These tests require the sparse-document methods rather than a whole-document stand-in.
 func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)

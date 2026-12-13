@@ -265,14 +265,12 @@ func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Keep q4 valid. An ask holding a footnote definition is flagged invalid at settlement and
-	// cannot reach a carry verdict (askAgreesWithItsNode, approval_carry.go:685-687).
-	// CarryAnswer can drop only asks; their question admits paragraphs and an optional list,
-	// not definitions (pmdoc/schema/blocks.json:57-60), and definitions in their options are
-	// refused (pmdoc/refusals.go:173-174). CarryReading drops trailing readings, whose content
-	// is paragraphs alone (schema/blocks.json:267-271; node.go's typedContentError). The other
-	// carry actions change attributes, not nodes; DropIDs records descendants of these same
-	// removals (pmdoc/block_carry.go's carryActions and CarryUnit.vector).
+	// Keep q4 valid. An ask with a footnote definition is invalid at settlement and cannot
+	// reach askAgreesWithItsNode's carry verdict. The schema permits paragraphs and an
+	// optional options list in an ask, and no definitions in those options.
+	// CarryReading drops trailing readings, whose schema content is paragraphs alone
+	// (typedContentError). Other carry actions only change attributes; DropIDs records
+	// descendants of the same removals (carryActions, CarryUnit.vector).
 	// No valid droppable node can hold a definition. The primitive-only counterexample and its
 	// zero-render/parse proof are TestCarryDroppingDefinitionPatchesUntouchedReferenceWithoutRendering
 	// in pmdoc/block_carry_test.go.

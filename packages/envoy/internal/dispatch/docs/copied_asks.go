@@ -765,7 +765,7 @@ func canonicalAskWording(wording model.AskEditPrevious) *pmdoc.AskWording {
 }
 
 // AskWordingDigestForTest reads the production wording metadata used by copied-ask matching.
-// The edit-cost tests reach it by reflection so their files also compile on the base tree.
+// Reflection lets job.sh copy the parity tests into checkouts without this method.
 func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
 	var decoded model.AskEditPrevious
 	if err := json.Unmarshal(wording, &decoded); err != nil {

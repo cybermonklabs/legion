@@ -770,7 +770,7 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 		t.Fatalf("upload the replacement text: %v", err)
 	}
 
-	// The upload's forkLive has already read a low forkSeq; its transaction is still open,
+	// The upload's warmPoint has already read a low forkSeq; its transaction is still open,
 	// uncommitted. A real browser edit lands here: ygo applies it to the live room, which
 	// credits it in-memory (creditContentChange) at a newer sequence the upload's forkSeq never
 	// saw - editAsBrowser itself waits for that credit to land before it returns. Its durable

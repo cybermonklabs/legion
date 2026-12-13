@@ -21,10 +21,9 @@ import (
 // judged on what the write already holds and on what another process shares, and loads nothing of
 // its own where the head it is judged against is the write's own. Every row here asserts the
 // answer alone: the error or its absence, the lost
-// operations, the verdict, and whether a version was written. Each assertion these fixtures carry
-// on the recorder - the loads a row makes, the whole copies it does not make - is a row of the
-// head-only TestAgentEditsTouchOnlyTheirBlocks and no assertion of this test, so this one passes
-// in both trees.
+// operations, the verdict, and whether a version was written. TestAgentEditsTouchOnlyTheirBlocks
+// checks loads and whole copies separately, keeping these answer rows independent of recorder
+// availability in comparison checkouts.
 func TestAColdWritesLossVerdictLoadsNothingWhenTheHeadIsItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -176,8 +175,7 @@ func aParkedDeleteAfterTheReadPoint(t *testing.T) {
 	if write == nil {
 		t.Fatal("the transaction holds no write once its operation ran")
 	}
-	// The document holding the write's own items: at the base the write's fork, at the head a
-	// document of its own built from the state its operations left (WriteStateForTest).
+	// Obtain the write's own items through the retained-document or WriteStateForTest adapter.
 	held := writeStateDocumentInEitherTree(t, service, edit.ctx, artifactID, write)
 	// The browser holds the write's own items, which the room does not, so its deletion of them
 	// parks there: the commit that carries it lands after the write's read point.
@@ -257,13 +255,12 @@ func aParkedDeleteAtTheReadPoint(t *testing.T) {
 }
 
 // aRoomLeftBehindTheHead: a resident room that stands behind the document's head whose catch-up
-// fails - its read of the stored rows errors (readCatchUp, docs/room_catch_up.go:140-146), which
+// fails because readCatchUp cannot read stored rows, which
 // leaves the room behind and healthy, failing nothing - and an edit of the paragraph a stored
 // row the room lacks created. The write forks the store under the document's lock rather than
 // the room behind it (readFork, roomBehindHead, coldFork), so the paragraph is there to edit and
 // the write is not refused as lost before its version. Its verdict after the commit is judged on
-// the room the publish reached, which does not hold that paragraph: it names the operation,
-// which is this base's answer.
+// the room the publish reached, which lacks that paragraph, so it reports the operation lost.
 func aRoomLeftBehindTheHead(t *testing.T) {
 	pair := newProcessPair(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -302,10 +299,8 @@ func aRoomLeftBehindTheHead(t *testing.T) {
 	}
 }
 
-// failTheCatchUp runs task A's catch-up of the room behind the head on a reader that answers
-// every read with an error, which is what a catch-up whose read fails meets
-// (catchUpRoom, docs/room_catch_up.go:140-146): it returns the error, applies nothing, and
-// leaves the room where it stood, neither failed nor caught up.
+// failTheCatchUp runs task A's catch-up on a reader that returns errors. catchUpRoom then
+// applies nothing and leaves the resident room healthy but behind the durable head.
 func failTheCatchUp(t *testing.T, pair processPair) {
 	t.Helper()
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -380,7 +375,7 @@ func parkDeletionOfTheWritesItems(t *testing.T, service *Service, artifactID str
 
 // threeSharedUpdatesOneOfWhichDoesNotApply: three other processes answer the write's share query
 // and the middle one's bytes do not apply. The verdict is the one the two that apply give, and
-// the one that did not is logged and left out (lostWithSharedUpdates, docs/lostedit.go:188-212).
+// the one that did not is logged and left out (lostWithSharedUpdates).
 func threeSharedUpdatesOneOfWhichDoesNotApply(t *testing.T) {
 	service, artifactID := lostEditService(t)
 	service.addConnection(artifactID, service.nextConnection.Add(1), model.Actor{Kind: "user", ID: "alice"})
@@ -419,10 +414,9 @@ func threeSharedUpdatesOneOfWhichDoesNotApply(t *testing.T) {
 	}
 }
 
-// writeStateDocumentInEitherTree is a document holding the state write's operations left: the
-// write's own fork at the base (baseForkOf) and, at the head, where the write holds none, the
-// document the service builds from the state its operations left (WriteStateForTest, reached by
-// reflection so this file names no head-only symbol).
+// writeStateDocumentInEitherTree takes a write's retained private document through baseForkOf,
+// or asks WriteStateForTest to build its state. Reflection lets the copied fixture support both
+// write shapes without importing an implementation-specific method.
 func writeStateDocumentInEitherTree(t *testing.T, service *Service, ctx context.Context, artifactID string, write *liveWrite) *crdt.Doc {
 	t.Helper()
 	if fork := baseForkOf(write); fork != nil {
@@ -507,9 +501,8 @@ func aParkOnlyCommitWithTheRoomEvicted(t *testing.T) {
 	}
 }
 
-// aQueuedBrowserParagraphWithTheRoomReloaded: a browser's paragraph whose append the store holds,
-// so the write's own flushThrough queued it on the ledger, edited by the agent, with the room
-// reloaded before the version's capture. The version is written as at the base.
+// aQueuedBrowserParagraphWithTheRoomReloaded edits a browser paragraph whose held append the
+// ledger's flushThrough queued. A room reload before capture must not change the version's text.
 func aQueuedBrowserParagraphWithTheRoomReloaded(t *testing.T) {
 	service, artifactID, entered, release := heldAppendService(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -609,8 +602,7 @@ func aRoomLostBeforeTheCapture(t *testing.T) {
 			if after := latestVersionNumber(t, pair.taskA, pair.artifactID); after != before+1 {
 				t.Errorf("the latest version is %d, want the write's version %d", after, before+1)
 			}
-			// What the row with nothing shared loads is a count on the recorder, which is a
-			// row of the head-only TestAgentEditsTouchOnlyTheirBlocks and no assertion here.
+			// TestAgentEditsTouchOnlyTheirBlocks checks this fixture's load counts separately.
 		})
 	}
 }

@@ -25,9 +25,8 @@ import (
 // row also fails where a value of `caller`, `credential`, `host`, `address`, `peer` or
 // `user_agent` reaches what the scanner keeps.
 //
-// This test runs at the head alone: the scanner is a function the head has and the base has not,
-// in a package of its own, so no test binary of the base compiles it (the plan's section 3 rule,
-// the round-95 fix).
+// This test imports the scanner directly. job.sh therefore runs it in its own package,
+// rather than copying it into a comparison checkout without the scanner.
 func TestAgentEditShareReadsTheAccessLogLines(t *testing.T) {
 	t.Parallel()
 	const (

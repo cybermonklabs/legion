@@ -6,14 +6,9 @@
 // the index pass, and nothing here exercises concurrency for the detector to catch
 // (docs/upload_memory_test.go gives the same reason for its own build tag).
 //
-// This is a test of new behaviour: it runs in both trees and fails at the base on its first row,
-// the allocation row, through failAsExpectedAtBase (edit_cost_helpers_test.go), since the base's
-// index pass reads every stored row of the document. It reads no recorder.
-//
-// The Job copies this file onto the base tree, so it names no symbol this issue adds: what the
-// base does not hold - BenchmarkAnEditsIndex, the stream it times and the layout-sources row that
-// reads the service's own version index - stands in index_alloc_head_test.go, which is copied
-// onto no base and is compiled at the head alone.
+// job.sh copies this measurement into its comparison checkout. It first checks the allocation
+// bound through failAsExpectedAtBase and requires no recorder. Helpers that directly import the
+// version-index implementation live in index_alloc_head_test.go, listed in copySkipped.
 
 package docs
 
@@ -32,9 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// editIndexAllocBudget is how far apart the two documents' index operations may allocate: 64 KiB,
-// the plan's bound. An index whose cost is its change allocates the same for both; one that reads
-// every stored row allocates in proportion to the document.
+// editIndexAllocBudget allows 64 KiB between the two documents' index allocations. A pass
+// allocating per stored row exceeds that gap as the unchanged document grows.
 const editIndexAllocBudget = 64 << 10
 
 // editIndexAllocSizes are the two documents the rows measure on: the same edit and the same
@@ -47,9 +41,8 @@ const editIndexAllocAttempts = 2
 
 // An agent edit's index allocates in proportion to what the edit changed, not to the document it
 // changed it in: the same edit with the same mentions, while the untouched paragraphs grow from
-// 100 to 10,000, indexes within editIndexAllocBudget of the same bytes. This is a test of new
-// behaviour: at the base, where the index pass reads every stored row of the document, the first
-// row fails through the EDITCOST-EXPECTED marker.
+// 100 to 10,000, indexes within editIndexAllocBudget of the same bytes. A failing allocation
+// row uses the EDITCOST-EXPECTED marker.
 func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
 	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
@@ -228,9 +221,8 @@ func editIndexParentRows() []editIndexRow {
 // A room standing at another text than the version is the fourth row: that room's rendering
 // records the blocks of a text the version does not hold, so the index takes none of it
 // (editIndexLayoutRoomAhead) and reads the version's own markdown instead, which answers the
-// mentions a reading of the whole of it answers. That row's assertions name what this issue adds
-// to the service, so it stands in index_alloc_head_test.go and reaches this test through
-// editIndexLayoutRoomAheadRow, which is nil at the base.
+// mentions a whole scan finds. index_alloc_head_test.go installs this implementation-specific
+// row through editIndexLayoutRoomAheadRow; checkouts without that file leave it nil.
 func editIndexLayoutSources(t *testing.T) {
 	t.Helper()
 	f := newEditIndexFixture(t)
@@ -309,13 +301,10 @@ func editIndexLayoutNone(t *testing.T, f *editIndexFixture, artifactID string) {
 	closeDocumentRoom(t, f.service, artifactID)
 }
 
-// editIndexLayoutRoomAheadRow is the fourth layout-sources row, the one that holds a version
-// whose index runs while the document's room stands at another text. Its assertions name what
-// this issue adds to the service - versionLayout, versionBlockIndex, versionHeldTargets and
-// versionMentions - which the base does not hold, so the row itself stands in
-// index_alloc_head_test.go, a file the Job does not copy onto the base tree and whose init sets
-// this. At the base it is nil and the row does not run; at the head it runs beside the three
-// rows above it.
+// editIndexLayoutRoomAheadRow is installed by index_alloc_head_test.go for the case where the
+// resident room's text differs from the indexed version's. That file imports versionLayout,
+// versionBlockIndex, versionHeldTargets and versionMentions directly and is excluded from
+// job.sh's comparison overlay. Without it this optional fourth row stays nil.
 var editIndexLayoutRoomAheadRow func(t *testing.T, f *editIndexFixture, artifactID string)
 
 // editIndexLayoutOwe leaves the document owing its block index to a pass after the commit, as a

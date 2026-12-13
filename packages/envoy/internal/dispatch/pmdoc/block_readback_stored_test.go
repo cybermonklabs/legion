@@ -150,8 +150,8 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 				}
 			}
 		}
-		// Unequal top-level counts use E_aside pairs for stale spreads. Equal counts pair
-		// positionally, so use the direct inventory in that regime instead.
+		// Unequal top-level counts use spread-aside aligned pairs for stale spreads.
+		// Equal counts pair positionally, so use the direct inventory in that regime.
 		if len(written) != len(back) {
 			want := spreadIDs(document(written...), document(back...))
 			got := layout.storedSpreadIDs()

@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The version's ask strip works from its rendering. A version written without settling the
-// document first takes the stored attributes off each ask block a version may not keep them on
-// (storableVersionTree). The base decides that by walking the whole tree for an ask block
-// carrying one, reads every ask block of the document to tell which of them has an ask, and
-// renders the whole document again whenever the strip changed anything.
+// A version written without settling the document first strips the stored attributes from
+// each ask block that may not keep them (storableVersionTree).
 //
 // An agent edit's version is written from a rendering - its markdown, its block offsets and its
 // layout, which the write's splice left (spliceWritten) - and its tree holds a stand-in for every
@@ -323,7 +320,7 @@ func (walk *topLevelBlockWalk) step(from, to int) (ordinal int, starts bool) {
 // topLevelBlocksOf places each ask block of wanted among the document's top-level blocks: the
 // index of the top-level block whose bytes hold it, by id, and how many top-level blocks the
 // rendering holds. A top-level block is an offset no earlier offset encloses, and every one of
-// them carries an id by the time a batch has run (stampAskBlockIDs, pmdoc.EnsureBlockIDs), so
+// them carries an id by the time a batch has run (stampSparseAskBlockIDs, pmdoc.EnsureBlockIDs), so
 // the count is the document's own.
 //
 // wanted is in document order, as the offsets gave it (renderedAskBlocks), so one pass over the
@@ -364,8 +361,7 @@ func askBlockNodeOf(node *pmdoc.Node, id string) *pmdoc.Node {
 // pmdoc.Layout.AgentSplice, which writes exactly the bytes a whole render of the new document
 // writes, reads no block the change leaves alone, and declines as an agent edit's splice
 // declines, a document holding a block the narrowed verbatim-text rule flags among them. A
-// splice the layout declines leaves the version to a whole render of the stripped tree, as the
-// base renders it.
+// splice the layout declines leaves the version to a whole render of the stripped tree.
 func spliceStrippedBlocks(rendered renderedTree, stripped map[int]*pmdoc.Node) (renderedTree, error) {
 	tree := strippedTree(rendered.tree, stripped)
 	if rendered.layout == nil {
@@ -413,9 +409,8 @@ func strippedTree(tree *pmdoc.Node, stripped map[int]*pmdoc.Node) *pmdoc.Node {
 	return &next
 }
 
-// renderWholeStrippedTree is the rendering of a stripped tree the splice declined, rendered whole
-// as the base renders it. A tree holding a block the edit never read cannot be rendered at all,
-// and the refusal says so.
+// renderWholeStrippedTree renders a stripped tree whole after its splice declines.
+// A tree holding an unread stand-in cannot be rendered, and the refusal says so.
 func renderWholeStrippedTree(tree *pmdoc.Node) (renderedTree, error) {
 	if holdsUnreadBlock(tree) {
 		return renderedTree{}, fmt.Errorf("%w: the version's ask strip declined its splice on a document holding a block the edit never read", pmdoc.ErrStandIn)
@@ -431,5 +426,5 @@ func renderWholeStrippedTree(tree *pmdoc.Node) (renderedTree, error) {
 
 // wholeCauseAskStrip marks the whole render a version makes where the splice of its stripped ask
 // blocks was declined: the layout cannot continue that render, so the stripped document is
-// rendered whole, as the base renders every stripped document.
+// rendered whole.
 const wholeCauseAskStrip = "ask strip"

@@ -2,13 +2,6 @@ package pmdoc
 
 import "sync/atomic"
 
-// The count of the whole documents this package renders. An
-// agent's edit is meant to render the blocks it changed and no whole document, and what says
-// whether it did is a count taken where every such render passes, inside this package: a render
-// the document service does not make itself - the read-back's own renders of the documents it
-// checks (RefuseMisreadWrite) - reaches no counter of that service's, so one kept at its callers
-// would report less work than the edit did.
-
 // wholeRenderHook is what renderDocument calls as a render starts, nil where nothing counts the
 // renders, which every process but Dispatch's document service is. It is read once per render,
 // one atomic load, so a build that counts nothing pays for nothing.
@@ -26,6 +19,8 @@ var wholeRenderHook atomic.Pointer[func()]
 // whole renders an agent's edit makes (docs.Service's block-work recorder and the `whole_renders`
 // of its `dispatch: agent edit` line). It is called on the goroutine that renders, inside
 // whatever locks that caller holds, so it must do little and take none of this package's own.
+// Counting inside this package also captures read-back renders that the service does not call
+// directly, so the edit's work is not undercounted at its callers.
 func OnWholeRender(hook func()) {
 	if hook == nil {
 		wholeRenderHook.Store(nil)

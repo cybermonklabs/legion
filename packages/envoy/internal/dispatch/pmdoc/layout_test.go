@@ -1057,7 +1057,7 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Fatal("the wording record retained mutable source nodes")
 		}
 	}
-	// The head holds for each block its end, its flags, the measure of it and the schema
+	// The layout holds each block's end, flags, measure and required schema
 	// version it needs (layoutBlockBytes), the ask attributes of each of the two blocks holding
 	// an ask block, and the layout's own fields, beside the few bytes it keeps for the blocks
 	// that define a footnote label, charge span cells or hold an element this build cannot

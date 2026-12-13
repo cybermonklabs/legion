@@ -6,10 +6,9 @@ package docs
 // reconciliation runs), the rows of refs, the mention excerpts, document_blocks,
 // document_block_texts, block_refs and the tuples the pass states are equal.
 //
-// This is a parity test: a pass in both trees. Every assertion its rows name on the recorder -
-// that the edit read or rendered no block but its own - is a row of the head-only
-// TestAgentEditsTouchOnlyTheirBlocks on the same fixture (edit_work_test.go), since the base has
-// no recorder to make it with.
+// These rows check parity of the stored index. TestAgentEditsTouchOnlyTheirBlocks separately
+// checks the same fixtures' recorder work, so a comparison checkout without instrumentation
+// can still run the answer tests.
 //
 // The two documents are compared by their rows alone: their ids differ, so each document's own
 // uuid and ref_key are written as `<document>` before the comparison, and each timestamp as its
@@ -431,8 +430,7 @@ func editIndexReplace(find, with string) func(*testing.T, *editIndexFixture, str
 	}
 }
 
-// editIndexRows is every comparison this test makes, each a shape of the plan's list; the rows
-// of edit_cost_more_test.go stand beside them.
+// editIndexRows lists the index comparisons, extended by editIndexMoreRows in edit_cost_more_test.go.
 func editIndexRows() []editIndexRow {
 	const mentions = "Alpha paragraph holds the words the edit rewrites.\n\n" +
 		"Bravo paragraph cites dispatch://CORE-2 and stands beside it.\n"
@@ -648,8 +646,8 @@ func editIndexRows() []editIndexRow {
 			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
 		},
 		{
-			// The long-id block of docs/block_id_bound_test.go:21-25 beside a neighbouring edit:
-			// that block is neither read nor rendered, and the rows equal the whole pass's.
+			// A block whose id exceeds text.MaxBlockIDBytes beside a neighbouring edit:
+			// the block is neither read nor rendered, and the rows equal the whole pass's.
 			name:     "a block whose id is too long for the store's key",
 			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n" + editIndexLongIDBlock(),
 			ops:      editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
@@ -798,9 +796,8 @@ func testOwedIndexEdit(t *testing.T, deferred bool) {
 // writeVersionTx indexes an edit's version at any block count, so no edit of a document of a
 // few blocks reaches the bound however low a test sets it.
 //
-// The recorder says, at the head, why the edit handed its blocks on. It is read through
-// readBlockWork, so the base, which has no recorder, makes no such assertion and the row's own
-// answer there is the index the two copies hold.
+// When available, readBlockWork also verifies why the edit deferred its blocks. Stored-row
+// parity remains the assertion shared by every comparison checkout.
 func editIndexOwedIndexEdit(t *testing.T, f *editIndexFixture, artifactID string) {
 	t.Helper()
 	if err := oweDocumentIndex(context.Background(), f.database.Pool, artifactID, refs.BlockIndexMarkingRule); err != nil {
@@ -837,8 +834,8 @@ func editIndexOwedIndexEdit(t *testing.T, f *editIndexFixture, artifactID string
 // (indexDocument), and this reads the version back from document_indexed_versions to say so. The
 // copy the fixture gives a bound of zero (editIndexFixture.indexing, the whole pass's copy)
 // hands its blocks on instead, and the pass that owes the index indexes the same version whole,
-// which is why the two copies hold one index. The recorder says, at the head, that the work was
-// counted with the cause the state gives it, whichever of the two the write took.
+// which is why the two copies hold one index. When available the recorder also checks that
+// each path counted the cause associated with the document's state.
 func editIndexOwedWithinBoundEdit(t *testing.T, f *editIndexFixture, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -897,8 +894,7 @@ func editIndexLatestVersion(t testing.TB, f *editIndexFixture, artifactID string
 	return number, at
 }
 
-// editIndexLongIDBlock is a typed block whose id is longer than the store's key holds
-// (docs/block_id_bound_test.go:21-25).
+// editIndexLongIDBlock is a typed block whose id exceeds text.MaxBlockIDBytes.
 func editIndexLongIDBlock() string {
 	return fmt.Sprintf(":::callout{#%s kind=\"note\" title=\"\"}\nThe long-id callout.\n:::\n", strings.Repeat("l", 3000))
 }

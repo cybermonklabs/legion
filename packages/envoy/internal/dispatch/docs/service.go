@@ -353,11 +353,9 @@ type Service struct {
 	// since the write read it (refuseLostWrite), and before it renders the write's fork. Nil
 	// outside tests; tests use it to edit the room in that window.
 	afterCaptureFork func(room string)
-	// afterForkRead runs once an operation of a transaction holds its write's fork (forkLive),
-	// under the document's advisory lock, before the operation runs on it: at the transaction's
-	// one read of the document, and again at each later operation, which takes the fork that read
-	// left. Nil outside tests; tests use it to edit the room after the fork read it, and take the
-	// first call where they want that window alone.
+	// afterForkRead runs after writeDocument chooses the operation's document under the
+	// advisory lock, at the transaction's first read and before each later operation.
+	// Nil outside tests; a test takes the first call to inject a commit just after the read point.
 	afterForkRead func(room string)
 	// afterAnchorRefresh runs as soon as an anchor refresh has decided which rows it refreshes
 	// (refreshAnchors), with the document it ran on and the number of rows whose anchor it writes.

@@ -1,15 +1,9 @@
 package docs
 
-// The kinds of commit a later operation of a live write saw: where the room has committed since
-// the write's read
-// point, the operation runs on the write's stored state, and the kind of each commit it saw is
-// counted apart (liveWriteStoredStatePaths). This holds the parked kind, the one no change of
-// the document shows: a browser update the room takes and parks between two operations of one
-// write, which the plan names as its own kind because the parked work, not the text, is what
-// sends the operation down that path.
-//
-// It is a head-only test: the counters are the head's, and the base has no stored-state path to
-// count. It runs on the fixture of read_point_test.go's parked-commit rows.
+// A room commit after a write's read point sends later operations to its stored state.
+// liveWriteStoredStatePaths counts each kind separately. These rows check commits that park
+// work, including ones that also change the margin: the parked state, not visible text, decides
+// that category. The tests require those counters and reuse read_point_test.go's fixtures.
 
 import (
 	"context"

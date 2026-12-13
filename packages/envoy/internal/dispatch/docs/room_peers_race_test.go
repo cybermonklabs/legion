@@ -14,10 +14,9 @@ import (
 // Three browsers type into one document over its websocket while an agent edits it through the
 // API, and nothing they do reads the room's live tree beside another's write. A browser's update
 // reaches the room as a Yjs update ygo applies inside one transaction, under the document's lock
-// (sync.ApplySyncMessage, crdt.ApplyUpdateV1); the API's edit reads and writes its transaction's
-// own fork (applyLive), takes the room's state under that lock to build the fork (forkLive,
-// crdt.EncodeStateAsUpdateV1), and, once it commits, applies its update to the room in a
-// transaction and checks the published update for lost text through readLive. Run under -race,
+// (sync.ApplySyncMessage, crdt.ApplyUpdateV1). The API edit reads and writes through
+// applyLive's locked speculation, publishing its update only after commit, then reads
+// published loss through readLive. Run under -race,
 // which reports a walk of the live tree beside a write, until enough of the API's edits have
 // overlapped the browsers' typing; the API's last edit must then still be in the document. A walk
 // meets the document's lock at each text it reads and none in a run of rules, and the browsers

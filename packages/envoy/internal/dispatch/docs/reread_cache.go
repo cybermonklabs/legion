@@ -22,8 +22,8 @@ import (
 //
 // Where the render is made it is counted whole with its cause (wholeCauseOtherRenderer,
 // wholeCauseRespelledVersion, wholeCauseApprovedVersion) and reaches the edit's log line
-// (logAgentEdit). A cold edit, with no room, renders the version as the base does, counted whole
-// with its cause and kept nowhere.
+// (logAgentEdit). A cold edit, with no room, renders the version whole with its cause and
+// retains no cache entry.
 //
 // An entry for a version this transaction queued and has not written (latestVersion answers it
 // before the table, latestVersionRow.queued) stays on the transaction's ledger (Ledger.keepReread)
@@ -36,8 +36,7 @@ import (
 // (pmdoc.OtherRenderer): a renderer change leaves every version stored before it in its
 // renderer's spelling of its tree, and a version no renderer version stamps may hold any
 // build's spelling, so only this build's render of that tree says whether the two hold one
-// document. Both pay the one render, and the edit's line names this cause for it (the plan's
-// section 6, raw line 217).
+// document. Both pay one render, and the edit's line names this cause for it.
 const wholeCauseOtherRenderer = "other renderer"
 
 // wholeCauseRespelledVersion marks the whole render the latest-version compare makes of a version
@@ -54,6 +53,8 @@ const wholeCauseApprovedVersion = "approved version"
 // rereadEntry is what one whole re-render of one stored version left, exact for as long as that
 // version stands:
 //
+//   - version, the stored version number rereadCache.entry matches. rereadCache.keep and
+//     rereadCache.advanceLatest use it to reject or release stale latest entries;
 //   - sum, pmdoc.RenderingSum of the version's re-rendering, which the holds compares answer from
 //     (holdsVersionRendering, versionReadsAs): pmdoc.SameRendering compares two renderings without the line
 //     feeds they end in, and the sum is over those same bytes;
@@ -63,6 +64,8 @@ const wholeCauseApprovedVersion = "approved version"
 //     for byte, which carryVerdictOver tests first;
 //   - unmarked, the id of every check block of the version holding neither mark
 //     (unmarkedCheckIDs), which checkMarksCase reads of the approved version;
+//   - closing, the ids of asks whose blocks admit trailing readings (closesWithReadings).
+//     answeredCarryAskBlocks uses them to select which reading answers approval carry needs;
 //   - typed, the id of every typed block of the version (typedBlockIDs), which blockIDsStand
 //     holds the new version to.
 //
@@ -169,8 +172,7 @@ func (c *rereadCache) advanceLatest(number int) {
 }
 
 // rereadRoom is the re-read cache of artifactID's resident room, and nil where no room of this
-// process holds the document: a cold edit renders the version it compares against as the base
-// does and keeps nothing.
+// process holds the document: a cold edit renders the compared version whole and keeps nothing.
 func (s *Service) rereadRoom(artifactID string) *rereadCache {
 	if s == nil {
 		return nil
@@ -237,9 +239,8 @@ func rereadKeep(ctx context.Context, tx pgx.Tx, version rereadVersion, entry *re
 // reading the version's stored markdown (pmdoc.ParseRendering) and rendering the tree it reads
 // as whole, counted with the version's cause. A hit reads and renders nothing.
 //
-// Its error is that read's or that render's refusal of the version, which the caller answers as
-// the base answers a version it cannot read: the holds compares take it as not held, and the
-// carry reports it (skipUnreadableVersion).
+// Its error is the read's or render's refusal of the version. The holds comparisons treat a
+// refused version as not held; the carry reports it through skipUnreadableVersion.
 func rereadFacts(ctx context.Context, tx pgx.Tx, version rereadVersion) (*rereadEntry, error) {
 	if entry := rereadEntryOf(ctx, tx, version); entry != nil {
 		// A compare that found its version in the other slot keeps it in its own too: the

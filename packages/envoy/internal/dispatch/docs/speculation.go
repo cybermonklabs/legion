@@ -12,31 +12,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// One live operation is one speculation. A write to a live
-// document used to run on a fork of the room: a whole copy of the document, made at the write's
-// read point and kept until the transaction ended. The copy is gone. Each operation runs its
-// change inside crdt.Doc.Speculate on the document the write reads - the room's own document for
-// a warm write, the private document a cold write decoded from the store (coldFork) - authored
-// by the write's client, with the write's earlier updates applied as priors, and the speculation
-// restores the document byte for byte when the operation ends, however it ends. What the
-// operation keeps is the update Speculate answers with and the values it read inside it, each
-// owned: nothing of the room's state leaves the speculation by pointer.
+// Each live operation runs inside crdt.Doc.Speculate on the document the write reads:
+// the room's own document for a warm write, or the private stored document for a cold one
+// (coldFork). It authors under the write's client with earlier updates as priors.
+// The speculation restores the document byte for byte however the operation ends.
+// Only the answered update and owned values survive; no pointer into room state escapes.
 //
 // Why the priors. Speculate applies each prior before it calls the change, so the change sees the
 // write's earlier operations, which the room does not hold yet: a second operation of one
 // transaction edits what the first left. They are applied with no format cleanup and with
 // whatever the document held parked left parked (crdt.WithoutFormatCleanup,
-// crdt.WithoutPendingRetry), the apply the base's fork made of the write's own operations, so a
-// replay cannot hold formatting the fork never held (render_formatting_test.go) nor drain work
-// the fork left parked.
+// crdt.WithoutPendingRetry), matching a local operation's apply. Replay must neither add
+// formatting nor drain work that the local operation left parked (render_formatting_test.go).
 //
 // Why a commit since the read point takes the operation off the room. A commit of the room can
 // hold a change the read point lacks, inside the fragment or outside it, and can leave a browser
-// update parked that the apply of a prior would drain, so an operation run on the room then
-// would not be the operation the base ran on its fork. The write's stored state stands in its
-// place there (operationDocument, writeStoredState), which is the state the base's fork held,
-// and the operation is released where that state is beyond reach or where it touches a block the
-// commit changed (releasedSinceReadPoint, refuseStoredStateConflict).
+// update parked that the apply of a prior would drain. Running there would change the state
+// the operation reads. operationDocument instead supplies writeStoredState: the read point
+// plus the write's own updates. releasedSinceReadPoint and refuseStoredStateConflict release
+// an operation whose state is unreachable or whose block a concurrent commit changed.
 
 // maxClientDraws is how many clients one operation draws before it gives up: a client the
 // document already holds is no author for a speculation, since its items would collide with the
@@ -94,8 +88,8 @@ func (s *Service) speculationDocument(write *liveWrite) (*crdt.Doc, error) {
 // document yet stands behind no room at all.
 //
 // It is where an operation learns that the room is no longer the write's state:
-// operationDocument then builds that state from the store, the read point with the write's own
-// updates, which is the state the base's fork held, or releases the operation.
+// operationDocument then builds the read point plus the write's own updates from the store,
+// or releases the operation if that state is unreachable.
 func (s *Service) releasedSinceReadPoint(write *liveWrite, doc *crdt.Doc) error {
 	if write.cold || !write.opened || write.storedState != nil {
 		return nil
@@ -133,21 +127,18 @@ func (s *Service) readPointRoom(write *liveWrite, doc *crdt.Doc) (room *roomRend
 // A room that has committed since the read point, one that replaced the instance the write read,
 // and one that is gone - a failed room's eviction, whose reload waits on the document's advisory
 // lock the write holds - each leave the write's state in no document: it is built from the store
-// instead, the read point with the write's own updates, which is the state the base's fork held
-// and which its appends still follow (writeStoredState).
+// instead, the read point with the write's own updates, which its appends still follow
+// (writeStoredState).
 //
-// A write one of whose operations abandoned its change after the transaction had appended keeps
-// the base's release whatever the blocks: the base rebuilds such a write's fork, and on a warm
-// write rebuildFork releases it wherever the room has committed since the read point. Where it
-// has not, the write runs on its stored state, which is what that rebuild leaves - the read
-// point's state with the updates before the abandon replayed as the rebuild replayed them, under
-// the client that replay takes (applyWriteUpdates).
+// A write whose operation abandoned after appending is released whenever a warm room has
+// committed since its read point, regardless of which blocks changed. Otherwise it uses its
+// stored state, replaying updates before the abandon with pending retry under the client
+// that replay takes (applyWriteUpdates).
 //
-// A write no read point of which registered on a room - one whose room held no rendering state
-// when it read - and one whose registration a failed commit note left incomplete are released,
-// as every commit since the read point released them before: nothing says what those commits
-// touched. So is a write that has taken no read point yet and finds no room, and a cold write
-// whose private document has gone with it (speculationDocument).
+// A write with no room registration, or with an incomplete registration after a failed commit
+// note, is released because nothing says what concurrent commits touched.
+// A write with no read point and no room, or a cold write whose private document is gone, is
+// also released (speculationDocument).
 func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	if write.storedState != nil {
 		return write.storedState, nil
@@ -226,8 +217,8 @@ const (
 const blockWorkWriteState = "write's stored state"
 
 // writeStoredState is the write's stored state, built once and kept for its later operations: the
-// read point's state with the write's own updates, in the order the plan names (section 6, "A
-// later operation of the same write") - the committed rows, through the head the write read under
+// read point's state with the write's own updates, applied in this order: the committed rows
+// through the durable head the write read under
 // the document's advisory lock, which it holds from its read to its commit so no other append
 // commits meanwhile; the room's updates through the read point that those rows lack, from this
 // transaction's own flush where it has flushed and from the room's queue where it has not
@@ -236,8 +227,8 @@ const blockWorkWriteState = "write's stored state"
 // abandon rebuild (applyWriteUpdates).
 //
 // The decode is counted (the recorder's `loaded`, tagged blockWorkWriteState). The write's author
-// becomes the client the rebuilt document takes, as the base's rebuildFork takes it: a document
-// whose clock a non-local apply advanced gets a client of its own.
+// becomes the client the rebuilt document takes: a document whose clock a non-local apply
+// advanced gets a client of its own.
 func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
@@ -316,14 +307,11 @@ func (s *Service) readPointRoomUpdates(write *liveWrite) [][]byte {
 	return updates
 }
 
-// applyWriteUpdates applies updates, a live write's own updates, to doc, the state the write was
-// made on, in the order the write recorded them: the ones before replayed, its last abandon
-// rebuild, with the default apply, which retries the pending work as the base's rebuildFork
-// replayed them, and the rest with the parked work left as it was (crdt.WithoutPendingRetry), as
-// the rebuilt fork's later local operations left it. A write no operation of which abandoned has the boundary at 0, so every one
-// of its updates is applied as the base's fork held them. The write's own stored state
-// (writeStoredState) and the shadow's rebuild of that same state (roomShadow.rebuilt) both apply
-// them here, so the two cannot read one state two ways.
+// applyWriteUpdates applies a write's updates to doc in recorded order. Updates before
+// replayed, the last abandon boundary, use the default apply and retry pending work. Later
+// updates use crdt.WithoutPendingRetry to preserve what their local operations left.
+// With no abandon replayed is 0, so every update preserves that pending work.
+// writeStoredState and roomShadow.rebuilt share this replay rule.
 func applyWriteUpdates(doc *crdt.Doc, updates [][]byte, replayed int) error {
 	for index, update := range updates {
 		if len(update) == 0 {
@@ -359,14 +347,12 @@ const (
 	releaseTargetBlock = "a commit of the target block"
 	// releaseStructural: that commit and the write both changed the fragment's own children.
 	releaseStructural = "a structural commit"
-	// releaseCountedCatchUp: the commit that did either was a catch-up of another process's
-	// stored rows, which the write's read point already holds - the two cold cases of the
-	// plan's "A cold edit", where a cold write forked the store past its room (coldFork,
-	// liveWriteRegistration.caughtUp).
+	// releaseCountedCatchUp: the conflicting commit was a catch-up of another process's
+	// stored rows, which a cold write already read from the store while its room lagged
+	// behind (coldFork, liveWriteRegistration.caughtUp).
 	releaseCountedCatchUp = "a counted catch-up"
 	// releaseAfterAbandon: an operation of the write abandoned its change and the room has
-	// committed since its read point, as the base's rebuildFork releases a warm write there
-	// (liveWrite.abandoned).
+	// committed since its read point, regardless of which blocks changed (liveWrite.abandoned).
 	releaseAfterAbandon = "an operation after an abandoned one"
 	// releaseClientCollided: every client the operation drew was one the document it
 	// speculates on already holds (maxClientDraws, speculateOperation).
@@ -389,7 +375,7 @@ var liveWriteReleaseCauses = [...]string{
 // was released for.
 type liveWriteCounts struct {
 	// storedStateParked, storedStateChangedFragment and storedStateMarginOnly count the writes
-	// that took their stored state, by the kinds of commit each had seen (the plan's three): one
+	// that took their stored state, by the kinds of commit each had seen: one
 	// that left work parked, one that changed the fragment, and one that changed only the
 	// margin. A write that saw several kinds is counted under each.
 	storedStateParked          atomic.Uint64
@@ -473,19 +459,13 @@ func (c *liveWriteCounts) countStoredStatePath(counts liveWriteCommitCounts) {
 // own document - one on the write's stored state, and a cold write's on its private document -
 // where a commit of the room since the read point changed a top-level block the write's own
 // version holds its own text of, or changed the fragment's own children where the write changed
-// them too (errForkReleased, the 503 the base's rebuilt fork answers). touched is what this
-// operation did to the document's own blocks, which is weighed with what the write's earlier
-// operations did (liveWrite.touched): the version the write commits renders every one of those
-// blocks from the write's own state and none of them from the room (operationRendering's
-// splice), so a commit of any of them is the conflict the base's fork would have overwritten.
+// them too (errForkReleased). touched describes this operation's blocks and is weighed with
+// liveWrite.touched, which records earlier operations. The version renders all of those blocks
+// from the write's state, so publishing over a concurrent change would otherwise overwrite it.
 //
-// It never runs for an operation on the room's own document, which ran on the state every commit
-// left. A write that has recorded no update of its own is running its first, on the read point
-// itself, which is the fork the base copied there and which the base releases for no commit
-// since (forkLive reads it afresh while the transaction has appended nothing, and only
-// rebuildFork releases a write). The condition is the write's recorded updates, not how many
-// operations it has opened, as the base's is: an operation that changed nothing records none,
-// and the base reads the room again for the one after it.
+// An operation still running on the room needs no such check. Nor does a write with no recorded
+// update: its next operation can take a fresh read point. The test is the recorded updates,
+// not the number of opened operations, since an operation that changed nothing records none.
 func (s *Service) refuseStoredStateConflict(write *liveWrite, touched operationTouch) error {
 	if (write.storedState == nil && !write.cold) || len(write.updates) == 0 {
 		return nil
@@ -784,7 +764,7 @@ func authoredClient(ctx context.Context, artifactID string) crdt.ClientID {
 // WriteStateForTest is a document of its own holding the state the calling transaction's write
 // to artifactID has left: the document its operations ran on with its updates applied
 // (writeStateDocument). It is nil outside a write and where the write's document is gone. The
-// lost-text tests take it where the base takes the write's fork.
+// Lost-text tests use it to judge the write without retaining a mutable room document.
 func (s *Service) WriteStateForTest(ctx context.Context, artifactID string) *crdt.Doc {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil {

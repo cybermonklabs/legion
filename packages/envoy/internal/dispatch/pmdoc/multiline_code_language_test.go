@@ -5,10 +5,8 @@ package pmdoc
 // followers' reads, the edit verdicts beside it and the refusals of followers the whole parse
 // refuses.
 //
-// This file is head only: it names the narrowing's VerbatimTextCause, blockAlone, blocksAlone,
-// readBlockAtItsPlace, blockStandIns and the layout's followerOf and footnoteKeys, and
-// reading_refusals_test.go's readingRefusals, which only the head holds, so the edit-cost Job
-// copies it onto no base tree (its copySkipped list).
+// This file imports the contained-verbatim helpers and readingRefusals directly, so job.sh's
+// copySkipped excludes it from comparison checkouts without those implementation symbols.
 
 import (
 	"bytes"

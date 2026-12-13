@@ -6,15 +6,9 @@ package docs
 // write read it with the write's own updates applied (readPointReplayOf), never a value the path
 // under test produced, so a row that keeps a behaviour passes in both trees.
 //
-// Each test here says on its first line which of the three kinds section 3 names it is: a parity
-// test (a pass in both trees), a new-behaviour test (a named failure at the base, printed through
-// failAsExpectedAtBase, edit_cost_helpers_test.go) or a head-only test (one the base has no seam
-// for, whose file still compiles at the base because it reaches what only the head has by
-// reflection).
-//
-// The head-only hooks these tests reach, each an exported method of *Service whose name ends in
-// ForTest (reflect.Value.MethodByName finds exported methods alone), and the contract the head
-// implements for them:
+// job.sh's verdict table classifies these tests as parity, new-behaviour or probe-specific.
+// Reflection keeps copied source compilable without implementation-only hooks.
+// The exported *Service methods required by probe-specific rows are:
 //
 //   - SetAfterFirstSpeculationForTest(func()): runs the function once, after the write's first
 //     Speculate has returned and released ygo's write lock, and before the write's next operation
@@ -139,10 +133,6 @@ func TestALaterOperationSeesTheEarlierOnes(t *testing.T) {
 // are a commit of paragraph B, the second operation's own block, and a commit of paragraph A, the
 // first operation's: the guard weighs every block the write touched, not the second operation's
 // alone. No commit changed the fragment's own children here, so only the block guard can trip it.
-//
-// At the base the write reads the document once and its second operation is written on that fork,
-// which the room's commit never reached, so the base takes the operation: each row fails through
-// the marker.
 func TestALaterOperationOverABlockChangedSinceTheReadIsReleased(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -212,10 +202,6 @@ func TestALaterOperationOverABlockChangedSinceTheReadIsReleased(t *testing.T) {
 // inserts a block of its own and so changes the fragment's own children too, is released with
 // errForkReleased and nothing committed. It touches no block the browser changed, so only the
 // structural guard can trip it.
-//
-// At the base the second operation is written on the one fork the write read, which the browser's
-// insert never reached, so the base takes it: the test fails on this, its first row, through the
-// marker.
 func TestALaterStructuralOperationAfterAStructuralCommitIsReleased(t *testing.T) {
 	t.Parallel()
 	service, artifactID := readPointWarmService(t, readPointProse)
@@ -326,8 +312,7 @@ func TestABrowserEditOfAnotherBlockBetweenTwoOperationsLandsBesideThem(t *testin
 // TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem is the footnote row of
 // the test above, kept apart because its fixture is another document: a browser's edit of the body
 // of a footnote definition the edited paragraph references, between two operations of that
-// paragraph. Both operations land and the stored version excludes the browser's later text, as at
-// the base: a parity test, a pass in both trees.
+// paragraph. Both operations land and the stored version excludes the browser's later text.
 func TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem(t *testing.T) {
 	t.Parallel()
 	const fixture = "Alpha paragraph holds a call [^n] the edit rewrites.\n\n" +
@@ -379,10 +364,9 @@ func TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem(t 
 // joined token read between the two, nor the version the write commits, and it lands in the room
 // once the write's publish releases it.
 //
-// Each row runs twice: with nothing landing between the two operations, and with a browser's
-// commit of another block between them, which at the head sends the later operation to the
-// write's stored state. The plan's section 9 names both paths for this test; neither is asserted
-// here, since a parity test holds no assertion on the path a tree took.
+// Each row runs both with and without a disjoint browser commit between operations.
+// The commit sends later operations to the write's stored state, but this parity test asserts
+// only their answers, not which path produced them.
 func TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion(t *testing.T) {
 	t.Parallel()
 	const parkedText = "[the browser's parked words] "
@@ -493,8 +477,8 @@ func TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion(t *testing.T) {
 
 // TestALaterOperationOnTheWritesStoredStateSeesItsOwnText is a parity test, a pass in both trees:
 // a write's first operation inserts a sentence into paragraph A, a browser commits an edit of
-// paragraph B, and the write's second operation, which at the head runs on the write's stored
-// state, finds the sentence the first inserted and edits it. The version is the read point's
+// paragraph B, and the second operation runs on the write's stored state, finds the first
+// operation's sentence and edits it. The version is the read point's
 // state with both of the write's updates, the test's own replay of them, and holds nothing of the
 // browser's commit.
 //
@@ -570,8 +554,7 @@ func TestALaterOperationOnTheWritesStoredStateSeesItsOwnText(t *testing.T) {
 // TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText is the row of the test above
 // whose first operation changes nothing: a replace with the same text, while paragraph A holds
 // browser text the store does not hold yet; then a browser edit of paragraph B; then an operation
-// over A's unstored text. It lands, and the stored version and its token exclude B's later edit,
-// as at the base: a parity test, a pass in both trees.
+// over A's unstored text. It lands, and the version and its token exclude B's later edit.
 func TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := readPointWarmService(t, readPointProse)
@@ -630,10 +613,8 @@ func TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText(t *testing.T
 // read with its own updates, and the room holds both edits, as the "after the store read" case of
 // TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits asserts.
 //
-// It fails at the base on each released row, through the marker: the base's cold write holds the
-// fork it read from the store, which the room that opened never reached, so it takes the
-// operation. The causes each release is logged and counted under are the head's own figures,
-// which the head-only tests read; this test holds the answers a caller gets.
+// Unexpectedly accepted operations fail through the named comparison marker.
+// Recorder-specific tests check logged and counted causes; these rows check caller answers.
 func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -814,10 +795,9 @@ func TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened(t *testing.T) 
 // TestTheReadPointTakesItsStateVectorWithItsPosition is a parity test, a pass in both trees: a
 // commit that lands just before a write's first operation is in the write's read point, the
 // write authors under a client the state it read does not hold - the commit is that very client's,
-// so the read must rotate it (warmFork, buildFork; docs/fork_client_id_test.go's shape, warm and
-// cold) - and the write's version is the test's own replay of that read point with the write's
-// updates, which is a state the write's items are made on. Its control is the head-only
-// TestTheReadPointClockIsTheReadPointsWhenACommitFollows below.
+// so its author must rotate before writing (speculateOperation, buildFork).
+// The version must equal the test's replay of that state with the write's updates.
+// TestTheReadPointClockIsTheReadPointsWhenACommitFollows checks the later-clock window separately.
 func TestTheReadPointTakesItsStateVectorWithItsPosition(t *testing.T) {
 	t.Parallel()
 	for _, cold := range []bool{false, true} {
@@ -891,11 +871,9 @@ func TestTheReadPointTakesItsStateVectorWithItsPosition(t *testing.T) {
 	}
 }
 
-// TestTheReadPointClockIsTheReadPointsWhenACommitFollows is head only: the base has no place for
-// a hook between the read point's capture and the write's next operation, and no seam that
-// answers the clock a write judges by, so this test runs at the head alone. Its file compiles at
-// the base all the same: it reaches both by reflection and fails there naming the method it
-// needs.
+// TestTheReadPointClockIsTheReadPointsWhenACommitFollows requires the hooks that inject a
+// post-read commit and report the write's clock. Reflection keeps the file compilable in
+// job.sh's comparison checkout, while a missing required method fails by name.
 //
 // A browser commit lands at that hook, after the first speculation returned and released ygo's
 // write lock, and before the write's next operation and its commit. The clock the write judges by
@@ -992,8 +970,7 @@ func readPointClockSum(vector crdt.StateVector) uint64 {
 // holds both writers' edits.
 //
 // Every assertion on the recorder, on a counted or logged cause and on the log line that this
-// test's text names is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks on the same
-// fixture, and not an assertion here.
+// test's text names is checked by TestAgentEditsTouchOnlyTheirBlocks on the same fixture.
 func TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion(t *testing.T) {
 	t.Parallel()
 	for _, margin := range []bool{false, true} {
@@ -1107,8 +1084,8 @@ func TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion(t *testing.T
 	}
 }
 
-// readPointTypeInto types text at the head of the text run of the block of service's document
-// holding phrase, in document, a browser's own copy of that room.
+// readPointTypeInto inserts text at the start of the selected block's text run in document,
+// a browser's own copy of the room held by service.
 func readPointTypeInto(t *testing.T, document *crdt.Doc, service *Service, artifactID, phrase, text string) {
 	t.Helper()
 	run, err := textOfBlock(document.GetXmlFragment(fragmentName), readPointBlockHolding(t, service, artifactID, phrase))
@@ -1122,8 +1099,8 @@ func readPointTypeInto(t *testing.T, document *crdt.Doc, service *Service, artif
 // warm write of two formatting operations, the second over the text the first formatted, on the
 // shape docs/render_formatting_test.go names - a plain run between two marked ones - with a
 // joined token read after the first. The stored markdown, the version's token and the read's
-// token are what this tree's own operations leave, which is the base's text: a replay that ran
-// ygo's format cleanup would hold formatting no operation of them wrote.
+// token must equal this tree's own operations. Replay must not run ygo's format cleanup,
+// which would add formatting no operation wrote.
 func TestSuccessiveFormattedOperationsStoreTheBasesText(t *testing.T) {
 	t.Parallel()
 	const fixture = "Alpha **marked** plain **marked again** tail of the paragraph.\n\n" +
@@ -1178,14 +1155,13 @@ func TestSuccessiveFormattedOperationsStoreTheBasesText(t *testing.T) {
 // TestAConditionalTableEditReadsOnlyItsTable is a parity test, a pass in both trees: a
 // conditional delete_row and a conditional delete_column of a table beside an untouched
 // paragraph answer, warm and cold, what this tree's own operations make of the document they met,
-// a deleted row holding an open comment's anchor is refused as at the base, and a browser that
+// a deleted row holding an open comment's anchor is refused, and a browser that
 // opens the room after the prevalidation's load and edits another paragraph leaves the edit's
 // document-token precondition failing with no version.
 //
 // Every assertion on the recorder, on a counted or logged cause and on the log line that this
 // test's text names - the table alone read across the prevalidation and the edit, the cold edit's
-// one load - is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks on the same fixture,
-// and not an assertion here.
+// one load - belongs to TestAgentEditsTouchOnlyTheirBlocks on the same fixture.
 func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1334,19 +1310,10 @@ func TestAConditionalTableEditReadsOnlyItsTable(t *testing.T) {
 	})
 }
 
-// TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor is a parity test, a pass in
-// both trees: the base's write reads the room afresh at its fork (forkPoint) and takes the room's
-// pending state from the fork it copies there, after the table edit's prevalidation, whose own
-// read of the room records nothing of the write's.
-//
-// A conditional table edit's anchor prevalidation (prevalidateLiveOperations) speculates on a warm
-// room before the write has read it. The read point's pending state - whether the room held a
-// pending delete range, and the work it held parked - is for the first speculation after that
-// read to record, never for the prevalidation's. Recorded at the prevalidation, it was the state
-// of a room the write had not read yet: the read then set the write's mark afresh, with no
-// pending-delete check on it, and no later speculation took the check again, so the room's commit
-// note took the write's own rendering for no warm table edit; and work a browser parked between
-// the two was in none of the write's stored state.
+// TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor checks that the first
+// speculation at the write's read point records its pending state. Table-anchor prevalidation
+// runs before that point and must not supply the pending-delete flag or parked bytes:
+// a browser commit between prevalidation and the read can change both.
 //
 // Two rows: a conditional delete_row, whose prevalidation runs just before the write reads the
 // room; and a conditional table edit the prevalidation refuses, then a browser's commit of another
@@ -1431,16 +1398,10 @@ func TestAWarmTableEditsPublishTakesTheRenderingItsReadPointVouchesFor(t *testin
 	}
 }
 
-// TestAConditionalEditAfterARefusedTableEditAndABrowserCommitFailsItsPrecondition is a parity
-// test, a pass in both trees: the same edits make a version exactly where the base makes one.
-// The base's precondition-free edit reads the document (forkLive) before anything of its batch can
-// refuse it, so an unconditional table edit the table check refuses still leaves the transaction
-// its read point. A browser's commit of another block after that refusal is not in it: a
-// conditional edit that carries the room's token as it stands after the commit is checked on the
-// read point, and refused with the precondition's failure ("document changed"), and the
-// transaction makes no version. Like the edit route (api's document edit handler), the
-// transaction names a version of an edit that changed the document, in the edit's own
-// transaction, so a conditional edit taken where the base refuses it makes one.
+// TestAConditionalEditAfterARefusedTableEditAndABrowserCommitFailsItsPrecondition checks that
+// an unconditional table refusal still leaves the write a read point. A later browser commit
+// is absent from that point, so its token fails a conditional edit's precondition and writes
+// no version. The transaction snapshots only changed edits, as the API route does.
 func TestAConditionalEditAfterARefusedTableEditAndABrowserCommitFailsItsPrecondition(t *testing.T) {
 	t.Parallel()
 	service, artifactID := readPointWarmService(t, readPointTableDoc)
@@ -1481,7 +1442,7 @@ func TestAConditionalEditAfterARefusedTableEditAndABrowserCommitFailsItsPrecondi
 
 // readPointRequireActiveAnchorRefusal fails the test unless err is the refusal a table edit that
 // would remove a row or column holding an open ask's or an unresolved comment's anchor answers
-// (rejectLiveTableAnchors, checkTableAnchorRows, validateTableEditAnchors).
+// (rejectLiveTableAnchors, checkTableAnchorRows).
 func readPointRequireActiveAnchorRefusal(t *testing.T, what string, err error) {
 	t.Helper()
 	var invalid *ErrInvalidOp
@@ -1562,7 +1523,7 @@ func TestAMixedConditionalBatchGivesTheBasesFirstError(t *testing.T) {
 // write's own state - the first row's resolved anchor lets it go, and the second delete, which
 // checks what was row 2, is refused for that row's open anchor - an unconditional delete of a row
 // an open comment anchors is refused too, and a batch whose table refusal comes before another
-// operation's error and one where it comes after each answer the refusal the base answers.
+// operation's error and one where it comes after preserve operation-order error precedence.
 func TestTableDeletesCheckTheirAnchorsAsTheBaseDoes(t *testing.T) {
 	t.Parallel()
 	fixture := readPointTableDoc + "\nAlpha paragraph holds enough words to edit without touching its neighbours.\n"
@@ -1670,9 +1631,6 @@ func TestTableDeletesCheckTheirAnchorsAsTheBaseDoes(t *testing.T) {
 // target releases the operation with errForkReleased and nothing committed, as does one to the
 // block the write's first operation touched, which the guard weighs too; a disjoint one lets the
 // write commit, with its version and token excluding that edit.
-//
-// It fails at the base on each released row, through the marker: the base's write holds the fork
-// it read, which no commit of the replacement room reaches, so it takes the operation.
 func TestAReplacedRoomIsNotTheReadPoint(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1804,7 +1762,7 @@ func readPointFillToPosition(t *testing.T, service *Service, artifactID string, 
 // that fails between a write's two operations, whose recovery waits on the document's advisory
 // lock the write holds, refuses the write's next operation at its append with the service's
 // unavailable refusal, and nothing of the write commits. A second operation whose document-token
-// precondition is stale gets the precondition's error instead, which the base checks first.
+// precondition is stale gets the precondition error first.
 func TestAFailedRoomRefusesTheWritesNextOperation(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2015,9 +1973,8 @@ func TestAFreshReadFollowsAnAbandonBeforeAnyAppend(t *testing.T) {
 		}); err != nil && !errors.Is(err, errTookTheOperation) {
 			t.Fatalf("the write whose second operation abandoned: %v", err)
 		}
-		// The base's answer: its rebuild replayed the first operation's update with the apply
-		// that retries pending work, so the parked delete took the text, and the third operation
-		// finds no such quote.
+		// Abandon replay retries pending work, letting the parked delete remove the first
+		// operation's text. The third operation must therefore miss its quote.
 		if third == nil {
 			t.Fatalf("the third operation was taken, want the refusal the base gives once the abandon's replay drained the parked delete of its text")
 		}

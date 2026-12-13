@@ -18,33 +18,31 @@ import (
 // BlockPrimitivesForTest answers the edit-cost probe: the value whose exported methods
 // are the per-block primitives an agent edit runs in place of the whole-document computations,
 // which the package's tests reach by reflection alone. The contract those methods answer, and the
-// name of each, is the doc comment of blockPrimitives in edit_cost_probe_test.go; a tree without
-// this method, the base, holds no primitive at all, and a probe without a method holds no
-// primitive of that name, which is how one test file runs against both trees.
+// name of each, is the doc comment of blockPrimitives in edit_cost_probe_test.go.
+// A missing method means the probe provides no primitive of that name, so the same test file
+// can also run in the edit-cost Job's comparison checkout.
 //
 // It is a method of *Layout, called on a zero one, and reads nothing of that layout.
 func (*Layout) BlockPrimitivesForTest() any {
 	return editCostPrimitives{}
 }
 
-// editCostPrimitives is the probe's value: one method for each primitive, taking and answering
-// only types the base has too. The rest of the contract's methods join it here as the work that
-// implements each primitive lands.
+// editCostPrimitives exposes the probe's methods using types shared with the comparison checkout.
 type editCostPrimitives struct{}
 
-// VerbatimTextCause is P7's flag of a block that holds text the renderer writes as it stands.
+// VerbatimTextCause flags a block holding text the renderer writes as it stands.
 func (editCostPrimitives) VerbatimTextCause(block *Node, first bool) string {
 	return VerbatimTextCause(block, first)
 }
 
-// NarrowedVerbatimBlocks is the narrowed reading of P7's seventh case (verbatim_contained.go):
+// NarrowedVerbatimBlocks applies the contained-verbatim rule (verbatim_contained.go):
 // the top-level blocks of tree the narrowed flag marks, and whether the blocks' parses define
 // two footnote labels the parser reads as one.
 func (editCostPrimitives) NarrowedVerbatimBlocks(tree *Node) ([]int, bool, error) {
 	return NarrowedVerbatimBlocks(tree)
 }
 
-// StreamedToken is P1's document token of the tree fragment holds, with its top-level block
+// StreamedToken is the document token of the tree fragment holds, with its top-level block
 // touched[i] replaced by blocks[i].
 func (editCostPrimitives) StreamedToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
 	var token string
@@ -55,7 +53,7 @@ func (editCostPrimitives) StreamedToken(doc *crdt.Doc, fragment *crdt.YXmlFragme
 	return token, err
 }
 
-// StreamedBlockToken is P1's block precondition token: the span of the last node in pre-order
+// StreamedBlockToken is the block precondition token: the span of the last node in pre-order
 // whose block id is id.
 func (editCostPrimitives) StreamedBlockToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
 	var token string
@@ -67,7 +65,7 @@ func (editCostPrimitives) StreamedBlockToken(doc *crdt.Doc, fragment *crdt.YXmlF
 	return token, found, err
 }
 
-// ReadBlockInTransaction is P2's read of the top-level block at index, with the flag saying
+// ReadBlockInTransaction reads the top-level block at index, with the flag saying
 // whether ReadInTransaction would refuse it.
 func (editCostPrimitives) ReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, index int) (*Node, bool, error) {
 	children := fragment.Children()
@@ -87,7 +85,7 @@ func (editCostPrimitives) ReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.Y
 	return block, refused, err
 }
 
-// BlockIndex is P3's block-id locator: the top-level index of the first holder of id in document
+// BlockIndex is the block-id locator: the top-level index of the first holder of id in document
 // order, or with last the last holder in pre-order.
 func (editCostPrimitives) BlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool) {
 	var index int
@@ -98,7 +96,7 @@ func (editCostPrimitives) BlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment,
 	return index, found
 }
 
-// RangeBlocks is P3's map from a located range to the top-level blocks it spans, which the edit
+// RangeBlocks maps a located range to the top-level blocks it spans, which the edit
 // reads: the indexes of the blocks holding target's two ends.
 func (editCostPrimitives) RangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, target Range) (first, last int, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -107,7 +105,7 @@ func (editCostPrimitives) RangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment
 	return first, last, err
 }
 
-// BlockBounds is P3's ProseMirror range of every top-level block, in document order, which an
+// BlockBounds is the ProseMirror range of every top-level block, in document order, which an
 // edit's sparse document stands its untouched blocks in.
 func (editCostPrimitives) BlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, dst []Range) (bounds []Range, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -116,7 +114,7 @@ func (editCostPrimitives) BlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment
 	return bounds, err
 }
 
-// FindQuote is P3's quote locator.
+// FindQuote locates a quote.
 func (editCostPrimitives) FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
 	var found Range
 	var err error
@@ -126,7 +124,7 @@ func (editCostPrimitives) FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 	return found, err
 }
 
-// FindQuoteBare is P3's quote locator for a caller that tries another locator after a miss: the
+// FindQuoteBare locates a quote for a caller that tries another locator after a miss: the
 // range Quote answers, and a miss that names no nearest block.
 func (editCostPrimitives) FindQuoteBare(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
 	var found Range
@@ -137,7 +135,7 @@ func (editCostPrimitives) FindQuoteBare(doc *crdt.Doc, fragment *crdt.YXmlFragme
 	return found, err
 }
 
-// FindListItem is P3's list-item selector, which the edit route asks after a quote missed.
+// FindListItem is the list-item selector, which the edit route asks after a quote missed.
 func (editCostPrimitives) FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error) {
 	var found Range
 	var err error
@@ -147,7 +145,7 @@ func (editCostPrimitives) FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragmen
 	return found, err
 }
 
-// FindHeading is P3's `heading:Title` anchor locator.
+// FindHeading is the `heading:Title` anchor locator.
 func (editCostPrimitives) FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error) {
 	var found Range
 	var err error
@@ -157,7 +155,7 @@ func (editCostPrimitives) FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment
 	return found, err
 }
 
-// SubstitutedBlockIndex is P3's block-id locator over the document a change makes
+// SubstitutedBlockIndex locates a block id over the document a change makes
 // (NewSubstitutedFinder): the blocks the change touched as it left them, every other block
 // streamed from the live document.
 func (editCostPrimitives) SubstitutedBlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, id string, last bool) (int, bool) {
@@ -169,7 +167,7 @@ func (editCostPrimitives) SubstitutedBlockIndex(doc *crdt.Doc, fragment *crdt.YX
 	return index, found
 }
 
-// SubstitutedRangeBlocks is P3's map from a located range to the top-level blocks it spans over
+// SubstitutedRangeBlocks maps a located range to the top-level blocks it spans over
 // the document a change makes.
 func (editCostPrimitives) SubstitutedRangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, target Range) (first, last int, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -178,7 +176,7 @@ func (editCostPrimitives) SubstitutedRangeBlocks(doc *crdt.Doc, fragment *crdt.Y
 	return first, last, err
 }
 
-// SubstitutedBlockBounds is P3's ProseMirror range of every top-level block over the document a
+// SubstitutedBlockBounds is the ProseMirror range of every top-level block over the document a
 // change makes.
 func (editCostPrimitives) SubstitutedBlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, dst []Range) (bounds []Range, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -187,7 +185,7 @@ func (editCostPrimitives) SubstitutedBlockBounds(doc *crdt.Doc, fragment *crdt.Y
 	return bounds, err
 }
 
-// SubstitutedQuote is P3's quote locator over the document a change makes.
+// SubstitutedQuote locates a quote over the document a change makes.
 func (editCostPrimitives) SubstitutedQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence, near *int) (Range, error) {
 	var found Range
 	var err error
@@ -197,7 +195,7 @@ func (editCostPrimitives) SubstitutedQuote(doc *crdt.Doc, fragment *crdt.YXmlFra
 	return found, err
 }
 
-// SubstitutedListItem is P3's list-item selector over the document a change makes.
+// SubstitutedListItem is the list-item selector over the document a change makes.
 func (editCostPrimitives) SubstitutedListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, quote string, occurrence *int) (Range, error) {
 	var found Range
 	var err error
@@ -207,7 +205,7 @@ func (editCostPrimitives) SubstitutedListItem(doc *crdt.Doc, fragment *crdt.YXml
 	return found, err
 }
 
-// SubstitutedHeading is P3's `heading:Title` anchor locator over the document a change makes.
+// SubstitutedHeading is the `heading:Title` anchor locator over the document a change makes.
 func (editCostPrimitives) SubstitutedHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, runs []BlockRun, blocks []*Node, title string, occurrence *int) (Range, error) {
 	var found Range
 	var err error
@@ -223,7 +221,7 @@ func (editCostPrimitives) MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, e
 	return MarkTreeRange(doc, r, mark)
 }
 
-// AnchorQuotes is the streamed anchor quotes of P1's pass: what FindMarks answers for keys. A
+// AnchorQuotes is the streamed anchor quotes read beside the token: what FindMarks answers for keys. A
 // document the pass refuses answers nothing, as a refused read does.
 func (editCostPrimitives) AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound {
 	var found map[MarkRef]MarkFound
@@ -237,69 +235,68 @@ func (editCostPrimitives) AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragmen
 	return found
 }
 
-// ParseTouchedBlocks is P4's parse of the blocks touched of the rendering layout was recorded
-// with.
+// ParseTouchedBlocks parses touched blocks from the rendering layout was recorded with.
 func (editCostPrimitives) ParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error) {
 	return layout.ParseBlocks(markdown, touched)
 }
 
-// ParseRenderingFragment is P4's parse of one block's bytes, front matter recognised only where
+// ParseRenderingFragment parses one block's bytes, front matter recognised only where
 // frontMatter says.
 func (editCostPrimitives) ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
 	return ParseRenderingFragment(markdown, frontMatter)
 }
 
-// AgreeWithReadBack is P4's AgreeWithReadBack over the blocks first to last.
+// AgreeWithReadBack applies the layout's read-back agreement over the blocks first to last.
 func (editCostPrimitives) AgreeWithReadBack(before *Node, layout *Layout, doc *Node, first, last int, halves bool) *Node {
 	return layout.AgreeWithReadBack(before, doc, first, last, halves)
 }
 
-// StaleSpreads is P4's staleSpreads from the blocks of before.
+// StaleSpreads reads stale spreads from the blocks of before through its layout.
 func (editCostPrimitives) StaleSpreads(before *Node, layout *Layout) (map[string]bool, bool) {
 	return layout.StaleSpreads(before)
 }
 
-// PathCopySplice is P5's Splice, which copies the path to its change.
+// PathCopySplice is Splice, which copies the path to its change.
 func (editCostPrimitives) PathCopySplice(doc ValidDocument, r Range, with *Node) (*Node, error) {
 	return doc.Splice(r, with)
 }
 
-// PathCopyDeleteBlock is P5's DeleteBlock.
+// PathCopyDeleteBlock is ValidDocument.DeleteBlock.
 func (editCostPrimitives) PathCopyDeleteBlock(doc ValidDocument, id string) (*Node, error) {
 	return doc.DeleteBlock(id)
 }
 
-// PathCopyDeleteTextblock is P5's DeleteTextblock.
+// PathCopyDeleteTextblock is ValidDocument.DeleteTextblock.
 func (editCostPrimitives) PathCopyDeleteTextblock(doc ValidDocument, r Range) (*Node, bool, error) {
 	return doc.DeleteTextblock(r)
 }
 
-// PathCopyInsertTableRows is P5's InsertTableRows, on a budget of its own.
+// PathCopyInsertTableRows is ValidDocument.InsertTableRows, on a budget of its own.
 func (editCostPrimitives) PathCopyInsertTableRows(doc ValidDocument, target Range, markdown string, after bool) (*Node, bool, error) {
 	return doc.InsertTableRows(target, markdown, after, NewWriteBudget())
 }
 
-// PathCopyDeleteTableRow is P5's DeleteTableRow.
+// PathCopyDeleteTableRow is ValidDocument.DeleteTableRow.
 func (editCostPrimitives) PathCopyDeleteTableRow(doc ValidDocument, id string, index int) (*Node, error) {
 	return doc.DeleteTableRow(id, index)
 }
 
-// PathCopyDeleteTableColumn is P5's DeleteTableColumn.
+// PathCopyDeleteTableColumn is ValidDocument.DeleteTableColumn.
 func (editCostPrimitives) PathCopyDeleteTableColumn(doc ValidDocument, id string, index int) (*Node, error) {
 	return doc.DeleteTableColumn(id, index)
 }
 
-// PathCopyMoveBlock is P5's MoveBlock.
+// PathCopyMoveBlock is ValidDocument.MoveBlock.
 func (editCostPrimitives) PathCopyMoveBlock(doc ValidDocument, id string, target Range, after bool) (*Node, error) {
 	return doc.MoveBlock(id, target, after)
 }
 
-// PathCopyRetypeBlock is P5's RetypeBlock.
+// PathCopyRetypeBlock is RetypeBlock.
 func (editCostPrimitives) PathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes map[string]any) (*Node, error) {
 	return RetypeBlock(doc.Node(), id, typeName, attributes)
 }
 
-// AgentSplice is P7's Layout.Splice of the agent edit: the rendering of the new document, the
+// AgentSplice exposes Layout.AgentSplice: the rendering of the new document, the
 // cause of a decline and the blocks it rendered beyond the change's own.
 func (editCostPrimitives) AgentSplice(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
 	return layout.AgentSplice(markdown, offsets, runs, read)
@@ -366,7 +363,7 @@ func (editCostPrimitives) SpliceSum(markdown string, offsets []BlockOffset, layo
 	return layout.SpliceSum(markdown, offsets, runs, read)
 }
 
-// BlockIDCensus is P3 (a)'s census of the live document: how many blocks carry each stored block
+// BlockIDCensus is the census of the live document: how many blocks carry each stored block
 // id, and the top-level index of every block a stamp of the whole document would write an id into.
 func (editCostPrimitives) BlockIDCensus(doc *crdt.Doc, fragment *crdt.YXmlFragment) (counts map[string]int, repair []int, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -448,7 +445,7 @@ func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YX
 	return err
 }
 
-// StreamedMarks is the marks P1's pass reads beside its token, in document order: the type of
+// StreamedMarks is the marks the token pass reads beside its token, in document order: the type of
 // each and its attributes, as a walk of the document's nodes over their marks gives them.
 func (editCostPrimitives) StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (types []string, attrs []MarkAttrs, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -469,22 +466,22 @@ func (editCostPrimitives) StreamedMarkCount(doc *crdt.Doc, fragment *crdt.YXmlFr
 	return marks, token, err
 }
 
-// ReadBackPadding is P8's two counts for each top-level block, as the layout keeps them.
+// ReadBackPadding is the two padding counts for each top-level block, as the layout keeps them.
 func (editCostPrimitives) ReadBackPadding(doc *Node, layout *Layout) ([]int, []int) {
 	return layout.readBackPadding()
 }
 
-// LayoutMeasure is P8b's measure of the document from its blocks.
+// LayoutMeasure measures the document from its layout's blocks.
 func (editCostPrimitives) LayoutMeasure(markdown string, layout *Layout) (int, int, int, DocumentSize) {
 	return layout.Measure(markdown)
 }
 
-// ReadsBack is P8b's read-back verdict of the write, from the blocks.
+// ReadsBack is the read-back verdict of the write, from its blocks.
 func (editCostPrimitives) ReadsBack(before *Node, layout *Layout, after *Node, runs []BlockRun) bool {
 	return layout.ReadsBack(before, after, runs)
 }
 
-// MisreadVerdict is P9's verdict of the write, from the touched blocks.
+// MisreadVerdict is the write's refusal, from the touched blocks.
 func (editCostPrimitives) MisreadVerdict(before *Node, layout *Layout, after *Node, runs []BlockRun) error {
 	return layout.RefuseMisreadWrite(before, after, runs)
 }

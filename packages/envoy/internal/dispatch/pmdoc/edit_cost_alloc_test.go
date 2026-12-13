@@ -35,14 +35,13 @@ func allocatedBytes(run func()) (bytes uint64, allocations float64) {
 	return after.TotalAlloc - before.TotalAlloc, allocations
 }
 
-// TestThePrimitivesAllocateInProportion holds P1, P3 and the index's per-block scan to the bytes
-// one call of theirs may allocate: the streamed token of a 1 MiB document and of one untouched
+// TestThePrimitivesAllocateInProportion bounds the streamed token, locators and per-block index
+// scan: the token of a 1 MiB document and of one untouched
 // text run of about 1 MiB within 64 KiB, the token of 100 and of 10,000 untouched attributed
 // elements within 4 KiB of each other, a quote located on the 1 MiB document within 64 KiB beyond
 // the read of the block it is found in, and the mentions and the question blocks of one block of
-// that document within 64 KiB. At the base, where the whole computation stands in for each
-// primitive and reads the whole document, the first row fails through the EDITCOST-EXPECTED
-// marker.
+// that document within 64 KiB. Whole-document stand-ins exceed these bounds and fail through
+// the EDITCOST-EXPECTED marker.
 func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	// Not parallel: it measures what the whole process allocates (runtime.MemStats.TotalAlloc
 	// and testing.AllocsPerRun).
@@ -229,8 +228,8 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 		t.Errorf("positioning the top-level blocks of a document of %d bytes with one block substituted allocates %d bytes beside the slice the caller gave; want at most %d", len(markdown), bytes, editCostAllocBound)
 	}
 
-	// The index's scan of one block of the 1 MiB document reads that block's bytes and no other
-	// (the plan's section 8), so it allocates in proportion to the block, not to the document.
+	// The index scans only the selected block's bytes, so allocation depends on that block
+	// rather than the 1 MiB document around it.
 	mentionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int, origins text.Origins, resolver mentions.Resolver) ([]text.Located, int, error)](t, probe, "BlockMentionsIn")
 	questionsIn := headPrimitive[func(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int)](t, probe, "BlockQuestionBlocksIn")
 	origins := text.NewOrigins("https://dispatch.example.com")
@@ -255,13 +254,10 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 		t.Errorf("the question blocks of one block of %d bytes in a document of %d bytes allocate %d bytes in one call; want at most %d", block, len(markdown), bytes, editCostAllocBound)
 	}
 
-	// The block-id census of the 1 MiB document reads every block id and no text, so what it
-	// allocates is the ids themselves, in document order, as the live document's own strings (two
-	// words each, in chunks the pass never copies), the table that counts and finds them (two
-	// words an id), and one word for each top-level block: in proportion to the
-	// document's block ids, nested blocks' included, never to their content (the plan's section
-	// 6). It is measured through the probe that copies nothing out of the census, since a map of
-	// the document's ids is the caller's own cost, not the pass's.
+	// The census reads all block ids but no document text. Its bound allows 48 bytes per id
+	// for string headers, the lookup table and chunk slack, and 16 bytes per top-level block
+	// for ends and repair indexes. The probe copies no map out of the census, excluding the
+	// caller's own collection cost.
 	censusSize := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment) (int, int, int, error)](t, probe, "BlockIDCensusSize")
 	topBlocks := len(million.Children)
 	censusIDs := 0
@@ -273,8 +269,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 		}
 		return true
 	})
-	// Four words an id and the chunk the last of them is cut from, two words a block, and 64 KiB
-	// of slack.
+	// Allow 48 bytes per id, 16 per top-level block and editCostAllocBound of slack.
 	censusBound := uint64(editCostAllocBound + 48*censusIDs + 16*topBlocks)
 	bytes, allocations = allocatedBytes(func() {
 		ids, blocks, _, err := censusSize(doc, fragment)
@@ -338,9 +333,9 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 		t.Errorf("the pass with a mark visitor allocates %d bytes more than the pass without one; want at most %d", grown, 4<<10)
 	}
 
-	// The approval carry reads the blocks it re-renders off the layout, and sums the splice over
-	// the splice's own bytes: the sum holds no markdown of its own, so it allocates the whole
-	// document less than splicing and summing that markdown does (the plan's section 6).
+	// The approval-carry helpers select block records from the layout. SpliceSum hashes the
+	// splice's bytes without returning a markdown string, saving that string's allocation
+	// compared with AgentSplice followed by hashing.
 	askAttributeBlocks := headPrimitive[func(layout *Layout, names []string) ([]int, bool)](t, probe, "AskAttributeBlocks")
 	markedCheckBlocks := headPrimitive[func(layout *Layout) []int](t, probe, "MarkedCheckBlocks")
 	spliceSum := headPrimitive[func(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string)](t, probe, "SpliceSum")

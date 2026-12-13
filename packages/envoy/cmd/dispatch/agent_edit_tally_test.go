@@ -21,9 +21,8 @@ import (
 )
 
 // `envoy-dispatch agent-edit-share --tally` reads the `dispatch: agent edit` lines of the serving
-// pods on stdin, keeps of each only its `path` and its `whole_causes`, and prints what
-// `c-production` counts: the
-// agent edits, the edits by `path`, the edits by each cause of a whole render - an edit whose
+// pods on stdin, retaining path and whole_causes. It prints the agent edits, the edits by path,
+// the edits by each whole-render cause - an edit whose
 // line names two causes counted once under each - and the share with the cause `verbatim text`,
 // whose denominator counts each edit once. It opens no database and prints nothing else:
 //
@@ -84,9 +83,7 @@ func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
 
 	lines := written.Lines(`msg="dispatch: agent edit"`)
 	code, out := runAgentEditShare(t, nil, lines, "--tally")
-	// The first assertion: the subcommand's exit status. The base knows no `agent-edit-share`
-	// and answers 2 with its unknown-subcommand message, and its server writes no `dispatch:
-	// agent edit` line for the tally to read.
+	// Check the command status before reading its tally output.
 	if code != 0 {
 		failAsExpectedAtBase(t, editCostCheck, "TestTheAgentEditTallyCountsEachPathAndCause/the tally's exit status",
 			"the tally over %d lines exited %d, want 0:\n%s\n%s", strings.Count(lines, "\n"), code, lines, out)

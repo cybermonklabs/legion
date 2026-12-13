@@ -12,9 +12,8 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
-// difflibUnifiedDiff is the diff wholeUnifiedDiff must equal byte for byte: the one
-// github.com/pmezard/go-difflib writes, cut into lines and called as wholeUnifiedDiff called it
-// before it held the port (unifiedDiffOf).
+// difflibUnifiedDiff is go-difflib's output for the same two texts, split into lines.
+// wholeUnifiedDiff must equal it byte for byte.
 func difflibUnifiedDiff(t testing.TB, previous, current string) string {
 	t.Helper()
 	previousLines := []string{}

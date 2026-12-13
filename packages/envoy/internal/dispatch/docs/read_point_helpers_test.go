@@ -6,9 +6,8 @@ package docs
 // read it, with the write's own updates applied, built by the test out of the document the row's
 // write met, so no row takes its expectation from the path it measures.
 //
-// Nothing here names a symbol only the head has: a row that reaches a head-only hook goes through
-// callServiceHookForTest (edit_cost_helpers_test.go), and the hooks the read-point tests ask of
-// the head are listed in read_point_test.go's own doc comment.
+// callServiceHookForTest discovers optional hooks by reflection, so copied test source compiles
+// in job.sh's comparison checkout. read_point_test.go documents the required hook contracts.
 
 import (
 	"context"
@@ -62,8 +61,8 @@ func readPointService(t *testing.T, markdown string) (*Service, string) {
 	return service, artifactID
 }
 
-// readPointWarmService is readPointService with the document's room loaded, as a browser holding
-// the document leaves it: a write to it forks the room (warmFork) rather than the store.
+// readPointWarmService loads readPointService's document room so warmPoint, not coldFork,
+// supplies the write's read point.
 func readPointWarmService(t *testing.T, markdown string) (*Service, string) {
 	t.Helper()
 	service, artifactID := readPointService(t, markdown)
@@ -190,15 +189,12 @@ func readPointWriteUpdates(t *testing.T, ctx context.Context, artifactID string)
 	return updates
 }
 
-// errTookTheOperation is what a row's write answers where the tree took the later operation the
-// head releases. It rolls the transaction back, so a base run of a new-behaviour row leaves
-// nothing of the write committed before it fails through the marker.
+// errTookTheOperation rolls back a row when a later operation was unexpectedly accepted,
+// leaving no committed write before the test fails through its expected-failure marker.
 var errTookTheOperation = errors.New("the write's later operation was taken")
 
-// readPointRequireReleased fails the test unless err is the release a later operation over a
-// block changed since the read point answers: errForkReleased, which errors.Is
-// ErrServiceUnavailable, the 503 the route serves. Where the tree took the operation instead -
-// the base, which commits it on its fork - it fails through the marker, naming check and row.
+// readPointRequireReleased requires errForkReleased, matching ErrServiceUnavailable and the
+// route's 503. Unexpected acceptance fails through the named comparison marker.
 func readPointRequireReleased(t *testing.T, check, row string, err error) {
 	t.Helper()
 	if errors.Is(err, errTookTheOperation) {
@@ -403,7 +399,7 @@ const readPointCollidingText = "The browser's words just before the write's firs
 // readPointCollidingCommit lands, just before the open write's first operation, a commit authored
 // by the write's own client: in the room for a warm write, and in the store for a cold one. The
 // write's read point then stands on a state whose history already holds its client, which its
-// read rotates (warmFork, buildFork), as docs/fork_client_id_test.go holds for a fork.
+// first speculation rotates (speculateOperation), as fork_client_id_test.go checks too.
 func readPointCollidingCommit(t *testing.T, service *Service, artifactID string, client crdt.ClientID, cold bool) {
 	t.Helper()
 	state := readPointRoomState

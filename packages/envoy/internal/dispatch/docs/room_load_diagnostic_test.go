@@ -238,8 +238,8 @@ type roomLoadReach struct {
 	DecodedBytes  int   `json:"decoded_bytes"`
 }
 
-// roomLoadCaseReport is one case as ROOM_LOAD_SMOKE_OUT records it. Response is what a comparison
-// of the base's and the candidate's reports compares.
+// roomLoadCaseReport is one case written to ROOM_LOAD_SMOKE_OUT. Response holds the
+// caller-visible result for cross-build report comparisons.
 type roomLoadCaseReport struct {
 	Name          string                `json:"name"`
 	Callback      string                `json:"callback"`

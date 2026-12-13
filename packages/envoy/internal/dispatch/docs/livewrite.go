@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// liveWrite is one transaction's writes to one live document. They run on a fork of the room's
-// document and are appended inside the transaction; the room applies and broadcasts them only
-// once the transaction has committed (Ledger.Commit). A transaction that does not commit leaves
-// the room, and every browser connected to it, as they were (Ledger.Discard).
+// liveWrite is one transaction's writes to one document. Each operation speculates on the room
+// or a private stored state and appends its update inside the transaction. Ledger.Commit applies
+// and broadcasts those updates only after commit; Ledger.Discard leaves the room and browsers
+// unchanged.
 //
 // While a liveWrite is open it holds its room's writer slot, so another transaction's joined
 // operation on the same document waits for this one to be published or discarded before it
@@ -91,8 +91,8 @@ type liveWrite struct {
 	// point is the room the transaction's read of the document found, at an exact commit position
 	// (Service.readPoint): its cursor, the durable version the fork's basis stands at, which
 	// gates each append of the write (heldThrough), and seq, the room's updates the fork holds,
-	// which the write stores ahead of its own (Ledger.flushThrough). The fork never takes in what the
-	// room commits after that read (forkLive). A cold fork has the zero point: no room behind it,
+	// which the write stores ahead of its own (Ledger.flushThrough). The write's state excludes
+	// room commits after that read (readFork). A cold write has the zero point: no room behind it,
 	// no update to store, and no cursor to gate its appends (coldFork, appendingCursor). forkSeq
 	// is the room's credit sequence just before the read: each in-flight credit observed by then
 	// is for a change the fork holds. forkHold is which durable updates that room instance held
@@ -105,8 +105,8 @@ type liveWrite struct {
 	cold     bool
 	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
 	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
-	// transaction reads still holds the replaced history until it commits, so a fork built again
-	// (rebuildFork) starts from an empty document, not from the store.
+	// transaction reads still holds the replaced history until it commits, so writeStoredState
+	// starts from an empty document, not from the store.
 	rebuilt   bool
 	rebuiltAt int
 	updates   [][]byte
@@ -229,8 +229,8 @@ type liveWrite struct {
 	lostVerdict bool
 	done        chan struct{}
 	finished    bool
-	// What one agent edit of this write cost, which its publish logs (logAgentEdit, the plan's
-	// H13): agentEdit says a batch of an agent's edit changed the document on this write
+	// What one agent edit of this write cost, which its publish logs (logAgentEdit):
+	// agentEdit says a batch of an agent's edit changed the document on this write
 	// (noteAgentEdit), and the counts below are that edit's, taken from its start
 	// (startAgentEdit). wholeWork counts the whole reads and whole renders of the document the
 	// edit made, at the very places the block-work recorder counts `whole`
@@ -274,17 +274,15 @@ type liveWrite struct {
 	// storedState is the write's read point with its own updates applied, built once from the
 	// store, the room's updates its transaction stored or the room still holds queued, the work
 	// the room held parked at the read point and the write's updates (Service.writeStoredState).
-	// A later operation runs on it where the room has committed since the read point, which is
-	// the state the base's fork held; it is nil while the write's operations still run on the
-	// room's own document.
+	// A later operation runs on it where the room has committed since the read point.
+	// It is nil while the write's operations still run on the room's own document.
 	storedState *crdt.Doc
 	// storedStateCause names the commit kinds that sent this write to its stored state.
 	storedStateCause string
 	// replayed is where the write's last abandon rebuild stands in updates: the updates before
-	// it are applied to the write's stored state with the default apply, which retries the
-	// pending work as the base's rebuildFork replayed them, and the rest with the parked work
-	// left as it was (applyWriteUpdates). It is 0 for a write no operation of which abandoned,
-	// whose updates are all applied as the base's fork held them (liveOperation.abandon).
+	// it use the default apply and retry pending work; later updates leave parked work as
+	// their local operations left it (applyWriteUpdates). It is 0 when no operation abandoned,
+	// so every update then preserves its pending work (liveOperation.abandon).
 	replayed int
 	// spec is what the speculation of the write's latest recorded operation read of the state it
 	// left (speculation): the state vector of the read point with the write's own updates, which
@@ -297,11 +295,10 @@ type liveWrite struct {
 	noRenderingCause string
 }
 
-// forkReadMark is what a warm fork read found of the room it copied (forkPoint): the room instance
-// (its roomCursor), the commit position the copy holds, and whether the room held no pending
-// delete range there, read on the copy itself, which carries the room's pending queue. The zero
-// mark, a cold fork's, vouches for nothing. The room's commit note takes a write's rendering only
-// against a mark of its own instance (roomRendering.publishedOn).
+// forkReadMark records a room read's instance, commit position and whether it held no pending
+// delete range. warmPoint captures the instance and position; speculateOperation reads the
+// pending-range flag inside the first speculation at that point. The zero mark, used by a cold
+// write, vouches for no room. roomRendering.publishedOn accepts only its own instance's mark.
 type forkReadMark struct {
 	roomPoint
 	noPendingDeletes bool
@@ -1022,37 +1019,30 @@ func (w *liveWrite) takeBatchResult(tree *pmdoc.Node) batchResult {
 // the transaction's operations alone. What makes each reuse of a rendering exact (applyLive) is
 // that it describes that state, so an operation that changed the document and was not recorded
 // takes the rendering with it: the next operation renders, or takes a rendering vouched for
-// afresh. A write can outlive its transaction by a long way: whatever holds the transaction's
-// context holds its ledger and so the write, and a pooled pgx connection keeps the context of
-// the queries it last served. Kept, a heavy document's tree stayed resident after the edit that
-// built them had answered, beside the document's room.
+// afresh. A write can outlive its transaction: its context holds the ledger, and a pooled pgx
+// connection retains the context of the queries it last served. Dropping the rendering prevents
+// that retained context from keeping a heavy document tree beside the room.
 func (w *liveWrite) releaseFork() {
 	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree = nil, "", nil, nil, nil
 }
 
-// abandoned records that one of this write's operations abandoned its change exactly where the
-// base's operation would have abandoned its fork (liveOperation.abandon), which the base answers
-// by rebuilding the fork (rebuildFork).
+// abandoned records where liveOperation.abandon left an unrecorded change.
 //
-// A write that has recorded no update takes a fresh read point at its next operation, as the
-// base's forkLive reads the document afresh where the transaction has appended nothing: the read
-// point it took, and everything only a read of it could say, go, and the next operation reads the
-// room or the store again (readFork). A write that has recorded updates keeps them and records
-// the boundary this abandon stands at: from the next operation on it runs on its stored state,
-// which is what the base's rebuilt fork holds - the updates before the boundary replayed with
-// the apply that retries the pending work, the rest as the write's own local operations left
-// them, under the client that replay takes (writeStoredState, applyWriteUpdates). A stored state
-// built before this abandon described the boundary before it, so it is built again.
+// A write with no recorded update discards its read point and everything learned only from
+// that point, so its next operation reads the room or store afresh (readFork). A write with
+// recorded updates keeps them and records the abandon boundary. Its next operation runs on
+// writeStoredState: updates before the boundary retry pending work, and later updates preserve
+// what their local operations left, under the client the replay takes (applyWriteUpdates).
+// Any stored state built before this boundary is discarded and built again.
 //
 // The rendering the write holds of its recorded state stands or goes by what the read point held
 // parked and by whether the change panicked: where the read point held pending work, the replay
 // of the updates before the boundary retries it and can change what those updates leave, and a
 // panicked change can have left the state holding a change no update carries (abandon), so
-// nothing vouches for a rendering of the state the rebuild makes - the base's rebuilt fork
-// carries none either (write.forkMarkdown = nil) - and the rendering, the read point's own and
-// the write's offsets go, which makes the next operation render the rebuilt state whole with a
-// cause of its own (wholeCauseAbandonReplay). Otherwise the replay rebuilds exactly the state
-// that rendering describes, and it stands.
+// nothing vouches for the rebuilt state's rendering. The write drops that rendering,
+// its read-point rendering and offsets, so the next operation renders the rebuilt state whole
+// with wholeCauseAbandonReplay. Otherwise replay rebuilds the state the held rendering
+// describes, and that rendering stands.
 func (w *liveWrite) abandoned(panicked bool) {
 	if len(w.updates) == 0 {
 		w.opened, w.pointInside = false, false
@@ -1210,7 +1200,7 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 //
 // It publishes only into a room this process holds, resident or loading (roomHeld): a write to a
 // document no room holds here - a cold write (coldFork) - loads none, which would hold the
-// document in memory with no reader in it (audit finding 11). Its committed rows reach whatever
+// document in memory with no reader in it. Its committed rows reach whatever
 // room loads next, from the store, and every other process's room through its catch-up
 // (roomCatchUps). The settlement the room's update observer would have armed for the published
 // update is armed here instead (scheduleSettle; the write's slot defers it to finishLiveWrite), so
@@ -1410,8 +1400,7 @@ func (w *liveWrite) wholeCause() string {
 // loadCause marks the whole work of a cold write's load - the read of the document it decoded
 // from the store and the render of that same document - which a caller doing one of the two
 // names it with (wholeRenderAt). The load is one row of its own (countWholeLoad), so work this
-// marks is counted there and not again. A warm write's fork was copied from a room and loaded
-// nothing.
+// marks is counted there and not again. A warm write speculates on the room and loads nothing.
 func (w *liveWrite) loadCause() string {
 	if w.cold {
 		return "load"
@@ -1419,11 +1408,10 @@ func (w *liveWrite) loadCause() string {
 	return ""
 }
 
-// logAgentEdit writes the one Info line a committed agent edit leaves (the plan's H13): the room
-// it edited, whether a room of this process held the document at its read point, the path it
-// took, the whole reads and renders it made with the cause of each, and the trees it read off
-// its fork. It carries no text of the document. A write that made no agent edit logs nothing,
-// and a write logs one line however many times its publish is called.
+// logAgentEdit writes one Info line for a committed agent edit: the room it edited, whether this
+// process held the document at its read point, the path taken, the whole reads and renders
+// with their causes, and the reads of the write's state. It carries no document text.
+// A write that made no agent edit logs nothing, and repeated publish calls log no second line.
 func (s *Service) logAgentEdit(write *liveWrite) {
 	if !write.agentEdit {
 		return

@@ -264,11 +264,8 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 		browser.Add(1)
 		go func() {
 			defer browser.Done()
-			// Long enough for the transaction's first forkLive to be inside its first encoding
-			// of the room, short enough to be well before the version snapshot.
-			// Walk the delete across the window in which the transaction's first forkLive
-			// takes the owner row and then encodes the room, so it is queued on the
-			// document's mutex while that encoding runs.
+			// Vary the delay across the write's initial read and first speculation, before
+			// its version snapshot. The browser's deletion competes for the document mutex.
 			time.Sleep(time.Duration(200+(round%160)*50) * time.Microsecond)
 			_ = service.srv.Apply(context.Background(), artifactID,
 				func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {

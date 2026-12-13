@@ -840,7 +840,7 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	// Two appends task A's room takes fold into its loaded head; an uncredited append of its own,
 	// which records no pending author, breaks the run, so carol's after it is held one by one.
 	// The room stands at the head throughout - it took every one of these appends - so the upload
-	// below is made on the room (forkLive) rather than on the stored document.
+	// below is made on the room (readFork, warmPoint) rather than on the stored document.
 	appendCreditedTo(t, taskA, artifactID, creditOf(nil), instance)
 	appendCreditedTo(t, taskA, artifactID, creditOf(&alice, alice), instance)
 	appendCreditedTo(t, taskA, artifactID, nil, instance)

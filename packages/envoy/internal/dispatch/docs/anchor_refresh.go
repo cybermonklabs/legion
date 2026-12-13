@@ -278,11 +278,9 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 // tree answers it wherever the caller holds the document whole, which is every refresh outside
 // an agent edit's write. An agent edit's batch runs on a sparse document - every top-level block
 // it never read is a stand-in holding none of that block's content (pmdoc.StandIn) - and a walk
-// of that tree would find a mark in no untouched block and orphan it. The keys are read before
-// the speculation this opens (openAnchoredMarks, under the owner's lock the write holds, so the
-// set is the one the base reads), and the answer comes from one streamed pass over the write's
-// own state instead (streamAnchorMarks), at a cost in proportion to the anchored text and with
-// no block read.
+// of that tree would miss every untouched mark and orphan it. openAnchoredMarks reads the keys
+// under the owner's lock before this speculation. streamAnchorMarks then answers them from
+// one streamed pass over the write's state, retaining anchored text but reading no block.
 func (s *Service) anchorMarks(ctx context.Context, artifactID string, tree *pmdoc.Node, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
 	if len(keys) == 0 {
 		// Nothing runs where no anchor is open, whatever tree the caller holds.

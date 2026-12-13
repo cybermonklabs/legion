@@ -131,7 +131,7 @@ func (l *Layout) followerOf(index int) int {
 
 // declinesAt reports whether block, the top-level block index of l's document as written, which
 // the writer rule marks, declines an agent edit's splice under the narrowed rule: a later
-// front-matter node always (P7's own rule, whose `---` reads as a rule there), and any other block
+// front-matter node always (its `---` parses as a rule there), and any other block
 // where pairDeclines says so of its rendering, read from markdown, l's rendering, with its
 // follower (followerOf) and keys, the keys of the labels the document's blocks' parses define.
 func (l *Layout) declinesAt(block *Node, markdown []byte, index int, keys FootnoteLabelKeys) bool {

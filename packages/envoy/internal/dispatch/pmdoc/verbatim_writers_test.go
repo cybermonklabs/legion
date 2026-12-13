@@ -1,17 +1,14 @@
 package pmdoc
 
-// The writers behind P7's flag (verbatim_text.go).
+// The writers behind VerbatimTextCause (verbatim_text.go).
 // VerbatimTextCause answers one cause for a block holding text the renderer writes as it stands;
 // VerbatimTextWriters names which writers that block holds, which the measurement's diagnostic
 // counts the flagged states of a window by (`envoy-dispatch agent-edit-share`).
 //
-// This is a head-only test: VerbatimTextWriters is the head's, so the file compiles at the base
-// and the test fails there naming the probe method it cannot find (section 3's rule, the
-// round-93 decision). It reaches both functions through the edit-cost probe, found by
-// reflection (editCostProbe, headPrimitive, edit_cost_probe_test.go), and names no head-only
-// symbol.
+// Tests require the writer methods through headPrimitive. Reflection keeps the source
+// compilable in the Job's comparison checkout; missing required methods fail by name.
 //
-// The contract this test holds the head to, beside the ones edit_cost_probe_test.go lists:
+// The probe contract, beside blockPrimitives in edit_cost_probe_test.go:
 //
 //   - VerbatimTextWriters(block *Node, first bool) []string: the writers block holds, each named
 //     once and in the order of verbatimWritersContract below, and empty for a block holding none,
@@ -23,8 +20,7 @@ import (
 	"testing"
 )
 
-// verbatimWritersContract are the names VerbatimTextWriters answers, in the order it answers
-// them, which is the order R1's seventh case names the writers in.
+// verbatimWritersContract lists the writer names in their required diagnostic order.
 var verbatimWritersContract = []string{
 	"first front matter", "later front matter", "inline html",
 	"attribute written as it stands", "code span across lines",
@@ -42,10 +38,8 @@ var verbatimWriterOfField = map[verbatimField]string{
 	{owner: "inlineCode"}:                        "code span across lines",
 }
 
-// The writers of a block are named exactly where the cause flags it, each once and in the
-// contract's order, over every block of the corpus and over every shape the inventory of P7's
-// seventh case writes (TestEveryVerbatimWriterIsFlagged's own shapes). This is a head-only test:
-// at the base it fails naming the probe method the head holds and the base does not.
+// Every flagged block names its writers once and in contract order, over the corpus and
+// TestEveryVerbatimWriterIsFlagged's inventory shapes. The probe's writer methods are required.
 func TestVerbatimTextWritersNameWhatTheCauseFlags(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)

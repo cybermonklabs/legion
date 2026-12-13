@@ -45,7 +45,7 @@ func walk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 
 func walkNode(node *Node, path []int, pos int, sizes []int32, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
 	end := pos + int(sizes[index])
-	// The root's path is nil, as it was before paths shared their backing storage.
+	// The root's path is nil.
 	visitedPath := path
 	if len(visitedPath) == 0 {
 		visitedPath = nil

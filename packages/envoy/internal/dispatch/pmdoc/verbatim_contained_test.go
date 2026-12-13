@@ -8,12 +8,11 @@ package pmdoc
 // or changes how the following block reads. The document's last block has no follower and is read
 // by itself.
 //
-// These are head-only tests: the narrowed rule is a function only the head has, so the file
-// compiles at the base and each test fails there naming the probe method it cannot find (section
-// 3's rule). They reach the rule through the edit-cost probe, found by reflection
-// (editCostProbe, headPrimitive, edit_cost_probe_test.go), and name no head-only symbol.
+// These tests require the contained-verbatim probe methods through headPrimitive.
+// Reflection keeps their source compilable in the Job's comparison checkout; a missing required
+// method fails by name.
 //
-// The contract these tests hold the head to, beside the ones edit_cost_probe_test.go lists:
+// The probe contract, beside blockPrimitives in edit_cost_probe_test.go:
 //
 //   - NarrowedVerbatimBlocks(tree *Node) ([]int, bool, error): the top-level blocks of tree the
 //     narrowed flag marks, ascending, which are the blocks its layout flags; whether the labels

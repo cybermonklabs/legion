@@ -4,7 +4,7 @@ Go binary serving the Dispatch dashboard and API.
 People sign in through a Cognito sign-in pool or with Google directly, where the `DISPATCH_SIGNIN_*` settings configure one, and are named by lowercase email;
 the web app's GitHub reads go to GitHub as the GitHub App.
 Dispatch keeps application state in Postgres.
-Its subcommands (`census`, `settings`, `routes`, `openapi`, `operating-limits`, `mounted-paths`, `rebuild-refs`, `backfill-files` and others) are the `subcommands` table in `cmd/dispatch/subcommands.go`, and an argument it does not know is refused with every one named.
+Its subcommands (`census`, `settings`, `routes`, `openapi`, `operating-limits`, `mounted-paths`, `rebuild-refs`, `backfill-files`, `agent-edit-share` and others) are the `subcommands` table in `cmd/dispatch/subcommands.go`, and an argument it does not know is refused with every one named.
 See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -2676,7 +2676,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` and `agent-edit-share` read, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
   The production deployment runs one of them as a Job from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and it writes no owner's row.
   No deployment step runs `census`; its no-flag form exits 2 (Migration guardrails, below), and `census --store` is the graph store census.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
@@ -6188,6 +6188,22 @@ So exit 0 always means the check compared something.
 `packages/envoy/loadtest/browsertype` is the browser side of a load test this check judges:
 it connects peers to documents' rooms as people, each named in the server's identity header (`-identity-header`, `X-Dispatch-User` by default, on a server run with `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, since a room admits no agent token), and types inside existing paragraphs at a set rate (`browsertype -h` lists its flags).
 A paragraph whose text holds a `-protect` value (repeatable) is never edited, so the text a load generator's own writes quote stays as it wrote it.
+
+## Agent-edit share
+
+`envoy-dispatch agent-edit-share --from <RFC 3339 time> --hours <n>` reads request-log lines from stdin and the document histories in `DATABASE_URL`.
+It opens one database connection, reads each document in read-only repeatable-read transactions, runs no migration and writes no stored data.
+Use a read-only login and a read replica when scanning production histories.
+The command prints aggregate counts, shares and a verdict, never document text, document ids, request paths or callers.
+
+The verdict uses the share of edits whose possible document states contain verbatim text that does not read back at its place.
+It reports a low share counting definite cases and a high share adding uncertain cases, plus the share classified from each document's current stored tree.
+Exit 0 means the high share and current-tree share are at most 10%; exit 1 means the low share or current-tree share is above 10%; exit 3 means the result is inconclusive or a write line exceeded the keyed-write duration bound; exit 2 means the command could not run.
+Folded footnote labels have a separate bracket and warning, not part of this verdict.
+
+`--print-filter`, with the same window flags, prints the `gcloud logging read` filter without reading stdin or opening a database.
+`envoy-dispatch agent-edit-share --tally` instead counts `dispatch: agent edit` lines from stdin, reporting warm/cold paths, whole-render causes and the share naming `verbatim text`.
+The tally takes no window flags and opens no database.
 
 ## Reference graph
 

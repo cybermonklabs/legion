@@ -17,14 +17,9 @@ import (
 // refusal arms, as a driver error out of a COMMIT reaches none, so the route answers it a server
 // error - 500 or above, never a 4xx - and commits nothing.
 //
-// The commit is failed through the seam the pool has for it: the request's context carries a
-// store.WithBeforeCommit step (store/pool.go:1164-1171), which trackedTx.Commit runs inside the
-// transaction just before the COMMIT and whose error rolls that transaction back and comes back
-// out of Commit (store/pool.go:1192-1201). The step fails the one transaction that holds the
-// edit's own version, so every other transaction of the request - the people the identity layer
-// records, a read of its own - commits as it would.
-//
-// It is a parity test, run in both trees: the premise it holds is the base's.
+// store.WithBeforeCommit runs the injected failure inside trackedTx.Commit immediately before
+// COMMIT, rolling the transaction back and returning that error. It targets only the transaction
+// holding the edit's version; identity bookkeeping and other request reads commit normally.
 func TestACommitErrorAnswersAServerError(t *testing.T) {
 	t.Parallel()
 	// An hour's settlement delay keeps the document closer away from the version count below: a

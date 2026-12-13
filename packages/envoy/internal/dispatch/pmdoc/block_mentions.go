@@ -23,12 +23,10 @@ import (
 // (frontMatterEnd). A block-local scan stands where the document's scan stands by reading the line
 // that opened each of those before the block's own bytes.
 //
-// The plan has the layout keep each block's located mention candidates as well. It cannot here: a
-// candidate is located against the server's origins (text.Origins), which RenderWithLayout is not
-// given and a Layout, never modified once made, cannot be given later, and text exports no way to
-// turn a raw reference into the Ref its own scan makes of it. So the layout keeps the state a
-// block-local scan starts from, and Layout.Mentions locates each block's candidates from the
-// block's own bytes, reading no block twice and no byte of a block it is not asked for.
+// Located mention candidates depend on the server's origins (text.Origins), which
+// RenderWithLayout does not receive. A Layout is immutable once recorded, so it retains only
+// the state a block-local scan starts from. Layout.Mentions locates each block's candidates
+// from that block's bytes using the caller's origins, reading no block twice.
 
 // blockFence is a fenced code block open where a top-level block begins: the character its
 // opening line was written with and how many of them it held, which is what a later line must
@@ -319,8 +317,8 @@ func (l *Layout) QuestionBlocks() []QuestionBlock {
 // block alone from the state the render recorded at the block's start, with their offsets in the
 // document, in document order. The resolver is asked by each block's scan for what that block
 // holds, which is at most what one scan of the whole markdown asks it for, and every error of its
-// is returned. A layout that was not recorded with this markdown reads it whole, as Layout.Measure
-// measures it whole.
+// is returned. A nil or empty layout, or markdown shorter than its recorded blocks, is scanned
+// whole. Otherwise the caller must supply the rendering this layout describes.
 func (l *Layout) Mentions(markdown string, origins text.Origins, resolver mentions.Resolver) ([]text.Located, error) {
 	if l == nil || len(l.ends) == 0 || int(l.ends[len(l.ends)-1]) > len(markdown) {
 		return mentions.Mentions(markdown, origins, resolver)

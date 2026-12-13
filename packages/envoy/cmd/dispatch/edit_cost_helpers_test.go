@@ -14,40 +14,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// The helpers the edit-cost tests of this package share: the marker a test of new behaviour
-// fails with at the base, the run of
-// `envoy-dispatch agent-edit-share` through runSubcommand over the lines it reads on stdin, and
-// the writer of one `dispatch: request` line in the form internal/dispatch/accesslog writes it.
-//
-// Each of section 18's tests of the command reaches it through runSubcommand (subcommands.go), a
-// seam the base has, so every one of them compiles and runs in both trees. The first assertion of
-// each is the subcommand's exit status: the base answers 2 and the unknown-subcommand message for
-// `agent-edit-share`, and the test fails there through failAsExpectedAtBase, which prints the
-// EDITCOST-EXPECTED marker the verification Job's verdict reads to tell that expected failure
-// from any other. No assertion of the command's output runs before it.
+// The edit-cost helpers run agent-edit-share through runSubcommand, supply request-log lines
+// on stdin and print named expected-failure markers for the Job's comparison runs.
+// Each command test checks its exit status before reading output, so an unavailable command
+// fails at that named assertion instead of an unrelated output comparison.
 //
 // The command reads its lines on stdin, which runSubcommand does not hand it: a subcommand gets
 // its arguments, the settings and the two writers, and nothing else (subcommands.go). So a run
 // points the process's own stdin at a file of the lines and puts it back afterwards, which is why
 // these tests are not parallel.
 
-// editCostCheck is the check of Verification document v19 these tests measure, as the marker
-// names it.
+// editCostCheck names this check in the EDITCOST-EXPECTED marker read by the verdict program.
 const editCostCheck = "c-edit-cost"
 
-// failAsExpectedAtBase is the one way a test of new behaviour in this package fails on the
-// assertion the base fails on: its message carries the marker `EDITCOST-EXPECTED <check> <row>`,
-// which the verification Job's verdict reads. check names the check the test makes and row the
-// test and the row that failed.
+// failAsExpectedAtBase fails the row with `EDITCOST-EXPECTED <check> <row>`, allowing
+// scripts/edit-cost-job/verdict to distinguish its expected failure from other failures.
 func failAsExpectedAtBase(tb testing.TB, check, row, format string, args ...any) {
 	tb.Helper()
 	tb.Fatalf("EDITCOST-EXPECTED %s %s: %s", check, row, fmt.Sprintf(format, args...))
 }
 
 // runAgentEditShare runs `envoy-dispatch agent-edit-share args...` through runSubcommand with
-// lines on stdin, and returns the exit status and everything the run wrote, stdout and stderr
-// together, as the controller's post of the run holds them. The caller's test must not be
-// parallel: stdin is the process's.
+// lines on stdin and returns its status and combined stdout/stderr.
+// The caller must not run in parallel because stdin belongs to the process.
 func runAgentEditShare(t *testing.T, env map[string]string, lines string, args ...string) (int, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "lines")

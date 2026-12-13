@@ -14,11 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// Every commit a room makes inside a live write's window is stored with the class a measure of it
-// on the write's stored prefix gives. The base measures
-// each on the frozen fork the write left its room; the head rebuilds that prefix from the stored
-// rows for each measure and drops it after. Either way the answer is the same, so every row here
-// passes in both trees.
+// Commits made in a live write's window are stored with the class measured against the write's
+// stored prefix. These parity rows compare classes and credit, independently of whether the
+// implementation retains a document or reconstructs it for each measure.
 //
 // Each row reads the classes as TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph
 // and TestStoredOrderRemeasuredClassMovesCreditAndSettlement read them: the stored history's own
@@ -26,12 +24,9 @@ import (
 // not the class its stored prefix measures; the content_changed column of each row the write and
 // its window stored; the credit those classes took (doc_pending_authors); and, where the row says
 // so, the authors the settlement's version names. It asserts nothing on the recorder, on an
-// allocation or on a splice decision: each such assertion of these fixtures is a row of the
-// head-only TestAgentEditsTouchOnlyTheirBlocks.
-//
-// The row the plan gives this test for a publish held past the tail with its prefix folded is
-// TestAWindowClassWhosePrefixWasFoldedStandsAsObserved, in docs/folded_prefix_test.go: its class
-// is not the base's, so it is a test of new behaviour and cannot be a row of this one.
+// allocation or on a splice decision: TestAgentEditsTouchOnlyTheirBlocks checks that work.
+// TestAWindowClassWhosePrefixWasFoldedStandsAsObserved separately checks the fallback when a
+// delayed publish outlives its stored prefix.
 func TestAWindowCommitIsMeasuredOnTheStoredPrefix(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -174,11 +169,10 @@ func aColdRoomLoadingInTheWindow(t *testing.T) {
 	requireCredited(t, service, artifactID, storedOrderBob, false)
 }
 
-// theReviewersSequence is round 33's: paragraphs A to D, the agent deleting A and B, and in the
-// window the browser deleting C and D, then typing into a paragraph the agent deleted, then
-// inserting E and F. Each stored class is the one its stored prefix measures (assertStoredOrder):
-// the browser's second update rewrites the blocks its first passed over, so it changes the
-// stored text too.
+// theReviewersSequence starts with paragraphs A to D: the agent deletes A and B; in the window
+// the browser deletes C and D, types into a deleted paragraph, then inserts E and F.
+// assertStoredOrder checks every class. The browser's second update rewrites blocks the first
+// skipped, so it changes the stored text too.
 func theReviewersSequence(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -235,7 +229,7 @@ func aStoredBrowserParagraphEditedInTheWindow(t *testing.T) {
 // aFlushAfterAForcedCompaction: Bob's window update is held before the store, and every stored
 // row is folded into the newest (PgVersioned.Compact with keep 1) once the write has published
 // and before that flush. The window's classes were measured by the publish, so the fold reaches
-// none of them and the stored class and credit are the base's.
+// none of them; their measured class and credit remain unchanged.
 func aFlushAfterAForcedCompaction(t *testing.T) {
 	service, artifactID, entered, release := heldAppendService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
@@ -261,7 +255,7 @@ func aFlushAfterAForcedCompaction(t *testing.T) {
 
 // theTailRuleInTheWindow: the production tail rule runs between the write's commit and its
 // publish, with Bob's window update already in the room. The write's rows are younger than the
-// tail, so the rule folds nothing of the prefix, and the stored class and credit are the base's.
+// tail, so it preserves the prefix, measured classes and credit.
 func theTailRuleInTheWindow(t *testing.T) {
 	service, artifactID := storedOrderService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
@@ -291,8 +285,8 @@ func theTailRuleInTheWindow(t *testing.T) {
 // aBackfillRowAboveTheWritesRows is the two-transaction shape: a block-id backfill whose
 // transaction began before the agent's write and whose row commits above the write's, so its row
 // is older than the tail while the write's are not. The production tail rule then runs before a
-// prompt publish; its fold point is TestTheTailRuleTouchesNoYoungerRow's, and the stored class
-// and credit here are the base's.
+// prompt publish; TestTheTailRuleTouchesNoYoungerRow checks its fold point.
+// The measured class and credit must be preserved.
 func aBackfillRowAboveTheWritesRows(t *testing.T) {
 	service, artifactID := storedOrderService(t)
 	service.addConnection(artifactID, 1, storedOrderBob)
@@ -343,10 +337,8 @@ func aBackfillRowAboveTheWritesRows(t *testing.T) {
 
 // aTransactionThatOutlastsTheTail holds the agent's write open past compactTail and then commits
 // it, with a prompt publish and the production tail rule run between the commit and that publish.
-// At the base the write's rows take their transaction's start, so they are older than the tail
-// and the rule folds them; at the head they are stamped at the commit and the rule leaves them.
-// Either way the window's class and its credit are the base's: the measure answers the same on
-// the write's own fork and on the prefix it rebuilds.
+// Commit-time stamping keeps its rows younger than the tail. The window's class and credit
+// must match the write's state whether a measure uses retained state or rebuilds the prefix.
 //
 // compactTail is two minutes and no seam shortens it, so this row waits that time for real: it
 // runs for a little over two minutes.
@@ -485,8 +477,8 @@ func anAbandonedOperationInTheWindow(t *testing.T) {
 		}, storedOrderAgent, nil); err != nil {
 			return err
 		}
-		// The second operation is abandoned: its quote is nowhere in the document, which refuses
-		// it after it has changed the write's state (rebuildFork).
+		// Refuse the second operation for its missing quote, then verify that the next
+		// operation retains the first operation's recorded text.
 		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
 			{Op: "replace", Find: "A phrase the document does not hold.", With: "x"},
 		}, storedOrderAgent, nil); err == nil {

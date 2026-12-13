@@ -1,19 +1,11 @@
 package docs
 
-// The rows read_point_test.go's own tests run that need a fixture of their own
-// include the two cold cases that count a catch-up
-// (TestAColdWritesLaterOperationMeetsTheGuardsOfARoomThatOpened, plan line 298 and the Departures,
-// line 636) and the three rows of a write whose operation abandoned
-// (TestAFreshReadFollowsAnAbandonBeforeAnyAppend, plan line 308). Each is written as a row
-// function the test in read_point_test.go runs with t.Run.
+// Extra fixtures for read_point_test.go: cold writes that count a catch-up and operations
+// following an abandon. Each row function is run by its owning test with t.Run.
 //
-// One more head-only method these rows reach by reflection (callServiceHookForTest), beside the
-// ones read_point_test.go's doc comment names:
-//
-//   - LiveWriteReleasesForTest() []byte: the service's count of released live operations by the
-//     cause section 6 names, JSON `{"a counted catch-up": 1}`. A row reads it only after the
-//     release it fails the base on, so a tree that holds no such method is the base, where the
-//     row has already failed.
+// LiveWriteReleasesForTest() []byte reports counts by liveWriteReleaseCauses, for example
+// {"a counted catch-up": 1}. Rows read it only after checking the caller-visible release.
+// Reflection keeps the source compilable where the counter method is unavailable.
 
 import (
 	"context"
@@ -54,9 +46,8 @@ func readPointForeignUpdate(t *testing.T, service *Service, artifactID, phrase, 
 
 // readPointBehindLoadStore answers one load of its room with a history the store has already
 // moved past: the state and the version the row read before the other process's row landed. A
-// room that loads from it during a cold write holds less than the head, which is the second of
-// the two cases where the write stays cold (plan line 636), and the row's catch-up then carries
-// that row into the room. Every other load reads the store.
+// room loading it during a cold write remains behind the durable head; the write stays cold,
+// and the row's catch-up carries the missing update into the room. Other loads read the store.
 type readPointBehindLoadStore struct {
 	VersionedStore
 	room    string
@@ -83,15 +74,10 @@ func (s *readPointBehindLoadStore) Load(ctx context.Context, room string) (persi
 // commit of its room between its two operations, where that catch-up touched the second
 // operation's target (released, with the cause counted) or another block (the write commits).
 //
-// loadsBehind picks the case: false is a resident room the other process's row left behind the
-// stored head, which the base forks the store past (readFork, roomBehindHead, docs/livewrite.go:510-513)
-// and whose catch-up at the head does not bring it to the head; true is a room that loads during
-// the cold write holding less than the head (readPointBehindLoadStore). In both the write reads
-// the store at the head, so the catch-up carries into the room a row the write already read: the
-// release is for a commit of the room, not for a change the write lacks (plan line 636).
-//
-// At the base the write holds the fork it read from the store and no commit of the room reaches
-// it, so the targeted row's second operation is taken: it fails through the marker.
+// loadsBehind selects a resident room missing another process's row, or a room that loads
+// behind during the cold write (readPointBehindLoadStore). Both writes read the current store
+// (readFork, roomBehindHead). The catch-up therefore commits a row the write already holds;
+// a release is caused by the room commit, not by missing state in the write.
 func readPointColdCatchUpRow(t *testing.T, loadsBehind, targeted bool) {
 	t.Parallel()
 	phrase := "Charlie paragraph holds"
@@ -205,9 +191,8 @@ func readPointColdCatchUpRow(t *testing.T, loadsBehind, targeted bool) {
 	}
 }
 
-// readPointCountsRelease fails the test unless the service counted one release under cause, and
-// does nothing in a tree whose service holds no such count, which is the base: a row calls it
-// only after the release it fails the base on.
+// readPointCountsRelease requires one release under cause when the counter hook is available.
+// Rows call it after checking the release itself.
 func readPointCountsRelease(t *testing.T, service *Service, cause string) {
 	t.Helper()
 	values, held := callServiceHookForTest(t, service, "LiveWriteReleasesForTest")
@@ -279,9 +264,8 @@ func readPointHeavyAuthor() model.Actor {
 
 // readPointAbandonDrainedParkRow is the row of TestAFreshReadFollowsAnAbandonBeforeAnyAppend
 // whose abandon rebuild replays a parked delete of paragraph A and whose next operation edits
-// only paragraph B: the stored markdown and the version's token are the base's, which the test
-// replays for itself - the read point's state, the parked delete in it, with the write's recorded
-// updates applied as the rebuild applies them.
+// only paragraph B. The expected markdown and token come from the test's replay of the read
+// point, its parked delete and the recorded updates under the abandon-replay rules.
 func readPointAbandonDrainedParkRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := readPointWarmService(t, readPointProse)
@@ -336,10 +320,8 @@ func readPointAbandonDrainedParkRow(t *testing.T) {
 	if strings.Contains(markdown, inserted) {
 		t.Errorf("the write's version renders\n%s\nwant the text the replay's parked delete took out of it", markdown)
 	}
-	// What the store holds is not the version's text here, and that is the base's answer: the
-	// write's rebuilt fork replayed the parked delete and so dropped the first operation's
-	// words from the state it versioned, while the store takes that operation's update at the
-	// publish and keeps them.
+	// Replay retries the parked delete and removes the first operation's words from the
+	// versioned state. Publishing the original local update preserves them in the store.
 	waitForLandedAppends(t, service, artifactID)
 	stored := storedMarkdown(t, service.store, artifactID)
 	if !strings.Contains(stored, "Bravo paragraph now holds") {
@@ -354,8 +336,7 @@ func readPointAbandonDrainedParkRow(t *testing.T) {
 // readPointAbandonParkedDependencyRow is the row whose browser edit is still parked through the
 // abandon's rebuild - it waits on a clock of the write's client that the first operation never
 // reached - and whose operation after that rebuild records an insertion long enough to supply it:
-// the joined read after that insertion, and the version, leave it parked, as at the base, whose
-// rebuilt fork takes its later operations locally and retries nothing.
+// the joined read and version leave it parked: later local operations retry no pending work.
 func readPointAbandonParkedDependencyRow(t *testing.T) {
 	t.Parallel()
 	const parked = "[the browser's parked words] "
@@ -421,7 +402,7 @@ func readPointAbandonParkedDependencyRow(t *testing.T) {
 // readPointAbandonRotatedClientRow is the row whose abandon replay rotates the write's client ID,
 // with a delete parked for the old author's next clock: the operation after the rebuild inserts
 // text under the new client, which that delete cannot take, and through the publish the insertion
-// survives in the room and in the store, as at the base.
+// survives in the room and in the store.
 func readPointAbandonRotatedClientRow(t *testing.T) {
 	t.Parallel()
 	const inserted = ", with a sentence the write inserted after its rebuild,"

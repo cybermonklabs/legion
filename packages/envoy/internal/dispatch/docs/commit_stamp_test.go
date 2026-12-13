@@ -11,21 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A live write's appended rows carry the time of its commit, not of its transaction's start
-// (`doc_updates.created_at`): this column is written as
-// `clock_timestamp()` by a statement among the last of the write phase's one batch, so
-// compaction's tail rule, which folds only rows older than compactTail by that column
-// (docs/compaction.go:40-51), reads a live write's rows as young for the two minutes after the
-// write rather than after its transaction opened.
+// A live write's doc_updates.created_at records its commit time, not its transaction's start.
+// Ledger.stampAppendedRows queues clock_timestamp() near the end of the write-phase batch,
+// keeping those rows young for foldPointSQL's compaction tail rule.
 //
-// This is a test of new behaviour: at the base every insert into doc_updates takes the column's
-// default, the transaction's start (docs/append_writes.go:171-174,
-// store/migrations/0001_init.up.sql:31-33), so its first row - the bare path - fails there
-// through the EDITCOST-EXPECTED marker, on the row's created_at standing before a
-// clock_timestamp() sampled inside the same batch.
-//
-// The hook it reaches by reflection, which only the head holds (callServiceHookForTest; the
-// contract the head implements):
+// The first assertion compares stored timestamps with a clock sampled inside that same batch,
+// failing through EDITCOST-EXPECTED if an insert's transaction-start default was left unchanged.
+// The optional hook is discovered through callServiceHookForTest:
 //
 //   - SetCommitClockSampleForTest(sample func(time.Time)): makes every live write of this
 //     service queue `select clock_timestamp()` in its write phase's one batch, after
@@ -37,7 +29,7 @@ import (
 //     sample and fails this test.
 func TestALiveWritesRowsAreStampedAtTheCommit(t *testing.T) {
 	t.Parallel()
-	// The bare path first: it is the row this test fails the base on.
+	// Check the bare transaction path before the tracked commit path.
 	stampedRowsAreAtTheCommit(t, "bare path", false)
 	stampedRowsAreAtTheCommit(t, "tracked path", true)
 }
@@ -45,7 +37,7 @@ func TestALiveWritesRowsAreStampedAtTheCommit(t *testing.T) {
 // stampedRowsAreAtTheCommit joins a live write of a document of its own, commits it, and requires
 // every row it appended to be stamped at or after a clock read taken inside the same batch after
 // the batch's other statements. tracked opens the write's transaction with a BeforeCommit step,
-// as a keyed request's transaction is opened (store.WithBeforeCommit, store/pool.go:1186-1201),
+// as a keyed request's transaction is opened (store.WithBeforeCommit),
 // so the stamp is read on a transaction whose COMMIT does more work than a bare one's.
 func stampedRowsAreAtTheCommit(t *testing.T, row string, tracked bool) {
 	t.Helper()
@@ -82,9 +74,8 @@ func stampedRowsAreAtTheCommit(t *testing.T, row string, tracked bool) {
 		t.Fatalf("%s: the agent's edit: %v", row, err)
 	}
 	if !atHead {
-		// The base has no such statement of its own, so the test queues one on the same batch
-		// (Ledger.Queue, docs/ledger.go:234-243): a seam the base has, and the latest moment the
-		// test can read the clock from inside the write phase there.
+		// Without the hook, Ledger.Queue samples the same batch's clock at the latest point
+		// the comparison checkout exposes before COMMIT.
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			b.Queue("sample the commit clock", `select clock_timestamp()`).QueryRow(func(scan pgx.Row) error {
 				return scan.Scan(&sampled)

@@ -1,14 +1,9 @@
 package docs
 
-// The class recorder of the commit classification tests (commit_classification_test.go) has two
-// bodies with one API: this file, the head's, and
-// testdata/child-base/delivery_record_test.go.base, which a run of the head's shared tests on
-// the base tree copies in place of this file. This one records each delivery from the hook every
-// drain hands each entry to (commitHooks.afterClassDelivered), with the entry's commit note, and
-// the class each delivery queued from the hook queueUpdateClass runs (OnClassQueuedForTest). A
-// replay takes no position here (replayTakesAPosition). The room's tree read
-// (classifiedRoom.liveTree) has a body in each file too, since the two trees' Service.liveTree
-// take different arguments.
+// The classification tests use two recorder bodies with one API. This file records deliveries
+// through commitHooks.afterClassDelivered and queued classes through OnClassQueuedForTest.
+// job.sh substitutes testdata/child-base/delivery_record_test.go.base in its comparison checkout,
+// whose drain hooks, replay positions and classifiedRoom.liveTree signature differ.
 
 import (
 	"context"

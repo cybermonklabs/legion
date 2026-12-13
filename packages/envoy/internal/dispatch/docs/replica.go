@@ -370,8 +370,8 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 
 // roomBlock is one top-level child of the room's fragment as the rendering state records it: the
 // child (an element, or a text, which no document inside the schema holds at its top level), its
-// block id ("" for none), and the non-empty ask block ids its tree holds, as pmdoc.WalkAskBlocks
-// reads them.
+// block id ("" for none), and its non-empty credited block ids: each ask, decision and reading
+// visited by pmdoc.WalkCreditedBlocks (askIDsOf).
 type roomBlock struct {
 	node               crdt.SharedType
 	id                 string
@@ -587,8 +587,7 @@ type liveWriteRegistration struct {
 	// process's stored rows (remoteUpdateOrigin), and childrenCaughtUp says the same of the
 	// last commit that changed the fragment's own children. The read point of a cold write that
 	// forked the store past its room already holds what such a commit carries, so a release for
-	// one is counted under its own cause, the plan's "a counted catch-up"
-	// (Service.refuseStoredStateConflict).
+	// one is counted under releaseCountedCatchUp (Service.refuseStoredStateConflict).
 	caughtUp         map[string]struct{}
 	childrenCaughtUp bool
 	// children says a commit changed the fragment's own children - a block inserted, deleted or
@@ -603,10 +602,9 @@ type liveWriteRegistration struct {
 	// Parking takes precedence: a commit can change the margin and park at once
 	// (interleaved_peers_test.go), and what sends a later operation down the stored-state path
 	// there is the parked work a prior's apply could drain, so such a commit is counted parked
-	// and not by what else it changed. "Changed the fragment" is the plan's own word for a
-	// commit that changed anything under the document's fragment, its own children or the text
-	// of one block; the fragment's own children are told apart by children above, which the
-	// guard reads and no counter does.
+	// and not by what else it changed. changedFragment counts any change under the document's
+	// fragment, whether to its children or a block's text. children above distinguishes changes
+	// to the fragment's children for the guard, not for the counters.
 	parked, changedFragment, marginOnly int
 	// unkinded are the commits the note recorded whose kind the drain has not told yet. The
 	// note cannot tell a commit that parked: by the time it runs, its own transaction has
@@ -709,9 +707,8 @@ func (r *roomRendering) recordForLiveWrite(note *commitNote, fragmentChanged, in
 }
 
 // kindForLiveWrite counts the commit at seq on the registration standing, if any, by its kind:
-// parked where the drain's entry carries parked bytes, as the plan's three kinds have it, and
-// otherwise by what its note saw. It is called once per drained entry and does nothing where no
-// write is registered.
+// parked where the drain's entry carries parked bytes, otherwise by what its note saw.
+// It is called once per drained entry and does nothing where no write is registered.
 func (r *roomRendering) kindForLiveWrite(seq uint64, parked bool) {
 	r.registrationMu.Lock()
 	defer r.registrationMu.Unlock()
@@ -1182,6 +1179,10 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
 	r.resident.mu.Unlock()
 }
 
+// renderingWithReaderFlags attaches the blocks' transaction-reader refusal flags and errors to the layout.
+// A nil rendering or one without a layout is returned unchanged.
+// Unchanged refusal records also preserve the original rendering.
+// Otherwise it shallow-copies the rendering and replaces its layout without mutating the shared rendering.
 func renderingWithReaderFlags(rendering *layoutRendering, blocks []roomBlock) *layoutRendering {
 	if rendering == nil || rendering.layout == nil {
 		return rendering
@@ -1250,7 +1251,11 @@ func (r *roomRendering) observe() drainedOutcome {
 	return got
 }
 
-// allClassified only reports true when no drainer holds an unqueued commit.
+// allClassified reports whether every logged commit has reached the classifier.
+// The document's write lock orders logging before readers can observe a commit.
+// A drainer holds deliver while entries removed from the log still await classification.
+// Thus log.Pending is sufficient only while deliver is held.
+// If deliver is busy, this returns false without waiting for the drainer.
 func (r *roomRendering) allClassified() bool {
 	if !r.deliver.TryLock() {
 		return false
@@ -1333,10 +1338,9 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 	return through, after
 }
 
-// pointRead is what a read of the room at an exact commit position (atPoint) knows of the state
-// it copied beyond the state itself: mark, the room instance and that position (forkReadMark), and
-// markdown, the room's rendering of that very state, nil where nothing vouches for one. A live
-// write's fork read keeps both (warmFork).
+// pointRead records a room read at an exact commit position (atPoint): the instance and position
+// in mark, and that state's rendering in markdown, nil when none is vouched for.
+// warmPoint retains both without copying the document.
 type pointRead struct {
 	mark     forkReadMark
 	markdown *string

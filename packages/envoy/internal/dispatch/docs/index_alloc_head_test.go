@@ -1,23 +1,12 @@
 //go:build !race
 
-// The head's own part of what an agent edit's index allocates: every line of
-// index_alloc_test.go's measurement which names a symbol this change adds.
+// Index benchmarks and fixtures that directly name refs.DeriveBlockIndex and the service's
+// version-index helpers. job.sh lists this file in copySkipped because a comparison checkout
+// may lack those symbols or accept only *testing.T in fixture helpers.
 //
-// The Job copies the head's added test files onto the base tree and no production file with them
-// (scripts/edit-cost-job/job.sh, copyAdded), so a copied file that named refs.DeriveBlockIndex,
-// the service's versionLayout, versionBlockIndex, versionHeldTargets or versionMentions, or the
-// head's widened newTestServiceOn and reconcileBlockIndex, would leave the base tree unable to
-// compile - and a base that does not compile is no evidence (the plan's section 10). job.sh
-// therefore copies this file onto no base, and the head alone compiles it:
-//
-//   - BenchmarkAnEditsIndex, which times the pass TestAnEditsIndexAllocatesInProportion measures,
-//     with the fixture it seeds through testing.TB;
-//   - editIndexAllocStand.derive, the stream the benchmark times apart from the pass;
-//   - editIndexLayoutRoomAhead, the layout-sources row that reads the service's version index,
-//     which the init below hands to index_alloc_test.go's editIndexLayoutRoomAheadRow.
-//
-// The race build must not compile this, for the reason index_alloc_test.go gives for its own
-// build tag.
+// The file also checks batched issue resolution with TestAnIndexResolvesAllScannedIssueKeysInOneRead.
+// Its !race tag keeps the allocation measurements free of detector instrumentation, as
+// index_alloc_test.go explains.
 
 package docs
 
@@ -38,8 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// At the head the layout-sources rows of TestAnEditsIndexAllocatesInProportion run the room-ahead
-// row beside the three the base runs too.
+// Add the room-ahead row to the layout-source measurement when this file is linked.
 func init() {
 	editIndexLayoutRoomAheadRow = editIndexLayoutRoomAhead
 }
@@ -115,16 +103,15 @@ func (stand editIndexAllocStand) derive(tb testing.TB, ctx context.Context, tx p
 // iteration runs that pass in a transaction of its own which is rolled back, so each of them
 // does the same work on the same stored rows.
 //
-// Beside ns/op and B/op it reports scan-ms/op: the time of the stream alone (derive), the
-// indexed range scan of the document's document_blocks rows a version write still runs after
-// this change, which the handoff and the pull request body name with its time at 10,000 blocks.
+// Beside ns/op and B/op it reports scan-ms/op, timing the indexed document_blocks range scan
+// separately from the rest of the indexing pass.
 //
 // Each size's document is seeded by the first call of its sub-benchmark and kept for the later
 // ones, outside the timer (b.ResetTimer after it): the framework calls that sub-benchmark again
 // for the iteration count it settles on and once per -count, while seeding and indexing 10,000
 // paragraphs costs far more than the pass measured over them. The fixture's cleanups are held
-// back to the end of that sub-benchmark's last run, as BenchmarkRoomLoad holds its own fixture's
-// (room_load_bench_test.go:45-58, roomLoadFixtureTB). The seeding is the row's own warm set-up -
+// back to the end of that sub-benchmark's last run, as roomLoadFixtureTB does for BenchmarkRoomLoad.
+// The seeding is the row's own warm set-up -
 // newEditIndexFixtureTB, editIndexAllocDocument and editIndexAllocStandOn - so what is timed here
 // is the pass the row measures and no other.
 func BenchmarkAnEditsIndex(b *testing.B) {
@@ -159,10 +146,8 @@ func BenchmarkAnEditsIndex(b *testing.B) {
 	}
 }
 
-// newEditIndexFixtureTB is newEditIndexFixture (index_test.go) for a benchmark, which holds a
-// *testing.B and no *testing.T. It stands here rather than there because the service it makes
-// comes from newTestServiceOn, which takes testing.TB at the head and *testing.T at the base,
-// and index_test.go is copied onto the base tree.
+// newEditIndexFixtureTB is the benchmark form of newEditIndexFixture. It stays in the
+// copySkipped file because comparison checkouts can require *testing.T, not testing.TB.
 func newEditIndexFixtureTB(tb testing.TB) *editIndexFixture {
 	tb.Helper()
 	database := storetest.Open(tb)
@@ -182,9 +167,8 @@ func newEditIndexFixtureTB(tb testing.TB) *editIndexFixture {
 // documentTB is (*editIndexFixture).document (index_test.go) for a benchmark: it seeds one copy
 // of markdown, writes its version 1 as a build with no block index writes it, and leaves that
 // version to the reconciliation, which indexes it whole, so the benchmark's document stands where
-// the row's own documents stand before the edit the stand makes on it. It stands here for the
-// reason newEditIndexFixtureTB does: the reconciliation it drives, reconcileBlockIndex, takes
-// testing.TB at the head and *testing.T at the base.
+// the row's own documents stand before an edit. It shares newEditIndexFixtureTB's copySkipped
+// placement because reconcileBlockIndex can require *testing.T in a comparison checkout.
 func (f *editIndexFixture) documentTB(tb testing.TB, markdown string) string {
 	tb.Helper()
 	f.documents++

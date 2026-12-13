@@ -705,8 +705,7 @@ func (b *BlockIndexing) indexedNodes(index BlockIndex, blocks []model.ArtifactBl
 	long, longest, unaddressable := 0, 0, 0
 	for position, block := range blocks {
 		if !blockIDIndexable(block.ID) {
-			// An id past the key's bound is reported, so the plan can log it; an empty one and
-			// one a Postgres text[] cannot hold are skipped in silence (uniqueBlocks).
+			// Count over-bound ids for the warning; skip empty and unstorable ids silently.
 			if block.ID != "" && text.Storable(block.ID) {
 				long, longest = long+1, max(longest, len(block.ID))
 			}
@@ -2493,8 +2492,7 @@ func indexedBelowSQL(artifact, version string) string {
 
 // blockIDIndexable reports whether the block index can key id: an id a Postgres text[] can hold
 // (text.Storable: valid UTF-8, no NUL) and one a B-tree key of the index can fit
-// (text.MaxBlockIDBytes). One rule decides it for the two readers that ask: uniqueBlocks, over
-// every block of a version's render, and writtenBlockType, over the one id a pointer names.
+// (text.MaxBlockIDBytes). Every block-index reader uses this keyability rule.
 func blockIDIndexable(id string) bool {
 	return id != "" && text.Storable(id) && len(id) <= text.MaxBlockIDBytes
 }
@@ -2525,8 +2523,7 @@ func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, lo
 	seen := make(map[string]struct{}, len(blocks))
 	for _, block := range blocks {
 		if !blockIDIndexable(block.ID) {
-			// An id past the key's bound is reported, so the plan can log it; an empty one and
-			// one a Postgres text[] cannot hold are skipped in silence.
+			// Count over-bound ids for the caller; skip empty and unstorable ids silently.
 			if block.ID != "" && text.Storable(block.ID) {
 				long, longest = long+1, max(longest, len(block.ID))
 			}
@@ -2579,7 +2576,7 @@ func innermostBlocks(nodes versionNodes, starts []int) []int {
 //
 // DeriveBlockIndex makes that comparison as it reads instead. It streams the stored rows in
 // whatever order the database reads them and finds each row's block of the version through a
-// permutation of the version's blocks by id (4 bytes a block, the plan's budget), hashing that
+// permutation of the version's blocks by id (4 bytes a block), hashing that
 // block's own range of the markdown into one reused buffer. What it keeps is what the pass goes
 // on to use: the row of each block whose text the version changed, of each block the store holds
 // no row for and of each whose row names no node, the ids the version no longer holds, the ids
@@ -3071,7 +3068,7 @@ func (s *blockSummer) of(body string) []byte {
 }
 
 // differs reports whether body's sha256 is not the sum state carries, or state names no node:
-// either makes the block one the pass reads (blockState).
+// either makes the block one the pass reads. derivedBlockColumns builds state.
 func (s *blockSummer) differs(body string, state []byte) bool {
 	if len(state) != len(blockSumHex{})+1 || state[len(blockSumHex{})] != '1' {
 		return true
@@ -3102,10 +3099,8 @@ func compareIDBytes[ID string | []byte](id string, stored ID) int {
 // repeated id is kept, in document order, so the merge stands at the first of them as
 // uniqueBlocks does.
 //
-// It is built in order in the buffer the caller hands it, which is empty and holds every block
-// of the version (takeBlockPositions): the plan has every render keep this permutation beside
-// the offsets it writes, and this build's renders do not, so each pass builds it from the blocks
-// it was given, in a buffer the passes share.
+// Each pass builds it from the supplied blocks in an empty, reusable buffer
+// (takeBlockPositions), rather than retaining a permutation on every rendering.
 func blockIDOrder(blocks []model.ArtifactBlock, order []int32) ([]int32, map[string]int, bool) {
 	nodes := true
 	for position, block := range blocks {
@@ -3149,10 +3144,8 @@ func blockIDOrder(blocks []model.ArtifactBlock, order []int32) ([]int32, map[str
 // version's blocks by id and the block each of them sits in - 80 KB over a document of 10,000,
 // which is the whole cost this buffer exists to spare and which the row that measures an edit's
 // index reads as the document's own (docs' TestAnEditsIndexAllocatesInProportion, where a pass
-// over 10,000 blocks collects inside the measured window and a pass over 100 does not). What is
-// held is one buffer of the largest document this process has indexed; the plan holds the
-// permutation and each block's holder per document instead, beside the offsets a render writes,
-// which this build's renders do not keep.
+// over 10,000 blocks collects inside the measured window and a pass over 100 does not).
+// Only the largest returned buffer is retained, shared by successive passes across documents.
 var blockPositions struct {
 	sync.Mutex
 	held []int32

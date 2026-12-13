@@ -20,10 +20,9 @@ import (
 // The block is not validated: a read of the whole document validates the tree it builds
 // (ValidateReadDocument), and an edit validates the blocks it changes (validateNode).
 //
-// The flag is the one the rendering state keeps for each block, from the read that writes it: a
-// block whose text holds content ReadInTransaction refuses - an embed, binary, Any, JSON or a type
-// - sends every write of the document down the base's whole path, since UpdateDocument refuses
-// such a block wherever its scan reaches it.
+// The rendering state retains the refusal flag. Content the transaction reader refuses
+// (embeds, binary, Any, JSON or shared types) requires the edit's whole-document path,
+// because UpdateDocument can encounter that content outside the touched blocks too.
 func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*Node, bool, error) {
 	if txn == nil {
 		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires transaction", ErrSchema)

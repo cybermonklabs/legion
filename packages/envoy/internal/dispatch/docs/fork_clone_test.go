@@ -19,21 +19,13 @@ func describeMarkdown(markdown *string) string {
 	return fmt.Sprintf("a %d-byte rendering: %q", len(*markdown), *markdown)
 }
 
-// forkPoint is live, the room document resident for room, forked for a write whose items client
-// authors (warmFork, rebuildFork): live cloned inside one live-document read (ApplyView.Clone) at
-// an exact commit position, with that position and what the room knows of the state it cloned
-// (atPoint, pointRead), whose mark it completes with whether the room held a pending delete
-// range there (forkReadMark.noPendingDeletes), read on the private fork itself once it is made:
-// the fork carries the room's pending queue, so that read takes no lock of the room's. The drain,
-// what it delivers and what it arms are the read point's.
+// forkPoint is a test helper that clones live at an exact commit position through atPoint
+// and ApplyView.Clone, using forkOptions(client). It returns that position and its pointRead,
+// adding the pending-delete flag read from the private clone's copied queue.
+// The clone preserves encoded state, vector and delete set without encoding/decoding.
 //
-// The clone is the document a decode of the room's state builds - byte for byte in its encoding,
-// its state vector and its delete set (ApplyView.Clone), since nothing encodes or decodes the
-// state - and is built with the options that decode uses (forkOptions), so the two cannot drift.
-//
-// at, when it is not nil, is the point the room must still stand at (rebuildFork): a read that
-// finds the room at another point copies nothing and answers errForkReleased. The caller holds no
-// state lock and is not inside a Yjs transaction on live.
+// A non-nil at requires that position exactly. A mismatch copies nothing and returns
+// errForkReleased. The caller holds no room-state lock and no Yjs transaction on live.
 func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, pointRead, error) {
 	var fork *crdt.Doc
 	point, read, settles, err := s.atPoint(room, live, func(point roomPoint, view *crdt.ApplyView) {

@@ -5,10 +5,8 @@ import (
 	"strconv"
 )
 
-// The test hook of the shadows' departure path (shadow.go): how many window classes this service
-// stored as their rooms' observers recorded
-// them, by the cause each measure took that path for. docs/folded_prefix_test.go reads it by
-// reflection, so no file of that test names a symbol only the head has.
+// This hook reports shadow fallback classes by cause. folded_prefix_test.go discovers it
+// by reflection, allowing job.sh to copy the test into checkouts without this counter.
 
 // ShadowMeasureCausesForTest is how many window classes this service's shadow measures stored
 // through the departure path - the class its room's own update observer recorded, which is what

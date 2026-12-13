@@ -80,10 +80,8 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					t.Fatal("the suggestion left the write no rendering")
 				}
 
-				// The panic is raised inside the operation's own speculation, once its change
-				// has run and before anything else reads what it left
-				// (SetAfterSpeculativeMutationForTest), which is where the base's text observer
-				// panicked in ygo's phase 2.
+				// Panic after the speculative change but before any reader inspects its result
+				// (SetAfterSpeculativeMutationForTest), exercising restoration and abandon.
 				service.SetAfterSpeculativeMutationForTest(func() { panic("the speculation's hook panics after the change") })
 				panicErr := service.applyLiveWriting(ctx, artifactID, reuseAgent, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
 					text := openingTextInTransaction(txn, target)

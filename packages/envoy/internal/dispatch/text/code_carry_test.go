@@ -88,9 +88,8 @@ func insideACodeBlock(ranges []CodeRange, offset int) bool {
 	return false
 }
 
-// CodeAtOffsets reads a body once however many offsets it is asked for, so a block-local scan of
-// one block of a document holding many code blocks costs what one of a document holding one
-// costs: it allocates its answer and nothing else.
+// For top-level fences CodeAtOffsets allocates its answer and sink: two allocations,
+// independent of how many code blocks the body holds. Container state is not exercised here.
 func TestCodeAtOffsetsAllocatesItsAnswerAlone(t *testing.T) {
 	// Not parallel: it measures allocation (testing.AllocsPerRun refuses a parallel test).
 	var body strings.Builder

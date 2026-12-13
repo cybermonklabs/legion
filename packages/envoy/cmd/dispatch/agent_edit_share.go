@@ -71,8 +71,7 @@ var agentEditPathKinds = []string{"warm", "cold"}
 // whole render names on an agent edit's line where its document holds such text.
 const agentEditVerbatimCause = "verbatim text"
 
-// agentEditWriters are the writers of R1's seventh case, in the order the diagnostic counts
-// them: the names pmdoc.VerbatimTextWriters answers, whose doc comment holds what each is.
+// agentEditWriters are the names pmdoc.VerbatimTextWriters returns, in diagnostic order.
 var agentEditWriters = [...]string{
 	"first front matter", "later front matter", "inline html",
 	"attribute written as it stands", "code span across lines",
@@ -82,9 +81,8 @@ var agentEditWriters = [...]string{
 // counts complete tags among (agentEditCompleteHTML).
 const agentEditInlineHTMLWriter = "inline html"
 
-// agentEditResidue is what the measurement cannot see, which the output names after the verdict
-// so the post of a run carries it (the architect's round-86 and round-88 decisions). Each is rare
-// and nothing stored can close it.
+// agentEditResidue lists measurement limits that stored rows cannot resolve.
+// The report prints each limit after its verdict so the counts are read with those limits.
 var agentEditResidue = []string{
 	"a write transaction open longer than 10 minutes 10 seconds whose request's line ran no longer than 10 minutes",
 	"a settlement, which is no request and writes no line of its own",
@@ -92,16 +90,13 @@ var agentEditResidue = []string{
 	"a change one process saw that another process's stored change masked before it was stored",
 }
 
-// agentEditSettlementDuration is what the output says of the longest settlement of the window.
-// No line, counter or row of this build records how long a settlement ran: the settlement's lines
-// name its errors, its shutdown and its resumption alone (docs/service.go:1497-1591, :1935-2326,
-// docs/settlement.go:458, docs/resume.go:49, :117), and no column of the store holds a duration.
-// A build that comes to record one reads it here and posts the longest.
+// agentEditSettlementDuration reports that settlement duration is unavailable.
+// Settlement logs record errors, shutdown and resumption, not elapsed time, and the store
+// has no duration column.
 const agentEditSettlementDuration = "no log of the server records a settlement's duration"
 
-// agentEditShare is `envoy-dispatch agent-edit-share`, the measurement of the share of a day's agent
-// edits whose document held, at the edit, text that the narrowed seventh case of R1 names.
-// The writer-rule counts remain diagnostic beside the narrowed classification.
+// agentEditShare measures the share of a window's agent edits whose document held uncontained
+// verbatim text, classified by agentEditNarrowedFlag. Writer-rule counts remain diagnostic.
 //
 // It reads DATABASE_URL and the access log's lines on stdin, one line per entry, and writes
 // nothing. Of each line it keeps what the measurement counts and no caller (agentedits), and of
@@ -112,10 +107,9 @@ const agentEditSettlementDuration = "no log of the server records a settlement's
 //
 // After every line above it it prints the diagnostic (agentEditDiagnostic): what the stored
 // version markdown and the documents' current states say of the states the fold cannot read,
-// the table of the exact class against that markdown's, and the states it flagged counted by
-// the writer that flags them. The rule the classes stand on is `c-edit-cost`'s (Verification
-// document v30): a state the command reads only as its stored version's markdown is classified
-// by the layout's flag on that markdown's parse, a state with no stored markdown at its cursor
+// the table of the exact class against that markdown's, and states counted by their flagged
+// writers. A state read only as its stored version's markdown is classified
+// by the layout's flag on that markdown's parse; a state with no stored markdown at its cursor
 // stays uncertain, and a markdown class of not flagged counts as flagged for the high share
 // where any state of the exactly classed requests is flagged by its exact class and not by its
 // markdown's, which the table posts.
@@ -123,17 +117,12 @@ const agentEditSettlementDuration = "no log of the server records a settlement's
 // `--from <RFC 3339> --hours <n>` is the window measured. `--print-filter` prints the `gcloud
 // logging read` filter of that window's lines and reads nothing, so the call that pipes it into
 // `gcloud` and the command that reads the lines bound the range once. `--tally` reads the
-// `dispatch: agent edit` lines instead and prints what `c-production` counts.
+// `dispatch: agent edit` lines instead and prints their paths and whole-render causes.
 //
-// Its exit status is the verdict's: 0 `pass`, where the narrowed high share is at most 10% and
-// so is the narrowed share by the documents' current stored trees; 1 `fail`, where the narrowed
-// low share, or that share by the current trees, is above 10% (Verification document v37's
-// `c-edit-cost`: "Where the high share, or the share by the documents' current stored trees,
-// is above 10%, the check fails" -
-// the current trees are exact, so a share above the bound is proven and the verdict fails on it
-// where the high share alone would leave the day inconclusive); 3 `inconclusive`, otherwise and
-// wherever a write line read ran longer than the server's bound on a keyed write; and 2 where it
-// could not run.
+// Exit 0 means the narrowed high share and current-tree share are both at most 10%.
+// Exit 1 means the narrowed low share or current-tree share is above 10%: either proves the
+// bound was exceeded. Exit 3 means the bracket straddles the bound or a write line exceeded
+// the server's keyed-write duration bound. Exit 2 means the command could not run.
 func agentEditShare(ctx context.Context, args []string, databaseURL string, in io.Reader, out io.Writer) int {
 	flags := flag.NewFlagSet(agentEditShareLabel, flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -173,7 +162,7 @@ func agentEditShare(ctx context.Context, args []string, databaseURL string, in i
 		return 2
 	}
 	// One connection, no pool: the read login's limit is two, and every statement reads one
-	// document's rows for one range (pgx.Connect, the plan's section 18).
+	// document's rows for one range (pgx.Connect).
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open the database: %v\n", agentEditShareLabel, err)
@@ -273,8 +262,8 @@ type agentEditRequest struct {
 	states agentEditStates
 	// causes are the causes the request's flagged states hold, each once.
 	causes []string
-	// narrowed is the same reading at the narrowed flag of R1's seventh case, which changes no
-	// class, share or verdict above: it reports the narrower writer rule separately.
+	// narrowed is the contained-verbatim classification. It preserves the separate writer-rule
+	// counts and supplies the request's verdict.
 	narrowed agentEditNarrowed
 }
 
@@ -311,15 +300,12 @@ type agentEditMeasurement struct {
 	requests     []agentEditRequest
 	// currentTrees is the class of each edited document's current stored tree by the writer
 	// rule, one count per document, and currentTreeEdits the window's agent edits counted by
-	// the class of their own document's tree: the share by the documents' current stored
-	// trees, which Verification document v37's `c-edit-cost` reads per edit and the verdict
-	// fails above the bound.
+	// the class of their own document's tree. The report retains both document and edit counts.
 	currentTrees, currentTreeEdits [agentEditClasses]int
 	// diagnostic is what the run's diagnostic counted of the requests whose states left their
 	// class unknown, and of the states behind the requests whose class is exact.
 	diagnostic agentEditDiagnostic
-	// narrowed is what the run counted at the narrowed flag of R1's seventh case, beside every
-	// count above and changing none of them.
+	// narrowed records the contained-verbatim classification independently of the writer counts.
 	narrowed agentEditNarrowedRun
 }
 
@@ -427,12 +413,10 @@ func (m *agentEditMeasurement) classify(ctx context.Context, db agentEditDB) err
 			return err
 		}
 	}
-	// The rule of `c-edit-cost` (Verification document v30): a markdown parse that is not
-	// flagged stands for the state it was read from, unless the run's own table holds a state
-	// its exact class flags that the same cursor's markdown calls not flagged, when such a
-	// state leaves its request uncertain and so counts as flagged for the high share. The
-	// table is of the requests the fold classes exactly, so it is complete once every
-	// document has been read, and the classes follow it.
+	// An unflagged markdown parse stands for its source state unless the run's own table holds
+	// a state flagged exactly but unflagged by markdown at the same cursor. That disagreement
+	// makes the request uncertain and therefore flagged for the high share. The table includes
+	// exactly classed requests and is complete once every document has been read.
 	markdownStands := !m.diagnostic.marksMarkdownUnsure()
 	// The same rule over the narrowed table, which the narrowed classes alone read.
 	narrowedStands := !m.narrowed.marksMarkdownUnsure()
@@ -499,10 +483,9 @@ type agentEditDiagnosed struct {
 // document's current stored state; each read is its own read-only transaction over this
 // document's rows.
 //
-// It counts the narrowed flag's own table beside them, which the plan's section 19 asks of
-// every state of each exactly classed request - its before, every state inside its span and
-// its after - rather than of its two boundaries alone, and the document's current stored tree
-// at the narrowed flag, which the narrowed share by documents is of.
+// Its narrowed table includes every state of each exactly classed request: before, inside
+// the span and after, not just the boundaries. It also classifies the document's current
+// stored tree for the narrowed current-tree share.
 func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, document string,
 	history agentEditHistory, requests []int, cursors [][]int64,
 	states map[int64]agentEditState, narrowed map[int64]agentEditNarrowedState) error {
@@ -541,10 +524,8 @@ func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, doc
 			narrowedParsed[state.Cursor] = agentEditNarrowedClassOf(state)
 		}
 	}
-	// The document's state today, which the three groups read where the fold leaves a request
-	// of it unknown and which the share by the documents' current stored trees is of: one
-	// count per document, and one per agent edit of that document, which the share is per
-	// (Verification document v37's `c-edit-cost`).
+	// Read the document's current state once, counting it once per document and once per edit
+	// of that document for the current-tree share and the unknown-request diagnostic.
 	state, err := docs.CurrentStoredTree(ctx, db, document)
 	if err != nil {
 		return err
@@ -593,8 +574,8 @@ type agentEditState struct {
 // agentEditFlag classifies one stored state with the function the layout's record calls, over
 // each top-level block: a state is flagged where any block holds text the renderer writes as it
 // stands. A state read back from a version's markdown is classified by the flag on that parse,
-// which the rule of `c-edit-cost` stands on, and carries fromMarkdown, since the parse of a
-// rendering is not the tree that rendering was written from: a later front-matter node never
+// and carries fromMarkdown, since a rendering's parse need not be its source tree: a later
+// front-matter node never
 // parses back, and a parse can add a flag the live tree did not hold. A state with no tree at
 // all - no stored markdown at its cursor, markdown the parse refused, an update the fold could
 // not apply - has no class.
@@ -675,14 +656,14 @@ type agentEditNarrowedState struct {
 	// markdown it was read from, in no block the writer rule marks: a block that did not read
 	// back can lose its writer's mark in that parse - a code span or an inline html value
 	// holding a line `~~~` parses as a fence - so the state is not flagged for the low share
-	// and flagged for the high one (Verification document v37's `c-edit-cost`).
+	// and flagged for the high one.
 	unmarkedChange bool
 	// htmlBlockStart is the kind of block of HTML outliving a blank line the flagged state's
 	// inline html values open, and 0 where none does or the state is not flagged
 	// (agentEditHTMLBlockStart).
 	htmlBlockStart int
 	// folded says a reading of the state proved its labels hold two spellings the parser reads
-	// as one, which is R1's first case and marks no block.
+	// as one. This folded-label bracket is separate from the verbatim-block share.
 	folded bool
 	// undecided says no reading of the state proves its labels unfolded, and foldReason is the
 	// first reason it does not.
@@ -753,11 +734,8 @@ func agentEditNarrowedFlag(state docs.StoredTree) agentEditNarrowedState {
 // The kinds of block of HTML that outlive a blank line, as CommonMark numbers them and
 // pmdoc.HTMLBlockStartOutlivingABlankLine answers them: an open `<pre>`, `<script>`, `<style>`
 // or `<textarea>` tag is 1, `<!--` 2, `<?` 3, `<!` and an ASCII letter 4 and `<![CDATA[` 5. A
-// block holding one reads back alone and can still swallow the block after it, which the gap in
-// the narrowed seventh case names
-// above: the count `c-edit-cost`
-// asks for is the states holding one of kinds 1, 2, 3 and 5, and kind 4, a declaration, stands
-// beside that sum and not in it.
+// block holding one can read back alone and still swallow its follower. The diagnostic sums
+// kinds 1, 2, 3 and 5 and reports kind 4, a declaration, separately.
 //
 // The count is of the starts a state holds, not of the blocks it leaves open: a value that
 // closes its own block, `<pre>x</pre>`, holds a start of kind 1 as one that leaves it open
@@ -774,7 +752,7 @@ const (
 // agentEditHTMLBlockStart is the kind of block of HTML outliving a blank line that tree's inline
 // html values hold a start of, and 0 where they hold none: the lowest of kinds 1, 2, 3 and 5 any
 // value of it holds, and kind 4 only where no value holds one of those, so one state counts once
-// and the counts of those four kinds sum to the states `c-edit-cost` names. A value holds such a
+// and the counts of those four kinds sum to the diagnostic's states. A value holds such a
 // start where one opens at the start of one of its lines, which is where the renderer writes an
 // inline html node whose block the layout flags (pmdoc.HTMLBlockStartOutlivingABlankLine).
 func agentEditHTMLBlockStart(tree *pmdoc.Node) int {
@@ -803,8 +781,8 @@ func agentEditHTMLBlockStart(tree *pmdoc.Node) int {
 // round-trip class marks no block of it: the state reads back where that render gives M, the
 // stored markdown it was read from, and then the labels of that render's blocks are the labels
 // of the tree M was written from (NarrowedVerbatimBlocks of the parse). A render that gives
-// anything else changed a block the writer rule does not mark, which v37's `c-edit-cost` counts
-// as not flagged for the low share and flagged for the high one, and which proves no label; a
+// anything else changed a block the writer rule does not mark. It counts as not flagged for
+// the low share and flagged for the high one, and proves no label; a
 // render refused classes the state not at all.
 func (narrowed *agentEditNarrowedState) readBack(state docs.StoredTree) {
 	rendering, _, _, err := pmdoc.RenderWithLayout(state.Tree)
@@ -929,10 +907,9 @@ func (r *agentEditRequest) exactToTheFold() bool {
 	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditNon200] && !r.reasons[agentEditReference]
 }
 
-// The reading at the narrowed flag of R1's seventh case, which supplies the verdict while the
-// writer-rule reading above remains diagnostic. The narrowing marks a block the writer rule
-// marks only where that block's rendering, read at its place, is refused or does not read back
-// as the block as written.
+// The contained-verbatim classification supplies the verdict while the writer-rule reading
+// remains diagnostic. It marks a writer-flagged block only when that block's rendering,
+// read at its place, is refused or does not read back as written.
 //
 // Every rule above holds here, over the narrowed classes: a request is flagged where every
 // state it could have read is flagged, not flagged where every state is classed and unflagged,
@@ -942,8 +919,7 @@ func (r *agentEditRequest) exactToTheFold() bool {
 
 // agentEditNarrowed is one request's reading at the narrowed flag: the states it could have
 // read, the reasons its class is unknown, its class, and where it stands in the folded-label
-// bracket, which counts R1's first case - two labels the parser reads as one - outside the
-// seventh case's share.
+// bracket, which counts two labels the parser reads as one separately from verbatim blocks.
 type agentEditNarrowed struct {
 	states  agentEditNarrowedStates
 	reasons [agentEditReasons]bool
@@ -960,9 +936,8 @@ type agentEditNarrowed struct {
 // agentEditNarrowedStates is one request's stored states at the narrowed flag, as
 // agentEditStates counts them: the states the fold read as trees, the states read only as the
 // markdown of the version standing at their cursor, and the states nothing could class.
-// markdownUnmarked are the markdown states of the third class v37 names, whose re-rendered
-// parse changes a block the writer rule does not mark: they stand in markdown and in no class
-// of it, since they are not flagged for the low share and flagged for the high one.
+// markdownUnmarked counts states whose re-rendered parse changes a block the writer rule
+// does not mark. They have no definite class: unflagged for the low share, flagged for the high.
 type agentEditNarrowedStates struct {
 	exact, exactFlagged       int
 	markdown, markdownFlagged int
@@ -991,10 +966,7 @@ const (
 	agentEditFoldReasons
 )
 
-// agentEditFoldReasonNames name the reasons on the bracket's `undecided` line, in their order.
-// `markdown_changed` stood as `markdown_only` and `refused` as `compacted` while a markdown
-// state showing no folded pair, and every request on a compacted document, were undecided on
-// their own: neither reason exists under the refinement of the fold's own count.
+// agentEditFoldReasonNames names the reasons on the bracket's `undecided` line, in order.
 var agentEditFoldReasonNames = [agentEditFoldReasons]string{"markdown_changed", "no_state", "refused"}
 
 // readNarrowed takes the states the request could have read at the narrowed flag, with the
@@ -1290,11 +1262,9 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 	fmt.Fprintf(out, "%s: documents edited low=%d high=%d\n", agentEditShareLabel, len(documents), len(documents)+references)
 	fmt.Fprintf(out, "%s: flagged documents low=%d high=%d\n", agentEditShareLabel,
 		len(flaggedDocuments), len(uncertainDocuments)+references)
-	// The share by the documents' current stored trees, counted per agent edit: each request
-	// by the class of its own document's tree today, which the fold of the stored history
-	// reads exactly (Verification document v37's `c-edit-cost`). A request whose path names
-	// no document stands in no class and in the share's whole, as it does in every share
-	// above.
+	// Count current-tree classes per agent edit, using the exact fold of each document's
+	// stored history. A request whose path names no document stays in the denominator
+	// without supplying a known class.
 	currentEdits := m.currentTreeEdits[agentEditFlagged]
 	currentShare := agentEditShareOf(currentEdits, agentEdits)
 	fmt.Fprintf(out, "%s: current trees documents=%d flagged=%d not_flagged=%d no_state=%d refused=%d flagged_edits=%d share=%.2f\n",
@@ -1323,9 +1293,8 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 	return code
 }
 
-// agentEditFoldedBound is the share of the window's agent edits the folded-label bracket passes
-// silently at or below: above it, the counts go to the architect before R1's narrowed words go
-// up, since R1's Design rests each of its earlier exceptions on its being rare.
+// agentEditFoldedBound is the folded-label high-share threshold above which reportNarrowed
+// prints an additional warning. It does not change the verbatim-share verdict.
 const agentEditFoldedBound = 0.01
 
 // agentEditNarrowedTotals holds the shared counts and shares the narrowed evidence and verdict
@@ -1401,8 +1370,8 @@ func (m *agentEditMeasurement) narrowedTotals(agentEdits int) agentEditNarrowedT
 }
 
 // reportNarrowed prints the shared narrowed totals and the states behind them, followed by the
-// folded-label bracket of R1's first case, outside the seventh case's share. agentEdits is the
-// window's agent edits, the whole every share here is of.
+// folded-label bracket, separate from the verbatim-block share. agentEdits is the
+// window's agent edits, the denominator of every share here.
 func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int, totals *agentEditNarrowedTotals) {
 	fmt.Fprintf(out, "%s: narrowed agent edits=%d flagged=%d not_flagged=%d uncertain=%d\n", agentEditShareLabel,
 		totals.flagged+totals.notFlagged+totals.uncertain, totals.flagged, totals.notFlagged, totals.uncertain)
@@ -1450,12 +1419,9 @@ func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int, tot
 	}
 }
 
-// agentEditDiagnostic is what a run's diagnostic counted, which the architect's decisions on the
-// first measurement's `inconclusive` verdict ask of it: what the stored version
-// markdown and the document's current state say of the states the fold cannot read, how far
-// that markdown agrees with the states the fold does read - the table the rule of
-// `c-edit-cost` reads (marksMarkdownUnsure) - and which writers of R1's seventh case flag the
-// states the run flagged.
+// agentEditDiagnostic counts what stored markdown and current trees reveal about states the
+// fold cannot read, compares markdown classes with exact folded classes (marksMarkdownUnsure),
+// and counts the verbatim writers behind flagged states.
 type agentEditDiagnostic struct {
 	// requests is how many requests the fold alone leaves unknown (unknownToTheFold) the
 	// diagnostic read, the whole the three groups' shares are of. The rule classifies most of
@@ -1630,10 +1596,8 @@ func (d agentEditDiagnostic) report(out io.Writer) {
 		agentEditShareLabel, d.completeInlineHTML)
 }
 
-// agentEditNarrowedRun is what a run counted at the narrowed flag of R1's seventh case,
-// beside every count of the lines above and
-// changing none of them: the states it classed, the two-by-two of the stored markdown's class
-// against the exact narrowed class, and the documents' current stored trees.
+// agentEditNarrowedRun records the contained-verbatim classification separately from the
+// writer-rule counts: state classes, the markdown-versus-exact table and current stored trees.
 type agentEditNarrowedRun struct {
 	// exactStates and exactFlagged are the stored states the fold read as trees, each
 	// document's cursor once, and the ones the narrowed flag holds; markdownStates and
@@ -1766,12 +1730,10 @@ func agentEditCounts(names []string, counts []int) string {
 	return strings.Join(counted, " ")
 }
 
-// agentEditTally is `agent-edit-share --tally`: the `dispatch: agent edit` lines of the serving
-// pods, of which it keeps the `path` and the `whole_causes` alone, counted as `c-production`
-// counts them. It prints the agent edits, the
-// edits by path, the edits by each cause of a whole render - an edit whose line names two causes
-// counted once under each - and the share with the cause the seventh case of R1 names, whose
-// denominator counts each edit once. It opens no database and prints nothing else.
+// agentEditTally reads serving pods' `dispatch: agent edit` lines on stdin, retaining only path
+// and whole_causes. It prints edit totals, path counts, whole-render cause counts and the share
+// naming "verbatim text". An edit with two causes counts under both but once in the denominator.
+// It opens no database and prints nothing else.
 func agentEditTally(in io.Reader, out io.Writer) int {
 	edits, verbatim := 0, 0
 	paths, causes := map[string]int{}, map[string]int{}

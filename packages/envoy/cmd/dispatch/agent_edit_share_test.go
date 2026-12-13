@@ -21,15 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// `envoy-dispatch agent-edit-share` measures, before this issue merges, the share of a day's
-// agent edits whose document held text that the seventh case of R1 names.
-// It reads `DATABASE_URL` and
-// the access log's lines on stdin, writes nothing, and prints counts and shares, never a
-// document's text, a path, an id or a caller.
+// agent-edit-share measures the share of a window's agent edits involving uncontained verbatim
+// text. It reads DATABASE_URL and request-log lines on stdin, writes no stored data, and prints
+// aggregate counts and shares without document text, paths, ids or callers.
 //
-// This is the output the two tests below read, one line per fact, each line under the command's
-// name as `census` and `stored-order` write theirs (cmd/dispatch/census.go, storedorder.go). The
-// head's command is written to it:
+// The tests read this output, one fact per line under the command's name:
 //
 //	agent-edit-share: window from=<RFC 3339> to=<RFC 3339> hours=<n>
 //	agent-edit-share: lines read=<n> requests=<n> other=<n>
@@ -65,20 +61,19 @@ import (
 //	agent-edit-share: folded labels current trees documents=<n> folded=<n> unfolded=<n> no_state=<n> refused=<n> folded_edits=<n> share=<n>
 //	agent-edit-share: folded labels above the bound high=<n>: … (only where that share passes 1%)
 //
-// The `narrowed` lines are the same agent edits read at the narrowed flag of R1's seventh case,
-// which supplies the verdict. The writer-rule lines above remain diagnostic. A block holding
+// The `narrowed` lines classify edits by contained-verbatim read-back and supply the verdict.
+// The writer-rule lines remain diagnostic. A block holding
 // text the renderer writes as it stands is marked there only where the block's own rendering,
 // read at its place, is refused or does not read back as the block as written. Each class,
 // reason and share is the one the lines above write, read at that flag. `narrowed states`
 // counts the stored states behind them, each document's cursor once, by how each was read, with the
 // markdown states whose re-rendered parse changes only a block the writer rule does not mark
 // counted apart (`unmarked_change`), since such a state is not flagged for the low share and
-// flagged for the high one (Verification document v37's `c-edit-cost`: a block that did not
-// read back can lose its writer's mark in the parse), and with the flagged states whose inline
-// html holds the start of a block of HTML that no blank line ends counted by the kind
-// CommonMark gives that start, the sum of kinds 1, 2, 3 and 5 beside them and kind 4, a
-// declaration, beside the sum: such a block reads back
-// by itself and still takes the block after it, and the count is of the starts held, whether
+// flagged for the high one: a failed read-back can lose its writer's mark in the parse.
+// Flagged states whose inline HTML holds the start of a block that outlives a blank line are
+// counted by their CommonMark kind: 1, 2, 3 and 5 contribute to the sum; kind 4, a declaration,
+// is reported separately. Such a block can read back alone and still consume its follower;
+// the count includes a start whether
 // or not the value closes the block it opens. `narrowed exact_class` is the two-by-two of the
 // stored version markdown's class against the exact narrowed class over every state of each
 // request the fold classes exactly, with the dangerous cell - an exactly classed state flagged
@@ -86,9 +81,8 @@ import (
 // edited document's state today, with the agent edits of a flagged document and their share of
 // the window's own.
 //
-// The `folded labels` lines are the bracket of R1's first case, two labels the parser reads as
-// one, which marks no block of the seventh case: its low share is the requests a reading
-// proved folded and its high share adds every request no reading can decide, counted by its
+// The `folded labels` lines bracket two labels the parser reads as one, separately from verbatim
+// blocks. The low share counts requests proved folded; the high adds undecided requests by
 // reason. A state the fold read
 // as a tree, and one read only as markdown the render of its own parse gives back, are
 // decided by the labels the blocks of that render define; a markdown state that render
@@ -113,16 +107,15 @@ import (
 // line read ran longer than 10 minutes. The exit status is 0 for `pass`, 1 for `fail`, 3 for `inconclusive` and 2 where the
 // command could not run. The `current trees` line counts each edited document's state today by
 // the writer rule, one count per document, and its share is per agent edit: each request under
-// the class of its own document's tree (Verification document v37's `c-edit-cost`).
+// the class of its own document's tree.
 //
 // The `--print-filter` mode prints the `gcloud logging read` filter of the same window and
 // nothing else, and reads no line at all. The `--tally` mode reads the `dispatch: agent edit`
 // lines instead, and its own output is beside its test, in agent_edit_tally_test.go.
 //
-// The rows seed their documents as the guard tests of the plan's section 9 seed theirs: a tree
-// written into the room's stored base through pmdoc.Update, which is how a document holding text
-// the base's read-back would refuse comes to stand in the store, and the markdown the renderer
-// writes for it as version 1. Each is then edited in another block through the API's edits route,
+// Rows seed the artifact, its stored Yjs base through pmdoc.Update, and version 1 of its
+// rendering. This permits fixtures that an ordinary read-back check would refuse.
+// Each request then edits another block through the API's edit route,
 // in this process, against the same test database (routerFor, this package's in-process router,
 // which cmd/dispatch's other router tests use), and each edit's line is built from that request's
 // own times. A row whose shape no request of this test can make - a browser's commit, a
@@ -341,9 +334,8 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 
 	code, out := runAgentEditShare(t, env, strings.Join(lines, "\n")+"\n",
 		"--from", from.Format(time.RFC3339), "--hours", fmt.Sprint(hours))
-	// The first assertion: the subcommand's exit status. The base knows no `agent-edit-share`
-	// and answers 2 with its unknown-subcommand message, which is the failure the verification
-	// Job's outcome list holds for this test.
+	// Check the exit status before output assertions, so a missing command fails through the
+	// Job's named expected-failure marker rather than an incidental output mismatch.
 	if code != 1 {
 		failAsExpectedAtBase(t, editCostCheck, "TestAgentEditShareCountsAndSharesTheFlaggedEdits/the counted line set's exit status",
 			"the run over %d lines exited %d, want 1, the status of the verdict `fail` its shares give:\n%s", len(lines), code, out)
@@ -361,11 +353,9 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		t.Errorf("deleting the misread wrote %d version(s), want one committed version",
 			versionsAfterTheDeletion-versionsBeforeTheDeletion)
 	}
-	// The narrowed flag of each boundary state. The states are read through docs.TreesAtVersions
-	// and classed by agentEditNarrowedFlag, which the base does not hold, so that read stands in
-	// agent_edit_share_narrowed_test.go, a file the Job does not copy onto the base tree and whose
-	// init sets agentEditShareNarrowedStates. The base's run has already failed on its exit
-	// status above.
+	// agent_edit_share_narrowed_test.go links the boundary-state reader through init.
+	// job.sh excludes that file from its comparison overlay because it imports
+	// docs.TreesAtVersions and agentEditNarrowedFlag directly.
 	if agentEditShareNarrowedStates == nil {
 		t.Fatal("no narrowed boundary-state reader is linked into this test binary: agent_edit_share_narrowed_test.go sets it")
 	}
@@ -415,16 +405,12 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		// edit and the two lines across the window's ends are not, and nineteen are uncertain.
 		// The separate span insert adds a broad transition, but no narrowed transition.
 		"agent-edit-share: agent edits=29 flagged=7 not_flagged=3 uncertain=19",
-		// The `compacted-language` document's states differ under the rule of `c-edit-cost`
-		// (Verification document v30): a state the command reads only as its stored version's
-		// markdown is classified by the layout's flag on that markdown's parse, and that
-		// document's live code block holds the language " ~note", which the fold does not flag
-		// while the parse of its version's markdown, whose leading space the parse trims, is
-		// flagged. So it counts under states_differ and not under unknown_state, where it
-		// counted while such a state had no class at all. The other three compacted documents
-		// stay under unknown_state: this run's table holds a state an exact class flags that
-		// its markdown calls not flagged, so a markdown class of not flagged counts as flagged
-		// for the high share.
+		// Stored markdown classes come from their parse. The `compacted-language` document
+		// holds " ~note", unflagged in its folded tree but flagged after parsing trims the
+		// leading space. It therefore counts under states_differ.
+		// The other three compacted documents stay uncertain because the table includes a
+		// state flagged exactly but not by its stored markdown, making unflagged markdown
+		// contribute only to the high share.
 		"agent-edit-share: uncertain states_differ=7 unknown_state=3 no_state=1 caller_kind=2 non_200=2 reference=4",
 		// 7 of 29 flagged, and 26 of 29 flagged or uncertain.
 		"agent-edit-share: share low=0.24 high=0.90",
@@ -437,7 +423,7 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		// The share by the documents' current stored trees, per agent edit: twelve of the
 		// eighteen documents hold a writer today, and thirteen of the 29 agent edits are of
 		// one of them, since the `html` document took two. The document the store holds no
-		// state of stands under no_state (Verification document v37's `c-edit-cost`).
+		// state of stands under no_state.
 		"agent-edit-share: current trees documents=18 flagged=12 not_flagged=5 no_state=1 refused=0 flagged_edits=13 share=0.45",
 		fmt.Sprintf("agent-edit-share: longest edit line elapsed_ms=%d", longest.Milliseconds()),
 		"agent-edit-share: verdict fail",
@@ -636,10 +622,9 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 	}
 }
 
-// agentEditShareNarrowedStates reads artifactID's stored trees at cursors and classes each by the
-// narrowed flag. Only the head holds that read and that flag (docs.TreesAtVersions,
-// agentEditNarrowedFlag), so agent_edit_share_narrowed_test.go, which the Job copies onto no base
-// tree, sets it; at the base it is nil.
+// agentEditShareNarrowedStates classifies stored boundary trees through docs.TreesAtVersions
+// and agentEditNarrowedFlag. The separate file listed in job.sh's copySkipped installs it;
+// comparison checkouts without that file leave it nil.
 var agentEditShareNarrowedStates func(ctx context.Context, database *store.Store, artifactID string, cursors []int64) ([]agentEditShareNarrowedState, error)
 
 // agentEditShareNarrowedState is one boundary state's narrowed class: whether the flag knows the
@@ -648,8 +633,8 @@ type agentEditShareNarrowedState struct{ known, flagged bool }
 
 // The filter `--print-filter` prints runs from 15 minutes before the window to 15 minutes after
 // it, the bound a keyed write's line can lie outside the window by, and selects the `dispatch:
-// request` lines of the writes of Dispatch's own container alone. The call of the plan's section
-// 18 pipes it into `gcloud logging read`, so the bounds have one source, which this test holds.
+// request` lines of Dispatch's own container. Piping it into `gcloud logging read` gives
+// collection and classification one source for their window bounds.
 func TestAgentEditSharePrintsItsFilter(t *testing.T) {
 	// Not parallel: a run points the process's own stdin at the lines the command reads.
 	const (
@@ -702,12 +687,11 @@ const (
 	editCostSession = "ses_edit_cost_0123456789"
 )
 
-// editCostFlaggedDocuments are the documents holding text a writer the seventh case of R1 names
-// wrote, one for each writer.
+// editCostFlaggedDocuments holds one fixture for each verbatim-text writer.
 var editCostFlaggedDocuments = []string{"html", "later-front-matter", "first-front-matter", "code-language", "link-title", "code-span"}
 
-// editCostCompactedDocuments are the documents a compaction folded past the request's range, the
-// four shapes the plan's section 18 names: an inline html node, a front-matter node that is not
+// editCostCompactedDocuments are compacted past the request's range: an inline html node,
+// a front-matter node that is not
 // first, an inline `<!--` whose rendering pmdoc refuses, and a code block whose language is
 // " ~note", a flag the reparse adds where the live tree holds none.
 var editCostCompactedDocuments = []string{"compacted-html", "compacted-front-matter", "compacted-refused", "compacted-language"}
@@ -740,9 +724,7 @@ type editCostDocument struct {
 	id        string
 }
 
-// editCostDocuments are the rows' documents. The shapes holding text the seventh case of R1
-// names are the verbatim shapes of the plan's section 9 (pmdoc's verbatimShapes), each with the
-// block the edit changes after it.
+// editCostDocuments pairs verbatim-writer fixtures with the block each edit changes.
 func editCostDocuments() map[string]editCostDocument {
 	plain := func(marker string) *pmdoc.Node {
 		return editCostDoc(editCostParagraph(editCostText("A document of plain text.")), editCostEdited(marker))
@@ -841,7 +823,7 @@ func editCostCodeBlock(language string, body string) *pmdoc.Node {
 
 // editCostFootnoteDefinition is a footnote definition of label holding one paragraph of text,
 // which the renderer writes `[^label]: text`: two definitions whose labels differ and fold to
-// one key are R1's first case, which the folded-label bracket counts.
+// one key count in the folded-label bracket.
 func editCostFootnoteDefinition(label, text string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "footnote_definition", Attrs: pmdoc.Attrs{Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some(label)}},
 		Children: []*pmdoc.Node{editCostParagraph(editCostText(text))}}
@@ -978,13 +960,10 @@ func renameEditCostArtifact(t *testing.T, ctx context.Context, database *store.S
 	}
 }
 
-// seedEditCostDocument writes document into the store as the guard tests of the plan's section 9
-// write theirs: the artifact row, the tree as the room's stored base (pmdoc.Update, the seam a
-// write the base's read-back would refuse is seeded through) and the markdown the renderer writes
-// for that tree as version 1. A compacted document is seeded as a compaction left it: its base is
-// the update version 2 the fold was written to, and its one version records the update version 1
-// that is gone, which no fold reaches. A stateless document gets the artifact row alone. It
-// returns the artifact's id and the room the test keeps beside the store.
+// seedEditCostDocument stores the artifact, the Yjs tree through pmdoc.Update and its rendering
+// as version 1. A compacted fixture stores update 2 as the base while its version names the
+// unavailable cursor 1. A stateless fixture gets only the artifact row.
+// It returns the artifact id and the test's private room document.
 func seedEditCostDocument(t *testing.T, ctx context.Context, database *store.Store, document editCostDocument) (string, *storedRoom) {
 	t.Helper()
 	artifactID := seedEditCostArtifact(t, ctx, database, document.slug, document.name)

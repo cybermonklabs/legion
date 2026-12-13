@@ -212,7 +212,7 @@ const appendUpdatesJoinedStatement = `
 
 // stampAppendedUpdatesStatement dates the rows named in $1, the documents, and $2, their
 // versions, at the moment it runs, clock_timestamp(), in place of the transaction's start that
-// doc_updates.created_at defaults to (store/migrations/0001_init.up.sql:31-33). A joined
+// doc_updates.created_at defaults to (migration 0001_init). A joined
 // transaction's commit stamps the rows its live writes appended with it, as the last statement of
 // its write phase's one batch (Ledger.stampAppendedRows), so those rows are as old as the write's
 // commit and not as old as its transaction; every other insert into doc_updates keeps the

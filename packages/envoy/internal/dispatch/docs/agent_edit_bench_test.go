@@ -47,7 +47,7 @@ var agentEditActor = model.Actor{Kind: "session", ID: "session-0123456789abcdef"
 var agentEditCommenter = model.Actor{Kind: "user", ID: "alice"}
 
 // agentEditAnchors is how many open anchored comments the anchored rows' document holds: the
-// largest count BenchmarkAnchoredWrite measures (docs/anchored_write_bench_test.go:23).
+// largest count BenchmarkAnchoredWrite measures.
 const agentEditAnchors = 80
 
 // agentEditPeerLogin is the browser the warm rows' read-only peer signs in as.
@@ -141,24 +141,18 @@ func BenchmarkAgentEdit(b *testing.B) {
 	}
 }
 
-// settleForBench runs the settlement of artifactID's room to its end, through the calls
-// settleCurrentGeneration makes and both trees have: the waits for the room's live updates to
-// reach its persistence and to land (drainRoomAppends), and then the settlement at the room's
-// current generation (service_test.go:5180-5185, which takes a *testing.T a benchmark has none
-// of). settleNow runs on the test's own goroutine through testwait, so a settlement that never
-// returns fails the row by name instead of hanging the binary.
+// settleForBench drains artifactID's live appends and runs settleNow through testwait.
+// Like settleCurrentGeneration it waits for persistence before settlement, but accepts a
+// benchmark handle. A settlement that never returns fails the row rather than hanging it.
 func (f *agentEditFixture) settleForBench(b *testing.B, artifactID string) {
 	b.Helper()
 	f.drainRoomAppends(b, artifactID)
 	testwait.Returns(b, "the settlement of "+artifactID+" to end", func() { settleNow(f.service, artifactID) })
 }
 
-// baseLoadRendering is the whole read and the whole render a room's load makes of the document a
-// cold write decoded: treeOf, and the rendering the load keeps beside it (websocket.go's
-// onLoadDocument, tree.go's layoutRenderingOf). A write's own fork read makes the same walk
-// through treeOfUnshared (livewrite.go:847), which hands its tree back validated once. The head
-// puts its own item-walk read in this one function's place, so the render row measures there what
-// each tree reads.
+// baseLoadRendering reads the whole decoded document with treeOf and renders it through
+// layoutRenderingOf, matching onLoadDocument's work. This function is the comparison benchmark's
+// load-render seam, so both checkouts measure their own reader at the same point.
 func baseLoadRendering(doc *crdt.Doc) (*layoutRendering, error) {
 	tree, err := treeOf(doc)
 	if err != nil {
@@ -206,7 +200,7 @@ func newAgentEditFixture(b *testing.B, markdown string) *agentEditFixture {
 	}
 	fixture.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The socket presents a schema version the live fleet does not admit, so its admission is
-		// read-only whatever the page is (Service.authorize, socket_admission.go:530-566), and
+		// read-only whatever the page is (Service.authorize), and
 		// the Hocuspocus token the peer sends is answered from that same admission
 		// (authorizeSchemaVersion), so the peer is granted the readonly scope.
 		query := r.URL.Query()
@@ -730,11 +724,9 @@ func (f *agentEditFixture) roomStandsBehind(b *testing.B, artifactID string) boo
 	return cursor.heldThrough() != head
 }
 
-// catchUpToHead brings the room up to the durable head and answers how long that took: the
-// catch-up a write to a room behind the head waits for, which this row runs itself, since no room
-// sync runs here to schedule one (roomCatchUps). At the base a write that meets a room behind the
-// head waits for no catch-up of its own: it forks the store instead (readFork, roomBehindHead,
-// livewrite.go:510-557), so the row measures the catch-up and the warm edit after it.
+// catchUpToHead brings the room to the durable head and returns elapsed nanoseconds.
+// The fixture schedules no roomCatchUps, so it runs the catch-up explicitly and then measures
+// a warm edit. readFork would otherwise use coldFork for a room still behind.
 func (f *agentEditFixture) catchUpToHead(b *testing.B, artifactID string) int64 {
 	b.Helper()
 	live := f.service.srv.GetDoc(artifactID)

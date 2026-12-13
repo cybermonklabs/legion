@@ -10,31 +10,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Compaction's tail rule touches no row younger than the tail, as its comment already promises
-// (docs/compaction.go:28-31). Its fold point is the
-// highest eligible version below the artifact's lowest row younger than compactTail, so a writer
-// whose transaction began earlier and whose row commits above a younger one - a block-id backfill
-// that waited on the document's lock - cannot carry the fold through those younger rows.
-//
-// This is a test of new behaviour: at the base the fold point is `max(version) ... and created_at
-// < now() - tail` (foldPointSQL, docs/compaction.go:40-51), which is the highest old row whatever
-// stands below it, so the first row here - a young row below an old row of a higher version -
-// fails at the base through the EDITCOST-EXPECTED marker: the compaction folds the young row
-// away. It names no symbol only the head has.
+// foldPointSQL chooses the highest eligible version below the lowest row younger than
+// compactTail. An older transaction committing above a young row must not fold through it.
+// The first case places a young row below a higher-numbered old row and fails through
+// EDITCOST-EXPECTED if compaction removes the young row.
 //
 // Each row writes the rows it needs and sets their created_at directly, which is the shape the
 // two transactions leave behind: a row's created_at is the only thing the rule reads of it, and
 // a live write's own stamp is TestALiveWritesRowsAreStampedAtTheCommit's row.
 func TestTheTailRuleTouchesNoYoungerRow(t *testing.T) {
 	t.Parallel()
-	// A young row below an old row of a higher version: the fold point is capped below the
-	// young row, so the young row and everything above it stand. This is the row the base
-	// fails on.
+	// A young row below a higher-numbered old row caps the fold below itself and survives.
 	youngRowBelowAnOlderOne(t)
 	// The backfill's shape: two of the agent's rows are young, and above them stands the old row
 	// of a transaction that began before the write and committed after it.
 	backfillRowAboveYoungRows(t)
-	// Every row old: the fold point is the newest row, the base's own answer.
+	// With every row old, fold into the newest row.
 	everyRowOld(t)
 }
 
@@ -87,8 +78,7 @@ func backfillRowAboveYoungRows(t *testing.T) {
 	}
 }
 
-// everyRowOld is the row the rule answers as the base does: with no young row to cap it, the fold
-// point is the newest row and the whole log folds into it.
+// everyRowOld has no young row to cap the fold, so the newest row folds the whole log.
 func everyRowOld(t *testing.T) {
 	t.Helper()
 	database, versioned, artifactID := newTailRuleDocument(t)

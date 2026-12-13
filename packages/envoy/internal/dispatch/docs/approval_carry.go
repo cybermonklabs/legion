@@ -239,15 +239,10 @@ func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifact
 	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, s.carryBlockReader(ctx, artifactID, rendered.tree), newest, s.origins, steps, sink)
 }
 
-// carryBlockReader answers the top-level blocks of the version written that the edit never read,
-// which tree stands in for (pmdoc.StandIn): the blocks a carry case neutralises are re-rendered
-// for the verdict's comparison (carryInput.versionSum), and a flagged block the edit left alone
-// stands in the tree the write hands the carry. They are read from the state this transaction's
-// write of the document left, inside one speculation that restores it, as the version's ask
-// strip reads its own (readTopLevelBlocks).
-//
-// It reads each block once however many case sets the verdict compares: the sets neutralise the
-// same blocks, and a stored version never changes under them.
+// carryBlockReader answers owned top-level blocks the edit never read, which tree represents
+// with pmdoc.StandIn nodes. Comparisons that need those nodes read them from the state this
+// transaction's write left, inside one speculation that restores it (readTopLevelBlocks).
+// Each block is read once, even when several comparisons request it.
 func (s *Service) carryBlockReader(ctx context.Context, artifactID string, tree *pmdoc.Node) func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 	read := map[int]*pmdoc.Node{}
 	return func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
@@ -599,7 +594,7 @@ func holdsDecision(tree *pmdoc.Node) bool {
 // (askBlockNodeOf). No block the write left alone is read for an ask it does not hold.
 //
 // Every ask block of a written version carries a block id, which the write stamps before it
-// renders (stampAskBlockIDs, pmdoc.EnsureBlockIDs), so the offsets name them all; a rendering
+// renders (stampSparseAskBlockIDs, pmdoc.EnsureBlockIDs), so the offsets name them all; a rendering
 // whose offsets cannot be placed among its tree's blocks, or whose ask block its block does not
 // hold, is a rendering that does not describe the tree, which the refusal says.
 func versionAskNodes(rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (map[string]*pmdoc.Node, bool, error) {
@@ -925,6 +920,10 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 
 // approvedVersion reads a stored version's tree for the decisions lifecycle.
 // Ordinary version writes use approvedCarryVersion and keep only its render records.
+// otherRenderer reports a missing renderer stamp or one different from this build's.
+// readable is false for a number below 1, a version with no markdown, or markdown outside the
+// Proof schema; skipUnreadableVersion logs that last refusal. Unknown elements and other
+// read or parse errors return err instead of treating the version as unreadable.
 func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil

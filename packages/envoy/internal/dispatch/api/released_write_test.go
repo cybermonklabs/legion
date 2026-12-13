@@ -13,30 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A write the document service releases - one whose fork no longer stands for the room it was
-// taken from - reaches the route as docs.ErrServiceUnavailable, and the route answers it 503
-// DOC_SERVICE_UNAVAILABLE (handler_errors.go:44-46, :176-182) with nothing committed: no version,
-// and the room left holding the text it held.
+// A write released by the document service reaches writeHandlerError as
+// docs.ErrServiceUnavailable and returns 503 DOC_SERVICE_UNAVAILABLE. Its transaction rolls
+// back, leaving no version or room change.
 //
-// Which route can meet that release is the question the route inventory answers, and at this base
-// the answer is none. The routes that open two live operations on one document in one transaction
-// are:
-//
-//   - comment creation, whose anchor marks the quote (anchors.go:53, MarkQuote) and whose
-//     projection follows it (comment_create.go:1055, and :1108 for the root of a reply);
-//   - a suggestion's accept and reject (comment_actions.go:550-552), whose projection follows
-//     them too (comment_actions.go:635).
-//
-// In each the later operation is ProjectMark, a margin operation: it writes the marks map and no
-// document text (docs/marks.go:527 through docs/mutation.go:537's applyMargin), so no guard over
-// the blocks a write touched can release it. The edits route runs one ApplyOps for a whole
-// request (artifacts.go:1985-1987), so no request of it makes two live operations either, which
-// this test holds by counting the calls its own wrapper saw.
-//
-// So the race itself stays in the document service's read-point tests, and this test drives the
-// edits route with its write released by a wrapper of docs.API - the shape live_write_test.go's
-// postApplyFailureDocs has, answering after the real ApplyOps ran - and holds the answer and the
-// rollback. It passes in both trees: the answer it holds is the one the base gives.
+// The route test injects that release through a docs.API wrapper after the real ApplyOps call,
+// checking the HTTP answer and rollback. It also counts ApplyOps calls: the edit route sends
+// its entire batch as one live operation. Multi-operation races are exercised by the document
+// service's read-point tests and listed in twoOperationRoutes.
 func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

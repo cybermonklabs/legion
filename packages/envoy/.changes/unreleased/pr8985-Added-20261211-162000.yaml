@@ -6,6 +6,11 @@ body: |-
   bounded class chosen from fixed values, with `unclassified` for an unknown error.
   They never log an error's message, document text, updates, credentials or panic values.
   The errors returned to callers keep their original messages and chains.
+
+  `envoy-dispatch agent-edit-share` reads request logs and stored document histories to report
+  aggregate verbatim-text shares without writing data or printing document text or callers.
+  Its `--print-filter` mode prints the collection filter, and `--tally` counts committed
+  agent-edit paths and whole-render causes without a database.
 time: 2026-12-11T16:20:00Z
 custom:
   Issue: pr8985

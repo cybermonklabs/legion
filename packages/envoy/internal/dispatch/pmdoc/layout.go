@@ -369,7 +369,9 @@ func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
 }
 
-// WalkCreditedBlocks visits every credited block in document order.
+// WalkCreditedBlocks visits every credited block in document order, wherever it stands,
+// node itself included. The id is the block's BlockIDAttr, "" when absent. It does not
+// descend into text, which holds no block (holdsBlocks).
 func WalkCreditedBlocks(node *Node, visit func(id string)) {
 	if node == nil {
 		return
@@ -783,7 +785,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	// The new document defines the labels the old one defines, in the same order, where the
 	// change leaves every definition alone (spliceChange.labelsKept), so the set every block it
-	// renders escapes against is the one the layout holds, built once for the document (P4). A
+	// renders escapes against is the one the layout holds, built once for the document. A
 	// change that touches a definition reads the new labels' own. The keys every block it
 	// measures reads its calls against are the layout's in either case: each block's parse
 	// defines the labels it defined (G4), so the labels they are made from are the ones they were.
@@ -803,7 +805,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// there: the new layout takes the old one's records as they stand and the splice appends
 	// none of them, since a Layout is never modified once made. Where it must build them, it
 	// builds them at the length it will need, so a document of thousands of definitions is not
-	// grown through (P4).
+	// grown through repeated appends.
 	keepIndexes := blocksKeepTheirIndexes(runs)
 	keptLabels := change.labelsKept && keepIndexes
 	switch {
@@ -973,8 +975,8 @@ type movedFirstBlock struct {
 // kept for the render, the kept blocks whose place as the first the change changed, and the
 // cause of a decline the change takes before a byte of it is written. The labels are the ones
 // render reads from the document as written (definedFootnoteLabels over asWritten): a kept
-// block's are the ones the layout keeps, so no block the change leaves alone is read for them
-// (P4), and a changed or inserted block's are read as it now stands. A label added or removed
+// block's are the ones the layout keeps, so no unchanged block is read for them;
+// a changed or inserted block's are read as it now stands. A label added or removed
 // declines (G4), a deleted block whose parse defined a label among them, as do a deleted block
 // that charged span cells (G6), an old block other than the first that the change makes first
 // and that is a rule (G3), and a block that does not read (G8). markdown is l's rendering.

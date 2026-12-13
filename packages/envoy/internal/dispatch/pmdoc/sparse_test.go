@@ -499,7 +499,7 @@ func TestSparseRunsReadTheChangeTheOperationsLeft(t *testing.T) {
 	}
 }
 
-// TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead holds P6 over a sparse document: a write
+// TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead checks the sparse updater: a write
 // of the change an operation made reads none of the blocks the edit did not read, and leaves the
 // live document holding what the same operation over the whole tree leaves.
 func TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead(t *testing.T) {

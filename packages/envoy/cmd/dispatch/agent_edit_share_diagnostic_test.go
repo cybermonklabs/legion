@@ -59,15 +59,15 @@ import (
 // the parse refuses, is counted on the line beside the table and in no cell.
 //
 // The `flagged` lines are over every stored state the run read and flagged, each document's
-// cursor counted once, by the writer of R1's seventh case that flags it
-// (pmdoc.VerbatimTextWriters): the states each writer is present in, the states it alone flags,
+// cursor counted once, by pmdoc.VerbatimTextWriters: the states each writer is present in,
+// the states it alone flags,
 // and, for an inline html node, the states whose every value is one complete tag or one closed
 // comment.
 //
 // The same fixture holds the `narrowed` and `folded labels` lines, which the command posts
 // before the diagnostic's own. The narrowed shares supply the verdict; the writer-rule
-// diagnostic is unchanged (the lines themselves are listed in agent_edit_share_test.go). At the
-// narrowed flag of R1's seventh case,
+// diagnostic remains separate (its lines are listed in agent_edit_share_test.go). Under the
+// contained-verbatim classification,
 // a block holding text the renderer writes as it stands is marked only where the block's own
 // rendering, read at its place, is refused or does not read back as the block as written. Each
 // branch of the rule below has its narrowed row beside it, since the narrowed table reads the
@@ -246,8 +246,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	//   - `markdown-only-added` is read only as markdown the round-trip class flags, since the
 	//     parse trims the leading space of its code block's language;
 	//   - `markdown-only-span-html` is read only as markdown whose re-rendered parse changes a
-	//     block the writer rule does not mark, the state Verification document v37's
-	//     `c-edit-cost` counts as not flagged for the low share and flagged for the high one;
+	//     block the writer rule does not mark: unflagged for the low share, flagged for the high;
 	//   - `current-trees-flagged` is plain at the states its request could have read and
 	//     flagged today, the shape that carries the share by the documents' current stored
 	//     trees above the bound with no uncertainty behind it;
@@ -285,9 +284,8 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 
 	code, out := runAgentEditShare(t, env, strings.Join(lines, "\n")+"\n",
 		"--from", from.Format(time.RFC3339), "--hours", fmt.Sprint(hours))
-	// The first assertion: the subcommand's exit status. The base knows no `agent-edit-share`
-	// and answers 2 with its unknown-subcommand message, which is the failure the verification
-	// Job's outcome list holds for this test.
+	// Check the status before output assertions so a missing command fails through the
+	// Job's named expected-failure marker.
 	if code != 1 {
 		failAsExpectedAtBase(t, editCostCheck, "TestAgentEditShareDiagnosticCountsTheUnknownStates/the fixture's exit status",
 			"the run over %d lines exited %d, want 1, the status of the verdict `fail` its shares give:\n%s", len(lines), code, out)
@@ -318,17 +316,15 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 		"agent-edit-share: residue a settlement, which is no request and writes no line of its own",
 		"agent-edit-share: residue an update a room held unstored longer than 15 minutes after the request that saw it",
 		"agent-edit-share: residue a change one process saw that another process's stored change masked before it was stored",
-		// The line the command prints, written out rather than taken from the head's
-		// agentEditSettlementDuration (agent_edit_share.go), which the base does not hold: the
-		// Job copies this file onto the base tree and no production file with it.
+		// Spell out the expected line without importing its production constant, so this test
+		// compiles in the Job's comparison checkout.
 		"agent-edit-share: residue settlement duration: no log of the server records a settlement's duration",
 	} {
 		requireOutputLine(t, out, want)
 	}
 
-	// The share by the documents' current stored trees, which Verification document v37's
-	// `c-edit-cost` reads per agent edit and the verdict fails above 10%: each document's
-	// state today, folded from its whole stored history, by the writer rule. Nine of the
+	// The current-tree share counts edits by each document's exact stored fold and fails
+	// above 10%. Under the writer rule, nine of the
 	// seventeen are flagged - the five exactly classed shapes that hold a writer and the four
 	// among the nine the fold leaves unknown - six are not, and the two documents holding an
 	// update no fold can apply are refused. Each document took one edit, so the share per edit
@@ -560,8 +556,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 	// mark: the code span across lines holding `~~~` parses as a fence, which the writer rule
 	// never marks, so the round-trip class marks no block of it and the render of its parse
 	// still does not give the stored markdown back. It is not flagged for the low share and
-	// flagged for the high one, and the command posts how many such states it read
-	// (Verification document v37's `c-edit-cost`).
+	// flagged for the high one; the command reports the number of such states separately.
 	run("a day holding a markdown state whose re-rendered parse changes only an unmarked block",
 		append(plainEdits(), line("markdown-only-span-html")), 0,
 		"agent-edit-share: narrowed agent edits=10 flagged=0 not_flagged=9 uncertain=1",
@@ -574,9 +569,7 @@ func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
 
 	// The share by the documents' current stored trees carries the verdict on its own: one of
 	// the nine edits is of a document plain at every state its request could have read and
-	// flagged today, so the high share is zero and that share is above 10%, and the day fails
-	// (Verification document v37's `c-edit-cost`: "Where the high share, or the share by the
-	// documents' current stored trees, is above 10%, the check fails").
+	// flagged today. Its current-tree share exceeds 10% despite a zero high share, so the day fails.
 	run("a day whose current trees' share per edit passes 10% and whose high share does not",
 		append(plainEdits()[:8], line("current-trees-flagged")), 1,
 		"agent-edit-share: agent edits=9 flagged=0 not_flagged=9 uncertain=0",

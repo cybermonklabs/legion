@@ -1,11 +1,8 @@
 package main
 
-// The head's read of each boundary state's narrowed flag, which
-// TestAgentEditShareCountsAndSharesTheFlaggedEdits asserts (agent_edit_share_test.go,
-// agentEditShareNarrowedStates).
-//
-// This file is head only: it names docs.TreesAtVersions and agentEditNarrowedFlag, which only the
-// head holds, so the edit-cost Job copies it onto no base tree (its copySkipped list).
+// This file links the boundary-state reader used by TestAgentEditShareCountsAndSharesTheFlaggedEdits.
+// It imports docs.TreesAtVersions and agentEditNarrowedFlag directly, so job.sh's copySkipped
+// keeps it out of comparison checkouts that do not provide those symbols.
 
 import (
 	"context"
@@ -14,13 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// At the head the share test classes each boundary state by the narrowed flag.
+// Install the contained-verbatim boundary reader for the share test.
 func init() {
 	agentEditShareNarrowedStates = agentEditShareNarrowedStatesAt
 }
 
-// agentEditShareNarrowedStatesAt is agentEditShareNarrowedStates at the head: the stored trees of
-// artifactID at cursors (docs.TreesAtVersions), each classed by agentEditNarrowedFlag.
+// agentEditShareNarrowedStatesAt reads artifactID at cursors through docs.TreesAtVersions and
+// classifies each state with agentEditNarrowedFlag.
 func agentEditShareNarrowedStatesAt(ctx context.Context, database *store.Store, artifactID string, cursors []int64) ([]agentEditShareNarrowedState, error) {
 	trees, err := docs.TreesAtVersions(ctx, database.Pool, artifactID, cursors)
 	if err != nil {

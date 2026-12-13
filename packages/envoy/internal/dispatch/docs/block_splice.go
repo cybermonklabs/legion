@@ -4,11 +4,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The write's rendering by splice (`writtenRendering`). An agent edit used to render the whole
-// document for every operation: once to weigh what it
-// left, once more for the read-back it answers with. The head renders the blocks the batch
-// changed into the rendering the write already holds - the read point's for its first operation,
-// and the one the operation before it left for each later one - through
+// An edit splices its changed blocks into the rendering the write already holds:
+// the read point's for its first operation, then the preceding operation's result.
+// The splice runs through
 // pmdoc.Layout.AgentSplice, which writes exactly the bytes a whole render writes and answers the
 // layout of the new document beside them. That one string is the version's markdown, the
 // read-back's bytes and offsets, and the layout the growth weigh measures from (Layout.Measure),
@@ -35,7 +33,7 @@ const wholeCauseRefusedContent = "refused content"
 const wholeCauseAbandonReplay = "abandon replay"
 
 // wholeCauseIDRepair marks the whole render an operation makes where its block-id repair stamped
-// an id (stampAskBlockIDs): the stamp writes into the blocks of the very tree the write's
+// an id (stampSparseAskBlockIDs): the stamp writes into the blocks of the very tree the write's
 // rendering describes, and a typed block writes its id in its directive, so that rendering no
 // longer describes those blocks and no splice may keep them.
 const wholeCauseIDRepair = "id repair"

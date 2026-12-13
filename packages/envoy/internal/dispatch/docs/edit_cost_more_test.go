@@ -1,11 +1,8 @@
 package docs
 
-// The rows of the plan's lists that the first pass of edit_replay_test.go, index_test.go and
-// edit_work_test.go left out:
-// the replay's crafted-content, unknown-element and repeated-id shapes, the index's anchor,
-// ask, parent and cache rows, and the recorder rows of the tests another file owns. Each is a
-// row of the test its list names, appended through replayMoreShapes, editIndexMoreRows and
-// editWorkMoreRows.
+// Extra replay, index and recorder fixtures: crafted content, unknown elements, repeated ids,
+// anchors, asks, parents and caches. replayMoreShapes, editIndexMoreRows and editWorkMoreRows
+// append each case to its owning test's list.
 
 import (
 	"context"
@@ -31,13 +28,9 @@ const (
 	editCostMoreBody  = editCostMoreAlpha + "\n\n" + editCostMoreBravo + "\n"
 )
 
-// replayMoreShapes are the replay rows of plan line 312 that edit_replay_test.go's own list
-// leaves out: the crafted contents of pmdoc/read_unshared_test.go:347-357 in a paragraph, the
-// element this build reads and cannot create, the typed blocks a browser left with a repeated id
-// and with none, the paragraph sharing its id with a later typed block, the replacement of
-// docs/edits_test.go:2308-2316 beside a tree that does not parse back and beside one that does,
-// the copied answered ask with no local row, and the two edits that each leave the markdown as
-// it was on another renderer's version and on a respelled one.
+// replayMoreShapes adds crafted text contents, uncreatable elements, repeated or missing ids,
+// a paragraph sharing its id with a typed block, list replacements beside readable and
+// misread neighbours, answered ask copies and unchanged text under different renderer spellings.
 func replayMoreShapes() []replayShape {
 	first := 0
 	editBravo := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands", Occurrence: &first}}
@@ -62,8 +55,7 @@ func replayMoreShapes() []replayShape {
 				edits:    func(*pmdoc.Node) []replayEdit { return []replayEdit{{name: "edit-the-neighbour", ops: editBravo}} },
 			},
 			{
-				// A write that deletes the crafted paragraph: the base's stored bytes, as the
-				// base commits it.
+				// Deleting the crafted paragraph must store the same bytes in both checkouts.
 				name:     "crafted/" + name + "-delete-the-crafted-paragraph",
 				markdown: editCostMoreBody,
 				craft:    craft,
@@ -84,8 +76,7 @@ func replayMoreShapes() []replayShape {
 	}
 	shapes = append(shapes,
 		replayShape{
-			// A blank empty code block beside the edit, one of R1's guarded shapes: the base
-			// renders the document whole for it, and its stored bytes are a replay column.
+			// An empty code block beside the edit exercises the guarded whole-render path.
 			name:     "guarded/a-blank-empty-code-block",
 			markdown: "```\n\n```\n\n" + editCostMoreBody,
 			edits: func(*pmdoc.Node) []replayEdit {
@@ -119,8 +110,7 @@ func replayMoreShapes() []replayShape {
 			},
 		},
 		replayShape{
-			// The same with the non-embed contents of pmdoc/read_unshared_test.go:357, a format
-			// that is not an object, in an untouched paragraph.
+			// A format whose value is not an object in an untouched paragraph.
 			name:  "crafted/format-not-an-object-conditional",
 			craft: formatNotAnObject,
 			tree:  func() *pmdoc.Node { return editCostMoreTwoParagraphs(true) },
@@ -137,7 +127,7 @@ func replayMoreShapes() []replayShape {
 			edits:    func(*pmdoc.Node) []replayEdit { return []replayEdit{{name: "edit-the-neighbour", ops: editBravo}} },
 		},
 		replayShape{
-			// The same edit with no block holding that element: refused with the base's text.
+			// With no block holding that element, both checkouts must give the same refusal.
 			name:     "named/unknown-element-absent",
 			markdown: editCostMoreBody,
 			edits:    func(*pmdoc.Node) []replayEdit { return []replayEdit{{name: "edit-the-neighbour", ops: editBravo}} },
@@ -167,9 +157,8 @@ func replayMoreShapes() []replayShape {
 			},
 		},
 		replayShape{
-			// An edit that deletes a paragraph which shares its id with a later typed block: the
-			// base gives the typed block a new id before the deletion, and the version writes it
-			// (pmdoc/schema.go:616-626).
+			// Stamp a fresh id on the later typed block before deleting the paragraph that
+			// shared its id. The version must retain the renamed block.
 			name: "named/paragraph-sharing-its-id-with-a-typed-block",
 			tree: func() *pmdoc.Node { return editCostMoreTypedBlock("seed-90000021") },
 			edits: func(seed *pmdoc.Node) []replayEdit {
@@ -178,8 +167,7 @@ func replayMoreShapes() []replayShape {
 			},
 		},
 		replayShape{
-			// The block replacement of docs/edits_test.go:2308-2316 beside an untouched tree
-			// that renders but does not parse back (pmdoc/readback_test.go:17-33).
+			// A list replacement beside an untouched tree whose rendering reads back differently.
 			name:     "named/item-replacement-beside-an-unparseable-tree",
 			markdown: "- foo one bar\n- two\n\n> [^n]: -\n> -\n",
 			edits: func(*pmdoc.Node) []replayEdit {
@@ -196,7 +184,7 @@ func replayMoreShapes() []replayShape {
 		},
 		replayShape{
 			// A neighbouring paragraph edited beside an answered copy of another document's ask
-			// with no local row: the stored markdown byte for byte the base's.
+			// with no local row: both checkouts must store identical markdown.
 			name: "named/answered-copy-of-another-documents-ask",
 			markdown: editCostMoreAlpha + "\n\n" +
 				":::ask{#copied urgency=\"low\" multiple=\"false\" state=\"answered\" copied_from=\"own-ask\" copied_from_document=\"11111111-1111-4111-8111-111111111111\"}\n" +
@@ -233,9 +221,8 @@ func replayMoreShapes() []replayShape {
 			},
 		},
 		replayShape{
-			// Two renderings that differ only at their start: a leading empty paragraph, which
-			// the render writes as nothing (the plan's section 6, raw line 230). The version
-			// decision of the edit beside it is the base's.
+			// A leading empty paragraph renders no bytes. The replay checks that the edit's
+			// version decision agrees despite this alternate tree spelling.
 			name: "named/a-leading-empty-paragraph",
 			tree: editCostMoreLeadingEmptyParagraph,
 			edits: func(*pmdoc.Node) []replayEdit {
@@ -359,9 +346,8 @@ func editCostMoreAnchor(t *testing.T, service *Service, artifactID string) {
 	}
 }
 
-// editIndexMoreRows are the index rows of plan line 315 that index_test.go's own list leaves
-// out: the anchor rows, the ask rows, the parent rows of refs/block_parent_test.go, the rows a
-// second process leaves behind the index's back and the rows of one transaction.
+// editIndexMoreRows adds anchors, asks, parent placement, state changed by another process
+// outside the index, and several index operations in one transaction.
 func editIndexMoreRows() []editIndexRow {
 	const anchored = "Alpha paragraph holds the words the edit rewrites.\n\n" +
 		"Bravo paragraph cites dispatch://CORE-2 and stands beside it.\n\n" +
@@ -404,7 +390,7 @@ func editIndexMoreRows() []editIndexRow {
 		},
 		{
 			// A browser change to another anchor's marked text before the edit: that anchor is
-			// refreshed as the base refreshes it.
+			// refreshed from the document's actual marked text.
 			name:     "a browser change to another anchor's marked text before the edit",
 			markdown: anchored,
 			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
@@ -492,7 +478,7 @@ func editIndexMoreRows() []editIndexRow {
 		{
 			// Three part_of tuples retracted behind the index's back with no version or text
 			// changed, then a text-only edit: each parent is asserted again
-			// (refs/block_parent_test.go:523-540, retractParents).
+			// (editIndexRetractParents).
 			name: "parents retracted behind the index's back",
 			markdown: ":::callout{#outer kind=\"note\" title=\"\"}\nThe first nested paragraph.\n\nThe second nested paragraph.\n:::\n\n" +
 				"Alpha paragraph holds the words the edit rewrites.\n",
@@ -599,10 +585,8 @@ func editIndexAnchor(t *testing.T, f *editIndexFixture, artifactID, id, quote st
 	}
 }
 
-// editWorkMoreRows are the recorder rows of plan line 314 whose answer rows live in another
-// worker's file: the parked browser edit between two operations, the window commit measured on
-// the stored prefix, the loss verdict's loads, the stamp's residue and the re-read cache of
-// section 6. Each builds its fixture through this file's own helpers.
+// editWorkMoreRows adds recorder cases for parked browser updates, stored-prefix measures,
+// loss-check loads, stamp bookkeeping and the version re-read cache.
 func editWorkMoreRows() []editWorkRow {
 	const body = "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
 	return []editWorkRow{
@@ -730,7 +714,7 @@ func editWorkMoreRows() []editWorkRow {
 		},
 		{
 			// The re-read cache: a latest version no renderer version stamped is read and
-			// rendered once, as an older-stamped one is (the plan's section 6, raw line 217).
+			// rendered once, as an older-stamped version is (wholeCauseOtherRenderer).
 			name:    "the re-read cache/an edit on an unstamped latest version",
 			rereads: true,
 			room: func(t *testing.T) (*Service, string) {
@@ -765,9 +749,8 @@ func editWorkMoreRows() []editWorkRow {
 			},
 		},
 		{
-			// A version that is both the latest and the approved one is rendered once, at the
-			// latest compare, and the approval compare that follows is a hit (the plan's
-			// section 6, raw lines 228 and 230).
+			// A version that is both latest and approved renders once for the latest
+			// comparison; the approval comparison reuses that cache entry.
 			name:    "the re-read cache/an approved latest version another renderer stored",
 			rereads: true,
 			room:    editWorkApprovedUnderAnotherRenderer(body),
@@ -802,10 +785,8 @@ func editWorkMoreRows() []editWorkRow {
 			// A carry verdict reached through a marked check: the browser marks a check the
 			// approved version holds unmarked and rewrites the paragraph, and the agent
 			// restores the paragraph, so the version the edit writes differs from the
-			// approved one in the marks that check gained alone. The verdict compares the
-			// approved version's one render with the edit's own rendering, the marked
-			// check's block re-rendered neutralised and spliced into it, so it renders no
-			// whole document of its own (the plan's section 6, raw line 228).
+			// approved version only in that check's gained marks. The carry compares recorded
+			// layout variants with those marks neutralised, adding no whole-document render.
 			name: "the re-read cache/a carry verdict through a marked check",
 			room: editWorkMarkedCheckApproved,
 			ops: func(*testing.T, *Service, string) []model.EditOp {
@@ -825,9 +806,8 @@ func editWorkMoreRows() []editWorkRow {
 	}
 }
 
-// editWorkCausedRenders fails unless the edit recorded want whole renders with the cause cause:
-// the re-read rows count the renders of the stored version their compare reads, and leave the
-// whole work of the paths this round has not taken yet to the rows that own it.
+// editWorkCausedRenders requires want whole renders for cause. Other whole-work causes are
+// asserted by the fixtures responsible for those paths.
 func editWorkCausedRenders(t *testing.T, what string, work blockWork, cause string, want int) {
 	t.Helper()
 	renders := 0
@@ -928,8 +908,7 @@ func stampVersionRenderer(t *testing.T, service *Service, artifactID string, num
 // now holds, through the graph store's own writer (graphstore.Write, the call a backfill or a
 // seed makes when it has no write phase to queue on), so the rows carry the seq and the cause
 // columns the store fills rather than any this test writes. It is how a row leaves the parents
-// retracted behind the index's back, with no version and no text changed
-// (refs/block_parent_test.go:523-540's retractParents).
+// retracted outside the index, with no version or text change, as refs' retractParents does.
 func editIndexRetractParents(t *testing.T, f *editIndexFixture, artifactID string, count int) {
 	t.Helper()
 	ctx := context.Background()

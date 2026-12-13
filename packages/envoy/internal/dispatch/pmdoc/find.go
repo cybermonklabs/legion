@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
@@ -725,7 +724,7 @@ type textForms struct {
 // units16 is value encoded as UTF-16 units, computed on first use.
 func (t flattenedText) units16() []uint16 {
 	if !t.forms.unitsDone {
-		t.forms.units = utf16.Encode([]rune(t.value))
+		t.forms.units = utf16Units(t.value)
 		t.forms.unitsDone = true
 	}
 	return t.forms.units
@@ -960,7 +959,7 @@ var (
 )
 
 func exactQuoteMatches(text flattenedText, quote string) []quoteMatch {
-	needle := utf16.Encode([]rune(quote))
+	needle := utf16Units(quote)
 	var matches []quoteMatch
 	for _, offset := range findAllUnits(text.units16(), needle) {
 		matches = append(matches, quoteMatch{
@@ -1259,28 +1258,19 @@ func findAll[E comparable](haystack, needle []E) []int {
 	if len(needle) == 0 || len(needle) > len(haystack) {
 		return nil
 	}
-	borders := make([]int, len(needle))
-	for index, length := 1, 0; index < len(needle); index++ {
-		for length > 0 && needle[index] != needle[length] {
-			length = borders[length-1]
-		}
-		if needle[index] == needle[length] {
-			length++
-		}
-		borders[index] = length
-	}
+	borders := kmpBorders(needle)
 	var matches []int
 	matched := 0
 	for index, element := range haystack {
 		for matched > 0 && element != needle[matched] {
-			matched = borders[matched-1]
+			matched = int(borders[matched-1])
 		}
 		if element == needle[matched] {
 			matched++
 		}
 		if matched == len(needle) {
 			matches = append(matches, index-len(needle)+1)
-			matched = borders[matched-1]
+			matched = int(borders[matched-1])
 		}
 	}
 	return matches

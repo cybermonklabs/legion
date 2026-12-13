@@ -6,9 +6,8 @@
 // the edit, and nothing here exercises concurrency for the detector to catch
 // (docs/upload_memory_test.go gives the same reason for its own build tag).
 //
-// Every test here is a test of new behaviour: it runs in both trees and fails at the base on its
-// first row, through failAsExpectedAtBase (edit_cost_helpers_test.go), and reads the recorder, if
-// at all, only after that row.
+// Allocation rows first assert through APIs available in job.sh's comparison checkout,
+// using failAsExpectedAtBase, then inspect optional recorder data.
 
 package docs
 
@@ -95,9 +94,8 @@ func editCostOnlyBlock(t *testing.T, what string, counts map[string]int, block s
 // between the edit and its reverse, leave the document the edit alone leaves.
 const editCostFootnoteAttempts = 3
 
-// One agent edit reads its document's fork once, and touches the blocks it changes alone: the
-// base reads it twice, which is the row this test fails there on. The rows are the warm and the
-// cold write, each sent once with no precondition and once with the document token the edit
+// An agent edit reads its state once and touches only required blocks. The warm and
+// cold rows run both without a precondition and with the document token the edit
 // before it answered, on the 1 MiB prose fixture; the footnote rows below hold a definition the
 // edited paragraph refers to, and then a thousand of them beside a thousand blocks of another
 // kind holding the same bytes, whose two edits allocate alike.
@@ -121,7 +119,7 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	// (indexSeededVersion).
 	indexSeededVersion(t, service, artifactID)
 	// The version createDocument wrote stamps no renderer version, and the first edit after such
-	// a version reads and renders it whole (the plan's section 6, the cause `other renderer`).
+	// a version renders it whole with cause `other renderer`.
 	// These rows measure the edit's own work, so the latest version is this build's before them.
 	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 	// One record of the document's renders serves every row: the package allows one record at a
@@ -230,7 +228,7 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 		}
 		// What is measured is the edit's own allocation: an edit on a version no renderer
 		// version stamped reads and renders that version whole, which allocates in proportion
-		// to the document and not to the change (the plan's section 6, `other renderer`).
+		// to the document and not to the change (wholeCauseOtherRenderer).
 		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 		edited := editCostBlockHolding(t, service, artifactID, "Alpha paragraph holds")
 		_, listed, listErr := service.TextWithBlocks(context.Background(), artifactID)
@@ -354,8 +352,8 @@ func editCostBlockReference(t *testing.T, service *Service, artifactID, block st
 
 // The pointer check of one edit allocates in proportion to the pointers it checks, not to the
 // document it checks them in: the same `needs` pointer, resolved on a layout of 100 unrelated
-// blocks and on one of 10,000, allocates within a kibibyte of the same. At the base, where
-// refs.BlockTargets builds a map of every block of the document, this row fails.
+// blocks and on one of 10,000, allocates within a kibibyte of the same. A pass building a
+// map of every block would instead allocate in proportion to the document.
 func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
 	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
@@ -434,8 +432,7 @@ func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
 
 // A warm edit of a document whose clocks sum past the cap ygo decodes in one update, and whose
 // state one encode still writes, copies no state: it allocates less than half the length of the
-// state the document holds, which the base's encode of it allocates by itself. The row after it
-// is a document whose encode would pass that cap, refused with this tree's own words.
+// state the document holds. The next row exceeds the encode cap and must be refused.
 func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
@@ -644,18 +641,11 @@ func editCostUndecodableState(t *testing.T, service *Service, artifactID string)
 // unselected matches and beside 10,000, at equal markdown lengths, allocates within a kibibyte
 // of the same.
 //
-// Head only: the base passes this bound. Its quote finder's cost per match is lost in what a
-// whole edit allocates, 8,666,624
-// bytes beside 10 matches against 8,658,416 beside 10,000 - so no seam of the base fails it, and
-// it carries no EDITCOST-EXPECTED marker. The answers the selection gives are the both-tree
-// TestARepeatedPhraseReadsOnlyTheChosenOccurrence, and the blocks the edit reads are rows of the
-// head-only TestAgentEditsTouchOnlyTheirBlocks.
-//
-// Its control is the head's own (section 11), and the condition the architect set on this split:
-// a head whose quote stream keeps every match's range, as the candidate collection of
-// pmdoc/find.go does, must fail this bound on this fixture. Where no fixture makes that patch
-// fail, the bound cannot see the fault it is for, and its numbers go to the issue's architect
-// before it stands.
+// This recorder-specific row has no EDITCOST-EXPECTED comparison marker: a whole edit's
+// unrelated allocations can mask its per-match cost. TestARepeatedPhraseReadsOnlyTheChosenOccurrence
+// checks the answer, and TestAgentEditsTouchOnlyTheirBlocks checks block work.
+// A control that retains every match range must exceed this allocation bound on the same fixture,
+// or the bound does not detect the fault it is meant to catch.
 func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
 	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")

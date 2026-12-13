@@ -9,9 +9,8 @@ import (
 
 // The test hook of the stored states a document's versions stand at.
 // `envoy-dispatch agent-edit-share` reads those states through
-// TreesAtVersions, and docs/trees_at_versions_test.go holds that function to the versions of a
-// seeded history through this one method, found by reflection, so no file of that test names a
-// symbol only the head has.
+// TreesAtVersions. Its tests call this hook by reflection so the comparison checkout can
+// compile them without importing the stored-tree API.
 
 // storedTreeForTest is one version's state as StoredTreesForTest answers it.
 type storedTreeForTest struct {
@@ -103,7 +102,7 @@ func (s *Service) storedTreesForTest(ctx context.Context, artifactID string, ver
 // storedTreeCursors is the cursor each version of the document records
 // (artifact_versions.doc_update_version), by the version's number. A version written before any
 // update of the document was stored - the row alone, holding markdown - records none, which is
-// the cursor 0 no fold reaches, so its state is read back from its own markdown.
+// the cursor 0 no fold reaches. Its state is read from the earliest version at that cursor.
 func (s *Service) storedTreeCursors(ctx context.Context, artifactID string) (map[int]int64, error) {
 	recorded := make(map[int]int64)
 	rows, err := s.store.Pool.Query(ctx, `

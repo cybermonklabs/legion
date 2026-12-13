@@ -10,33 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A window class whose stored prefix a compaction folded before its measure stands as its room's
-// observer recorded it. The head measures every provisional class on a fork it rebuilds from the
-// stored rows, and a compaction that folds the prefix between the write's batch and its publish
-// leaves it nothing to rebuild from: the class is then stored as the room's own update observer
-// recorded it - the base's own answer for a shadow with no document left (measure's released
-// branch, docs/shadow.go:268-271, :278-280) - and the cause `prefix folded` is logged and counted.
+// If compaction folds a window class's stored prefix before measurement, the class must remain
+// as the room's observer recorded it. There is no prefix left to reconstruct, so the measure
+// takes its observed-class fallback and logs/counts `prefix folded`.
 //
-// This is a test of new behaviour. At the base the shadow holds the write's fork in memory
-// (docs/shadow.go:18-31), so a compaction of the stored rows changes nothing it measures: Bob's
-// update, which the room's observer recorded as a content change and which changes nothing once
-// it is stored after the agent's deletion of the paragraph he typed into, is stored as no change
-// and credits nobody. So the first row - the stored class of that update - fails at the base
-// through the EDITCOST-EXPECTED marker.
+// Each row compares that case with a reference run using the same fixture but dropping its
+// shadow between window capture and measurement (beforeFlushMeasure). Both paths must store
+// the observed class and assign the same credit.
 //
-// Both runs the test makes are the same fixture, and each row compares the run under test with a
-// reference run that takes the departure path through a seam both trees have: the flush's shadow
-// is dropped and released between its window copy and its measure (beforeFlushMeasure), which is
-// what the head's rebuild falls back to when it finds its prefix folded. The reference run
-// therefore gives "the class its room's observer recorded" in whichever tree the test runs in.
-//
-// The hook it reaches by reflection, which only the head holds (callServiceHookForTest; the
-// contract the head implements):
-//
-//   - ShadowMeasureCausesForTest() []byte: JSON `{"<cause>": N}`, how many window classes this
-//     service stored through the departure path, by the cause it took it for. `prefix folded` is
-//     the one cause this issue adds: a publish's rebuild that found the rows of its prefix folded
-//     away (plan's "Departures from the spec"). A cause no measure took is absent or zero.
+// The optional ShadowMeasureCausesForTest hook is reached by reflection. It returns JSON
+// {"<cause>": N}, counting fallback classes by cause, with unused causes absent or zero.
 func TestAWindowClassWhosePrefixWasFoldedStandsAsObserved(t *testing.T) {
 	t.Parallel()
 	// The departure path through a seam both trees have: the class the room's observer recorded.
@@ -149,8 +132,7 @@ func bobsWindowClass(
 	return windowClass{changed: changes[len(changes)-1], authors: pendingAuthorRows(t, service.store, artifactID)}, service
 }
 
-// shadowMeasureCauses is how many window classes the service stored through the departure path,
-// by cause, and false in a tree whose service counts none, which is the base.
+// shadowMeasureCauses reads fallback-class counts by cause, returning false if the hook is absent.
 func shadowMeasureCauses(t *testing.T, service *Service) (map[string]int, bool) {
 	t.Helper()
 	method, held := serviceMethodForTest(service, "ShadowMeasureCausesForTest")

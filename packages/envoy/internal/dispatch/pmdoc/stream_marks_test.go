@@ -44,7 +44,7 @@ func sameMarks(got, want []markSeen) string {
 	return ""
 }
 
-// TestTheStreamedMarksAreTheTreesMarks holds the mark visitor of P1's pass to the whole tree's
+// TestTheStreamedMarksAreTheTreesMarks holds the token pass's mark visitor to the whole tree's
 // marks, with and without a block the change substitutes, and holds the token the pass answers to
 // the one it answers without a visitor.
 func TestTheStreamedMarksAreTheTreesMarks(t *testing.T) {

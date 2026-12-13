@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -167,7 +166,7 @@ func medians(rows map[string][]benchSample, runs int) (map[string]map[string]flo
 		taken[row] = middle
 	}
 	if len(wrong) > 0 {
-		sort.Strings(wrong)
+		slices.Sort(wrong)
 		return nil, fmt.Errorf("%d benchmark rows are not six runs of one row:\n  %s", len(wrong), strings.Join(wrong, "\n  "))
 	}
 	return taken, nil
@@ -286,7 +285,7 @@ func boundsOf(taken map[string]map[string]float64, targets []boundTarget) ([]bou
 		}
 	}
 	if len(missing) > 0 {
-		sort.Strings(missing)
+		slices.Sort(missing)
 		return readings, fmt.Errorf("%d figures the allocation bounds need are missing:\n  %s", len(missing), strings.Join(missing, "\n  "))
 	}
 	return readings, nil
