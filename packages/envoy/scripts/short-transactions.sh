@@ -472,7 +472,7 @@ st_check_postgres() {
       st_die "could not read PostgreSQL's lock/slow-statement logging settings"
     [[ "$logging" == t ]] || st_die "the recipe needs log_lock_waits on and log_min_duration_statement between 0 and 5000 ms; it changes neither setting"
   fi
-  st_admin_psql -tAc "select json_object_agg(name, current_setting(name))::jsonb || jsonb_build_object('shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers'))) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'track_io_timing', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'autovacuum_work_mem', 'autovacuum_max_workers', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'max_worker_processes', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'log_lock_waits', 'pg_stat_statements.track', 'debug_io_direct')" \
+  st_admin_psql -tAc "select json_object_agg(name, current_setting(name))::jsonb || jsonb_build_object('shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers'))) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'track_io_timing', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'autovacuum_work_mem', 'autovacuum_max_workers', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'max_worker_processes', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'log_lock_waits', 'pg_stat_statements.track', 'debug_io_direct', 'io_method', 'io_workers', 'effective_io_concurrency', 'maintenance_io_concurrency', 'io_combine_limit', 'io_max_concurrency')" \
     >"$st_out/postgres-settings.json" || st_die "could not record the server's settings"
 }
 
@@ -1079,12 +1079,20 @@ st_r3_reading() {
 # PostgreSQL passes production's size, and both arms run with it.
 ST_MAINTENANCE_WORK_MEM=64MB
 
+# ST_IO_SETTINGS are production's settings of PostgreSQL 18's reads, which decide how long a cold
+# read waits behind the other cold readers. Its Cloud SQL instance sets none of them, so it runs
+# Cloud SQL's documented defaults, two of which are not PostgreSQL 18's: effective_io_concurrency 1
+# (PostgreSQL's 16) and maintenance_io_concurrency 10 (PostgreSQL's 16); io_combine_limit is no
+# Cloud SQL flag and keeps PostgreSQL's. Every start passes them, so both arms read as production
+# does whatever the cluster's files name, and postgres-settings.json records them.
+ST_IO_SETTINGS="-c io_method=worker -c io_workers=3 -c effective_io_concurrency=1 -c maintenance_io_concurrency=10 -c io_combine_limit=128kB"
+
 # st_postgres_start: initdb where --dir holds no cluster yet, writing the recipe's settings, and
 # start it. A --shared-buffers given is passed to the server at every start (-c), so it holds on a
 # cluster made earlier or restored from an archive, whose postgresql.conf names the size it was
 # made with; with none given, a new cluster gets 2GB and an existing one keeps its own.
-# maintenance_work_mem is passed at every start too (ST_MAINTENANCE_WORK_MEM), whatever the
-# cluster's files name.
+# maintenance_work_mem and the I/O settings are passed at every start too (ST_MAINTENANCE_WORK_MEM,
+# ST_IO_SETTINGS), whatever the cluster's files name.
 st_postgres_start() {
   local pgbin="" dir="" port="" shared_buffers="" max_connections=400
   while [[ $# -gt 0 ]]; do
@@ -1156,7 +1164,7 @@ log_checkpoints = on
 log_autovacuum_min_duration = 1000
 CONF
   fi
-  local settings="-c maintenance_work_mem=$ST_MAINTENANCE_WORK_MEM"
+  local settings="-c maintenance_work_mem=$ST_MAINTENANCE_WORK_MEM $ST_IO_SETTINGS"
   [[ -z "$shared_buffers" ]] || settings+=" -c shared_buffers=$shared_buffers"
   local options=(-o "$settings")
   "$pgbin/pg_ctl" -D "$dir/data" -l "$dir/postmaster.log" -w -t 300 "${options[@]}" start >/dev/null ||
@@ -2547,12 +2555,15 @@ st_cold_window() {
     --database "$database" --quiet-ms "$st_drain_quiet_ms" --limit-s "$st_drain_limit_s" \
     --out "$st_out/commit-drain.json" >"$st_out/logs/commit-drain.log" 2>&1 ||
     st_log "the embedding commit had not stopped ${st_drain_limit_s} s after the stub embedder's pause (commit-drain.json): a commit can land after the read before the stop, which the analysis refuses"
-  local shared_buffers maintenance_work_mem before_log after_log oid
-  # The start after the stop passes the sizes the stopped server ran with, which postgres-start
-  # set on its command line, so the cluster's own files cannot change them across the event.
+  local shared_buffers maintenance_work_mem io_settings before_log after_log oid
+  # The start after the stop passes the sizes and the I/O settings the stopped server ran with,
+  # which postgres-start set on its command line, so the cluster's own files cannot change them
+  # across the event.
   shared_buffers="$(st_admin_psql -tAc 'show shared_buffers')" || st_die "could not read shared_buffers"
   maintenance_work_mem="$(st_admin_psql -tAc 'show maintenance_work_mem')" ||
     st_die "could not read maintenance_work_mem"
+  io_settings="$(st_admin_psql -tAc "select string_agg(format('-c %s=%s', name, current_setting(name)), ' ' order by name) from pg_settings where name in ('io_method', 'io_workers', 'effective_io_concurrency', 'maintenance_io_concurrency', 'io_combine_limit')")" ||
+    st_die "could not read the I/O settings"
   before_log="$(st_admin_psql -tAc 'select pg_current_logfile()')" || before_log=""
   local before_log_size=0 before_log_inode=""
   if [[ -n "$before_log" && -f "$before_log" ]]; then
@@ -2603,7 +2614,7 @@ SQL
     --out "$st_out/residency.json" ||
     st_log "the page-cache write-back or hint failed on a file or found the database empty (residency.json): the analysis keeps the case incomplete"
   st_pg ctl "$st_case_pgbin" -D "$data" -l "$st_case_dir/postmaster.log" -w -t 900 \
-    -o "-c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem" start \
+    -o "-c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem $io_settings" start \
     >"$st_out/logs/pg-start.log" 2>&1 ||
     st_die "PostgreSQL did not start: $(tail -n 20 "$st_case_dir/postmaster.log")"
   if [[ "$st_case" == failover ]]; then
