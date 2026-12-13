@@ -120,6 +120,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 40. Raw HTML.
     `remarkStrictHtmlFlow` after the directive plugin and `remarkHtmlBlockParagraphs` after the mark plugins, both from `./html-blocks`, run in `src/lib.ts`'s parse and in `src/lib-headless.ts`'s, as plugins of the parse list (59): a complete HTML tag opens no block while it interrupts (`src/html-flow.ts`), and a block of HTML reads as a paragraph of its characters.
     `src/lib-headless.ts`'s `parseMarkdown` takes a `rawHtml` policy (`RawHtml`, `'refuse'` by default), whose `'text'` installs `remarkRawHtmlAsText` from `./raw-html` through the parse list's raw-HTML step (59), so an HTML comment draws as nothing.
+    `src/lib.ts` installs the session facts from `./html-atom-facts`, the local boundary correction from `./html-flow-boundary`, and the composition lifecycle from `./html-flow-composition`, before shared Undo batching.
+    Its self-healing parser and Markdown import record source roles on their final parsed documents; the Markdown load carries those occurrences into its replacement transaction.
+    The handle exposes `whenCompositionEnds`, `whenEmptyPreparationEnds` and `settleCompositionNow`, and destruction settles native input before disconnecting its binding.
+    `src/typed-block-commands.ts` carries explicit source-to-destination occurrence transfers through a typed block's reconstructed body.
+    `src/dispatch-popover-hook.ts`'s `markAccept` runs the accept through `withParsedHtmlInsertion` from `./html-atom-facts`, so an accepted suggestion keeps the role of each HTML block it inserts and of each block it copies around its range.
 
 41. Marks on inline leaves, and links inside links.
     Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, and each that `src/lib.ts`'s `parserCtx`, `setMarkdown` and `setDocumentJSON` read, goes through `withoutLeafMarks` from `./editor/schema/leaf-marks`, so no inline leaf carries a mark.

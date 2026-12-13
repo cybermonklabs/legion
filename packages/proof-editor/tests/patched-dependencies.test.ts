@@ -14,9 +14,16 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { baseKeymap } from "@milkdown/kit/prose/commands";
+import {
+  closeHistory,
+  history,
+  isHistoryTransaction,
+  redo,
+  undo,
+} from "@milkdown/kit/prose/history";
 import { keymap } from "@milkdown/kit/prose/keymap";
-import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
-import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import { DOMParser, DOMSerializer, Schema } from "@milkdown/kit/prose/model";
+import { EditorState, Plugin, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection, fixTables } from "@milkdown/kit/prose/tables";
 import { EditorView } from "@milkdown/kit/prose/view";
 import { createHeadlessProof } from "../src/lib-headless.js";
@@ -273,3 +280,71 @@ test("prosemirror-view editHandlers.keydown reads a caret move the page has not 
     }
   });
 });
+
+for (const historyPreserveItems of [false, true]) {
+  for (const direction of ["undo", "redo"] as const) {
+    test(`prosemirror-history maps appended ${direction} corrections for remaining events (preserve=${historyPreserveItems})`, () => {
+      const schema = new Schema({
+        nodes: {
+          doc: { content: "paragraph+" },
+          paragraph: { content: "text*" },
+          text: {},
+        },
+      });
+      const doc = schema.node("doc", null, [schema.node("paragraph", null, schema.text("Base"))]);
+      let normalize = direction === "undo";
+      const normalizer = new Plugin({
+        historyPreserveItems,
+        appendTransaction(transactions, _before, after) {
+          if (
+            normalize &&
+            transactions.some(isHistoryTransaction) &&
+            after.doc.textContent.startsWith("Base")
+          ) {
+            return after.tr.delete(1, 3);
+          }
+          return undefined;
+        },
+      });
+      let state = EditorState.create({
+        schema,
+        doc,
+        selection: TextSelection.create(doc, 5),
+        plugins: [history(), normalizer],
+      });
+      const dispatch = (transaction: Transaction) => {
+        state = state.applyTransaction(transaction).state;
+      };
+      dispatch(state.tr.insertText("F"));
+      dispatch(closeHistory(state.tr));
+      dispatch(state.tr.insertText("E"));
+      if (direction === "redo") {
+        expect(undo(state, dispatch)).toBe(true);
+        expect(undo(state, dispatch)).toBe(true);
+        expect(state.doc.textContent).toBe("Base");
+        normalize = true;
+      }
+      const commands =
+        direction === "undo"
+          ? ([
+              [undo, "seF"],
+              [undo, "se"],
+              [redo, "seF"],
+              [redo, "seFE"],
+            ] as const)
+          : ([
+              [redo, "seF"],
+              [redo, "seFE"],
+            ] as const);
+      for (const [command, text] of commands) {
+        expect(command(state, dispatch)).toBe(true);
+        expect(state.doc.textContent).toBe(text);
+        expect(state.selection.toJSON()).toEqual({
+          type: "text",
+          anchor: text.length + 1,
+          head: text.length + 1,
+        });
+      }
+    });
+  }
+}

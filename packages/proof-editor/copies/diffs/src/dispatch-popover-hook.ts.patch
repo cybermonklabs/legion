@@ -3,12 +3,29 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/dispatch-popover-hook.ts
 +++ b/src/dispatch-popover-hook.ts
-@@ -39,7 +39,7 @@ import {
+@@ -39,8 +39,9 @@ import {
    reply as replyMutation,
    resolve as resolveMutation,
    unresolve as unresolveMutation,
 -} from "./editor/plugins/marks";
 +} from "proof-sdk-upstream/src/editor/plugins/marks";
  import type { MarkAction, PopoverActionKind } from "./dispatch-marks";
++import { withParsedHtmlInsertion } from "./html-atom-facts";
  
  interface RegisteredInstance {
+   view: EditorView;
+@@ -112,7 +113,13 @@ function installWindowProofHook(): void {
+       return fireHookOrFallBack("unresolve", markId, (view, id) => unresolveMutation(view, id));
+     },
+     markAccept(markId: string) {
+-      return fireHookOrFallBack("accept", markId, (view, id) => acceptMutation(view, id));
++      return fireHookOrFallBack("accept", markId, (view, id) =>
++        withParsedHtmlInsertion(
++          view,
++          getMarks(view.state).find((mark) => mark.id === id)?.range,
++          () => acceptMutation(view, id)
++        )
++      );
+     },
+     markReject(markId: string) {
+       return fireHookOrFallBack("reject", markId, (view, id) => rejectMutation(view, id));

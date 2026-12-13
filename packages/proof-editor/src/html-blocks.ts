@@ -51,6 +51,16 @@ export function remarkStrictHtmlFlow(this: Processor): void {
  */
 const phrasingParents: Record<string, true> = { paragraph: true, heading: true, tableCell: true };
 
+export interface HtmlFlowSource {
+  readonly start: number;
+  readonly end: number;
+}
+
+export type HtmlFlowCollector = (tag: MdastNode, source: HtmlFlowSource | null) => void;
+
+/** Only scratch syntax readings supply this collector; ordinary parsing keeps no origin data. */
+export const htmlFlowCollectorKey = "proofHtmlFlowCollector";
+
 /**
  * Each block of HTML in `nodes`, at any depth, replaced in place by a paragraph whose one child
  * is that block as an inline `html` node, keeping its position so a later transform reading the
@@ -63,13 +73,18 @@ const phrasingParents: Record<string, true> = { paragraph: true, heading: true, 
  * line as the inline HTML it is, draws the tag alone. Only the first line's indentation goes; a
  * later line's belongs to the block's text.
  */
-function drawHtmlBlocks(nodes: MdastNode[]): void {
+function drawHtmlBlocks(nodes: MdastNode[], collect?: HtmlFlowCollector): void {
   for (const [index, node] of nodes.entries()) {
     if (node.type === "html") {
       const tag = { ...node, value: (node.value ?? "").replace(/^[ \t]+/, "") };
+      if (collect !== undefined) {
+        const start = node.position?.start?.offset;
+        const end = node.position?.end?.offset;
+        collect(tag, start === undefined || end === undefined ? null : { start, end });
+      }
       nodes[index] = { type: "paragraph", children: [tag], position: node.position };
     } else if (node.children !== undefined && phrasingParents[node.type] !== true) {
-      drawHtmlBlocks(node.children);
+      drawHtmlBlocks(node.children, collect);
     }
   }
 }
@@ -102,7 +117,10 @@ function drawHtmlBlocks(nodes: MdastNode[]): void {
  * typed block it is.
  */
 export function remarkHtmlBlockParagraphs() {
-  return (tree: MdastNode): void => {
-    if (tree.children !== undefined) drawHtmlBlocks(tree.children);
+  return (tree: MdastNode, file?: { data?: Record<string, unknown> }): void => {
+    if (tree.children !== undefined) {
+      const collect = file?.data?.[htmlFlowCollectorKey] as HtmlFlowCollector | undefined;
+      drawHtmlBlocks(tree.children, collect);
+    }
   };
 }

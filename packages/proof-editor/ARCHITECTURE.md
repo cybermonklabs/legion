@@ -13,6 +13,17 @@
 
 - `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
 
+- `src/html-flow-reading.ts`: source and scratch readings through the live engine distinguish a whole HTML block from a genuinely inline atom without adding a document field.
+
+- `src/html-atom-facts.ts`: session-only occurrence facts across parsing, clipboard fitting, edits and Yjs.
+  `src/history-fact-links.ts` reads local native-history links; `src/sync-view-hooks.ts` shares completed mapping notifications with the outliner.
+  `src/shared-history-items.ts` holds the shared Undo manager's history-item observers; `src/shared-undo.ts` notifies them and forgets them at its final release.
+  `src/stack-item-fold.ts` folds a later Yjs transaction into an existing shared Undo item, for table repair and for a local history correction.
+  The clipboard's opaque correlation envelope refers to in-memory snapshots, not serialized document provenance.
+
+- `src/html-flow-boundary.ts` and `src/html-flow-composition.ts`: local input and history corrections preserve sibling words and HTML-only paragraphs.
+  The public editor handle owns native composition settlement, including the final DOM read and empty-preparation cleanup, before a host redraws or destroys its editor.
+
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 
 - There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.

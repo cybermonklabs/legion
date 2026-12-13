@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,208 @@
+@@ -21,83 +21,218 @@
   * any app-shell singleton.
   */
  
@@ -32,6 +32,7 @@
 +import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 +import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 +import type { EditorView } from "@milkdown/kit/prose/view";
++import { $prose } from "@milkdown/kit/utils";
 +import { clipboard } from "@milkdown/plugin-clipboard";
 +import {
 +  type CollabService,
@@ -67,7 +68,7 @@
 -import { codeBlockExtPlugins } from "./editor/schema/code-block-ext";
 -import { frontmatterSchema } from "./editor/schema/frontmatter";
 -import { libraryRemarkFrontmatterPlugin } from "./lib-remark-frontmatter-plugin";
-+import { ParserState } from "@milkdown/transformer";
++import { ParserState, type RemarkParser } from "@milkdown/transformer";
 +import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
  import {
 -  libraryRemarkDirectivePlugin,
@@ -200,6 +201,15 @@
 +} from "./file-insertion";
 +import { foldAnchor } from "./fold-anchor";
 +import { hardBreakHandlers } from "./hard-break-before-html";
++import { createHtmlAtomFactsPlugin, recordParsedHtml, seedParsedHtml } from "./html-atom-facts";
++import { flowHtmlBoundaryPlugin } from "./html-flow-boundary";
++import {
++  flowHtmlCompositionPlugin,
++  settleCompositionNow,
++  whenCompositionEnds,
++  whenEmptyPreparationEnds,
++} from "./html-flow-composition";
++import type { HtmlReadingContext } from "./html-flow-reading";
 +import { insertMenuPlugin } from "./insert-menu";
 +import { linkBoxPlugin } from "./link-box";
 +import { configureListTab, listTabPlugin } from "./list-tab";
@@ -271,7 +281,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +230,82 @@ export type {
+@@ -105,22 +240,82 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -358,7 +368,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +322,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +332,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -389,7 +399,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +354,94 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +364,100 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -468,6 +478,12 @@
    /** Serialize the current document to markdown via the configured serializer. */
    getMarkdown(): string;
 -  /** Replace the current document with parsed markdown. */
++  /** Disruptive redraws wait through the native DOM read and repair cleanup. */
++  whenCompositionEnds(): Promise<void> | undefined;
++  /** An empty repair-created paragraph is not a saveable document state. */
++  whenEmptyPreparationEnds(): Promise<void> | undefined;
++  /** Leave paths finish input before replacing the drawing or disconnecting its binding. */
++  settleCompositionNow(): void;
 +  /** Replace the current document with parsed markdown. An editor with `'edit'` access writes
 +   *  it, so it throws for content the editor may not create yet; one that takes no edits only
 +   *  shows it. */
@@ -487,7 +503,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +450,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +466,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -599,7 +615,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +561,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +577,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -613,7 +629,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +592,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +608,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -630,7 +646,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +606,282 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +622,291 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -643,6 +659,14 @@
  }
  
 -export async function createProofEditor(
++function htmlReadingContext(ctx: Ctx): HtmlReadingContext {
++  return {
++    remark: ctx.get(remarkCtx),
++    schema: ctx.get(schemaCtx),
++    serialize: (doc) => ctx.get(serializerCtx)(doc),
++  };
++}
++
 +/**
 + * Replaces `parserCtx`'s value with a self-healing wrapper (LEGION-566). Milkdown's own `parser`
 + * plugin builds `parserCtx`'s `ParserState` once, at boot, and never rebuilds it
@@ -672,7 +696,7 @@
 +      parse = ParserState.create(schema, remark);
 +      throw error;
 +    }
-+    return withoutLeafMarks(parsed);
++    return recordParsedHtml(withoutLeafMarks(parsed), markdown, htmlReadingContext(ctx));
 +  });
 +}
 +
@@ -911,6 +935,7 @@
 +    // an earlier release reads the column as this one does (./table-cell-alignment.ts).
 +    .use(noneInHeaderCells)
      .use(history)
++    .use($prose((ctx) => createHtmlAtomFactsPlugin(htmlReadingContext(ctx))))
      .use(listener)
      .use(collab)
      .use(cursor)
@@ -932,7 +957,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +891,116 @@ export async function createProofEditor(
+@@ -304,49 +916,118 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -997,6 +1022,8 @@
 +    .use(insertMenuPlugin)
 +    .use(linkBoxPlugin(opts.blockSchema))
 +    .use(fileIntakePlugin)
++    .use($prose((ctx) => flowHtmlCompositionPlugin(htmlReadingContext(ctx))))
++    .use($prose((ctx) => flowHtmlBoundaryPlugin(htmlReadingContext(ctx))))
 +    .use(sharedUndo ? sharedUndoBatchPlugin : [])
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
@@ -1060,7 +1087,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1008,218 @@ export async function createProofEditor(
+@@ -354,91 +1035,233 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1129,11 +1156,23 @@
        const serializer = editor.ctx.get(serializerCtx);
        return serializer(view.state.doc);
      },
++    whenCompositionEnds() {
++      return alive ? whenCompositionEnds(view) : undefined;
++    },
++    whenEmptyPreparationEnds() {
++      return alive ? whenEmptyPreparationEnds(view) : undefined;
++    },
++    settleCompositionNow() {
++      if (alive) settleCompositionNow(view);
++    },
      setMarkdown(markdown: string): void {
 -      // Markdown import only: soft line breaks become spaces here and in the headless parser,
 -      // never in the shared parserCtx, which the clipboard plugin also runs text/plain pastes
 -      // through - a pasted "alpha\nbeta" must keep its line break.
 -      // remarkCtx holds a frozen processor; calling it yields an unfrozen copy to extend.
+-      const importParser = ParserState.create(
+-        editor.ctx.get(schemaCtx),
+-        editor.ctx.get(remarkCtx)().use(remarkSoftBreakAsSpace)
 +      if (view.isDestroyed) return;
 +      // Markdown import, through a processor of its own over the parse list
 +      // (./remark-plugins.ts) with the headless engine's document policy: soft line breaks become
@@ -1141,35 +1180,38 @@
 +      // clipboard plugin also runs text/plain pastes through - a pasted "alpha\nbeta" must keep
 +      // its line break. A parser is built for each import, so a refused parse leaves no broken
 +      // one behind.
-       const importParser = ParserState.create(
-         editor.ctx.get(schemaCtx),
--        editor.ctx.get(remarkCtx)().use(remarkSoftBreakAsSpace)
-+        applyParseRemarkPlugins(unified().use(remarkParse), {
-+          rawHtml: "refuse",
-+          softBreaks: "space",
-+          typedBlocks: opts.blockSchema
-+            ? {
-+                mode: "live",
-+                blockSchema: opts.blockSchema,
-+                getSchema: () => editor.ctx.get(schemaCtx),
-+              }
-+            : { mode: "none" },
-+        }) as never
-       );
--      const parsed = importParser(markdown);
++      // Both readers take Milkdown's RemarkParser, whose compiler types this parse-only processor
++      // lacks; neither one stringifies.
++      const importRemark = applyParseRemarkPlugins(unified().use(remarkParse), {
++        rawHtml: "refuse",
++        softBreaks: "space",
++        typedBlocks: opts.blockSchema
++          ? {
++              mode: "live",
++              blockSchema: opts.blockSchema,
++              getSchema: () => editor.ctx.get(schemaCtx),
++            }
++          : { mode: "none" },
++      }) as unknown as RemarkParser;
++      const importParser = ParserState.create(editor.ctx.get(schemaCtx), importRemark);
 +      // This parser is its own, so the shared parserCtx's rule is applied here too: no inline
 +      // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts).
-+      const parsed = withoutLeafMarks(importParser(markdown));
++      const parsed = recordParsedHtml(withoutLeafMarks(importParser(markdown)), markdown, {
++        ...htmlReadingContext(editor.ctx),
++        remark: importRemark,
++      });
 +      if (opts.blockSchema && currentAccess === "edit")
 +        assertCreatable(opts.blockSchema, parsed.content);
-       const { state } = view;
--      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
++      const { state } = view;
 +      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
 +      // (./table-editing.ts).
 +      view.dispatch(
-+        state.tr
-+          .replaceWith(0, state.doc.content.size, parsed.content)
-+          .setMeta(DOCUMENT_LOAD_META, true)
++        seedParsedHtml(
++          state.tr
++            .replaceWith(0, state.doc.content.size, parsed.content)
++            .setMeta(DOCUMENT_LOAD_META, true),
++          parsed
++        )
 +      );
 +    },
 +    setDocumentJSON(tree: DocumentJSON): void {
@@ -1180,8 +1222,10 @@
 +      // the "none" a Markdown load stores for it (./table-cell-alignment.ts).
 +      const document = withNullAlignmentsAsNone(
 +        withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree))
-+      );
-+      const { state } = view;
+       );
+-      const parsed = importParser(markdown);
+       const { state } = view;
+-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
 +      // A load too, which repairs no table (./table-editing.ts).
 +      view.dispatch(
 +        state.tr
@@ -1217,7 +1261,8 @@
 -      removeAskMark(view, markId);
 +      if (view.isDestroyed) return;
 +      removeRecordMark(view, markId);
-+    },
+     },
+-    focusMark(markId: string): void {
 +    retypeMark(markId: string, kind: SelectionBarActionKind): RetypeOutcome {
 +      // A destroyed editor holds no document, so the mark reads nowhere: the same answer as a
 +      // document that has lost it (INFRA-2409).
@@ -1232,8 +1277,7 @@
 +    ): RemarkOutcome {
 +      if (view.isDestroyed) return { refused: "gone" };
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
-     },
--    focusMark(markId: string): void {
++    },
 +    commentOnSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
@@ -1322,7 +1366,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1229,147 @@ export async function createProofEditor(
+@@ -448,16 +1271,148 @@ export async function createProofEditor(
        }
        return null;
      },
@@ -1334,6 +1378,7 @@
 +    destroy(): Promise<void> {
 +      // Idempotent: a second call would ask a ctx that no longer holds `collabServiceCtx` for it.
 +      if (!alive) return torndown;
++      settleCompositionNow(view);
        alive = false;
 +      // A root this editor never revealed is still hidden, and the host builds its next editor
 +      // in the same element, which no longer takes this editor's edits. A root a later

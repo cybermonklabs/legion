@@ -36,6 +36,7 @@ import {
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { $prose } from "@milkdown/kit/utils";
 import { clipboard } from "@milkdown/plugin-clipboard";
 import {
   type CollabService,
@@ -58,7 +59,7 @@ import {
 } from "@milkdown/preset-commonmark";
 import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
-import { ParserState } from "@milkdown/transformer";
+import { ParserState, type RemarkParser } from "@milkdown/transformer";
 import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import {
   agentCursorCtx,
@@ -156,6 +157,15 @@ import {
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
+import { createHtmlAtomFactsPlugin, recordParsedHtml, seedParsedHtml } from "./html-atom-facts";
+import { flowHtmlBoundaryPlugin } from "./html-flow-boundary";
+import {
+  flowHtmlCompositionPlugin,
+  settleCompositionNow,
+  whenCompositionEnds,
+  whenEmptyPreparationEnds,
+} from "./html-flow-composition";
+import type { HtmlReadingContext } from "./html-flow-reading";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
@@ -428,6 +438,12 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   view: EditorView;
   /** Serialize the current document to markdown via the configured serializer. */
   getMarkdown(): string;
+  /** Disruptive redraws wait through the native DOM read and repair cleanup. */
+  whenCompositionEnds(): Promise<void> | undefined;
+  /** An empty repair-created paragraph is not a saveable document state. */
+  whenEmptyPreparationEnds(): Promise<void> | undefined;
+  /** Leave paths finish input before replacing the drawing or disconnecting its binding. */
+  settleCompositionNow(): void;
   /** Replace the current document with parsed markdown. An editor with `'edit'` access writes
    *  it, so it throws for content the editor may not create yet; one that takes no edits only
    *  shows it. */
@@ -611,6 +627,14 @@ function cssEscapeAttrValue(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
+function htmlReadingContext(ctx: Ctx): HtmlReadingContext {
+  return {
+    remark: ctx.get(remarkCtx),
+    schema: ctx.get(schemaCtx),
+    serialize: (doc) => ctx.get(serializerCtx)(doc),
+  };
+}
+
 /**
  * Replaces `parserCtx`'s value with a self-healing wrapper (LEGION-566). Milkdown's own `parser`
  * plugin builds `parserCtx`'s `ParserState` once, at boot, and never rebuilds it
@@ -640,7 +664,7 @@ function installSelfHealingParser(ctx: Ctx): void {
       parse = ParserState.create(schema, remark);
       throw error;
     }
-    return withoutLeafMarks(parsed);
+    return recordParsedHtml(withoutLeafMarks(parsed), markdown, htmlReadingContext(ctx));
   });
 }
 
@@ -870,6 +894,7 @@ async function theConstruction(
     // an earlier release reads the column as this one does (./table-cell-alignment.ts).
     .use(noneInHeaderCells)
     .use(history)
+    .use($prose((ctx) => createHtmlAtomFactsPlugin(htmlReadingContext(ctx))))
     .use(listener)
     .use(collab)
     .use(cursor)
@@ -946,6 +971,8 @@ async function theConstruction(
     .use(insertMenuPlugin)
     .use(linkBoxPlugin(opts.blockSchema))
     .use(fileIntakePlugin)
+    .use($prose((ctx) => flowHtmlCompositionPlugin(htmlReadingContext(ctx))))
+    .use($prose((ctx) => flowHtmlBoundaryPlugin(htmlReadingContext(ctx))))
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
@@ -1053,6 +1080,15 @@ async function theConstruction(
       const serializer = editor.ctx.get(serializerCtx);
       return serializer(view.state.doc);
     },
+    whenCompositionEnds() {
+      return alive ? whenCompositionEnds(view) : undefined;
+    },
+    whenEmptyPreparationEnds() {
+      return alive ? whenEmptyPreparationEnds(view) : undefined;
+    },
+    settleCompositionNow() {
+      if (alive) settleCompositionNow(view);
+    },
     setMarkdown(markdown: string): void {
       if (view.isDestroyed) return;
       // Markdown import, through a processor of its own over the parse list
@@ -1061,32 +1097,38 @@ async function theConstruction(
       // clipboard plugin also runs text/plain pastes through - a pasted "alpha\nbeta" must keep
       // its line break. A parser is built for each import, so a refused parse leaves no broken
       // one behind.
-      const importParser = ParserState.create(
-        editor.ctx.get(schemaCtx),
-        applyParseRemarkPlugins(unified().use(remarkParse), {
-          rawHtml: "refuse",
-          softBreaks: "space",
-          typedBlocks: opts.blockSchema
-            ? {
-                mode: "live",
-                blockSchema: opts.blockSchema,
-                getSchema: () => editor.ctx.get(schemaCtx),
-              }
-            : { mode: "none" },
-        }) as never
-      );
+      // Both readers take Milkdown's RemarkParser, whose compiler types this parse-only processor
+      // lacks; neither one stringifies.
+      const importRemark = applyParseRemarkPlugins(unified().use(remarkParse), {
+        rawHtml: "refuse",
+        softBreaks: "space",
+        typedBlocks: opts.blockSchema
+          ? {
+              mode: "live",
+              blockSchema: opts.blockSchema,
+              getSchema: () => editor.ctx.get(schemaCtx),
+            }
+          : { mode: "none" },
+      }) as unknown as RemarkParser;
+      const importParser = ParserState.create(editor.ctx.get(schemaCtx), importRemark);
       // This parser is its own, so the shared parserCtx's rule is applied here too: no inline
       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts).
-      const parsed = withoutLeafMarks(importParser(markdown));
+      const parsed = recordParsedHtml(withoutLeafMarks(importParser(markdown)), markdown, {
+        ...htmlReadingContext(editor.ctx),
+        remark: importRemark,
+      });
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       const { state } = view;
       // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
       // (./table-editing.ts).
       view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, parsed.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
+        seedParsedHtml(
+          state.tr
+            .replaceWith(0, state.doc.content.size, parsed.content)
+            .setMeta(DOCUMENT_LOAD_META, true),
+          parsed
+        )
       );
     },
     setDocumentJSON(tree: DocumentJSON): void {
@@ -1236,6 +1278,7 @@ async function theConstruction(
     destroy(): Promise<void> {
       // Idempotent: a second call would ask a ctx that no longer holds `collabServiceCtx` for it.
       if (!alive) return torndown;
+      settleCompositionNow(view);
       alive = false;
       // A root this editor never revealed is still hidden, and the host builds its next editor
       // in the same element, which no longer takes this editor's edits. A root a later

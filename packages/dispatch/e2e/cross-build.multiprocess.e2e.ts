@@ -1,15 +1,17 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
  *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import {
   LIVE_SOCKET_WEB_BUILD_PARAM,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
+import type { TestInfo } from "@playwright/test";
 
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
@@ -21,6 +23,7 @@ import {
   createComment,
   createIssue,
   createProject,
+  createProjectDocument,
   e2eAgentToken,
   editComment,
   getAsk,
@@ -32,7 +35,7 @@ import {
 } from "./api";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
@@ -46,6 +49,40 @@ import {
   processPinCookie,
   webDistOf,
 } from "./harness-processes";
+import {
+  type BaselineControl,
+  baselineControlScenario,
+  buildHtmlFlowHost,
+  type ControlObservation,
+  dependencyHistoryScenario,
+  FlowEvidence,
+  type FlowSnapshot,
+  flowFixtures,
+  HTML_FLOW_MAIN,
+  type HtmlFlowArtifactBinding,
+  heldEditor,
+  interactionScenario,
+  mountHtmlFlowHost,
+  nativeCycle,
+  nativeCycles,
+  nativePaste,
+  observeEditor,
+  occurrences,
+  type PriorityObservation,
+  permissionScenarios,
+  preparePage,
+  priorityScenario,
+  produceNativeHistoryState,
+  readHtmlFlowReleaseBinding,
+  reopenDocumentScenario,
+  saveScenarios,
+  selectHTML,
+  sinkFollowingItem,
+  snapshot,
+  sources,
+  storedDocument,
+  withoutBlockIds,
+} from "./html-flow-scenarios";
 import {
   answerTo,
   dropFirstAnswer,
@@ -68,11 +105,17 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
+import { pauseClock } from "./page-clock";
 import { startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
-import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
+import {
+  liveWindowSeconds,
+  resetDatabase,
+  restoreRetiredBuilds,
+  retireTheStoppedBuild,
+} from "./seed";
 import { navigateInApp } from "./sends";
 import {
   type Browser,
@@ -83,7 +126,7 @@ import {
   test,
   type WebSocket,
 } from "./test";
-import { pairVerdict, readDist } from "./two-builds-pair";
+import { distCommit, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 
 /**
@@ -1733,5 +1776,731 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await expect(card.getByRole("button", { name: "Discard my edit" })).toBeVisible();
   } finally {
     await context.close();
+  }
+});
+
+interface HtmlFlowRuntimeIdentity
+  extends Pick<
+    HtmlFlowArtifactBinding,
+    "commit" | "binarySha256" | "indexSha256" | "assetsSha256"
+  > {
+  server: { commit: string };
+  browserCommit?: string;
+  entry: string;
+  binary: string;
+  files: Record<string, string>;
+}
+
+async function htmlFlowBuildIdentities(info: TestInfo) {
+  const result: Partial<Record<DispatchProcess, HtmlFlowRuntimeIdentity>> = {};
+  const frozenBinaryA = process.env.DISPATCH_E2E_SERVER_BIN;
+  expect(
+    frozenBinaryA,
+    "the prepared run must name A's frozen binary so its digest is recorded"
+  ).toBeTruthy();
+  const sourceHead = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: envoyDir,
+    encoding: "utf8",
+  }).trim();
+  for (const process of dispatchProcesses) {
+    const dist = readDist(webDistOf(process));
+    const response = await fetch(new URL("/healthz", baseUrl), { headers: pinnedTo(process) });
+    expect(response.status).toBe(200);
+    const health = (await response.json()) as { commit: string };
+    if (process === "a")
+      expect(health.commit, "A is the prepared build of this exact required source head").toBe(
+        sourceHead
+      );
+    const binary = process === "b" ? binaryB : resolve(envoyDir, frozenBinaryA!);
+    expect(binary).toBeDefined();
+    expect(
+      health.commit === null ? false : assetsContain(webDistOf(process), health.commit),
+      "the browser assets must carry their server's recorded source commit"
+    ).toBe(true);
+    const assets = createHash("sha256");
+    for (const [path, digest] of [...dist.files].sort(([left], [right]) =>
+      left < right ? -1 : left > right ? 1 : 0
+    ))
+      assets.update(`${path}\0${digest}\0`);
+    result[process] = {
+      commit: health.commit,
+      server: health,
+      browserCommit: distCommit(webDistOf(process)),
+      entry: dist.entry,
+      indexSha256: dist.indexSha256,
+      assetsSha256: assets.digest("hex"),
+      files: Object.fromEntries(dist.files),
+      binary: binary!,
+      binarySha256: createHash("sha256").update(readFileSync(binary!)).digest("hex"),
+    };
+    expect(health.commit, "the frozen server binary must identify its actual commit").toMatch(
+      /^[0-9a-f]{40}$/
+    );
+  }
+  await info.attach("HTML flow build identities", {
+    body: JSON.stringify(result, null, 2),
+    contentType: "application/json",
+  });
+  return result as Record<DispatchProcess, HtmlFlowRuntimeIdentity>;
+}
+
+async function htmlFlowDocument(
+  process: DispatchProcess,
+  title: string,
+  history: "local" | "shared"
+) {
+  if (history === "shared") {
+    const made = await createProjectDocument("HM", { name: title }, { process });
+    return {
+      artifact: made.artifact.id,
+      path: `/projects/HM/documents/${made.artifact.slug}`,
+      history,
+    };
+  }
+  const made = await createIssue({ project: "HM", title }, { process });
+  return { artifact: made.primary_artifact_id, path: `/issues/${made.key}/spec`, history };
+}
+
+async function htmlFlowRouting(
+  page: Page,
+  pageProcess: DispatchProcess,
+  server: DispatchProcess,
+  evidence: FlowEvidence
+): Promise<void> {
+  expect(
+    await page.locator('head > script[type="module"][src^="/assets/"]').getAttribute("src")
+  ).toBe(entryChunkOf(webDistOf(pageProcess)));
+  const requests = await proxiedRequests();
+  const assets = requests.filter((request) => request.path.startsWith("/assets/"));
+  expect(assets.length).toBeGreaterThan(0);
+  expect(assets.filter((request) => request.upstream !== pageProcess)).toEqual([]);
+  const api = requests.filter((request) => request.path.startsWith("/api/"));
+  expect(api.length).toBeGreaterThan(0);
+  expect(api.filter((request) => request.upstream !== server)).toEqual([]);
+  const sockets = (await (
+    await fetch(new URL("/_proxy/sockets", baseUrl))
+  ).json()) as ProxiedSocket[];
+  const documentSockets = sockets.filter((socket) => socket.path.startsWith("/ws/doc/"));
+  expect(documentSockets.length).toBeGreaterThan(0);
+  expect(documentSockets.filter((socket) => socket.upstream !== server)).toEqual([]);
+  evidence.add("actual page API and room routing", { requests, sockets, pageProcess, server });
+}
+
+// SLOW(>=2s): all four actual released-browser/server pairings, a native older-tab edit kept open, real room saves, history and fresh navigation.
+test("old and new builds keep ordinary flow paragraphs through a rolling save", async ({
+  browser,
+}, info) => {
+  const binding = readHtmlFlowReleaseBinding();
+  const unavailable =
+    binaryB === undefined
+      ? "No released predecessor: DISPATCH_E2E_BINARY_B is unset; same-source B is not predecessor proof."
+      : firstRolloutCommit !== undefined
+        ? "The ancient first-rollout exercise is selected; it is not this repair's released-predecessor proof."
+        : process.env.DISPATCH_E2E_HTML_FLOW_MAIN_COMMIT
+          ? "B is selected as the immutable-main control; that separate run is not released-predecessor proof."
+          : binding === undefined
+            ? "No pre-execution B_native binding was supplied: an actual released producer-compatible predecessor is not selected, so this row proves no pairing."
+            : undefined;
+  if (unavailable) console.info(`SKIP HTML flow released predecessor: ${unavailable}`);
+  test.skip(unavailable !== undefined, unavailable);
+  test.setTimeout(240_000);
+  expect(
+    process.env.DISPATCH_E2E_WEB_DIST_B,
+    "a released run must supply its actual web artifacts"
+  ).toBeTruthy();
+  const identities = await htmlFlowBuildIdentities(info);
+  const previous = distCommit(webDistOf("b"));
+  expect(previous).toMatch(/^[0-9a-f]{40}$/);
+  expect(identities.b.server.commit).toBe(previous);
+  const releaseTags = execFileSync("git", ["tag", "--points-at", previous ?? ""], {
+    encoding: "utf8",
+    cwd: envoyDir,
+  })
+    .trim()
+    .split("\n");
+  expect(
+    releaseTags.some((tag) => /^legion-envoy-v/.test(tag)),
+    "B must be an actual released predecessor, not another build of main"
+  ).toBe(true);
+  const approved = binding!;
+  for (const commit of [
+    approved.nativePrerequisiteMerge,
+    approved.uiRepairCommit,
+    approved.repair.commit,
+    approved.predecessor.commit,
+  ])
+    expect(commit).toMatch(/^[0-9a-f]{40}$/);
+  expect(approved.predecessor.releaseTag).toMatch(/^legion-envoy-v/);
+  expect(releaseTags).toContain(approved.predecessor.releaseTag);
+  for (const [target, expected] of [
+    ["a", approved.repair],
+    ["b", approved.predecessor],
+  ] as const) {
+    const observed = identities[target];
+    expect(Number.isInteger(expected.rendererVersion) && expected.rendererVersion > 0).toBe(true);
+    expect(Number.isInteger(expected.displayTreeVersion) && expected.displayTreeVersion > 0).toBe(
+      true
+    );
+    expect({
+      commit: observed.commit,
+      binarySha256: observed.binarySha256,
+      indexSha256: observed.indexSha256,
+      assetsSha256: observed.assetsSha256,
+    }).toEqual({
+      commit: expected.commit,
+      binarySha256: expected.binarySha256,
+      indexSha256: expected.indexSha256,
+      assetsSha256: expected.assetsSha256,
+    });
+    expect(
+      spawnSync(
+        "git",
+        ["merge-base", "--is-ancestor", approved.nativePrerequisiteMerge, observed.commit],
+        { cwd: envoyDir }
+      ).status,
+      `${target} contains the approved native producer merge`
+    ).toBe(0);
+  }
+  expect(
+    spawnSync(
+      "git",
+      ["merge-base", "--is-ancestor", approved.uiRepairCommit, identities.a.commit],
+      { cwd: envoyDir }
+    ).status
+  ).toBe(0);
+  expect(
+    spawnSync(
+      "git",
+      ["merge-base", "--is-ancestor", approved.uiRepairCommit, identities.b.commit],
+      { cwd: envoyDir }
+    ).status,
+    "released B_native must not contain this UI repair"
+  ).toBe(1);
+  const selectedRelease = execFileSync(
+    "bash",
+    [join(envoyDir, "scripts/build-dispatch-build.sh"), "--previous-release", "--resolve"],
+    { cwd: envoyDir, encoding: "utf8", timeout: 30_000 }
+  ).trim();
+  expect(
+    previous,
+    "B_native is the actual latest released predecessor at the tested repair head"
+  ).toBe(selectedRelease);
+  await info.attach("approved pre-execution B_native binding", {
+    body: JSON.stringify(approved, null, 2),
+    contentType: "application/json",
+  });
+  await createProject({ key: "HF", name: "HTML flow rolling save" }, { process: "b" });
+  const issue = await createIssue(
+    { project: "HF", title: "Ordinary released structure" },
+    { process: "b" }
+  );
+  const path = `/issues/${issue.key}/spec`;
+  const artifact = (await getIssueArtifactText(issue.key, "spec", { process: "b" })).markdown;
+  expect(artifact).toBe("");
+  const old = await splitContext(browser, "b", "b");
+  const oldPage = await old.newPage();
+  const oldEvidence = new FlowEvidence(oldPage, info, "released-old-open-tab");
+  const oldTransport = await documentTransport(oldPage);
+  try {
+    await preparePage(oldPage);
+    await oldPage.goto(path);
+    const oldEditor = documentEditor(oldPage);
+    await heldEditor(oldEditor);
+    await observeEditor(oldEditor);
+    await nativePaste(oldPage, oldEditor, sources.holders);
+    await expect(oldEditor).toContainText("first ordered holder");
+    await expect
+      .poll(async () => (await getIssueArtifactText(issue.key, "spec", { process: "a" })).markdown)
+      .toContain("first ordered holder");
+    oldTransport.hold();
+    await oldTransport.sever();
+    const plain = oldEditor.locator("p").filter({ hasText: /^Between ordered lists\.$/ });
+    await plain.click();
+    await oldPage.keyboard.press("End");
+    await oldPage.keyboard.type(" unkept");
+    expect(
+      (await getIssueArtifactText(issue.key, "spec", { process: "a" })).markdown
+    ).not.toContain("unkept");
+    await oldEvidence.capture(oldEditor, "older tab keeps unsent input during all pairings");
+    for (const pageProcess of dispatchProcesses)
+      for (const server of dispatchProcesses) {
+        const context = await splitContext(browser, pageProcess, server);
+        const page = await context.newPage();
+        const evidence = new FlowEvidence(page, info, `released-${pageProcess}-${server}`);
+        try {
+          expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(
+            204
+          );
+          await preparePage(page);
+          await page.goto(path);
+          const editor = documentEditor(page);
+          await heldEditor(editor);
+          await expect(editor).toContainText("first ordered holder");
+          await expect(editor).toHaveAttribute("contenteditable", "true");
+          await expect(page.locator('.dispatch-doc[data-read-only="true"]')).toHaveCount(0);
+          await htmlFlowRouting(page, pageProcess, server, evidence);
+          const start = await evidence.capture(editor, "actual predecessor-produced structure");
+          await selectHTML(editor, "<!--\nequal value\n-->");
+          await page.keyboard.press("ArrowRight");
+          await page.keyboard.press("ArrowLeft");
+          expect((await snapshot(editor)).from).toBe((await snapshot(editor)).to);
+          await page.keyboard.press("ControlOrMeta+b");
+          await page.keyboard.type("Zed");
+          const typed = await evidence.capture(editor, "rolling marked edit");
+          expect(JSON.stringify(typed.doc)).toContain("Zed");
+          expect(JSON.stringify(typed.doc)).toContain('"type":"strong"');
+          if (pageProcess === "a") expect(occurrences(typed.doc)[0]?.only).toBe(true);
+          await page.keyboard.press("ControlOrMeta+z");
+          expect(withoutBlockIds((await snapshot(editor)).doc)).toEqual(withoutBlockIds(start.doc));
+          await page.keyboard.press("ControlOrMeta+Shift+z");
+          await expect
+            .poll(
+              async () =>
+                (
+                  await getIssueArtifactText(issue.key, "spec", {
+                    process: server === "a" ? "b" : "a",
+                  })
+                ).markdown
+            )
+            .toContain("Zed");
+          evidence.add("both servers' actual saved text", {
+            a: await getIssueArtifactText(issue.key, "spec", { process: "a" }),
+            b: await getIssueArtifactText(issue.key, "spec", { process: "b" }),
+          });
+          await page.keyboard.press("ControlOrMeta+z");
+          await selectHTML(editor, "<!--\nequal value\n-->");
+          const cdp = await page.context().newCDPSession(page);
+          try {
+            await cdp.send("Input.imeSetComposition", {
+              text: "Native",
+              selectionStart: 6,
+              selectionEnd: 6,
+            });
+            evidence.add("rolling native composition", await snapshot(editor));
+            await cdp.send("Input.insertText", { text: "Native" });
+          } finally {
+            await cdp.detach();
+          }
+          await page.keyboard.press("ControlOrMeta+z");
+          await page.reload();
+          await heldEditor(editor);
+          await expect(editor).toContainText("first ordered holder");
+          await expect(editor).not.toContainText("unkept");
+          await expect(editor).toHaveAttribute("contenteditable", "true");
+        } finally {
+          await evidence.finish();
+          await context.close();
+        }
+      }
+    await selectHTML(oldEditor, "<!--\nequal value\n-->");
+    await oldPage.keyboard.press("Backspace");
+    const joined = await oldEvidence.capture(oldEditor, "older tab joins words and HTML");
+    expect(occurrences(joined.doc)[0]?.only).toBe(false);
+    await oldPage.keyboard.press("ControlOrMeta+z");
+    await oldEvidence.capture(oldEditor, "older tab Undo join");
+    await expect(oldEditor).toContainText("unkept");
+    await oldTransport.release();
+    await expect(connectedDot(oldPage)).toHaveText("connected");
+    for (const process of dispatchProcesses) {
+      await expect
+        .poll(async () => (await getIssueArtifactText(issue.key, "spec", { process })).markdown)
+        .toContain("unkept");
+    }
+    await oldEvidence.capture(oldEditor, "older tab pending input merged and saved after release");
+  } finally {
+    await oldEvidence.finish();
+    await old.close();
+  }
+});
+
+// SLOW(>=2s): an immutable-main artifact and the repair run identical native producers, all priority interleavings, and B's real durable state reopened through A.
+test("immutable main and repair preserve flow-prefix interaction baselines", async ({
+  browser,
+}, info) => {
+  const main = process.env.DISPATCH_E2E_HTML_FLOW_MAIN_COMMIT;
+  const unavailable =
+    main === undefined || main === ""
+      ? "DISPATCH_E2E_HTML_FLOW_MAIN_COMMIT is absent; no immutable-main control is selected and this skip proves no baseline."
+      : undefined;
+  if (unavailable) console.info(`SKIP HTML flow immutable main: ${unavailable}`);
+  test.skip(unavailable !== undefined, unavailable);
+  test.setTimeout(1_200_000);
+  expect(main, "main control must be the full recorded immutable commit, not a moving branch").toBe(
+    HTML_FLOW_MAIN
+  );
+  expect(
+    firstRolloutCommit,
+    "immutable main and first-rollout are different artifact inputs"
+  ).toBeUndefined();
+  expect(binaryB, "the main control needs its own actual server binary").toBeDefined();
+  expect(
+    process.env.DISPATCH_E2E_WEB_DIST_B,
+    "the main control needs its own actual web dist"
+  ).toBeTruthy();
+  expect(readFileSync(resolve(dirname(binaryB!), "COMMIT"), "utf8").trim()).toBe(main);
+  expect(distCommit(webDistOf("b"))).toBe(main);
+  const identity = await htmlFlowBuildIdentities(info);
+  expect(identity.b.server.commit).toBe(main);
+  const interaction = new Map<DispatchProcess, FlowSnapshot[]>();
+  const controls: Record<BaselineControl, Partial<Record<DispatchProcess, ControlObservation>>> = {
+    single: {},
+    inlineReaders: {},
+    unknownHTML: {},
+    whitespaceHTML: {},
+  };
+  const priorityControls = new Map<string, Partial<Record<DispatchProcess, PriorityObservation>>>();
+  for (const process of ["b", "a"] as const) {
+    const context = await splitContext(browser, process, process);
+    try {
+      await createProject({ key: "HM", name: "HTML immutable main" }, { process });
+      const issue = await createIssue(
+        { project: "HM", title: `Native baseline ${process}` },
+        { process }
+      );
+      const page = await context.newPage();
+      const evidence = new FlowEvidence(page, info, `immutable-native-${process}`);
+      try {
+        expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(
+          204
+        );
+        await preparePage(page);
+        await page.clock.install();
+        await page.goto(`/issues/${issue.key}/spec`);
+        const editor = documentEditor(page);
+        await heldEditor(editor);
+        await pauseClock(page);
+        await observeEditor(editor);
+        interaction.set(
+          process,
+          await interactionScenario(page, editor, evidence, process === "a")
+        );
+        await htmlFlowRouting(page, process, process, evidence);
+      } finally {
+        await evidence.finish();
+        await page.close();
+      }
+      for (const source of ["single", "inlineReaders", "unknownHTML", "whitespaceHTML"] as const) {
+        const issue = await createIssue(
+          { project: "HM", title: `Baseline ${process} ${source}` },
+          { process }
+        );
+        const page = await context.newPage();
+        const evidence = new FlowEvidence(page, info, `immutable-control-${process}-${source}`);
+        try {
+          await preparePage(page);
+          await page.clock.install();
+          await page.goto(`/issues/${issue.key}/spec`);
+          const editor = documentEditor(page);
+          await heldEditor(editor);
+          await pauseClock(page);
+          controls[source][process] = await baselineControlScenario(page, editor, source, evidence);
+        } finally {
+          await evidence.finish();
+          await page.close();
+        }
+      }
+      for (const history of ["local", "shared"] as const) {
+        const document = await htmlFlowDocument(
+          process,
+          `History dependency ${process} ${history}`,
+          history
+        );
+        const historyPage = await context.newPage();
+        const peerPage = await context.newPage();
+        const historyEvidence = new FlowEvidence(
+          historyPage,
+          info,
+          `immutable-dependency-${process}-${history}`
+        );
+        try {
+          historyEvidence.add("actual history surface", document);
+          for (const page of [historyPage, peerPage]) await preparePage(page);
+          await historyPage.clock.install();
+          for (const page of [historyPage, peerPage]) await page.goto(document.path);
+          await heldEditor(documentEditor(historyPage));
+          await heldEditor(documentEditor(peerPage));
+          await pauseClock(historyPage);
+          await observeEditor(documentEditor(historyPage));
+          await dependencyHistoryScenario(
+            historyPage,
+            documentEditor(historyPage),
+            peerPage,
+            documentEditor(peerPage),
+            historyEvidence,
+            process === "a"
+          );
+        } finally {
+          await historyEvidence.finish();
+          await peerPage.close();
+          await historyPage.close();
+        }
+      }
+      for (const history of ["local", "shared"] as const)
+        for (const fixture of flowFixtures) {
+          for (const cycle of nativeCycles(fixture)) {
+            const document = await htmlFlowDocument(
+              process,
+              `Composition ${process} ${history} ${fixture.key} ${cycle.ending} ${cycle.peerTiming}`,
+              history
+            );
+            const page = await context.newPage();
+            const peerPage = await context.newPage();
+            const evidence = new FlowEvidence(
+              page,
+              info,
+              `immutable-compose-${process}-${history}-${fixture.key}-${cycle.ending}-${cycle.peerTiming}`
+            );
+            try {
+              await preparePage(page);
+              await page.clock.install();
+              await page.goto(document.path);
+              const editor = documentEditor(page);
+              await heldEditor(editor);
+              await pauseClock(page);
+              await produceNativeHistoryState(page, editor, fixture);
+              await preparePage(peerPage);
+              await peerPage.goto(document.path);
+              await heldEditor(documentEditor(peerPage));
+              await observeEditor(editor);
+              await nativeCycle(
+                page,
+                editor,
+                fixture,
+                document.artifact,
+                cycle,
+                evidence,
+                process === "a",
+                { page: peerPage, editor: documentEditor(peerPage) }
+              );
+            } finally {
+              await evidence.finish();
+              await peerPage.close();
+              await page.close();
+            }
+          }
+        }
+      for (const scenario of saveScenarios) {
+        await resetDatabase();
+        const page = await context.newPage();
+        const evidence = new FlowEvidence(
+          page,
+          info,
+          `immutable-priority-${process}-${scenario.name}`
+        );
+        try {
+          const observed = await priorityScenario(
+            page,
+            scenario,
+            evidence,
+            process === "a",
+            process
+          );
+          const pair = priorityControls.get(scenario.name) ?? {};
+          pair[process] = observed;
+          priorityControls.set(scenario.name, pair);
+        } finally {
+          await evidence.finish();
+          await page.close();
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  for (const scenario of saveScenarios) {
+    const pair = priorityControls.get(scenario.name);
+    expect(pair?.a, `repair ran ${scenario.name}`).toBeDefined();
+    expect(pair?.b, `immutable main ran ${scenario.name}`).toBeDefined();
+    expect(
+      pair?.a?.beforeArrival,
+      `${scenario.name}: pre-arrival write outcomes retain main's order`
+    ).toEqual(pair?.b?.beforeArrival);
+  }
+  for (const source of ["single", "inlineReaders", "unknownHTML", "whitespaceHTML"] as const) {
+    const old = controls[source].b;
+    const current = controls[source].a;
+    expect(old, `immutable main ran ${source}`).toBeDefined();
+    expect(current, `repair ran ${source}`).toBeDefined();
+    expect(current?.loaded.markdown, `${source} live writer bytes`).toBe(old?.loaded.markdown);
+    expect(current?.writer, `${source} headless writer bytes`).toBe(old?.writer);
+    expect(current?.strict, `${source} actual canonical reading or refusal`).toEqual(old?.strict);
+    expect(
+      current?.edited.map((state) => state.markdown),
+      `${source} native edit bytes`
+    ).toEqual(old?.edited.map((state) => state.markdown));
+    expect(
+      current?.edited.map((state) => withoutBlockIds(state.doc)),
+      `${source} native edit structure`
+    ).toEqual(old?.edited.map((state) => withoutBlockIds(state.doc)));
+  }
+  const oldStates = interaction.get("b");
+  const newStates = interaction.get("a");
+  expect(oldStates?.length).toBe(newStates?.length);
+  for (let index = 0; index < (oldStates?.length ?? 0) - 1; index++) {
+    expect(withoutBlockIds(newStates![index]!.doc), `main parity action ${index}`).toEqual(
+      withoutBlockIds(oldStates![index]!.doc)
+    );
+    expect(newStates![index]!.from).toBe(oldStates![index]!.from);
+    expect(newStates![index]!.to).toBe(oldStates![index]!.to);
+    expect(newStates![index]!.marks).toEqual(oldStates![index]!.marks);
+  }
+  await createProject({ key: "HM", name: "HTML immutable main" }, { process: "b" });
+  const persisted = await createIssue(
+    { project: "HM", title: "Main persisted intact flow paragraph" },
+    { process: "b" }
+  );
+  const producer = await splitContext(browser, "b", "b");
+  const producerPage = await producer.newPage();
+  const producerEvidence = new FlowEvidence(producerPage, info, "immutable-durable-producer");
+  let id: string;
+  let durable: Awaited<ReturnType<typeof storedDocument>> | undefined;
+  try {
+    await preparePage(producerPage);
+    await producerPage.goto(`/issues/${persisted.key}/spec`);
+    const editor = documentEditor(producerPage);
+    await heldEditor(editor);
+    await nativePaste(producerPage, editor, sources.minimal);
+    const details = await producerPage.request.get(`/api/v1/issues/${persisted.key}`);
+    id = ((await details.json()) as { primary_artifact_id: string }).primary_artifact_id;
+    expect(id).toEqual(expect.any(String));
+    durable = await storedDocument(
+      producerPage,
+      id,
+      producerEvidence,
+      "B genuine editor persisted intact HTML"
+    );
+    producerEvidence.add("actual source-state producer", {
+      browser: "b",
+      api: "b",
+      commit: main,
+      artifact: id,
+      source: "html-flow-minimal-item.md",
+      durable,
+    });
+  } finally {
+    await producerEvidence.finish();
+    await producer.close();
+  }
+  if (durable === undefined)
+    throw new Error("the B source producer did not record its actual durable result");
+  await stopProcess("b");
+  const producerStoppedAt = Date.now();
+  try {
+    const repair = await splitContext(browser, "a", "a");
+    const repairPage = await repair.newPage();
+    const repairEvidence = new FlowEvidence(repairPage, info, "immutable-durable-repaired");
+    repairEvidence.add("historical producer control, not B_native coexistence", {
+      oldProducerCommit: main,
+      producerStoppedAt,
+      oldProcessDrainedAndExited: true,
+      repairBrowserAndServer: "a",
+      requirement: "no old resident room writer remains when the repair opens",
+    });
+    try {
+      await reopenDocumentScenario(
+        repairPage,
+        id!,
+        `/issues/${persisted.key}/spec`,
+        flowFixtures[4],
+        repairEvidence,
+        durable
+      );
+    } finally {
+      await repairEvidence.finish();
+      await repair.close();
+    }
+  } finally {
+    await startProcess("b");
+  }
+  await createProject({ key: "HZ", name: "Immutable empty native control" }, { process: "b" });
+  for (const process of ["b", "a"] as const) {
+    const issue = await createIssue(
+      { project: "HZ", title: `Truly empty native composition ${process}` },
+      { process }
+    );
+    const context = await splitContext(browser, process, process);
+    const page = await context.newPage();
+    const evidence = new FlowEvidence(page, info, `immutable-genuinely-empty-${process}`);
+    try {
+      await preparePage(page);
+      await page.clock.install();
+      await page.goto(`/issues/${issue.key}/spec`);
+      const editor = documentEditor(page);
+      await heldEditor(editor);
+      await pauseClock(page);
+      await produceNativeHistoryState(page, editor, flowFixtures[4]);
+      await observeEditor(editor);
+      await nativeCycle(
+        page,
+        editor,
+        flowFixtures[4],
+        issue.primary_artifact_id,
+        { text: "", marked: false, ending: "cancel", peerTiming: "none" },
+        evidence,
+        process === "a"
+      );
+    } finally {
+      await evidence.finish();
+      await context.close();
+    }
+  }
+});
+
+// SLOW(>=2s): supplemental instrumented component source control comparing recorded-main and repair PriorityDescription public canWrite transitions, kept separate from untouched shipped artifacts.
+test("instrumented component control compares main and repair public canWrite transitions", async ({
+  browser,
+}, info) => {
+  const mainSource = process.env.DISPATCH_E2E_HTML_FLOW_MAIN_SOURCE;
+  const unavailable =
+    mainSource === undefined || mainSource === ""
+      ? "DISPATCH_E2E_HTML_FLOW_MAIN_SOURCE is absent; no recorded-main component source checkout is supplied and this skip proves no component baseline."
+      : undefined;
+  if (unavailable) console.info(`SKIP HTML flow instrumented component control: ${unavailable}`);
+  test.skip(unavailable !== undefined, unavailable);
+  test.setTimeout(600_000);
+  const mainBundle = buildHtmlFlowHost(info, "instrumented-main-host", mainSource!, HTML_FLOW_MAIN);
+  const repairBundle = buildHtmlFlowHost(info, "instrumented-repair-host");
+  await info.attach("instrumented component control digests", {
+    body: JSON.stringify(
+      {
+        kind: "INSTRUMENTED component source control (not untouched shipped main/released B)",
+        main: {
+          sourceCommit: mainBundle.sourceCommit,
+          hostSha256: mainBundle.hostSha256,
+          bundleSha256: mainBundle.bundleSha256,
+        },
+        repair: {
+          sourceCommit: repairBundle.sourceCommit,
+          hostSha256: repairBundle.hostSha256,
+          bundleSha256: repairBundle.bundleSha256,
+        },
+      },
+      null,
+      2
+    ),
+    contentType: "application/json",
+  });
+  for (const [label, bundle, repaired] of [
+    ["main", mainBundle, false],
+    ["repair", repairBundle, true],
+  ] as const) {
+    const context = await splitContext(browser, "a", "a");
+    try {
+      for (const scenario of permissionScenarios) {
+        await resetDatabase();
+        const page = await context.newPage();
+        const evidence = new FlowEvidence(page, info, `instrumented-${label}-${scenario.name}`);
+        try {
+          await priorityScenario(page, scenario, evidence, repaired, "a", {
+            open: (target, id) => mountHtmlFlowHost(target, bundle, id, evidence),
+          });
+        } finally {
+          await evidence.finish();
+          await page.close();
+        }
+      }
+    } finally {
+      await context.close();
+    }
   }
 });

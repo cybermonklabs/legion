@@ -21,6 +21,10 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - Requests go through `api/client.ts`; every content write, through the store in `features/writes/`.
 
+- `features/priorities/PriorityDescription.tsx`: the host's save, applied-access, arrival and recovery ordering.
+  It uses the public editor lifecycle to defer disruptive redraws during composition, while ordinary timed saves continue except for an empty repair preparation.
+  Native DOM settlement and document/history repair stay in `packages/proof-editor`.
+
 - Query keys are literal arrays, reused for the same data; only `eventRefreshTargets` (`api/event-refresh.ts`) maps events to refreshes.
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES`, `architecture` among them.

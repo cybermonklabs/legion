@@ -23,6 +23,7 @@ import {
   sectionEnd,
 } from "./outliner-structure";
 import { BUILD_BATCH_META, domObserverOf } from "./progressive-build";
+import { observeSyncView } from "./sync-view-hooks";
 
 interface FoldRange {
   from: number;
@@ -53,7 +54,6 @@ export type CapturedFolds = ReadonlyMap<string, ReadonlySet<string> | undefined>
 /** A restore names each fold by position, with the block IDs a heading's fold holds. */
 type FoldChange = { toggle: number } | { reveal: number } | { restore: FoldState["folds"] };
 export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
-const guardedSyncViews = new WeakSet<Plugin>();
 
 /** Whether the block at `pos` has blocks to fold, read from one sibling or the child count: a
  *  heading whose section holds more than the heading, or a list item with more than one child. */
@@ -687,30 +687,16 @@ export const outlinerFoldsPlugin = $prose(
         },
       },
       view(view) {
-        // Collab appends its sync plugin after this plugin. Wrap its public view hook before
-        // ProseMirror creates it, including when collab adopts a progressive build.
-        const sync = ySyncPluginKey.get(view.state);
-        const createSyncView = sync?.spec.view;
-        if (sync && createSyncView && !guardedSyncViews.has(sync)) {
-          guardedSyncViews.add(sync);
-          sync.spec.view = (editor) => {
-            const synced = createSyncView(editor);
-            return {
-              ...synced,
-              update(updated, previous) {
-                // Milkdown can leave derived heading IDs pending after a build or remote edit.
-                // ySync writes them on any view update, even a fold with no document change.
-                if (
-                  updated.state.doc === previous.doc &&
-                  outlineFoldsKey.getState(updated.state) !== outlineFoldsKey.getState(previous)
-                )
-                  return;
-                synced.update?.(updated, previous);
-              },
-            };
-          };
-        }
-        return { update: drawWholeSelectionAtText };
+        const dispose = observeSyncView(view, outlineFoldsKey, {
+          beforeSync(updated, previous) {
+            // A fold-only update must not flush Milkdown's pending heading-ID writes.
+            return (
+              updated.state.doc !== previous.doc ||
+              outlineFoldsKey.getState(updated.state) === outlineFoldsKey.getState(previous)
+            );
+          },
+        });
+        return { update: drawWholeSelectionAtText, destroy: dispose };
       },
       props: {
         handleScrollToSelection(view) {

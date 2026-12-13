@@ -1,4 +1,10 @@
-import { editorViewOptionsCtx, parserCtx, schemaCtx } from "@milkdown/core";
+import {
+  editorViewOptionsCtx,
+  parserCtx,
+  remarkCtx,
+  schemaCtx,
+  serializerCtx,
+} from "@milkdown/core";
 import { isTextOnlySlice } from "@milkdown/kit/prose";
 import {
   type Attrs,
@@ -11,7 +17,7 @@ import {
   type Schema,
   Slice,
 } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import {
   type __Area,
   __clipCells,
@@ -23,10 +29,21 @@ import {
   type TableRect,
   tableNodeTypes,
 } from "@milkdown/kit/prose/tables";
-import { Transform } from "@milkdown/kit/prose/transform";
+import { ReplaceStep, Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
+import { uuidV4 } from "./editor/schema/uuid";
+import {
+  classifyHtmlSlice,
+  factAt,
+  htmlSliceSeeds,
+  incomingAtomsKey,
+  parsedHtmlSeeds,
+  recordHtmlSlice,
+  recordIncomingHtml,
+  type Seed,
+} from "./html-atom-facts";
 import type { CellAlignment } from "./table-cell-alignment";
 
 /**
@@ -54,6 +71,130 @@ import type { CellAlignment } from "./table-cell-alignment";
  * schema's cached parser that the creation gate puts there.
  */
 
+const htmlSourceMime = "application/x-legion-html-source";
+interface ClipboardSource {
+  readonly handle: string;
+  readonly owner: EditorView;
+  readonly source: Slice;
+  readonly seeds: readonly Seed[];
+  readonly html: string;
+  readonly text: string;
+}
+
+// Only the most recent copy operation can own the system clipboard in this session.
+let clipboardSource: ClipboardSource | undefined;
+
+function copyHtmlSeeds(state: EditorState, source: Slice): readonly Seed[] | undefined {
+  const originals: { node: ProseMirrorNode; pos: number }[] = [];
+  const { selection } = state;
+  if (selection instanceof CellSelection) {
+    selection.forEachCell((cell, at) => {
+      cell.descendants((node, pos) => {
+        if (node.type.name === "html") originals.push({ node, pos: at + 1 + pos });
+      });
+    });
+  } else {
+    state.doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+      if (
+        node.type.name === "html" &&
+        pos >= selection.from &&
+        pos + node.nodeSize <= selection.to
+      ) {
+        originals.push({ node, pos });
+      }
+    });
+  }
+  const selected: ProseMirrorNode[] = [];
+  source.content.descendants((node) => {
+    if (node.type.name === "html") selected.push(node);
+  });
+  // The selected source coordinates establish this relation before native serialization.
+  if (
+    originals.length !== selected.length ||
+    originals.some(({ node }, index) => node !== selected[index])
+  )
+    return;
+  const seeds = selected.map((node, index): Seed => {
+    const fact = factAt(state, originals[index]!.pos);
+    return { node, fact: fact ? { role: fact.role, token: {} } : null };
+  });
+  return seeds.some(({ fact }) => fact !== null) ? seeds : undefined;
+}
+
+function copyHtmlSource(view: EditorView, event: ClipboardEvent): boolean {
+  const cut = event.type === "cut";
+  if ((cut && !view.editable) || view.state.selection.empty) return false;
+  clipboardSource = undefined;
+  const data = event.clipboardData;
+  if (!data) return false;
+  const selected = view.state.selection.content();
+  const seeds = copyHtmlSeeds(view.state, selected);
+  if (!seeds) return false;
+  const serialized = view.serializeForClipboard(selected);
+  const emitted: ProseMirrorNode[] = [];
+  serialized.slice.content.descendants((node) => {
+    if (node.type.name === "html") emitted.push(node);
+  });
+  const corresponds =
+    emitted.length === seeds.length && emitted.every((node, index) => node === seeds[index]!.node);
+  const html = serialized.dom.innerHTML;
+  const text = serialized.text;
+  event.preventDefault();
+  data.clearData();
+  data.setData("text/html", html);
+  data.setData("text/plain", text);
+  if (corresponds) {
+    const handle = uuidV4();
+    data.setData(htmlSourceMime, handle);
+    clipboardSource = { handle, owner: view, source: serialized.slice, seeds, html, text };
+  }
+  if (cut)
+    view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta("uiEvent", "cut"));
+  return true;
+}
+
+function copiedHtmlSlice(slice: Slice, data: DataTransfer | null): Slice {
+  const source = clipboardSource;
+  if (!source || !data) return slice;
+  if (source.owner.isDestroyed) {
+    clipboardSource = undefined;
+    return slice;
+  }
+  if (
+    data.getData(htmlSourceMime) !== source.handle ||
+    data.getData("text/html") !== source.html ||
+    data.getData("text/plain") !== source.text
+  )
+    return slice;
+  const captured: ProseMirrorNode[] = [];
+  source.source.content.descendants((node) => {
+    if (node.type.name === "html") captured.push(node);
+  });
+  const parsed: ProseMirrorNode[] = [];
+  slice.content.descendants((node) => {
+    if (node.type.name === "html") parsed.push(node);
+  });
+  if (
+    captured.length !== source.seeds.length ||
+    parsed.length !== captured.length ||
+    parsed.some(
+      (node, index) =>
+        captured[index] !== source.seeds[index]!.node ||
+        node.type.name !== captured[index]!.type.name ||
+        node.attrs.value !== captured[index]!.attrs.value
+    )
+  )
+    return slice;
+  // The validated operation and payload prove lineage; these are the parser's new nodes.
+  return recordHtmlSlice(
+    slice,
+    parsed.map((node, index) => ({
+      node,
+      fact: source.seeds[index]!.fact,
+    }))
+  );
+}
+
 /** `@milkdown/plugin-clipboard`'s own way to put a slice in the document, which that module does
  *  not export: an unmarked text alone takes the marks at the caret, anything else is the slice. */
 function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
@@ -63,7 +204,11 @@ function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
     return true;
   }
   try {
-    view.dispatch(view.state.tr.replaceSelection(slice));
+    view.dispatch(
+      recordIncomingHtml(view.state.tr, slice, htmlSliceSeeds(slice), (tr) => {
+        tr.replaceSelection(slice);
+      })
+    );
     return true;
   } catch {
     return false;
@@ -155,7 +300,12 @@ function inlineSlice(fragment: Fragment, schema: Schema): Slice {
 
 function pasteFlattened(view: EditorView, slice: Slice, schema: Schema): boolean {
   if (isTextOnlySlice(slice)) return dispatchPasteSlice(view, slice);
-  view.dispatch(view.state.tr.replaceSelection(inlineSlice(slice.content, schema)));
+  const flattened = recordHtmlSlice(inlineSlice(slice.content, schema), htmlSliceSeeds(slice));
+  view.dispatch(
+    recordIncomingHtml(view.state.tr, flattened, htmlSliceSeeds(flattened), (tr) => {
+      tr.replaceSelection(flattened);
+    })
+  );
   return true;
 }
 
@@ -277,6 +427,41 @@ function selectionCells(html: string, text: string, slice: Slice, schema: Schema
   return text.includes("\t") ? tsvCells(text, schema) : null;
 }
 
+function insertClipboardCells(
+  state: EditorState,
+  dispatch: (tr: Transaction) => void,
+  tableStart: number,
+  rect: TableRect,
+  cells: __Area
+): void {
+  const sources = cells.rows.map((row) => {
+    const source = new Slice(row, 0, 0);
+    const roles: Seed[] = [];
+    row.descendants((node) => {
+      if (node.type.name === "html") roles.push({ node, fact: { role: "inline", token: {} } });
+    });
+    return { source, roles };
+  });
+  __insertCells(
+    state,
+    (tr) => {
+      // The pinned native producer appends one fitted replacement per source row, in order.
+      const first = tr.steps.length - sources.length;
+      const records = sources.flatMap((source, index) => {
+        const step = tr.steps[first + index];
+        return step instanceof ReplaceStep && step.slice.content.eq(source.source.content)
+          ? [{ ...source, step: first + index }]
+          : [];
+      });
+      tr.setMeta(incomingAtomsKey, [...(tr.getMeta(incomingAtomsKey) ?? []), ...records]);
+      dispatch(tr);
+    },
+    tableStart,
+    rect,
+    cells
+  );
+}
+
 function pasteIntoTable(
   view: EditorView,
   event: ClipboardEvent,
@@ -296,7 +481,7 @@ function pasteIntoTable(
         height: 1,
         rows: [Fragment.from(fitCell(tableNodeTypes(schema).cell, slice))],
       };
-    __insertCells(
+    insertClipboardCells(
       state,
       view.dispatch,
       rect.tableStart,
@@ -309,7 +494,7 @@ function pasteIntoTable(
   const cells = copiedCells(html, schema);
   if (cells) {
     const rect = selectedRect(state);
-    __insertCells(state, view.dispatch, rect.tableStart, rect, fitCells(cells, rect));
+    insertClipboardCells(state, view.dispatch, rect.tableStart, rect, fitCells(cells, rect));
     return true;
   }
   const pasted = html.length === 0 ? parsePlainText(text) : slice;
@@ -340,21 +525,72 @@ function withHardBreaks(fragment: Fragment): Fragment {
 
 export const clipboardPastePlugin = $prose((ctx) => {
   const schema = ctx.get(schemaCtx);
+  const context = {
+    remark: ctx.get(remarkCtx),
+    schema,
+    serialize: (doc: ProseMirrorNode) => ctx.get(serializerCtx)(doc),
+  };
   const parsePlainText = (text: string): Slice | null => {
     const doc = ctx.get(parserCtx)(text);
     if (!doc || typeof doc === "string") return null;
-    return DOMParser.fromSchema(schema).parseSlice(
-      DOMSerializer.fromSchema(schema).serializeFragment(withHardBreaks(doc.content))
-    );
+    const dom = DOMSerializer.fromSchema(schema).serializeFragment(withHardBreaks(doc.content));
+    const source = parsedHtmlSeeds(doc);
+    const spans = Array.from(dom.querySelectorAll('span[data-type="html"]'));
+    const findPositions = spans.map((span) => ({
+      node: span.parentNode!,
+      offset: Array.from(span.parentNode!.childNodes).indexOf(span),
+      pos: undefined as number | undefined,
+    }));
+    const slice = DOMParser.fromSchema(schema).parseSlice(dom, { findPositions });
+    const roles: Seed[] = [];
+    slice.content.descendants((node, pos) => {
+      if (node.type.name !== "html") return;
+      const index = findPositions.findIndex((marker) => marker.pos === pos);
+      const seed = source[index];
+      roles.push({ node, fact: seed?.node.attrs.value === node.attrs.value ? seed.fact : null });
+    });
+    return recordHtmlSlice(slice, roles);
   };
   ctx.update(editorViewOptionsCtx, (prev) => ({
     ...prev,
-    handlePaste: (view, event, slice) =>
-      prev.handlePaste?.(view, event, slice) || pasteIntoTable(view, event, slice, parsePlainText),
+    handlePaste: (view, event, slice) => {
+      const incoming = slice && copiedHtmlSlice(slice, event.clipboardData);
+      return (
+        prev.handlePaste?.(view, event, incoming) ||
+        pasteIntoTable(
+          view,
+          event,
+          incoming && classifyHtmlSlice(incoming, context),
+          parsePlainText
+        )
+      );
+    },
   }));
+  const key = new PluginKey("LEGION_CLIPBOARD_PASTE");
   return new Plugin({
-    key: new PluginKey("LEGION_CLIPBOARD_PASTE"),
+    key,
+    view(view) {
+      return {
+        destroy() {
+          // Plugin views are recreated during reconfiguration without ending the copy session.
+          const source = clipboardSource;
+          queueMicrotask(() => {
+            if (
+              source?.owner === view &&
+              clipboardSource === source &&
+              (view.isDestroyed || !key.get(view.state))
+            ) {
+              clipboardSource = undefined;
+            }
+          });
+        },
+      };
+    },
     props: {
+      handleDOMEvents: {
+        copy: copyHtmlSource,
+        cut: copyHtmlSource,
+      },
       handlePaste: (view, event, preProcessedSlice) => {
         const editable = view.props.editable?.(view.state);
         const { clipboardData } = event;
@@ -371,13 +607,18 @@ export const clipboardPastePlugin = $prose((ctx) => {
         const html = clipboardData.getData("text/html");
         if (html.length === 0 && text.length === 0) return false;
         if (html.length > 0 && preProcessedSlice) {
-          return pasteKeepingIsolating(view, preProcessedSlice, schema);
+          const incoming = copiedHtmlSlice(preProcessedSlice, clipboardData);
+          return pasteKeepingIsolating(view, classifyHtmlSlice(incoming, context), schema);
         }
         // HTML without the slice ProseMirror parses: Milkdown's clipboard plugin parses it.
         if (html.length > 0) return false;
         const opened = parsePlainText(text);
         if (!opened) return false;
-        return pasteKeepingIsolating(view, Slice.maxOpen(opened.content, false), schema);
+        return pasteKeepingIsolating(
+          view,
+          recordHtmlSlice(Slice.maxOpen(opened.content, false), htmlSliceSeeds(opened)),
+          schema
+        );
       },
     },
   });

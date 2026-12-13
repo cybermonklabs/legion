@@ -32,10 +32,27 @@ const DESCRIPTION_BOX = dispatchWritingBox("priority-description", "priority-des
 const NOT_MARKDOWN =
   "Dispatch cannot read this description as markdown, so it cannot be edited on this page.";
 
+interface ServerObservation {
+  readonly description: string;
+}
+
+interface AppliedAccess {
+  readonly writes: boolean;
+  readonly unreadable: boolean;
+}
+
 /** The editor a description is drawn in, and where it stands against the server's text
  *  (`FieldStand`). */
 interface Held {
   readonly handle: EditorHandle;
+  applied: AppliedAccess;
+  composition: Promise<void> | undefined;
+  emptySave: Promise<void> | undefined;
+  epoch: number;
+  settling: boolean;
+  waitingArrival: boolean;
+  // A landed write can supersede its pre-send observation before the refetch answers.
+  superseded: ServerObservation | undefined;
   /** The markdown the editor held when it last matched the server's text: after it took that
    *  text in, and after each write it sent. Only a text that differs from it is written, since
    *  the editor reads a text back in its own form (`* ` for `- `, a soft break as a space, a
@@ -52,7 +69,7 @@ interface Held {
   readonly madeOn: Map<string, string>;
   /** The server's text the editor last took in, as the server holds it rather than as the editor
    *  reads it back: the text it opened on (`take`), was drawn to (`redraw`), or saw arrive
-   *  (`arrival`). A read is all that moves it, never a write, which may not land. Each write
+   *  (`arrival`), or its own write confirmed landed during composition. Each write
    *  hands it on with what it writes (`write`), for the write to name as the text it goes over
    *  (`expected`). So a write made after the page drew another person's text, and before the
    *  editor took that text in, names the text the reader edited, never theirs, and Dispatch
@@ -78,11 +95,26 @@ interface Held {
  *  markdown in), and where a write goes. */
 interface Latest {
   readonly description: string;
+  readonly canWrite: boolean;
+  readonly held: { current: Held | undefined };
+  kept: readonly string[];
+  readonly label: string;
+  readonly seen: { current: string };
+  readonly observation: ServerObservation;
+  readonly setApplied: (access: AppliedAccess) => void;
+  readonly setKept: (texts: readonly string[]) => void;
+  readonly unreadable: boolean;
+  readonly why: string;
+  readonly writes: boolean;
   /** Sends the write `held` counted out as `entry` (`sent`), made on `on`, over the server's text
    *  the editor last took in (`PriorityDescription`'s `onSave`), and follows what the page
    *  answers of that very write. */
   readonly send: (held: Held, entry: SentText, on: string) => void;
   readonly reading: DisplayTree | undefined;
+}
+
+interface LatestRef {
+  current: Latest;
 }
 
 /** A text the editor could not take in, with the reason. */
@@ -107,22 +139,54 @@ function heldText(held: Held): string {
  *  server (`from`): every write of what the editor holds goes through here. An editor that holds
  *  the server's reading of the text (`fromTree`) writes nothing, whatever changed in it: a reading
  *  is a thing to draw, never a text to store. */
-function write(held: Held, send: Latest["send"], markdown: string, on = held.made): void {
+function write(held: Held, latest: Latest, markdown: string, on = held.made): void {
   stop(held);
-  if (held.fromTree) return;
+  if (!latest.canWrite || held.fromTree || held.handle.whenEmptyPreparationEnds() !== undefined)
+    return;
   held.base = markdown;
   held.made = markdown;
   held.madeOn.set(markdown, on);
   const entry: SentText = { state: "out", text: markdown };
   held.sent = [...held.sent, entry];
-  send(held, entry, on);
+  latest.send(held, entry, on);
 }
 
 /** Writes what the editor holds (`write`) where it differs from the text it last matched. */
-function save(held: Held, send: Latest["send"]): void {
+function save(held: Held, latest: LatestRef, fail: (failure: Failure) => void): void {
+  if (latest.current.held.current !== held) return;
   stop(held);
+  if (!latest.current.canWrite) {
+    preserve(held, latest.current);
+    return;
+  }
+  if (held.fromTree) return;
+  const empty = held.handle.whenEmptyPreparationEnds();
+  if (empty !== undefined) {
+    if (held.emptySave === empty) return;
+    held.emptySave = empty;
+    const epoch = held.epoch;
+    void empty.then(() => {
+      if (
+        latest.current.held.current !== held ||
+        held.epoch !== epoch ||
+        held.emptySave !== empty ||
+        held.settling
+      )
+        return;
+      // Cleanup releases this promise too; its composition's settlement owns that save.
+      if (
+        held.composition !== undefined &&
+        (held.handle.whenCompositionEnds() !== held.composition || !held.handle.view.composing)
+      )
+        return;
+      held.emptySave = undefined;
+      rest(held, latest, fail);
+    });
+    return;
+  }
+  held.emptySave = undefined;
   const markdown = held.handle.getMarkdown();
-  if (markdown !== held.base) write(held, send, markdown);
+  if (markdown !== held.base) write(held, latest.current, markdown);
 }
 
 /** Draws a text in the editor: from the tree the server read it into where one is given
@@ -179,19 +243,134 @@ function redraw(
  *  whenever one of those may have changed - the server's text or the form it is drawn in, the
  *  typing at rest, the editor or the page left, and a write of theirs ending without landing - so
  *  a move held back is made once the writer is settled. */
-function follow(held: Held, latest: Latest, fail: (failure: Failure) => void): void {
-  if (held.fromTree === (latest.reading !== undefined)) return;
+function follow(held: Held, latest: LatestRef, fail: (failure: Failure) => void): void {
+  if (latest.current.held.current !== held || protect(held, latest, fail)) return;
+  if (held.superseded === latest.current.observation) return;
+  if (held.fromTree === (latest.current.reading !== undefined)) return;
   if (held.sent.some((one) => one.state === "out" || one.state === "landed")) return;
   if (heldText(held) !== held.base) return;
-  redraw(held, latest.description, latest.reading, fail);
+  redraw(held, latest.current.description, latest.current.reading, fail);
 }
 
 /** The typing at rest, or the editor or the page left: writes what the editor holds (`save`),
  *  and then moves it to the form the server's text is drawn in now, where that waited on the
  *  typing (`follow`). */
-function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): void {
-  save(held, latest.send);
+function rest(held: Held, latest: LatestRef, fail: (failure: Failure) => void): void {
+  if (latest.current.held.current !== held || held.settling) return;
+  if (
+    !latest.current.canWrite ||
+    (held.composition !== undefined && held.handle.whenCompositionEnds() === undefined)
+  ) {
+    settleComposition(held, latest, fail);
+    return;
+  }
+  protect(held, latest, fail);
+  save(held, latest, fail);
   follow(held, latest, fail);
+}
+
+function protect(held: Held, latest: LatestRef, fail: (failure: Failure) => void): boolean {
+  if (held.settling || (!held.applied.writes && held.composition === undefined)) return false;
+  const composition = held.handle.whenCompositionEnds();
+  if (
+    held.composition !== undefined &&
+    (composition === undefined || composition === held.composition)
+  )
+    return true;
+  if (composition === undefined) return false;
+  held.composition = composition;
+  const epoch = ++held.epoch;
+  void composition.then(() => {
+    if (
+      latest.current.held.current !== held ||
+      held.epoch !== epoch ||
+      held.composition !== composition
+    )
+      return;
+    const active = held.handle.whenCompositionEnds();
+    if (active !== undefined && active !== composition) {
+      protect(held, latest, fail);
+      return;
+    }
+    settleComposition(held, latest, fail);
+  });
+  return true;
+}
+
+function keep(latest: Latest, texts: readonly string[]): void {
+  if (texts === latest.kept) return;
+  latest.kept = texts;
+  latest.setKept(texts);
+}
+
+function preserve(held: Held, latest: Latest): void {
+  if (held.fromTree) return;
+  const text = held.handle.getMarkdown();
+  if (text !== held.base && !latest.kept.includes(text)) keep(latest, [text, ...latest.kept]);
+}
+
+function applyAccess(held: Held, latest: Latest): void {
+  const superseded = held.superseded === latest.observation;
+  const writes = latest.canWrite && (superseded ? held.applied.writes : latest.writes);
+  const unreadable = superseded ? held.applied.unreadable : latest.unreadable;
+  held.handle.setAccess(writes ? "edit" : "read");
+  const box = held.handle.view.dom;
+  box.setAttribute("aria-label", latest.label);
+  if (writes) box.removeAttribute("aria-readonly");
+  else box.setAttribute("aria-readonly", "true");
+  if (unreadable) box.setAttribute("aria-describedby", latest.why);
+  else box.removeAttribute("aria-describedby");
+  if (held.applied.writes !== writes || held.applied.unreadable !== unreadable)
+    held.applied = { unreadable, writes };
+  latest.setApplied(held.applied);
+}
+
+function observe(held: Held, latest: LatestRef, fail: (failure: Failure) => void): void {
+  const now = latest.current;
+  if (held.superseded === now.observation) return;
+  const next = arrival(now.description, heldText(held), {
+    base: held.base,
+    kept: now.kept,
+    made: held.made,
+    sent: held.sent,
+  });
+  const own = held.sent.some((one) => one.text === now.description);
+  if (protect(held, latest, fail) && !own && (held.waitingArrival || next.take)) {
+    held.waitingArrival = true;
+    return;
+  }
+  held.sent = next.sent;
+  held.base = next.base;
+  held.made = next.made;
+  held.from = now.description;
+  keep(now, next.kept);
+  if (next.take) redraw(held, now.description, now.reading, fail);
+}
+
+function settleComposition(held: Held, latest: LatestRef, fail: (failure: Failure) => void): void {
+  if (latest.current.held.current !== held || held.settling) return;
+  const composing =
+    held.composition !== undefined || held.handle.whenCompositionEnds() !== undefined;
+  held.settling = true;
+  held.epoch += 1;
+  held.composition = undefined;
+  held.emptySave = undefined;
+  stop(held);
+  try {
+    held.handle.settleCompositionNow();
+    const now = latest.current;
+    if (!now.canWrite) preserve(held, now);
+    applyAccess(held, now);
+    if (held.waitingArrival || (composing && now.description !== now.seen.current)) {
+      held.waitingArrival = false;
+      now.seen.current = now.description;
+      observe(held, latest, fail);
+    }
+    save(held, latest, fail);
+    follow(held, latest, fail);
+  } finally {
+    held.settling = false;
+  }
 }
 
 /**
@@ -208,8 +387,8 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
  *
  * A change of the server's text is read as a one-line field reads one (`arrival`): one that
  * answers one of the reader's own writes changes nothing they see. Another person's text is taken
- * in at once - with the reader in the editor or not - while the reader holds no unwritten change
- * and no write of theirs is out, so leaving the editor never writes the old text back over it.
+ * in at once outside native composition - with the reader in the editor or not - while they hold
+ * no unwritten change and no write of theirs is out, so leaving never writes the old text back.
  * Else it is taken in all the same, the waiting write is stopped, and the reader's text is kept
  * beside the editor (`ChangedMeanwhile`) until they use it again or let it go. Where the page
  * holds those texts (`kept`, `onKeptChange`) - in the write store, as the priority's page and
@@ -219,10 +398,11 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
  * Else the editor holds them itself, and they go with it.
  * Each write hands on, with the text written, the server's text the editor last took in
  * (`onSave`'s `from`), which the page names as the text the write goes over (`expected`) unless a
- * write of the page's own goes before it. Only a read moves it, never a write, which may not land,
- * and never the page's own read of the text: the page draws another person's text before the
- * editor takes it in, and a write made in between - the typing at rest, the editor left as it
- * turns read-only, the page going - names the text the reader edited, so Dispatch refuses it, and
+ * write of the page's own goes before it. Reads move it, and during composition a confirmed own
+ * write does too, so later typing never races against that already-landed write. The page draws
+ * another person's text before the editor takes it in. A write made in between - the typing at
+ * rest, the editor left as it turns read-only, or the page going - names the text the reader
+ * edited, so Dispatch refuses it, and
  * the reader's text is kept beside the other person's as it is where that text arrives first. Use
  * my text writes the kept text at once, whatever the editor held before. Each write hands on too
  * the text the editor held as its edit began (`onSave`'s `on`, `Held.made`), in the form a
@@ -329,6 +509,8 @@ export function PriorityDescription({
   // The server's text the editor last took in, or saw arrive, whether an editor was drawn for it
   // or not: Use my text with no editor drawn writes over it (`putBack`).
   const seen = useRef(description);
+  const observation = useRef<ServerObservation>({ description });
+  if (observation.current.description !== description) observation.current = { description };
   // The reader's own texts, kept beside the editor while it shows another person's, where the
   // page does not hold them.
   const [ownKept, setOwnKept] = useState(NOTHING_KEPT);
@@ -340,6 +522,7 @@ export function PriorityDescription({
   // Whether the reader writes in the editor: one who may write the description, where the
   // server's parser takes it whole or the server says nothing of that.
   const writes = canWrite && !unreadable;
+  const [applied, setApplied] = useState<AppliedAccess>(() => ({ unreadable, writes }));
   // The tree the editor draws the server's text from (`draw`): none for an editor the reader
   // writes in, which takes its markdown in, and the server's reading for every other.
   const reading = writes ? undefined : descriptionTree;
@@ -351,26 +534,53 @@ export function PriorityDescription({
   const [editor, setEditor] = useState<EditorHandle | undefined>(undefined);
   // A text the editor could not take in, with the reason, until the server's text changes.
   const [failure, setFailure] = useState<Failure>();
+  // The id of the line under a reading of a description the server's parser does not take whole,
+  // which the editor names as its description.
+  const why = useId();
   // Each write the editor makes goes through the page (`onSave`), which answers that very write
   // (`answered`): one refused never comes back, so the editor waits for no answer with it, and
   // moves to the form the server's text is drawn in where that waited on it (`follow`), while it
   // is still the editor drawn; one of unknown end may come back still, as the reader's own.
   const send = (current: Held, entry: SentText, on: string) => {
+    const observedBeforeWrite = latest.current.observation;
     void onSave(entry.text, current.from, on).then((answer) => {
+      const place = current.sent.indexOf(entry);
+      const newerLanded = current.sent.some((one, at) => at > place && one.state === "landed");
       current.sent = answered(current.sent, entry, answer);
-      if (answer === "landed" || held.current !== current) return;
-      follow(current, latest.current, setFailure);
+      if (held.current !== current) return;
+      const composing = protect(current, latest, setFailure);
+      if (answer === "landed") {
+        if (place !== -1 && composing && !newerLanded) {
+          current.from = entry.text;
+          current.superseded = observedBeforeWrite;
+        }
+        return;
+      }
+      follow(current, latest, setFailure);
     });
   };
-  const latest = useRef({ description, kept, reading, send, setKept, writes });
-  latest.current = { description, kept, reading, send, setKept, writes };
+  const snapshot: Latest = {
+    canWrite,
+    description,
+    held,
+    kept,
+    label,
+    observation: observation.current,
+    reading,
+    seen,
+    send,
+    setApplied,
+    setKept,
+    unreadable,
+    why,
+    writes,
+  };
+  const latest = useRef(snapshot);
+  latest.current = snapshot;
   const { createEditor } = useContext(DocumentRuntime);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
   const followReference = useReferenceClick();
-  // The id of the line under a reading of a description the server's parser does not take whole,
-  // which the editor names as its description.
-  const why = useId();
 
   const none = description.trim() === "";
   const failed = failure?.text === description ? failure.reason : undefined;
@@ -388,12 +598,10 @@ export function PriorityDescription({
     // form the text is drawn in where that waited on the typing (`rest`).
     const onUpdate = () => {
       const current = held.current;
-      if (current === undefined) return;
+      if (current === undefined || current.handle !== handle || current.settling) return;
+      protect(current, latest, setFailure);
       stop(current);
-      current.timer = window.setTimeout(
-        () => rest(current, latest.current, setFailure),
-        SAVE_AFTER_MS
-      );
+      current.timer = window.setTimeout(() => rest(current, latest, setFailure), SAVE_AFTER_MS);
     };
     const mount = async () => {
       const doc = await createDoc();
@@ -420,15 +628,23 @@ export function PriorityDescription({
         return;
       }
       const current: Held = {
+        applied: { unreadable: latest.current.unreadable, writes: latest.current.writes },
+        composition: undefined,
+        emptySave: undefined,
+        epoch: 0,
         base: "",
         from: "",
         fromTree: false,
         handle: created,
         made: "",
         madeOn: new Map(),
+        settling: false,
+        superseded: undefined,
         sent: [],
         timer: undefined,
+        waitingArrival: false,
       };
+      applyAccess(current, latest.current);
       take(current, latest.current.description, latest.current.reading);
       // A description's text goes in after the build, which had no blocks to show, so the
       // editor's root is shown here (`@legion/proof-editor`'s `reveal`), with its text in it.
@@ -454,8 +670,11 @@ export function PriorityDescription({
       // Leaving the page, or closing the disclosure, leaves the editor: what the reader wrote
       // is written now rather than lost with the timer.
       const current = held.current;
+      if (current !== undefined) {
+        settleComposition(current, latest, setFailure);
+        current.epoch += 1;
+      }
       held.current = undefined;
-      if (current !== undefined) save(current, latest.current.send);
       ydoc?.off("update", onUpdate);
       void handle?.destroy();
       ydoc?.destroy();
@@ -469,15 +688,11 @@ export function PriorityDescription({
   // a text that arrives is drawn (the effects below), so a text an editor the reader writes in
   // takes in as markdown is held to what that editor may create.
   useEffect(() => {
-    if (editor === undefined) return;
-    editor.setAccess(writes ? "edit" : "read");
-    const box = editor.view.dom;
-    box.setAttribute("aria-label", label);
-    if (writes) box.removeAttribute("aria-readonly");
-    else box.setAttribute("aria-readonly", "true");
-    if (unreadable) box.setAttribute("aria-describedby", why);
-    else box.removeAttribute("aria-describedby");
-  }, [editor, label, unreadable, why, writes]);
+    const current = held.current;
+    if (editor === undefined || current?.handle !== editor) return;
+    if (!canWrite) settleComposition(current, latest, setFailure);
+    else if (!protect(current, latest, setFailure)) applyAccess(current, latest.current);
+  }, [canWrite, editor, label, unreadable, why, writes]);
 
   // The server's text, as it changes under the editor (`arrival`, and the component's own doc).
   // An editor drawn from a reading holds nothing of the reader's - what it holds is the
@@ -490,23 +705,7 @@ export function PriorityDescription({
     seen.current = description;
     const current = held.current;
     if (current === undefined) return;
-    const { kept: mine, setKept: keep } = latest.current;
-    const next = arrival(description, heldText(current), {
-      base: current.base,
-      kept: mine,
-      made: current.made,
-      sent: current.sent,
-    });
-    current.sent = next.sent;
-    current.base = next.base;
-    // What the reader's next edit is made on (`FieldStand.made`): for a text the editor takes in,
-    // `redraw` below sets it again, in the editor's own form.
-    current.made = next.made;
-    // The server holds this text, whatever the editor made of it: the text a write names from
-    // here, until the next read.
-    current.from = description;
-    if (next.kept !== mine) keep(next.kept);
-    if (next.take) redraw(current, description, latest.current.reading, setFailure);
+    observe(current, latest, setFailure);
   }, [description]);
 
   // The form the editor holds the text in follows `reading` (`follow`): as the form the server's
@@ -515,7 +714,7 @@ export function PriorityDescription({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
   useEffect(() => {
     const current = held.current;
-    if (current !== undefined) follow(current, latest.current, setFailure);
+    if (current !== undefined) follow(current, latest, setFailure);
   }, [description, fromMarkdown]);
 
   // The page going is the editor left, as a blur is: a small write that starts now is let finish
@@ -524,7 +723,7 @@ export function PriorityDescription({
   // for a reload to make (`features/writes/write-storage.ts`).
   useEffect(() => {
     const leave = () => {
-      if (held.current !== undefined) rest(held.current, latest.current, setFailure);
+      if (held.current !== undefined) settleComposition(held.current, latest, setFailure);
     };
     window.addEventListener("pagehide", leave);
     return () => window.removeEventListener("pagehide", leave);
@@ -541,16 +740,19 @@ export function PriorityDescription({
   // editor drawn, the last that arrived, and made on that text where no write of it is known, and
   // the server's text stays drawn until the answer replaces it.
   const putBack = (text: string) => {
+    if (!canWrite) return;
     const current = held.current;
+    if (current !== undefined && current.handle.whenEmptyPreparationEnds() !== undefined)
+      settleComposition(current, latest, setFailure);
     const known = usedOn(text, kept, (one) => current?.madeOn.get(one) ?? keptMadeOn?.(one));
-    setKept(NOTHING_KEPT);
-    if (current === undefined || !writes) {
+    keep(latest.current, NOTHING_KEPT);
+    if (current === undefined || !current.applied.writes) {
       const over = current?.from ?? seen.current;
       void onSave(text, over, known ?? over);
       return;
     }
     draw(current, text, undefined);
-    write(current, send, current.handle.getMarkdown(), known ?? current.made);
+    write(current, latest.current, current.handle.getMarkdown(), known ?? current.made);
   };
 
   return (
@@ -569,23 +771,23 @@ export function PriorityDescription({
         // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: dispatch:// link clicks bubble here, as they do on a document; the editor handles the keyboard's activation of its own links.
         <div
           className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:ring-2 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasFocusVisibleRing}`}
-          data-read-only={!writes}
+          data-read-only={!applied.writes}
           onBlur={(event) => {
             if (
               event.relatedTarget instanceof Node &&
               event.currentTarget.contains(event.relatedTarget)
             )
               return;
-            if (held.current !== undefined) rest(held.current, latest.current, setFailure);
+            if (held.current !== undefined) rest(held.current, latest, setFailure);
           }}
           onClick={followReference}
         >
           <div ref={root} />
           <DocumentReferences editor={editor} source={undefined} />
-          <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
+          <DocumentRefPicker editor={editor} enabled={applied.writes} writing={DESCRIPTION_BOX} />
         </div>
       ) : null}
-      {drawn && unreadable ? (
+      {drawn && applied.unreadable ? (
         <p className={textMutedOnCanvas} id={why}>
           {NOT_MARKDOWN}
         </p>

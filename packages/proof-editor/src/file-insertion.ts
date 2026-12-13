@@ -12,6 +12,7 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { uuidV4 } from "./editor/schema/uuid";
+import { parsedHtmlSeeds, recordIncomingHtml } from "./html-atom-facts";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 
 export interface PendingPicture {
@@ -172,7 +173,8 @@ export function resolvePendingPicture(
   const { doc, schema } = view.state;
   const positions = picturePositions(doc, address);
   if (positions.length === 0) return false;
-  const paragraph = parser(markdown).firstChild;
+  const parsed = parser(markdown);
+  const paragraph = parsed.firstChild;
   if (paragraph?.type !== schema.nodes.paragraph) return false;
   const tr = view.state.tr;
   const parsedImage = paragraph.firstChild;
@@ -189,7 +191,11 @@ export function resolvePendingPicture(
       let content = paragraph.content;
       if (before && /\S/.test(before)) content = Fragment.from(schema.text(" ")).append(content);
       if (after && /\S/.test(after)) content = content.append(Fragment.from(schema.text(" ")));
-      tr.replaceWith(pos, pos + 1, content);
+      const slice = new Slice(content, 0, 0);
+      const roles = parsedHtmlSeeds(parsed, 0, paragraph.nodeSize);
+      recordIncomingHtml(tr, slice, roles, (transaction) => {
+        transaction.replaceWith(pos, pos + 1, content);
+      });
     }
   }
   const changed = dispatchSettlement(view, tr, address);

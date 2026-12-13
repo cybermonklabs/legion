@@ -74,6 +74,7 @@ import type * as Y from "yjs";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { fragmentDiff } from "./fragment-diff";
+import { notifySyncMapping } from "./sync-view-hooks";
 import { DOCUMENT_LOAD_META } from "./table-editing";
 
 /** What `ySyncPlugin` adopts, and what `initProseMirrorDoc` answers: each Yjs type of the
@@ -664,6 +665,7 @@ export async function buildTheDocumentInBatches({
       }
       tr.setMeta(BUILD_BATCH_META, true);
     });
+    notifySyncMapping(view, meta.mapping, fragment);
   };
 
   /** Writes the reader's edits in the built blocks into the fragment, through the window onto
@@ -686,6 +688,7 @@ export async function buildTheDocumentInBatches({
     }, ySyncPluginKey);
     meta.mapping.delete(liveWindow);
     built = doc.childCount;
+    notifySyncMapping(view, meta.mapping, fragment);
   };
 
   const dispatch = view.dispatch;
@@ -853,6 +856,7 @@ export async function buildTheDocumentInBatches({
       for (const index of [...changed].sort((left, right) => left - right)) {
         shift += redraw(index - shift);
       }
+      notifySyncMapping(view, meta.mapping, fragment);
     } finally {
       writing = false;
     }

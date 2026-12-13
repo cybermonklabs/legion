@@ -1,0 +1,948 @@
+/** @stack real native Chromium input, priority writes and durable document rooms */
+import { readFileSync } from "node:fs";
+
+import {
+  createIssue,
+  createPriority,
+  createProject,
+  createProjectDocument,
+  editArtifact,
+  getArtifactText,
+  listPriorities,
+} from "./api";
+import { blockId, connectedDot, documentEditor, placeCaretIn, selectTextIn } from "./editor";
+import {
+  accessChrome,
+  assertWriters,
+  baselineControlScenario,
+  bothWriters,
+  buildHtmlFlowHost,
+  compose,
+  dependencyHistoryScenario,
+  editorEvents,
+  FlowEvidence,
+  type FlowFixture,
+  flowFixtures,
+  heldEditor,
+  htmlParagraph,
+  interactionScenario,
+  mountHtmlFlowHost,
+  nativeCycle,
+  nativeCycles,
+  nativeDrop,
+  nativePaste,
+  observeEditor,
+  occurrences,
+  permissionScenarios,
+  preparePage,
+  priorityScenario,
+  produceNativeHistoryState,
+  SAVE_WAIT,
+  saveScenarios,
+  selectHTML,
+  setItemSpread,
+  sinkFollowingItem,
+  snapshot,
+  sources,
+  storedDocument,
+  strictVersionRead,
+  UNREADABLE,
+  withoutBlockIds,
+} from "./html-flow-scenarios";
+import { pauseClock } from "./page-clock";
+import { type Browser, expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { asUser } from "./users";
+
+const singleLine = readFileSync(
+  new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/html.md", import.meta.url),
+  "utf8"
+);
+const hardBreak = readFileSync(
+  new URL(
+    "../../envoy/internal/dispatch/pmdoc/testdata/corpus/hard-break-before-inline-html-then-a-paragraph.md",
+    import.meta.url
+  ),
+  "utf8"
+);
+const lazyLines = readFileSync(
+  new URL(
+    "../../envoy/internal/dispatch/pmdoc/testdata/corpus/lazy-lines-holding-only-an-html-tag.md",
+    import.meta.url
+  ),
+  "utf8"
+);
+
+async function openDocument(
+  browser: Browser,
+  name: string,
+  info: TestInfo,
+  history: "local" | "shared" = "local"
+) {
+  let path: string;
+  let artifact: string;
+  if (history === "shared") {
+    const created = await createProjectDocument("FLOW", { name });
+    path = `/projects/FLOW/documents/${created.artifact.slug}`;
+    artifact = created.artifact.id;
+  } else {
+    const issue = await createIssue({ project: "FLOW", title: name });
+    path = `/issues/${issue.key}/spec`;
+    artifact = issue.primary_artifact_id;
+  }
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const evidence = new FlowEvidence(page, info, name.replaceAll(/[^a-zA-Z0-9-]/g, "-"));
+  await preparePage(page);
+  await page.clock.install();
+  await page.goto(path);
+  const editor = documentEditor(page);
+  await heldEditor(editor);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await pauseClock(page);
+  await observeEditor(editor);
+  if (!artifact) throw new Error("the owned document has no artifact");
+  return { artifact, context, editor, evidence, path, page };
+}
+
+async function loadFixture(page: Page, editor: Locator, fixture: FlowFixture): Promise<void> {
+  if (fixture.key === "six" || fixture.key === "seven")
+    await sinkFollowingItem(page, editor, fixture);
+  else await nativePaste(page, editor, sources[fixture.key]);
+  await expect(editor).toContainText(fixture.html.split("\n")[1] ?? "");
+  expect(
+    occurrences((await snapshot(editor)).doc).some((one) => one.value === fixture.html && one.only)
+  ).toBe(true);
+}
+
+for (const history of ["local", "shared"] as const)
+  for (const fixture of flowFixtures)
+    for (const cycle of nativeCycles(fixture)) {
+      // SLOW(>=2s): two real clients, native IME across the selected peer timing, native history and actual stored room rendering.
+      test(`native composition before a flow HTML block keeps it a block: ${history}-${fixture.key}-${cycle.ending}-${cycle.peerTiming}`, async ({
+        browser,
+      }, info) => {
+        test.setTimeout(60_000);
+        await createProject({ key: "FLOW", name: "Flow inputs" });
+        const name = `${history}-${fixture.key}-${cycle.ending}-${cycle.peerTiming}`;
+        const run = await openDocument(browser, name, info, history);
+        const peerPage = await run.context.newPage();
+        try {
+          await produceNativeHistoryState(run.page, run.editor, fixture);
+          await preparePage(peerPage);
+          await peerPage.goto(run.path);
+          const peerEditor = documentEditor(peerPage);
+          await heldEditor(peerEditor);
+          await expect(peerEditor).toContainText(fixture.html.split("\n")[1] ?? "");
+          await nativeCycle(
+            run.page,
+            run.editor,
+            fixture,
+            run.artifact,
+            cycle,
+            run.evidence,
+            true,
+            { page: peerPage, editor: peerEditor }
+          );
+          await assertWriters(run.editor, fixture, run.evidence, "after native history");
+          await run.page.clock.runFor(SAVE_WAIT);
+          const stored = await storedDocument(
+            run.page,
+            run.artifact,
+            run.evidence,
+            "stored native composition"
+          );
+          const state = await snapshot(run.editor);
+          const read = bothWriters({ ...state, markdown: stored.markdown });
+          const original = occurrences(state.doc).find((one) => one.value === fixture.html);
+          expect(
+            occurrences(read.liveReading).find((one) => one.value === fixture.html)?.depth
+          ).toBe(original?.depth);
+          run.evidence.add("native events", { events: await editorEvents(run.page) });
+        } finally {
+          await run.evidence.finish();
+          await run.context.close();
+        }
+      });
+    }
+
+// SLOW(>=2s): Chromium-native keyboard, clipboard and pointer transfer each pass through a live document room.
+test("native keyboard clipboard and pointer words keep both paragraphs before flow HTML", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "FLOW", name: "Flow inputs" });
+  for (const fixture of flowFixtures)
+    for (const input of [
+      "keyboard",
+      "clipboard-text",
+      "clipboard-html",
+      "pointer-text",
+      "pointer-html",
+    ] as const) {
+      const run = await openDocument(browser, `${fixture.key}-${input}`, info);
+      try {
+        await loadFixture(run.page, run.editor, fixture);
+        const originalState = await snapshot(run.editor);
+        const original = occurrences(originalState.doc).find((one) => one.value === fixture.html);
+        const originalParagraph = htmlParagraph(originalState.doc, original);
+        await selectHTML(run.editor, fixture.html);
+        if (input === "keyboard") {
+          await run.page.keyboard.press("ControlOrMeta+b");
+          await run.page.keyboard.type("Zed");
+          await assertWriters(run.editor, fixture, run.evidence, "native keyboard", "Zed");
+          expect(JSON.stringify((await snapshot(run.editor)).doc)).toContain('"type":"strong"');
+        } else {
+          if (input.startsWith("clipboard"))
+            await nativePaste(
+              run.page,
+              run.editor,
+              sources.words,
+              input.endsWith("html") ? sources.wordsHTML : undefined
+            );
+          else
+            await nativeDrop(
+              run.page,
+              run.editor,
+              sources.words,
+              input.endsWith("html") ? sources.wordsHTML : undefined
+            );
+          await assertWriters(
+            run.editor,
+            fixture,
+            run.evidence,
+            input,
+            input === "pointer-text" ? "*Second words*" : "Second words"
+          );
+          const state = await snapshot(run.editor);
+          if (input !== "pointer-text") {
+            expect(JSON.stringify(state.doc)).toContain('"type":"strong"');
+            expect(JSON.stringify(state.doc)).toContain('"type":"emphasis"');
+          }
+          expect(JSON.stringify(state.doc)).toContain("First words");
+          expect(occurrences(state.doc).find((one) => one.value === fixture.html)?.holder).toEqual(
+            original?.holder
+          );
+        }
+        const afterInput = await snapshot(run.editor);
+        expect(
+          htmlParagraph(
+            afterInput.doc,
+            occurrences(afterInput.doc).find((one) => one.value === fixture.html)
+          ),
+          "native input preserves the whole original HTML paragraph and its block id"
+        ).toEqual(originalParagraph);
+        const events = (await editorEvents(run.page)) as { kind: string; trusted?: boolean }[];
+        if (input !== "keyboard")
+          expect(
+            events.some(
+              (event) =>
+                event.kind === (input.startsWith("pointer") ? "drop" : "paste") && event.trusted
+            )
+          ).toBe(true);
+        await run.page.keyboard.press("ControlOrMeta+z");
+        await assertWriters(run.editor, fixture, run.evidence, "Undo native words");
+        await run.page.keyboard.press("ControlOrMeta+Shift+z");
+        await assertWriters(run.editor, fixture, run.evidence, "Redo native words");
+      } finally {
+        await run.evidence.finish();
+        await run.context.close();
+      }
+    }
+});
+
+// SLOW(>=2s): the page clock holds the actual paste/key save until both writers have been inspected, followed by a real save and reload.
+test("priority save keeps words before pasted flow HTML", async ({ page }, info) => {
+  const made = await createPriority({ owner: "alice", title: "Flow priority save" });
+  const evidence = new FlowEvidence(page, info, "priority-save");
+  const fixture = flowFixtures[0];
+  await preparePage(page);
+  await page.clock.install();
+  try {
+    await page.goto(`/priorities/${made.id}`);
+    const editor = page.getByRole("textbox", { name: "Description", exact: true });
+    await heldEditor(editor);
+    await pauseClock(page);
+    await observeEditor(editor);
+    await loadFixture(page, editor, fixture);
+    await selectHTML(editor, fixture.html);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Zed");
+    await assertWriters(editor, fixture, evidence, "before real priority save", "Zed");
+    const stored = async () =>
+      (await listPriorities({}, { headers: { "Dispatch-Trees": "1" } })).priorities?.find(
+        (one) => one.id === made.id
+      );
+    expect((await stored())?.description).toBe("");
+    await page.clock.runFor(SAVE_WAIT);
+    await expect.poll(async () => (await stored())?.description).toContain("Zed");
+    const saved = await stored();
+    evidence.add("listPriorities independent GET", { saved });
+    const state = await snapshot(editor);
+    const read = bothWriters({ ...state, markdown: saved?.description ?? "" });
+    expect(
+      occurrences(read.liveReading).filter((one) => one.only && one.value === fixture.html)
+    ).toHaveLength(1);
+    expect(occurrences(read.liveReading)[0]?.depth).toBe(2);
+    expect(saved?.description).not.toContain("Zed<pre>");
+    await page.reload();
+    await page.clock.resume();
+    await heldEditor(editor);
+    await expect(editor).toContainText("Zed");
+    await expect(editor).toContainText("<pre>");
+    await expect(editor).toContainText("code");
+    await expect(editor).toContainText("z");
+    await expect(editor).toContainText("a");
+    expect(saved?.description_tree_exact).toBe(false);
+    await expect(page.getByText(UNREADABLE, { exact: false })).toBeVisible();
+    await expect(editor).toHaveAttribute("aria-readonly", "true");
+    expect((await accessChrome(editor)).readOnly).toBe("true");
+    evidence.add("reload access and refusal", {
+      chrome: await accessChrome(editor),
+      events: await editorEvents(page),
+    });
+  } finally {
+    await evidence.finish();
+  }
+});
+
+for (const scenario of saveScenarios) {
+  // SLOW(>=2s): real priority saves and peer arrivals are ordered around a native composition that remains active beyond the save timer.
+  test(`priority compositions survive saves and inexact answers: ${scenario.name}`, async ({
+    page,
+  }, info) => {
+    test.setTimeout(90_000);
+    const evidence = new FlowEvidence(page, info, scenario.name);
+    try {
+      await priorityScenario(page, scenario, evidence, true);
+    } finally {
+      await evidence.finish();
+    }
+  });
+}
+
+// SLOW(>=2s): a room's actual stored rendering and version, strict refusal, fresh-page reopen and two further real saves per fixture.
+test("document save keeps words before flow HTML through Yjs and reopen", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "FLOW", name: "Flow documents" });
+  for (const fixture of flowFixtures.filter((one) =>
+    ["reported", "six", "last"].includes(one.key)
+  )) {
+    const run = await openDocument(browser, `document-${fixture.key}`, info);
+    try {
+      await loadFixture(run.page, run.editor, fixture);
+      const intact = await storedDocument(
+        run.page,
+        run.artifact,
+        run.evidence,
+        "intact base service text"
+      );
+      await strictVersionRead(
+        run.page,
+        run.artifact,
+        intact.version ?? 0,
+        run.evidence,
+        "intact block strict read"
+      );
+      await selectHTML(run.editor, fixture.html);
+      if (fixture.key === "reported") await run.page.keyboard.press("Enter");
+      await run.page.keyboard.type("Zed");
+      await assertWriters(
+        run.editor,
+        fixture,
+        run.evidence,
+        "actual ordinary blocks before save",
+        "Zed"
+      );
+      const saved = await storedDocument(
+        run.page,
+        run.artifact,
+        run.evidence,
+        "service words and HTML offsets",
+        "Zed"
+      );
+      const actual = await snapshot(run.editor);
+      const parsed = bothWriters({ ...actual, markdown: saved.markdown });
+      expect(
+        occurrences(parsed.liveReading).filter(
+          (one) => one.value === fixture.html && one.only && one.depth === fixture.depth
+        )
+      ).toHaveLength(1);
+      const wordsBlock = saved.blocks?.find(
+        (block) =>
+          saved.markdown.slice(block.from, block.to).includes("Zed") &&
+          !saved.markdown.slice(block.from, block.to).includes("<")
+      );
+      const htmlBlock = saved.blocks?.find(
+        (block) =>
+          saved.markdown.slice(block.from, block.to).includes(fixture.html.split("\n")[0] ?? "") &&
+          !saved.markdown.slice(block.from, block.to).includes("Zed")
+      );
+      expect(wordsBlock).toBeDefined();
+      expect(htmlBlock).toBeDefined();
+      expect(wordsBlock?.id).not.toBe(htmlBlock?.id);
+      expect(wordsBlock?.to).toBeLessThanOrEqual(htmlBlock?.from ?? -1);
+      await strictVersionRead(
+        run.page,
+        run.artifact,
+        saved.version ?? 0,
+        run.evidence,
+        "repaired block strict read"
+      );
+      const reopened = await run.context.newPage();
+      await preparePage(reopened);
+      await reopened.goto(run.path);
+      const editor = documentEditor(reopened);
+      await heldEditor(editor);
+      await expect(editor).toContainText("Zed");
+      expect(
+        occurrences((await snapshot(editor)).doc).some(
+          (one) => one.only && one.value === fixture.html && one.depth === fixture.depth
+        )
+      ).toBe(true);
+      await placeCaretIn(editor, "after", "Zed");
+      await reopened.keyboard.type(" again");
+      await storedDocument(
+        reopened,
+        run.artifact,
+        run.evidence,
+        "fresh-page second save",
+        "Zed again"
+      );
+      await selectTextIn(reopened, editor, "Zed again");
+      await reopened.keyboard.press("Backspace");
+      const empty = await storedDocument(
+        reopened,
+        run.artifact,
+        run.evidence,
+        "fresh-page words deleted",
+        undefined,
+        "Zed"
+      );
+      const afterDeletion = bothWriters({ ...(await snapshot(editor)), markdown: empty.markdown });
+      expect(
+        occurrences(afterDeletion.liveReading).some(
+          (one) => one.only && one.value === fixture.html && one.depth === fixture.depth
+        )
+      ).toBe(true);
+      await reopened.close();
+    } finally {
+      await run.evidence.finish();
+      await run.context.close();
+    }
+  }
+});
+
+const reportedCases = [
+  {
+    id: 296349,
+    key: "Enter",
+    scope: "caret",
+    place: "3:line-end",
+    sequence: [666, 667, 668],
+    depth: 2,
+  },
+  {
+    id: 296356,
+    key: "Enter",
+    scope: "mid-line",
+    place: "3:line-start",
+    sequence: [687, 688, 689],
+    depth: 2,
+  },
+  {
+    id: 296357,
+    key: "Enter",
+    scope: "mid-line",
+    place: "3:in-marker",
+    sequence: [690, 691, 692],
+    depth: 2,
+  },
+  {
+    id: 296377,
+    key: "Shift+Tab",
+    scope: "caret",
+    place: "3:line-start",
+    sequence: [720, 721, 722],
+    depth: 1,
+  },
+  {
+    id: 296378,
+    key: "Shift+Tab",
+    scope: "caret",
+    place: "3:in-marker",
+    sequence: [723, 724, 725],
+    depth: 1,
+  },
+  {
+    id: 296379,
+    key: "Shift+Tab",
+    scope: "caret",
+    place: "3:words-start",
+    sequence: [726, 727, 728],
+    depth: 1,
+  },
+] as const;
+const recordedAdapters = ["keys", "insert-text", "paste", "drop", "composition"] as const;
+for (const reported of reportedCases)
+  for (const adapter of recordedAdapters) {
+    // SLOW(>=2s): one original pre-key source, its real editor key and the labelled recorded adapter, then both real writers and history.
+    test(`reported flow-prefix transitions keep the block in both writers: ${reported.id} ${adapter}`, async ({
+      browser,
+    }, info) => {
+      await createProject({ key: "FLOW", name: "Flow reported" });
+      const run = await openDocument(browser, `reported-${reported.id}-${adapter}`, info);
+      try {
+        const fixture = { ...flowFixtures[0], depth: reported.depth };
+        await loadFixture(run.page, run.editor, flowFixtures[0]);
+        await selectHTML(run.editor, fixture.html);
+        run.evidence.add("original pre-key case", {
+          ...reported,
+          adapter,
+          caret: (await snapshot(run.editor)).from,
+        });
+        await run.page.keyboard.press(reported.key);
+        const afterKey = await snapshot(run.editor);
+        const html = occurrences(afterKey.doc).find((one) => one.value === fixture.html);
+        expect(html?.only).toBe(true);
+        expect(html?.depth).toBe(reported.depth);
+        if (adapter === "keys") await run.page.keyboard.type("Zed");
+        else if (adapter === "insert-text" || adapter === "composition")
+          await run.editor.evaluate((root) => {
+            const handle = window.__dispatchEditorHandles?.get(root);
+            if (!handle) throw new Error("missing recorded-adapter editor");
+            const { view } = handle;
+            const { from, to } = view.state.selection;
+            let handled = false;
+            view.someProp("handleTextInput", (input) => {
+              if (input(view, from, to, "Zed", () => view.state.tr.insertText("Zed", from, to))) {
+                handled = true;
+                return true;
+              }
+              return false;
+            });
+            if (!handled) view.dispatch(view.state.tr.insertText("Zed"));
+          });
+        else
+          await run.editor.evaluate((root) => {
+            const data = new DataTransfer();
+            data.setData("text/plain", "Zed");
+            root.dispatchEvent(
+              new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data })
+            );
+          });
+        run.evidence.add("recorded adapter identity", {
+          adapter,
+          mechanism:
+            adapter === "keys"
+              ? "character-by-character trusted keys"
+              : adapter === "insert-text" || adapter === "composition"
+                ? "shared handleTextInput adapter, not native composition"
+                : "shared clipboard adapter, not native pointer drop",
+        });
+        await assertWriters(run.editor, fixture, run.evidence, "reported after Zed", "Zed");
+        await run.page.keyboard.press("ControlOrMeta+z");
+        await assertWriters(run.editor, fixture, run.evidence, "reported Undo");
+        await run.page.keyboard.press("ControlOrMeta+Shift+z");
+        await assertWriters(run.editor, fixture, run.evidence, "reported Redo", "Zed");
+      } finally {
+        await run.evidence.finish();
+        await run.context.close();
+      }
+    });
+  }
+
+// SLOW(>=2s): equal-valued holders, an authored blank and remote replacements are edited and restored through the live room.
+test("flow history correspondence keeps inline controls inline and repairs restored blocks", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "FLOW", name: "Flow history" });
+  for (const input of [
+    sources.holders,
+    sources.inline,
+    sources.inlineReaders,
+    sources.nonOpening,
+    sources.kinds,
+    sources.matrix,
+    sources.tasks,
+    sources.single,
+    singleLine,
+    hardBreak,
+    lazyLines,
+  ]) {
+    const run = await openDocument(browser, `controls-${Math.abs(input.length)}`, info);
+    try {
+      await nativePaste(run.page, run.editor, input);
+      const baseline = await run.evidence.capture(run.editor, "control loaded");
+      const all = occurrences(baseline.doc);
+      expect(all.length).toBeGreaterThan(0);
+      await run.editor.evaluate((root) => {
+        const handle = window.__dispatchEditorHandles?.get(root);
+        if (!handle) throw new Error("missing authored-blank editor");
+        const empty = handle.view.state.schema.nodes.paragraph?.createAndFill({
+          blockId: crypto.randomUUID(),
+        });
+        if (!empty) throw new Error("ordinary paragraph cannot be made");
+        handle.view.dispatch(handle.view.state.tr.insert(0, empty));
+      });
+      const authored = await snapshot(run.editor);
+      expect(authored.doc.content?.[0]?.type).toBe("paragraph");
+      expect(authored.doc.content?.[0]?.content?.length ?? 0).toBe(0);
+      const pure = bothWriters(authored);
+      expect(withoutBlockIds((await snapshot(run.editor)).doc)).toEqual(
+        withoutBlockIds(authored.doc)
+      );
+      run.evidence.add("authored omitted blank and writer bytes", { authored, pure });
+      const peer = await run.context.newPage();
+      await preparePage(peer);
+      await peer.goto(run.path);
+      const peerEditor = documentEditor(peer);
+      await heldEditor(peerEditor);
+      await peerEditor.focus();
+      await peer.keyboard.press("ControlOrMeta+End");
+      await peer.keyboard.type(" peer");
+      await expect(run.editor).toContainText("peer");
+      for (const [index, occurrence] of all.entries()) {
+        const sameValueIndex = all
+          .slice(0, index)
+          .filter((one) => one.value === occurrence.value).length;
+        await selectHTML(run.editor, occurrence.value, sameValueIndex);
+        await run.page.keyboard.type("Zed");
+        const edited = await snapshot(run.editor);
+        const now = occurrences(edited.doc).filter((one) => one.value === occurrence.value)[
+          sameValueIndex
+        ];
+        const flowValues: Record<string, true> = {
+          "<pre>\ncode\n</pre>": true,
+          "<script>\nscript words\n</script>": true,
+          "<!--\ncomment words\n-->": true,
+          "<?flow\nprocessing words\n?>": true,
+          "<!DOCTYPE\nhtml>": true,
+          "<![CDATA[\ncdata words\n]]>": true,
+          "<!--\nequal value\n-->": true,
+          "<!--\ncomment\n-->": true,
+          "<?flow\nprocessing\n?>": true,
+          "<![CDATA[\ncdata\n]]>": true,
+          "<div>\nsix\n</div>": true,
+          "<custom>\nseven\n</custom>": true,
+        };
+        const expectedFlow =
+          occurrence.only &&
+          flowValues[occurrence.value] === true &&
+          !occurrence.holder.some((holder) => /^(heading|table_cell|table_header):/.test(holder));
+        expect(now?.only).toBe(expectedFlow);
+        await run.page.keyboard.press("ControlOrMeta+z");
+        await run.page.keyboard.press("ControlOrMeta+Shift+z");
+        await run.page.keyboard.press("ControlOrMeta+z");
+      }
+      expect((await snapshot(run.editor)).doc.content?.[0]?.type).toBe("paragraph");
+      expect((await snapshot(run.editor)).doc.content?.[0]?.content?.length ?? 0).toBe(0);
+      await peer.close();
+    } finally {
+      await run.evidence.finish();
+      await run.context.close();
+    }
+  }
+});
+
+// SLOW(>=2s): native joins and an actual mouse drag are undone before typing at the restored flow boundary.
+test("native joins and atom drag preserve the immutable-main interaction surface", async ({
+  browser,
+}, info) => {
+  await createProject({ key: "FLOW", name: "Flow parity" });
+  const run = await openDocument(browser, "native-join-atom-drag", info);
+  try {
+    await interactionScenario(run.page, run.editor, run.evidence, true);
+  } finally {
+    await run.evidence.finish();
+    await run.context.close();
+  }
+});
+
+for (const history of ["local", "shared"] as const) {
+  // SLOW(>=2s): F/E/G, an undone H, actual reconfiguration and peer Yjs identity remain live around native cancellation.
+  test(`native ${history} history keeps an earlier spread edit and a new peer dependency`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(90_000);
+    await createProject({ key: "FLOW", name: "Flow dependency history" });
+    const run = await openDocument(browser, `native-dependent-history-${history}`, info, history);
+    const peer = await run.context.newPage();
+    try {
+      await preparePage(peer);
+      await peer.goto(run.path);
+      const peerEditor = documentEditor(peer);
+      await heldEditor(peerEditor);
+      await dependencyHistoryScenario(run.page, run.editor, peer, peerEditor, run.evidence, true);
+    } finally {
+      await run.evidence.finish();
+      await run.context.close();
+    }
+  });
+}
+
+for (const source of ["single", "inlineReaders", "unknownHTML", "whitespaceHTML"] as const) {
+  // SLOW(>=2s): file-backed controls use the native clipboard, actual strict HTTP reader and native edits before the main-control comparison.
+  test(`HTML flow no-regression reader and writer controls: ${source}`, async ({
+    browser,
+  }, info) => {
+    await createProject({ key: "FLOW", name: "Flow controls" });
+    const run = await openDocument(browser, `baseline-${source}`, info);
+    try {
+      await baselineControlScenario(run.page, run.editor, source, run.evidence);
+    } finally {
+      await run.evidence.finish();
+      await run.context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the first native IME event has no committed characters, then cancellation must leave the first-child block untouched.
+test("native truly empty composition before flow HTML leaves no preparation", async ({
+  browser,
+}, info) => {
+  await createProject({ key: "FLOW", name: "Flow empty composition" });
+  const run = await openDocument(browser, "native-truly-empty", info);
+  try {
+    await loadFixture(run.page, run.editor, flowFixtures[4]);
+    await nativeCycle(
+      run.page,
+      run.editor,
+      flowFixtures[4],
+      run.artifact,
+      { text: "", marked: false, ending: "cancel", peerTiming: "none" },
+      run.evidence,
+      true
+    );
+  } finally {
+    await run.evidence.finish();
+    await run.context.close();
+  }
+});
+
+// SLOW(>=2s): deleting both sides of known inline HTML and receiving a peer replacement must not promote the restored atom.
+test("known inline multiline HTML stays inline after its prefix is deleted", async ({
+  browser,
+}, info) => {
+  await createProject({ key: "FLOW", name: "Flow inline locality" });
+  const run = await openDocument(browser, "inline-prefix-deletion", info);
+  const peer = await run.context.newPage();
+  try {
+    await nativePaste(run.page, run.editor, sources.inline);
+    const value = "<!--\ninline value\n-->";
+    expect(
+      occurrences((await snapshot(run.editor)).doc).find((one) => one.value === value)?.only
+    ).toBe(false);
+    await selectTextIn(run.page, run.editor, "Inline prefix ");
+    await run.page.keyboard.press("Backspace");
+    await selectTextIn(run.page, run.editor, " suffix");
+    await run.page.keyboard.press("Backspace");
+    await preparePage(peer);
+    await peer.goto(run.path);
+    const peerEditor = documentEditor(peer);
+    await heldEditor(peerEditor);
+    await placeCaretIn(peerEditor, "after", "After inline.");
+    await peer.keyboard.type(" peer");
+    await expect(run.editor).toContainText("peer");
+    await selectHTML(run.editor, value);
+    await run.page.keyboard.press("ControlOrMeta+b");
+    await run.page.keyboard.type("Zed");
+    expect(
+      occurrences((await snapshot(run.editor)).doc).find((one) => one.value === value)?.only
+    ).toBe(false);
+    await run.page.keyboard.press("ControlOrMeta+z");
+    await run.page.keyboard.press("ControlOrMeta+Shift+z");
+    expect(
+      occurrences((await snapshot(run.editor)).doc).find((one) => one.value === value)?.only
+    ).toBe(false);
+  } finally {
+    await run.evidence.finish();
+    await run.context.close();
+  }
+});
+
+// SLOW(>=2s): the existing accepted single-line corpus control is stored, identified, HTTP-edited and independently read through its strict version route.
+test("an accepted inline HTML control keeps HTTP edit block identification", async ({
+  page,
+}, info) => {
+  await createProject({ key: "FLOW", name: "Flow accepted reader" });
+  const issue = await createIssue({
+    project: "FLOW",
+    title: "Accepted inline reader witness",
+    spec: singleLine,
+  });
+  const id = issue.primary_artifact_id;
+  const before = await getArtifactText(id);
+  const paragraph = await blockId(id, before.markdown.trim());
+  await editArtifact(id, {
+    ops: [{ find: "More details", op: "replace", with: "More kept details" }],
+  });
+  const saved = await getArtifactText(id);
+  expect(saved.markdown).toBe(before.markdown.replace("More details", "More kept details"));
+  expect(await blockId(id, saved.markdown.trim())).toBe(paragraph);
+  const evidence = new FlowEvidence(page, info, "accepted-inline-http-edit");
+  try {
+    await preparePage(page);
+    await page.goto(`/issues/${issue.key}/spec`);
+    await heldEditor(documentEditor(page));
+    await expect(documentEditor(page)).toContainText("More kept details");
+    const response = await page.request.get(
+      `/api/v1/artifacts/${id}/versions/${saved.version}?blocks=true`
+    );
+    evidence.add("accepted strict HTTP edit witness", {
+      caller: "VersionBlocks after HTTP edit",
+      policy: "strict",
+      status: response.status(),
+      body: await response.json(),
+      block: paragraph,
+    });
+    expect(response.status()).toBe(200);
+  } finally {
+    await evidence.finish();
+  }
+});
+
+// SLOW(>=2s): actual system copy/cut is pasted repeatedly into fresh editors, with fresh native paste events and independent roles for equal values.
+test("native copy cut and repeated fresh clipboard paste preserve occurrence roles", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "FLOW", name: "Flow clipboard correspondence" });
+  const source = await openDocument(browser, "native-copy-source", info);
+  try {
+    await nativePaste(source.page, source.editor, sources.holders);
+    const original = await snapshot(source.editor);
+    const expected = occurrences(original.doc);
+    expect(expected.filter((one) => one.only)).toHaveLength(4);
+    expect(expected.filter((one) => !one.only)).toHaveLength(4);
+    await source.editor.focus();
+    await source.page.keyboard.press("ControlOrMeta+a");
+    await source.page.keyboard.press("ControlOrMeta+c");
+    for (const attempt of [1, 2, 3, 4]) {
+      if (attempt === 4) {
+        await source.editor.focus();
+        await source.page.keyboard.press("ControlOrMeta+a");
+        await source.page.keyboard.press("ControlOrMeta+x");
+        await expect(source.editor).toHaveText("");
+      }
+      const target = await openDocument(browser, `native-copy-target-${attempt}`, info);
+      try {
+        await target.editor.focus();
+        await target.page.keyboard.press("ControlOrMeta+v");
+        await expect(target.editor).toContainText("equal value");
+        const pasted = await snapshot(target.editor);
+        const actual = occurrences(pasted.doc);
+        expect(
+          actual.map((one) => ({ value: one.value, only: one.only, depth: one.depth }))
+        ).toEqual(expected.map((one) => ({ value: one.value, only: one.only, depth: one.depth })));
+        for (const [index, occurrence] of expected.entries()) {
+          await selectHTML(target.editor, occurrence.value, index);
+          await target.page.keyboard.type("Zed");
+          expect(occurrences((await snapshot(target.editor)).doc)[index]?.only).toBe(
+            occurrence.only
+          );
+          await target.page.keyboard.press("ControlOrMeta+z");
+        }
+        const events = (await editorEvents(target.page)) as { kind: string; trusted?: boolean }[];
+        expect(events.some((event) => event.kind === "paste" && event.trusted)).toBe(true);
+        target.evidence.add("fresh native paste occurrence roles", {
+          attempt,
+          expected,
+          actual,
+          events,
+        });
+      } finally {
+        await target.evidence.finish();
+        await target.context.close();
+      }
+    }
+    await source.editor.focus();
+    await source.page.keyboard.press("ControlOrMeta+z");
+    await selectHTML(source.editor, "<!--\nequal value\n-->");
+    await source.page.keyboard.type("Zed");
+    expect(occurrences((await snapshot(source.editor)).doc)[0]?.only).toBe(true);
+  } finally {
+    await source.evidence.finish();
+    await source.context.close();
+  }
+});
+
+// SLOW(>=2s): two real signed-in tabs prove actual server session loss and authenticated-subtree unmount during active priority composition; not relabelled as mounted revocation.
+test("other-tab sign-out during active priority composition unmounts the page under main's session policy", async ({
+  browser,
+}, info) => {
+  const priority = await createPriority({
+    owner: "alice",
+    title: "Session loss during composition",
+  });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const otherTab = await context.newPage();
+  const evidence = new FlowEvidence(page, info, "priority-other-tab-signout");
+  otherTab.on("dialog", async (dialog) => {
+    evidence.add("actual sign-out confirmation", { message: dialog.message() });
+    await dialog.accept();
+  });
+  try {
+    await preparePage(page);
+    await page.clock.install();
+    await page.goto(`/priorities/${priority.id}`);
+    const editor = page.getByRole("textbox", { name: "Description", exact: true });
+    await heldEditor(editor);
+    await pauseClock(page);
+    await observeEditor(editor);
+    await sinkFollowingItem(page, editor, flowFixtures[1]);
+    await selectHTML(editor, flowFixtures[1].html);
+    const cdp = await compose(page, "Composed");
+    try {
+      await expect.poll(async () => (await snapshot(editor)).composing).toBe(true);
+      await otherTab.goto("/priorities");
+      await otherTab.getByRole("button", { name: "Sign out" }).click();
+      await expect(otherTab.getByRole("link", { name: /Sign in/ })).toBeVisible();
+      await page.clock.resume();
+      await expect(page.getByRole("link", { name: /Sign in/ })).toBeVisible();
+      await expect(editor).toHaveCount(0);
+      const stored = (await listPriorities({}, { login: "bob" })).priorities?.find(
+        (one) => one.id === priority.id
+      );
+      evidence.add("actual other-tab sign-out unmount and discard truth", {
+        stored,
+        events: await editorEvents(page),
+      });
+    } finally {
+      await cdp.detach();
+    }
+  } finally {
+    await evidence.finish();
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): supplemental browser-only PriorityDescription public canWrite true->false host built once per run; supplements c-save and does not claim backend revocation.
+test("supplemental component host settles native priority composition when public canWrite turns false", async ({
+  browser,
+}, info) => {
+  test.setTimeout(600_000);
+  const bundle = buildHtmlFlowHost(info, "supplemental-repair-host");
+  const context = await asUser(browser, "alice");
+  try {
+    for (const scenario of permissionScenarios) {
+      await test.step(scenario.name, async () => {
+        const page = await context.newPage();
+        const evidence = new FlowEvidence(page, info, `supplemental-${scenario.name}`);
+        try {
+          await priorityScenario(page, scenario, evidence, true, undefined, {
+            open: (target, id) => mountHtmlFlowHost(target, bundle, id, evidence),
+          });
+        } finally {
+          await evidence.finish();
+          await page.close();
+        }
+      });
+    }
+  } finally {
+    await context.close();
+  }
+});

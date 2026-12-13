@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/typed-block-commands.ts
 +++ b/src/typed-block-commands.ts
-@@ -1,14 +1,32 @@
+@@ -1,14 +1,33 @@
 -import type { Node as ProseMirrorNode, NodeType } from "@milkdown/kit/prose/model";
 +// The subpath and not the package root, for the reason `block-pointers.ts` gives.
 +import { blockPointersProblem, parentProblem } from "@legion/contracts/dispatch-block-ref";
@@ -25,6 +25,7 @@
 +  creatableValue,
 +} from "./block-schema.js";
  import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
++import { recordAtomTransfer } from "./html-atom-facts";
 +import { validateMinutesAttribute } from "./minutes-attribute.js";
  
 -export type TypedBlockAttributeValue = string | boolean | readonly string[];
@@ -39,7 +40,7 @@
    getState(): EditorState;
    dispatch(transaction: Transaction): void;
  }
-@@ -40,6 +58,13 @@ function findType(schema: BlockSchema, typeName: string): BlockTypeSchema {
+@@ -40,6 +59,13 @@ function findType(schema: BlockSchema, typeName: string): BlockTypeSchema {
    return type;
  }
  
@@ -53,7 +54,7 @@
  function nodeType(state: EditorState, type: BlockTypeSchema): NodeType {
    const result = state.schema.nodes[type.name];
    if (!result)
-@@ -62,12 +87,24 @@ function validateValue(
+@@ -62,12 +88,24 @@ function validateValue(
            `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string`
          );
        return;
@@ -78,7 +79,7 @@
      case "enum":
        if (typeof value !== "string" || !attribute.choices?.includes(value)) {
          throw new Error(
-@@ -81,10 +118,26 @@ function validateValue(
+@@ -81,10 +119,26 @@ function validateValue(
            `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string array`
          );
        }
@@ -105,7 +106,7 @@
    type: BlockTypeSchema,
    attrs: TypedBlockAttributes | undefined
  ): Record<string, TypedBlockAttributeValue> {
-@@ -100,21 +153,16 @@ function clientAttributes(
+@@ -100,21 +154,16 @@ function clientAttributes(
          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} is server-owned`
        );
      validateValue(type.name, name, attribute, value);
@@ -132,7 +133,7 @@
  function selectedParagraph(state: EditorState): LocatedBlock | null {
    for (let depth = state.selection.$head.depth; depth > 0; depth -= 1) {
      const node = state.selection.$head.node(depth);
-@@ -126,6 +174,23 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
+@@ -126,6 +175,23 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
    return null;
  }
  
@@ -156,7 +157,7 @@
  function insert(
    context: TypedBlockCommandContext,
    schema: BlockSchema,
-@@ -133,17 +198,29 @@ function insert(
+@@ -133,17 +199,29 @@ function insert(
    attrs?: TypedBlockAttributes
  ): boolean {
    const state = context.getState();
@@ -189,7 +190,7 @@
  function retype(
    context: TypedBlockCommandContext,
    schema: BlockSchema,
-@@ -154,22 +231,23 @@ function retype(
+@@ -154,23 +232,27 @@ function retype(
    const state = context.getState();
    const source = findBlock(state.doc, blockId);
    if (source === null) return false;
@@ -213,16 +214,20 @@
    );
 -  context.dispatch(
 -    state.tr.replaceWith(source.pos, source.pos + source.node.nodeSize, replacement)
-+  dispatchUnlessRefused(
-+    context,
-+    state.tr.replaceWith(source.pos, source.pos + source.node.nodeSize, replacement),
-+    type,
-+    source.node,
-+    replacement.attrs
++  const transaction = state.tr.replaceWith(
++    source.pos,
++    source.pos + source.node.nodeSize,
++    replacement
    );
++  recordAtomTransfer(transaction, {
++    source: { step: 0, from: source.pos, to: source.pos + source.node.nodeSize },
++    destination: { step: 0, from: source.pos + 1, to: source.pos + 1 + source.node.nodeSize },
++  });
++  dispatchUnlessRefused(context, transaction, type, source.node, replacement.attrs);
    return true;
  }
-@@ -184,15 +262,19 @@ function setAttributes(
+ 
+@@ -184,15 +266,19 @@ function setAttributes(
    const located = findBlock(state.doc, blockId);
    if (located === null) return false;
    const type = findType(schema, located.node.type.name);
@@ -245,7 +250,7 @@
    );
    return true;
  }
-@@ -205,11 +287,8 @@ function canRetype(
+@@ -205,11 +291,8 @@ function canRetype(
  ): boolean {
    try {
      const typedNode = nodeType(state, type);
@@ -259,7 +264,7 @@
      typedNode.createChecked({ [BLOCK_ID_ATTR]: blockIdOf(source.node) }, body);
      return true;
    } catch {
-@@ -245,13 +324,18 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
+@@ -245,13 +328,18 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
      },
      blockMenuItems() {
        const state = context.getState();

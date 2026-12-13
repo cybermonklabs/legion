@@ -41,6 +41,7 @@ import {
   unresolve as unresolveMutation,
 } from "proof-sdk-upstream/src/editor/plugins/marks";
 import type { MarkAction, PopoverActionKind } from "./dispatch-marks";
+import { withParsedHtmlInsertion } from "./html-atom-facts";
 
 interface RegisteredInstance {
   view: EditorView;
@@ -112,7 +113,13 @@ function installWindowProofHook(): void {
       return fireHookOrFallBack("unresolve", markId, (view, id) => unresolveMutation(view, id));
     },
     markAccept(markId: string) {
-      return fireHookOrFallBack("accept", markId, (view, id) => acceptMutation(view, id));
+      return fireHookOrFallBack("accept", markId, (view, id) =>
+        withParsedHtmlInsertion(
+          view,
+          getMarks(view.state).find((mark) => mark.id === id)?.range,
+          () => acceptMutation(view, id)
+        )
+      );
     },
     markReject(markId: string) {
       return fireHookOrFallBack("reject", markId, (view, id) => rejectMutation(view, id));

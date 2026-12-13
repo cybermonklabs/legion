@@ -9,6 +9,7 @@ import {
   Selection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
+import { AttrStep } from "@milkdown/kit/prose/transform";
 import type { EditorProps, EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { CollabService } from "@milkdown/plugin-collab";
@@ -21,6 +22,7 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { type AtomTransfer, atomTransfersKey, recordAtomTransfer } from "./html-atom-facts";
 import { captureFolds, restoreFolds } from "./outliner-folds";
 import { hasMod } from "./outliner-keys";
 import {
@@ -30,10 +32,40 @@ import {
   outlineMoveKey,
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
+import {
+  forgetSharedHistoryItems,
+  notifySharedHistoryItem,
+  type SharedHistoryNotice,
+} from "./shared-history-items";
+import { foldIntoStackItem } from "./stack-item-fold";
 
 const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
 
 type UndoItem = Y.UndoManager["undoStack"][number];
+
+const pendingHistoryCorrections = new WeakSet<EditorView>();
+
+export function queueHistoryCorrection(view: EditorView): void {
+  pendingHistoryCorrections.add(view);
+}
+
+function clearHistoryCorrection(view: EditorView): void {
+  pendingHistoryCorrections.delete(view);
+}
+
+function flushHistoryCorrection(
+  view: EditorView,
+  manager: Y.UndoManager,
+  inverse?: UndoItem
+): void {
+  if (!pendingHistoryCorrections.delete(view) || view.isDestroyed) return;
+  const release = inverse ? foldIntoStackItem(manager, inverse) : undefined;
+  try {
+    view.dispatch(view.state.tr.setMeta("addToHistory", false));
+  } finally {
+    release?.();
+  }
+}
 
 interface MovePlace {
   parent: string | null;
@@ -86,11 +118,40 @@ function movePart(
   tr: Transaction,
   index: number,
   localHistory: boolean,
-  first: Transaction | undefined
+  first: Transaction | undefined,
+  tokens: ReadonlyMap<AtomTransfer, object>
 ): Transaction {
   const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
   if (first) part.setMeta("appendedTransaction", first);
   else closeHistory(part);
+  for (const [transfer, token] of tokens) {
+    const sourceHere = "step" in transfer.source && transfer.source.step === index;
+    const destinationHere = "step" in transfer.destination && transfer.destination.step === index;
+    if (sourceHere && destinationHere) {
+      recordAtomTransfer(part, {
+        ...transfer,
+        source: { ...(transfer.source as { step: number; from: number; to: number }), step: 0 },
+        destination: {
+          ...(transfer.destination as { step: number; from: number; to: number }),
+          step: 0,
+        },
+      });
+    } else {
+      if (sourceHere)
+        recordAtomTransfer(part, {
+          source: { ...(transfer.source as { step: number; from: number; to: number }), step: 0 },
+          destination: { token },
+        });
+      if (destinationHere)
+        recordAtomTransfer(part, {
+          source: { token },
+          destination: {
+            ...(transfer.destination as { step: number; from: number; to: number }),
+            step: 0,
+          },
+        });
+    }
+  }
   if (index === tr.steps.length - 1) {
     part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
     // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
@@ -112,10 +173,12 @@ function dispatchMove(
   tr: Transaction,
   localHistory: boolean
 ): MoveBack[] | undefined {
+  const transfers = (tr.getMeta(atomTransfersKey) ?? []) as readonly AtomTransfer[];
+  const tokens = new Map(transfers.map((transfer) => [transfer, {}]));
   let probe = view.state;
   let probeFirst: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(probe, tr, index, localHistory, probeFirst);
+    const part = movePart(probe, tr, index, localHistory, probeFirst, tokens);
     const applied = probe.applyTransaction(part);
     if (applied.transactions.length === 0) return undefined;
     probe = applied.state;
@@ -130,7 +193,7 @@ function dispatchMove(
   // heading IDs, can dispatch between the cut and the paste.
   let first: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(view.state, tr, index, localHistory, first);
+    const part = movePart(view.state, tr, index, localHistory, first, tokens);
     view.dispatch(part);
     first ??= part;
   }
@@ -246,10 +309,16 @@ function runSharedUndo(view: EditorView, action: UndoAction): boolean {
  *  the action keeps the caret it maps. An outliner move's step is replayed by `EditorUndoManager`
  *  through ProseMirror, whose Yjs writes have the sync plugin, not `manager`, as their origin, so
  *  it carries its own selection and takes nothing here. */
-function runWithSavedCaret(view: EditorView, manager: Y.UndoManager, action: UndoAction): void {
+function runWithSavedCaret(
+  view: EditorView,
+  manager: Y.UndoManager,
+  action: UndoAction,
+  replay?: () => void
+): void {
   const binding = ySyncPluginKey.getState(view.state)?.binding;
   if (!binding) {
-    if (action === "undo") manager.undo();
+    if (replay) replay();
+    else if (action === "undo") manager.undo();
     else manager.redo();
     return;
   }
@@ -272,7 +341,8 @@ function runWithSavedCaret(view: EditorView, manager: Y.UndoManager, action: Und
   manager.doc.on("beforeObserverCalls", handOver);
   manager.on("stack-item-added", carryCarets);
   try {
-    if (action === "undo") manager.undo();
+    if (replay) replay();
+    else if (action === "undo") manager.undo();
     else manager.redo();
   } finally {
     manager.doc.off("beforeObserverCalls", handOver);
@@ -372,7 +442,281 @@ const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.pr
   destroy(this: Y.UndoManager): void;
 };
 
+export interface CompositionCapture {
+  release(): void;
+  cancelEmpty(keepSpread: boolean): void;
+}
+
+interface SpreadRevision {
+  owner: Y.XmlElement;
+  inserted: Y.ID;
+  displaced: Y.ID | undefined;
+}
+
+interface HeldCapture extends CompositionCapture {
+  readonly compositionId: number;
+  readonly timeout: number;
+  readonly previous: readonly UndoItem[];
+  readonly caret: SavedCaret | null;
+  readonly spreadOwner?: Y.XmlElement;
+  readonly displaced?: Y.Item;
+  dispatching: boolean;
+  item?: UndoItem;
+  revision?: SpreadRevision;
+}
+
+type SpreadSource = { readonly owner: Y.XmlElement } | null;
+
+function eachStoredItem(
+  doc: Y.Doc,
+  set: ReturnType<typeof Y.createDeleteSet>,
+  visit: (item: Y.Item, clock: number, length: number) => boolean
+): boolean {
+  for (const [client, ranges] of set.clients) {
+    for (const range of ranges) {
+      const end = range.clock + range.len;
+      for (let clock = range.clock; clock < end; ) {
+        const item = Y.getItem(doc.store, Y.createID(client, clock));
+        if (!(item instanceof Y.Item)) return false;
+        const length = Math.min(end, item.id.clock + item.length) - clock;
+        if (!visit(item, clock, length)) return false;
+        clock += length;
+      }
+    }
+  }
+  return true;
+}
+
+function spreadItemOwner(manager: Y.UndoManager, item: UndoItem): Y.XmlElement | undefined {
+  let owner: Y.XmlElement | undefined;
+  const valid = (struct: Y.Item) => {
+    if (
+      !(struct.parent instanceof Y.XmlElement) ||
+      struct.parent.nodeName !== "list_item" ||
+      struct.parentSub !== "spread" ||
+      (owner && struct.parent !== owner)
+    )
+      return false;
+    owner = struct.parent;
+    return true;
+  };
+  return eachStoredItem(manager.doc, item.insertions, valid) &&
+    eachStoredItem(manager.doc, item.deletions, valid)
+    ? owner
+    : undefined;
+}
+
+function ownsNativeRevision(manager: Y.UndoManager, item: UndoItem, revision: Y.ID): boolean {
+  if (Y.isDeleted(item.insertions, revision)) return true;
+  let owns = false;
+  eachStoredItem(manager.doc, item.insertions, (initial, clock, length) => {
+    let struct = initial;
+    let offset = clock - struct.id.clock;
+    for (;;) {
+      if (
+        struct.id.client === revision.client &&
+        revision.clock >= struct.id.clock + offset &&
+        revision.clock < struct.id.clock + offset + length
+      )
+        owns = true;
+      if (!struct.redone || owns) break;
+      const next = Y.createID(struct.redone.client, struct.redone.clock + offset);
+      const redone = Y.getItem(manager.doc.store, next);
+      if (!(redone instanceof Y.Item)) break;
+      offset = next.clock - redone.id.clock;
+      struct = redone;
+    }
+    return !owns;
+  });
+  return owns;
+}
+
+function withoutRevision(
+  set: ReturnType<typeof Y.createDeleteSet>,
+  id: Y.ID | undefined
+): ReturnType<typeof Y.createDeleteSet> {
+  if (!id) return set;
+  const masked = Y.createDeleteSet();
+  for (const [client, ranges] of set.clients) {
+    const remaining = [];
+    for (const range of ranges) {
+      const end = range.clock + range.len;
+      if (client !== id.client || id.clock < range.clock || id.clock >= end) remaining.push(range);
+      else {
+        if (range.clock < id.clock)
+          remaining.push({ clock: range.clock, len: id.clock - range.clock });
+        if (id.clock + 1 < end) remaining.push({ clock: id.clock + 1, len: end - id.clock - 1 });
+      }
+    }
+    if (remaining.length) masked.clients.set(client, remaining);
+  }
+  return masked;
+}
+
+export function holdCapturedStep(
+  view: EditorView,
+  compositionId: number,
+  dispatchPreparation: () => void,
+  spreadOwner?: Y.XmlElement
+): CompositionCapture | undefined {
+  const manager = sharedManagerOf(view);
+  if (!(manager instanceof EditorUndoManager)) {
+    dispatchPreparation();
+    return;
+  }
+  return manager.holdComposition(compositionId, dispatchPreparation, spreadOwner);
+}
+
 export class EditorUndoManager extends Y.UndoManager {
+  private replaySource: UndoItem | null = null;
+  private capture: HeldCapture | undefined;
+  private capturedTransaction: Y.Transaction | undefined;
+  private readonly spreadSources = new Map<UndoItem, SpreadSource>();
+  private replayStacks: readonly (readonly UndoItem[])[] | undefined;
+
+  private pruneSpreadSources(): void {
+    const live = new Set([...this.undoStack, ...this.redoStack]);
+    for (const stack of this.replayStacks ?? []) for (const item of stack) live.add(item);
+    if (this.currStackItem) live.add(this.currStackItem);
+    for (const item of this.spreadSources.keys())
+      if (!live.has(item)) this.spreadSources.delete(item);
+  }
+
+  holdComposition(
+    compositionId: number,
+    dispatchPreparation: () => void,
+    spreadOwner?: Y.XmlElement
+  ): CompositionCapture | undefined {
+    this.capture?.release();
+    this.closeStep();
+    const binding = ySyncPluginKey.getState(this.view.state)?.binding;
+    const capture: HeldCapture = {
+      compositionId,
+      timeout: this.captureTimeout,
+      previous: [...this.undoStack],
+      caret: binding ? getRelativeSelection(binding, this.view.state) : null,
+      spreadOwner,
+      displaced: spreadOwner?._map.get("spread"),
+      dispatching: true,
+      release: () => {
+        if (this.capture !== capture) return;
+        this.capture = undefined;
+        this.captureTimeout = capture.timeout;
+        this.closeStep();
+      },
+      cancelEmpty: (keepSpread) => {
+        if (this.capture !== capture) return;
+        this.cancelComposition(capture, keepSpread);
+      },
+    };
+    this.capture = capture;
+    this.captureTimeout = Number.POSITIVE_INFINITY;
+    try {
+      dispatchPreparation();
+    } catch (error) {
+      capture.release();
+      throw error;
+    } finally {
+      capture.dispatching = false;
+    }
+    if (!capture.item) {
+      capture.release();
+      return;
+    }
+    return capture;
+  }
+
+  private classifySpread(notice: SharedHistoryNotice, source: UndoItem | null): void {
+    const owner = spreadItemOwner(this, notice.stackItem);
+    let proved = false;
+    if (owner && notice.origin === this && source) {
+      proved = this.spreadSources.get(source)?.owner === owner;
+    } else if (owner && notice.origin === ySyncPluginKey) {
+      const root = batchMarker.getState(this.view.state) as Transaction | undefined;
+      const previous = this.spreadSources.get(notice.stackItem);
+      const steps = root?.steps ?? [];
+      const first = steps[0];
+      proved =
+        first instanceof AttrStep &&
+        first.attr === "spread" &&
+        root!.before.nodeAt(first.pos)?.type.name === "list_item" &&
+        steps.every(
+          (step) => step instanceof AttrStep && step.attr === "spread" && step.pos === first.pos
+        ) &&
+        (previous === undefined || previous?.owner === owner);
+    }
+    this.spreadSources.set(notice.stackItem, proved && owner ? { owner } : null);
+  }
+
+  private cancelComposition(capture: HeldCapture, keepSpread: boolean): void {
+    const owned = capture.item;
+    if (!owned || !this.undoStack.includes(owned)) {
+      capture.release();
+      return;
+    }
+    const revision = capture.revision;
+    const current = revision?.owner._map.get("spread");
+    const retains =
+      keepSpread &&
+      revision !== undefined &&
+      current !== undefined &&
+      current.id.client === revision.inserted.client &&
+      current.id.clock === revision.inserted.clock;
+    const owners =
+      retains && revision.displaced
+        ? capture.previous.filter(
+            (item) =>
+              this.undoStack.includes(item) && ownsNativeRevision(this, item, revision.displaced!)
+          )
+        : [];
+    const owner =
+      revision &&
+      owners.length === 1 &&
+      this.spreadSources.get(owners[0]!)?.owner === revision.owner &&
+      spreadItemOwner(this, owners[0]!) === revision.owner
+        ? owners[0]
+        : undefined;
+    const undo = this.undoStack;
+    const redo = this.redoStack;
+    const insertions = owned.insertions;
+    const deletions = owned.deletions;
+    capture.release();
+    const replayStacks = this.replayStacks;
+    this.replayStacks = [undo, redo];
+    this.undoStack = [owned];
+    this.redoStack = [];
+    let inverse: UndoItem | undefined;
+    try {
+      if (retains) {
+        owned.insertions = withoutRevision(insertions, revision.inserted);
+        owned.deletions = withoutRevision(deletions, revision.displaced);
+      }
+      runWithSavedCaret(this.view, this, "undo", () => {
+        super.undo();
+      });
+      inverse = this.redoStack.at(-1);
+      flushHistoryCorrection(this.view, this, inverse);
+      if (inverse) {
+        this.redoStack = [inverse];
+        this.clear(false, true);
+      }
+    } finally {
+      owned.insertions = insertions;
+      owned.deletions = deletions;
+      this.undoStack = undo.filter((item) => item !== owned);
+      this.redoStack = redo;
+      this.replayStacks = replayStacks;
+      if (owner && revision) {
+        const kept = Y.createDeleteSet();
+        kept.clients.set(revision.inserted.client, [{ clock: revision.inserted.clock, len: 1 }]);
+        owner.insertions = Y.mergeDeleteSets([owner.insertions, kept]);
+      }
+      this.spreadSources.delete(owned);
+      if (inverse) this.spreadSources.delete(inverse);
+      this.pruneSpreadSources();
+      publishStacks(this.view);
+    }
+  }
   constructor(
     private readonly view: EditorView,
     fragment: Y.XmlFragment
@@ -387,6 +731,59 @@ export class EditorUndoManager extends Y.UndoManager {
     });
     // The progressive write path is live before yUndoPlugin can use the complete mapping.
     liveUndoManagers.set(view, this);
+    const captureTransaction = this.captureTransaction;
+    this.captureTransaction = (transaction) => {
+      const root = batchMarker.getState(this.view.state) as Transaction | undefined;
+      if (
+        this.capture &&
+        !this.capture.dispatching &&
+        transaction.origin === ySyncPluginKey &&
+        transaction.meta.get("addToHistory") !== false &&
+        root?.getMeta("composition") !== this.capture.compositionId
+      ) {
+        this.capture.release();
+      }
+      this.capturedTransaction = transaction;
+      return captureTransaction(transaction);
+    };
+  }
+
+  override emit(...[name, args]: Parameters<Y.UndoManager["emit"]>): void {
+    const source = this.currStackItem ?? this.replaySource;
+    const notice =
+      name === "stack-item-added" || name === "stack-item-updated"
+        ? (args[0] as SharedHistoryNotice)
+        : undefined;
+    if (notice) {
+      this.classifySpread(notice, source);
+      notifySharedHistoryItem(this.view, notice, source);
+    }
+    super.emit(name, args);
+    const capture = this.capture;
+    if (notice && capture && notice.origin === ySyncPluginKey && notice.type === "undo") {
+      if (!capture.item && capture.dispatching && !capture.previous.includes(notice.stackItem)) {
+        capture.item = notice.stackItem;
+        const current = capture.spreadOwner?._map.get("spread");
+        const transaction = this.capturedTransaction;
+        if (
+          current &&
+          transaction &&
+          Y.isDeleted(notice.stackItem.insertions, current.id) &&
+          (!capture.displaced || Y.isDeleted(transaction.deleteSet, capture.displaced.id))
+        ) {
+          capture.revision = {
+            owner: capture.spreadOwner!,
+            inserted: current.id,
+            displaced: capture.displaced?.id,
+          };
+        }
+      }
+      const binding = ySyncPluginKey.getState(this.view.state)?.binding;
+      if (capture.item === notice.stackItem && capture.caret && binding) {
+        notice.stackItem.meta.set(binding, capture.caret);
+      }
+    }
+    this.pruneSpreadSources();
   }
 
   closeStep(): void {
@@ -410,6 +807,7 @@ export class EditorUndoManager extends Y.UndoManager {
   }
 
   private pop(action: "undo" | "redo"): UndoItem | null {
+    this.capture?.release();
     const stack = action === "undo" ? this.undoStack : this.redoStack;
     const opposite = action === "undo" ? this.redoStack : this.undoStack;
     while (stack.length > 0) {
@@ -421,12 +819,17 @@ export class EditorUndoManager extends Y.UndoManager {
         stack.pop();
         const one = [item];
         let result: UndoItem | null;
+        const previousInverse = opposite.at(-1);
+        const replayStacks = this.replayStacks;
+        this.replayStacks = [stack, opposite];
         if (action === "undo") {
           this.undoStack = one;
           try {
             result = super.undo();
           } finally {
             this.undoStack = stack;
+            this.replayStacks = replayStacks;
+            this.pruneSpreadSources();
           }
         } else {
           this.redoStack = one;
@@ -434,8 +837,12 @@ export class EditorUndoManager extends Y.UndoManager {
             result = super.redo();
           } finally {
             this.redoStack = stack;
+            this.replayStacks = replayStacks;
+            this.pruneSpreadSources();
           }
         }
+        const inverse = opposite.at(-1);
+        flushHistoryCorrection(this.view, this, inverse !== previousInverse ? inverse : undefined);
         if (result) {
           // Plugin state read the isolated native stack during its Yjs transaction. Publish
           // the restored stack's availability before another command or menu reads it.
@@ -454,6 +861,7 @@ export class EditorUndoManager extends Y.UndoManager {
       this.undoing = action === "undo";
       this.redoing = action === "redo";
       try {
+        this.replaySource = item;
         const inverse = dispatchMove(this.view, tr, false);
         // A host's filter refused the replay. That is the host's policy, not a stale entry:
         // the entry stays on its stack, and this Undo or Redo does nothing.
@@ -483,6 +891,7 @@ export class EditorUndoManager extends Y.UndoManager {
         return item;
       } finally {
         this.undoing = false;
+        this.replaySource = null;
         this.redoing = false;
       }
     }
@@ -505,7 +914,11 @@ export class EditorUndoManager extends Y.UndoManager {
   }
 
   release(): void {
+    this.capture?.release();
+    clearHistoryCorrection(this.view);
+    this.spreadSources.clear();
     liveUndoManagers.delete(this.view);
+    forgetSharedHistoryItems(this.view);
     super.destroy();
   }
 }
@@ -649,6 +1062,13 @@ export const sharedUndoBatchPlugin = $prose(
   () =>
     new Plugin({
       key: batchMarker,
+      state: {
+        init: () => undefined as Transaction | undefined,
+        apply(tr, previous) {
+          if (tr.docChanged) return tr.getMeta("appendedTransaction") ?? tr;
+          return tr.getMeta("appendedTransaction") ? previous : undefined;
+        },
+      },
       appendTransaction(transactions, _oldState, state) {
         const last = transactions.at(-1);
         if (!last || last.getMeta(batchMarker)) return;

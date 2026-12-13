@@ -18,6 +18,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { listItemKeymap } from "@milkdown/preset-commonmark";
 import { liftListItem, sinkListItem, splitListItem } from "@milkdown/prose/schema-list";
 import { maxBlockNesting } from "./block-nesting";
+import { recordAtomTransfer } from "./html-atom-facts";
 import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
 import { taskFromBox } from "./outliner-actions";
 import { readThePage } from "./progressive-build";
@@ -158,6 +159,10 @@ function moveSelectedItems(
       appendLift(lifted);
       const at = lifted.selection.$to.end(itemDepth);
       tr.step(new ReplaceStep(at, at, following));
+      recordAtomTransfer(tr, {
+        source: { step: removed, from: start, to: end },
+        destination: { step: tr.steps.length - 1, from: at, to: at + end - start },
+      });
       // Pair the deletion and insertion so anchors inside those blocks keep their offsets.
       relocated.appendMap(tr.mapping.maps[tr.steps.length - 1], removed);
     });

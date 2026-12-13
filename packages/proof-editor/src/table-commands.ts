@@ -22,6 +22,7 @@ import {
 } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { addRowWithAlignment, createTable } from "@milkdown/preset-gfm";
+import { recordAtomTransfer } from "./html-atom-facts";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 
 const ITEMS = [
@@ -185,6 +186,14 @@ export function tableItemTransaction(
           tableStart + header.nodeSize + body.nodeSize,
           promotedHeader(body, header)
         );
+        recordAtomTransfer(tr, {
+          source: {
+            step: 0,
+            from: tableStart + header.nodeSize,
+            to: tableStart + header.nodeSize + body.nodeSize,
+          },
+          destination: { step: 0, from: tableStart, to: tableStart + body.nodeSize },
+        });
       } else {
         tr = capture(deleteRow, state);
         row = Math.min(top, map.height - 2);

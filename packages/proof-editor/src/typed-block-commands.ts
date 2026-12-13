@@ -17,6 +17,7 @@ import {
   creatableValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
+import { recordAtomTransfer } from "./html-atom-facts";
 import { validateMinutesAttribute } from "./minutes-attribute.js";
 
 export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
@@ -242,13 +243,16 @@ function retype(
     },
     body
   );
-  dispatchUnlessRefused(
-    context,
-    state.tr.replaceWith(source.pos, source.pos + source.node.nodeSize, replacement),
-    type,
-    source.node,
-    replacement.attrs
+  const transaction = state.tr.replaceWith(
+    source.pos,
+    source.pos + source.node.nodeSize,
+    replacement
   );
+  recordAtomTransfer(transaction, {
+    source: { step: 0, from: source.pos, to: source.pos + source.node.nodeSize },
+    destination: { step: 0, from: source.pos + 1, to: source.pos + 1 + source.node.nodeSize },
+  });
+  dispatchUnlessRefused(context, transaction, type, source.node, replacement.attrs);
   return true;
 }
 

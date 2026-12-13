@@ -1,15 +1,16 @@
 import { afterEach, beforeAll, expect, jest, mock, test } from "bun:test";
+import { TextSelection } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import type { DisplayTree } from "../../api/types";
-import type { CreateEditor } from "../doc/editor";
+import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -39,6 +40,10 @@ afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount();
 });
 
+interface DescriptionRecovery {
+  texts: readonly string[];
+  madeOn: Map<string, string>;
+}
 /**
  * The description as a page holds it, in the documents' own editor: `description` is the text
  * the server answered with, `tree` the reading the server sent of it and `exact` whether it said
@@ -55,17 +60,26 @@ afterEach(() => {
  * drew. Queries are scoped to this render's container, since bun runs every test file in one
  * document.
  */
-function described(description: string, canWrite = true, tree?: DisplayTree, exact?: boolean) {
+
+function described(
+  description: string,
+  canWrite = true,
+  tree?: DisplayTree,
+  exact?: boolean,
+  recovery?: DescriptionRecovery
+) {
   const editors = recordedEditors();
   const imports: number[] = [];
   const pickers: boolean[] = [];
   const undrawable = new Set<string>();
+  const events: { kind: string; text: string }[] = [];
   const createEditor: CreateEditor = async (root, options) => {
     const handle = await editors.runtime.createEditor(root, options);
     const setMarkdown = handle.setMarkdown;
     handle.setMarkdown = (markdown) => {
       if (undrawable.has(markdown)) throw new Error('this editor cannot create node "undrawn" yet');
       imports.push(markdown.length);
+      events.push({ kind: "markdown", text: markdown });
       setMarkdown.call(handle, markdown);
     };
     const setReferencePicker = handle.setReferencePicker;
@@ -73,6 +87,24 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
       pickers.push(picker !== null);
       setReferencePicker.call(handle, picker);
     };
+    const setDocumentJSON = handle.setDocumentJSON;
+    handle.setDocumentJSON = (document) => {
+      events.push({ kind: "reading", text: JSON.stringify(document) });
+      setDocumentJSON.call(handle, document);
+    };
+    const setAccess = handle.setAccess;
+    handle.setAccess = (access) => {
+      events.push({ kind: "access", text: access });
+      setAccess.call(handle, access);
+    };
+    const settleCompositionNow = handle.settleCompositionNow;
+    handle.settleCompositionNow = () => {
+      settleCompositionNow.call(handle);
+      events.push({ kind: "cleanup", text: handle.getMarkdown() });
+    };
+    options.ydoc.on("update", () => {
+      events.push({ kind: "update", text: handle.getMarkdown() });
+    });
     return handle;
   };
   const runtime = { ...editors.runtime, createEditor };
@@ -86,6 +118,44 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
   // What runs in the next commit `rerender` makes: after the editor's render, before its effects
   // take in the text that render drew (`beforeEffects`).
   const { beforeEffects, step } = stepBeforeEffects();
+  function Description({
+    text,
+    writer,
+    reading,
+    readingExact,
+  }: {
+    text: string;
+    writer: boolean;
+    reading: DisplayTree | undefined;
+    readingExact: boolean | undefined;
+  }) {
+    const [kept, setKept] = useState(recovery?.texts);
+    return (
+      <PriorityDescription
+        canWrite={writer}
+        description={text}
+        descriptionTree={reading}
+        descriptionTreeExact={readingExact}
+        kept={kept}
+        keptMadeOn={(text) => recovery?.madeOn.get(text)}
+        label="Description of P1"
+        onKeptChange={
+          recovery === undefined
+            ? undefined
+            : (texts) => {
+                recovery.texts = texts;
+                setKept(texts);
+              }
+        }
+        onSave={(next, from, on) => {
+          events.push({ kind: "save", text: next });
+          recovery?.madeOn.set(next, on);
+          madeOn.push(on);
+          return onSave(next, from);
+        }}
+      />
+    );
+  }
   const page = (
     text: string,
     writer: boolean,
@@ -95,17 +165,7 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={runtime}>
-          <PriorityDescription
-            canWrite={writer}
-            description={text}
-            descriptionTree={reading}
-            descriptionTreeExact={readingExact}
-            label="Description of P1"
-            onSave={(next, from, on) => {
-              madeOn.push(on);
-              return onSave(next, from);
-            }}
-          />
+          <Description text={text} writer={writer} reading={reading} readingExact={readingExact} />
           <BeforeEffects step={step} />
         </DocumentRuntime.Provider>
       </QueryClientProvider>
@@ -136,6 +196,7 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
     beforeEffects,
     /** The editor once it holds the description, and its handle. */
     editor: () => editors.named("Description of P1", view.container),
+    events,
     imports,
     madeOn,
     onSave,
@@ -147,6 +208,670 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
     view,
   };
 }
+
+type CompositionEnd = "commit" | "cancel" | "pagehide" | "unmount" | "revoke";
+
+interface CompositionPage {
+  view: { unmount(): void };
+  rerender(text: string, writer?: boolean, reading?: DisplayTree, exact?: boolean): void;
+}
+
+function beginComposition(handle: EditorHandle, html = false): void {
+  const { view } = handle;
+  act(() => {
+    view.focus();
+    let at = 0;
+    view.state.doc.descendants((node, pos) => {
+      if (node.isTextblock) at = pos + 1 + node.content.size;
+    });
+    if (html) {
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "html") at = pos;
+      });
+    }
+    let transaction = view.state.tr.setSelection(TextSelection.create(view.state.doc, at));
+    if (html) {
+      const strong = view.state.schema.marks.strong;
+      if (strong === undefined) throw new Error("The description editor has no strong mark");
+      transaction = transaction.addStoredMark(strong.create());
+    } else transaction = transaction.ensureMarks([]);
+    view.dispatch(transaction);
+    view.dom.dispatchEvent(new window.CompositionEvent("compositionstart", { bubbles: true }));
+    view.dom.dispatchEvent(
+      new window.InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        data: "",
+        inputType: "insertCompositionText",
+        isComposing: true,
+      })
+    );
+  });
+  expect(handle.whenCompositionEnds()).toBeDefined();
+  expect(view.composing).toBe(true);
+  expect(handle.whenEmptyPreparationEnds()).toBeUndefined();
+}
+
+function beforeCompositionInput(handle: EditorHandle, text: string): void {
+  act(() => {
+    handle.view.dom.dispatchEvent(
+      new window.InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        data: text,
+        inputType: "insertCompositionText",
+        isComposing: true,
+      })
+    );
+  });
+}
+
+function compositionTextInDOM(handle: EditorHandle, text: string, announced = false): number {
+  if (!announced) beforeCompositionInput(handle, text);
+  const { view } = handle;
+  const from = view.state.selection.from;
+  const owner = view.dom.ownerDocument;
+  const selection = owner.getSelection();
+  if (
+    selection === null ||
+    !selection.isCollapsed ||
+    selection.focusNode === null ||
+    !view.dom.contains(selection.focusNode)
+  )
+    throw new Error("The composing caret is not in this description");
+  let words: Text;
+  let offset: number;
+  if (selection.focusNode.nodeType === Node.TEXT_NODE) {
+    words = selection.focusNode as Text;
+    offset = selection.focusOffset;
+    words.insertData(offset, text);
+  } else {
+    words = owner.createTextNode(text);
+    offset = 0;
+    selection.getRangeAt(0).insertNode(words);
+  }
+  selection.collapse(words, offset + text.length);
+  view.dom.dispatchEvent(
+    new window.InputEvent("input", {
+      bubbles: true,
+      data: text,
+      inputType: "insertCompositionText",
+      isComposing: true,
+    })
+  );
+  return from;
+}
+
+async function composeText(handle: EditorHandle, text: string, announced = false): Promise<void> {
+  let from = 0;
+  await act(async () => {
+    from = compositionTextInDOM(handle, text, announced);
+    await settle();
+  });
+  await onRealTurns(
+    () =>
+      handle.view.state.doc.content.size >= from + text.length &&
+      handle.view.state.doc.textBetween(from, from + text.length, "", "") === text,
+    "the composing DOM text reaches the editor",
+    {
+      state: () => JSON.stringify({ document: handle.view.state.doc.textContent, from, text }),
+    }
+  );
+}
+
+async function endComposition(
+  page: CompositionPage,
+  handle: EditorHandle,
+  end: CompositionEnd,
+  server: string,
+  tree?: DisplayTree,
+  exact?: boolean
+): Promise<void> {
+  await act(async () => {
+    if (end === "pagehide") window.dispatchEvent(new Event("pagehide"));
+    else if (end === "unmount") page.view.unmount();
+    else if (end === "revoke") page.rerender(server, false, tree, exact);
+    else {
+      handle.view.dom.dispatchEvent(
+        new window.CompositionEvent("compositionend", {
+          bubbles: true,
+          data: end === "commit" ? "入力" : "",
+        })
+      );
+    }
+    await settle();
+  });
+  if (end === "commit" || end === "cancel") await jump(20);
+}
+
+function expectAppliedAccess(
+  page: { scope: { queryByText(text: string): HTMLElement | null }; pickers: readonly boolean[] },
+  box: HTMLElement,
+  writes: boolean,
+  unreadable = false
+): void {
+  expect(box.getAttribute("contenteditable")).toBe(String(writes));
+  expect(box.closest("[data-read-only]")?.getAttribute("data-read-only")).toBe(String(!writes));
+  expect(box.getAttribute("aria-readonly")).toBe(writes ? null : "true");
+  expect(box.hasAttribute("aria-describedby")).toBe(unreadable);
+  expect(page.scope.queryByText(NOT_MARKDOWN) !== null).toBe(unreadable);
+  expect(page.pickers.at(-1) ?? false).toBe(writes);
+}
+
+test("composition keeps normal save timing without interrupting input", async () => {
+  const base = "- <pre>\n  code\n  </pre>\n- Other";
+  const page = described(base);
+  const answer = page.answering();
+  const { box, handle } = await page.editor();
+  await onFakeClock(async () => {
+    beginComposition(handle, true);
+    await composeText(handle, "Zed");
+    const words = box.querySelector("strong");
+    expect(words).not.toBeNull();
+    const item = handle.view.state.doc.firstChild!.firstChild!;
+    expect(item.child(0).textContent).toBe("Zed");
+    expect(item.child(0).firstChild!.marks.map((mark) => mark.type.name)).toEqual(["strong"]);
+    expect(item.child(1).firstChild!.attrs.value).toBe("<pre>\ncode\n</pre>");
+    const caret = handle.view.state.selection.from;
+    await jump(SAVE_AFTER_MS);
+    expect(page.onSave).toHaveBeenCalledTimes(1);
+    expect(page.onSave.mock.calls[0]?.[1]).toBe(base);
+    const first = page.onSave.mock.calls[0]?.[0];
+    expect(first).toContain("**Zed**");
+    expect(first).toContain("\n\n  <pre>\n  code\n  </pre>");
+    expect(first).not.toContain("Zed<pre>");
+    expect(handle.view.composing).toBe(true);
+    expect(handle.view.state.selection.from).toBe(caret);
+    expect(box.querySelector("strong")).toBe(words);
+    expectAppliedAccess(page, box, true);
+    await answer(0, "landed");
+    await composeText(handle, " more");
+    await jump(SAVE_AFTER_MS);
+    expect(page.onSave).toHaveBeenCalledTimes(2);
+    expect(page.onSave.mock.calls[1]?.[1]).toBe(first);
+    expect(page.onSave.mock.calls[1]?.[0]).toContain("**Zed more**");
+    expect(handle.view.composing).toBe(true);
+    await endComposition(page, handle, "commit", base);
+    expect(page.onSave).toHaveBeenCalledTimes(2);
+    page.view.unmount();
+  });
+});
+
+test.each(["commit", "cancel"] as const)(
+  "an already-sent inexact answer leaves applied access and composing DOM intact until %s",
+  async (end) => {
+    const page = described(PLAN, true, displayTree(PLAN), true);
+    const answer = page.answering();
+    const { box, handle } = await page.editor();
+    await onFakeClock(async () => {
+      writeAtEnd(handle, " Done.");
+      await jump(SAVE_AFTER_MS);
+      beginComposition(handle);
+      const composed = box.lastChild;
+      const caret = handle.view.state.selection.from;
+      await answer(0, "landed");
+      page.rerender(PLAN_WRITTEN, true, asText(PLAN_WRITTEN), false);
+      expectAppliedAccess(page, box, true);
+      expect(box.lastChild).toBe(composed);
+      expect(handle.view.state.selection.from).toBe(caret);
+      expect(handle.view.composing).toBe(true);
+      await endComposition(page, handle, end, PLAN_WRITTEN);
+      expectAppliedAccess(page, box, false, true);
+      drawsReading(box, PLAN_WRITTEN);
+      expect(page.onSave.mock.calls).toEqual([[PLAN_WRITTEN, PLAN]]);
+      page.view.unmount();
+    });
+  }
+);
+
+test("composition in another item keeps saving while exactness and follow wait", async () => {
+  const base = "- <pre>\n  code\n  </pre>\n- Other";
+  const page = described(base);
+  const answer = page.answering();
+  const { box, handle } = await page.editor();
+  await onFakeClock(async () => {
+    beginComposition(handle, true);
+    await composeText(handle, "Zed");
+    await endComposition(page, handle, "commit", base);
+    expect(page.onSave).toHaveBeenCalledTimes(1);
+    await answer(0, "landed");
+    const first = page.onSave.mock.calls[0]![0];
+    page.rerender(first);
+    beginComposition(handle);
+    await composeText(handle, " more");
+    page.rerender(first, true, asText(first), false);
+    const words = box.querySelector("li:last-child");
+    expect(words).not.toBeNull();
+    await jump(SAVE_AFTER_MS);
+    expect(page.onSave).toHaveBeenCalledTimes(2);
+    expect(page.onSave.mock.calls[1]?.[1]).toBe(first);
+    expect(page.onSave.mock.calls[1]?.[0]).toContain("Other more");
+    expect(box.querySelector("li:last-child")).toBe(words);
+    expectAppliedAccess(page, box, true);
+    await endComposition(page, handle, "cancel", first);
+    expectAppliedAccess(page, box, false, true);
+    page.view.unmount();
+  });
+});
+
+for (const end of ["commit", "cancel", "pagehide", "unmount", "revoke"] as const) {
+  for (const exact of [true, false]) {
+    for (const timing of ["peer before timer", "peer after timer"] as const) {
+      test(`${timing}, ${exact ? "readable" : "unreadable"} arrival waits whole until ${end}`, async () => {
+        const base = "Base.\n";
+        const other = "Other person's text.\n";
+        const page = described(base);
+        const answer = page.answering();
+        const { box, handle } = await page.editor();
+        await onFakeClock(async () => {
+          beginComposition(handle);
+          await composeText(handle, " Local.");
+          if (timing === "peer after timer") {
+            await jump(SAVE_AFTER_MS);
+            await answer(0, "landed");
+          }
+          const reading = exact ? displayTree(other) : asText(other);
+          page.rerender(other, true, reading, exact);
+          expect(box.textContent).toBe("Base. Local.");
+          expectAppliedAccess(page, box, true);
+          expect(page.scope.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+          const beforeEnd = page.events.length;
+          if (timing === "peer before timer") {
+            await jump(SAVE_AFTER_MS);
+            expect(page.onSave.mock.calls).toEqual([["Base. Local.\n", base]]);
+            await answer(0, "refused");
+          }
+          await composeText(handle, " More.");
+          await endComposition(page, handle, end, other, reading, exact);
+          expect(page.onSave).toHaveBeenCalledTimes(1);
+          if (end !== "unmount") {
+            expect(box.textContent).toBe("Other person's text.");
+            expectAppliedAccess(page, box, end !== "revoke" && exact, !exact);
+            const notice = page.scope.getByRole("alert", { name: /changed by another person/ });
+            expect(notice.textContent).toContain("Base. Local. More.");
+          }
+          const events = page.events.slice(beforeEnd);
+          const access = events.findIndex((event) => event.kind === "access");
+          const redraw = events.findIndex(
+            (event) => event.kind === (exact && end !== "revoke" ? "markdown" : "reading")
+          );
+          expect(access).toBeGreaterThanOrEqual(0);
+          expect(redraw).toBeGreaterThan(access);
+          await jump(SAVE_AFTER_MS);
+          expect(page.onSave).toHaveBeenCalledTimes(1);
+          page.view.unmount();
+        });
+      });
+    }
+  }
+}
+
+for (const end of ["commit", "cancel", "pagehide", "unmount", "revoke"] as const) {
+  for (const own of ["no own write", "landed without readback", "read own write"] as const) {
+    test(`latest O then B observation with ${own} settles at ${end}`, async () => {
+      const newerOwn = own !== "no own write";
+      const readOwn = own === "read own write";
+      const base = "Base.\n";
+      const recovery: DescriptionRecovery = { madeOn: new Map(), texts: [] };
+      const page = described(base, true, undefined, undefined, recovery);
+      const answer = page.answering();
+      const { box, handle } = await page.editor();
+      await onFakeClock(async () => {
+        beginComposition(handle);
+        await composeText(handle, " Local.");
+        page.rerender("O.\n", true, asText("O.\n"), false);
+        page.rerender(base, true, displayTree(base), true);
+        if (newerOwn) {
+          await jump(SAVE_AFTER_MS);
+          expect(page.onSave.mock.calls).toEqual([["Base. Local.\n", base]]);
+          await answer(0, "landed");
+          if (readOwn) page.rerender("Base. Local.\n", true, displayTree("Base. Local.\n"), true);
+        }
+        await composeText(handle, " More.");
+        const beforeEnd = page.events.length;
+        const latestServer = readOwn ? "Base. Local.\n" : base;
+        await endComposition(page, handle, end, latestServer);
+        expect(page.events.slice(beforeEnd).filter((event) => event.kind === "markdown")).toEqual(
+          []
+        );
+        if (end === "revoke") {
+          expect(recovery.texts).toContain("Base. Local. More.\n");
+          expect(page.onSave).toHaveBeenCalledTimes(newerOwn ? 1 : 0);
+          expectAppliedAccess(page, box, false);
+          page.view.unmount();
+          const remount = described(base, false, displayTree(base), true, recovery);
+          await remount.editor();
+          expect(
+            remount.scope.getByRole("alert", { name: /changed by another person/ }).textContent
+          ).toContain("Base. Local. More.");
+          remount.view.unmount();
+        } else {
+          expect(page.onSave.mock.calls.at(-1)).toEqual([
+            "Base. Local. More.\n",
+            newerOwn ? "Base. Local.\n" : base,
+          ]);
+          if (end !== "unmount") expect(box.textContent).toBe("Base. Local. More.");
+          if (end !== "unmount") page.rerender(latestServer);
+          expect(
+            page.events.some((event) => event.kind === "markdown" && event.text === "O.\n")
+          ).toBe(false);
+          page.view.unmount();
+        }
+      });
+    });
+  }
+}
+
+for (const readOwn of [false, true]) {
+  test.each(["commit", "cancel", "pagehide", "unmount", "revoke"] as const)(
+    `a peer newer than the ${readOwn ? "read" : "unread"} own write remains the latest observation at %s`,
+    async (end) => {
+      const page = described("Base.\n");
+      const answer = page.answering();
+      const { box, handle } = await page.editor();
+      await onFakeClock(async () => {
+        beginComposition(handle);
+        await composeText(handle, " Local.");
+        page.rerender("O.\n");
+        page.rerender("Base.\n");
+        await jump(SAVE_AFTER_MS);
+        await answer(0, "landed");
+        if (readOwn) page.rerender("Base. Local.\n");
+        await composeText(handle, " More.");
+        page.rerender("Newest.\n", true, asText("Newest.\n"), false);
+        await endComposition(page, handle, end, "Newest.\n", asText("Newest.\n"), false);
+        expect(page.onSave.mock.calls).toEqual([["Base. Local.\n", "Base.\n"]]);
+        if (end !== "unmount") {
+          drawsReading(box, "Newest.\n");
+          expect(
+            page.scope.getByRole("alert", { name: /changed by another person/ }).textContent
+          ).toContain("Base. Local. More.");
+        }
+        page.view.unmount();
+      });
+    }
+  );
+}
+
+test.each(["cancel", "pagehide", "unmount"] as const)(
+  "empty preparation holds one due save and orders cleanup, access, latest arrival and save at %s",
+  async (end) => {
+    const base = "- <pre>\n  code\n  </pre>\n- Other";
+    const page = described(base);
+    const { handle } = await page.editor();
+    const returnedBase = handle.getMarkdown();
+    await onFakeClock(async () => {
+      writeAtEnd(handle, " local");
+      beginComposition(handle, true);
+      beforeCompositionInput(handle, "Zed");
+      expect(handle.whenEmptyPreparationEnds()).toBeDefined();
+      await jump(SAVE_AFTER_MS);
+      expect(page.onSave).not.toHaveBeenCalled();
+      page.rerender("O.\n", true, asText("O.\n"), false);
+      page.rerender(returnedBase, true, displayTree(returnedBase), true);
+      const beforeEnd = page.events.length;
+      await endComposition(page, handle, end, returnedBase);
+      expect(page.onSave).toHaveBeenCalledTimes(1);
+      const saved = page.onSave.mock.calls[0]!;
+      expect(saved[0]).toContain("Other local");
+      expect(saved[0]).not.toMatch(/^\*\s*\n\n/);
+      expect(saved[1]).toBe(returnedBase);
+      const events = page.events.slice(beforeEnd);
+      const cleaned = events.findIndex((event) => event.kind === "cleanup");
+      const access = events.findIndex((event) => event.kind === "access");
+      const save = events.findIndex((event) => event.kind === "save");
+      expect(cleaned).toBeGreaterThanOrEqual(0);
+      expect(access).toBeGreaterThan(cleaned);
+      expect(save).toBeGreaterThan(access);
+      expect(
+        events.filter((event) => event.kind === "markdown" || event.kind === "reading")
+      ).toEqual([]);
+      await jump(SAVE_AFTER_MS);
+      expect(page.onSave).toHaveBeenCalledTimes(1);
+      page.view.unmount();
+    });
+  }
+);
+
+test("a due empty-preparation save retries on settled text during the same composition", async () => {
+  const base = "- <pre>\n  code\n  </pre>";
+  const page = described(base);
+  const { handle } = await page.editor();
+  await onFakeClock(async () => {
+    beginComposition(handle, true);
+    beforeCompositionInput(handle, "Zed");
+    await jump(SAVE_AFTER_MS);
+    expect(page.onSave).not.toHaveBeenCalled();
+    await composeText(handle, "Zed", true);
+    await act(settle);
+    expect(page.onSave).toHaveBeenCalledTimes(1);
+    expect(page.onSave.mock.calls[0]?.[0]).toContain("**Zed**\n\n  <pre>");
+    expect(handle.view.composing).toBe(true);
+    await endComposition(page, handle, "commit", base);
+    expect(page.onSave).toHaveBeenCalledTimes(1);
+    page.view.unmount();
+  });
+});
+
+for (const end of ["pagehide", "unmount"] as const) {
+  for (const [name, value, tail] of [
+    ["kind 6 with sublist", "<div>\nblock\n</div>", "\n\n  - Child"],
+    ["kind 7 last child", "<custom>\nblock\n</custom>", ""],
+  ] as const) {
+    test(`${end} synchronously saves composed text at a tight ${name} boundary`, async () => {
+      const base = `- ${value.replaceAll("\n", "\n  ")}${tail}\n- Other`;
+      const page = described(base);
+      const { handle } = await page.editor();
+      await onFakeClock(async () => {
+        act(() => {
+          const item = handle.view.state.doc.firstChild!.firstChild!;
+          handle.view.dispatch(
+            handle.view.state.tr.setNodeMarkup(1, undefined, { ...item.attrs, spread: false })
+          );
+        });
+        beginComposition(handle, true);
+        act(() => {
+          compositionTextInDOM(handle, "Zed");
+          if (end === "pagehide") window.dispatchEvent(new Event("pagehide"));
+          else page.view.unmount();
+        });
+        expect(page.onSave).toHaveBeenCalledTimes(1);
+        const saved = page.onSave.mock.calls[0]!;
+        expect(saved[0]).toContain(`**Zed**\n\n  ${value.replaceAll("\n", "\n  ")}`);
+        if (tail) expect(saved[0]).toContain("</div>\n\n  * Child");
+        expect(saved[1]).toBe(base);
+        await jump(SAVE_AFTER_MS);
+        expect(page.onSave).toHaveBeenCalledTimes(1);
+        page.view.unmount();
+      });
+    });
+  }
+}
+
+test.each(["refused", "unknown"] as const)(
+  "an own write's %s answer updates arrival ownership immediately during composition",
+  async (outcome) => {
+    const page = described("Base.\n");
+    const answer = page.answering();
+    const { box, handle } = await page.editor();
+    await onFakeClock(async () => {
+      beginComposition(handle);
+      await composeText(handle, " First.");
+      await jump(SAVE_AFTER_MS);
+      await answer(0, outcome);
+      await composeText(handle, " Second.");
+      await jump(SAVE_AFTER_MS);
+      await composeText(handle, " Third.");
+      page.rerender("Base. First.\n");
+      expect(box.textContent).toBe("Base. First. Second. Third.");
+      await endComposition(page, handle, "cancel", "Base. First.\n");
+      if (outcome === "refused") {
+        expect(box.textContent).toBe("Base. First.");
+        expect(
+          page.scope.getByRole("alert", { name: /changed by another person/ }).textContent
+        ).toContain("Base. First. Second. Third.");
+        expect(page.onSave).toHaveBeenCalledTimes(2);
+      } else {
+        expect(box.textContent).toBe("Base. First. Second. Third.");
+        expect(page.onSave.mock.calls.at(-1)).toEqual([
+          "Base. First. Second. Third.\n",
+          "Base. First.\n",
+        ]);
+      }
+      page.view.unmount();
+    });
+  }
+);
+
+test("revocation settles immediately and late native settlement cannot touch the replacement editor", async () => {
+  const recovery: DescriptionRecovery = { madeOn: new Map(), texts: [] };
+  const page = described("Base.\n", true, undefined, undefined, recovery);
+  const answer = page.answering();
+  const { box, handle } = await page.editor();
+  await onFakeClock(async () => {
+    beginComposition(handle);
+    await composeText(handle, " First.");
+    await jump(SAVE_AFTER_MS);
+    await composeText(handle, " Unwritten.");
+    page.rerender("O.\n");
+    page.rerender("Base.\n");
+    act(() => page.rerender("Base.\n", false, displayTree("Base.\n"), true));
+    expect(handle.whenCompositionEnds()).toBeUndefined();
+    expectAppliedAccess(page, box, false);
+    expect(recovery.texts).toContain("Base. First. Unwritten.\n");
+    expect(page.onSave).toHaveBeenCalledTimes(1);
+    act(() => page.rerender("", false));
+    act(() => page.rerender("Replacement.\n", true));
+    const replacement = await page.editor();
+    expect(replacement.handle).not.toBe(handle);
+    await answer(0, "refused");
+    act(() => {
+      handle.view.dom.dispatchEvent(
+        new window.CompositionEvent("compositionend", { bubbles: true })
+      );
+    });
+    await jump(SAVE_AFTER_MS);
+    expect(replacement.box.textContent).toBe("Replacement.");
+    expect(replacement.handle.view.editable).toBe(true);
+    expect(page.onSave).toHaveBeenCalledTimes(1);
+    page.view.unmount();
+  });
+});
+
+test("a composition's known write keeps its existing made-on lineage through revocation and remount", async () => {
+  const recovery: DescriptionRecovery = { madeOn: new Map(), texts: [] };
+  const page = described("Base.\n", true, undefined, undefined, recovery);
+  const { handle } = await page.editor();
+  await onFakeClock(async () => {
+    beginComposition(handle);
+    await composeText(handle, " First.");
+    await jump(SAVE_AFTER_MS);
+    page.rerender("Other.\n");
+    await endComposition(page, handle, "revoke", "Other.\n");
+    expect(recovery.texts).toContain("Base. First.\n");
+    page.view.unmount();
+    const remount = described("Other.\n", true, undefined, undefined, recovery);
+    await remount.editor();
+    const notice = remount.scope.getByRole("alert", { name: /changed by another person/ });
+    act(() => within(notice).getByRole("button", { name: "Use my text" }).click());
+    expect(remount.onSave.mock.calls).toEqual([["Base. First.\n", "Other.\n"]]);
+    expect(remount.madeOn).toEqual(["Base.\n"]);
+    remount.view.unmount();
+  });
+});
+
+for (const end of ["commit", "cancel", "pagehide", "unmount", "revoke"] as const) {
+  for (const exact of [true, false]) {
+    test(`O then unchanged B retains B's ${exact ? "markdown" : "server reading"} at ${end}`, async () => {
+      const base = "# Base\n";
+      const page = described(base);
+      const { box, handle } = await page.editor();
+      await onFakeClock(async () => {
+        beginComposition(handle);
+        page.rerender("O.\n");
+        page.rerender(base, true, exact ? displayTree(base) : asText(base), exact);
+        const beforeEnd = page.events.length;
+        await endComposition(
+          page,
+          handle,
+          end,
+          base,
+          exact ? displayTree(base) : asText(base),
+          exact
+        );
+        expect(page.onSave).not.toHaveBeenCalled();
+        expect(
+          page.events.some((event) => event.kind === "markdown" && event.text === "O.\n")
+        ).toBe(false);
+        if (end !== "unmount") {
+          expect(page.scope.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+          expectAppliedAccess(page, box, end !== "revoke" && exact, !exact);
+          if (!exact) {
+            drawsReading(box, base);
+            expect(page.events.slice(beforeEnd).some((event) => event.kind === "reading")).toBe(
+              true
+            );
+          } else expect(box.textContent).toBe("Base");
+        }
+        page.view.unmount();
+      });
+    });
+  }
+}
+
+test.each(["cancel", "pagehide", "unmount"] as const)(
+  "empty preparation cleanup precedes a taken unreadable arrival at %s without writing its reading",
+  async (end) => {
+    const page = described("- <pre>\n  code\n  </pre>\n- Other");
+    const { box, handle } = await page.editor();
+    await onFakeClock(async () => {
+      writeAtEnd(handle, " local");
+      beginComposition(handle, true);
+      beforeCompositionInput(handle, "Zed");
+      await jump(SAVE_AFTER_MS);
+      page.rerender("Peer.\n", true, asText("Peer.\n"), false);
+      const beforeEnd = page.events.length;
+      await endComposition(page, handle, end, "Peer.\n", asText("Peer.\n"), false);
+      expect(page.onSave).not.toHaveBeenCalled();
+      const events = page.events.slice(beforeEnd);
+      const cleanup = events.findIndex((event) => event.kind === "cleanup");
+      const access = events.findIndex((event) => event.kind === "access");
+      const reading = events.findIndex((event) => event.kind === "reading");
+      expect(cleanup).toBeGreaterThanOrEqual(0);
+      expect(access).toBeGreaterThan(cleanup);
+      expect(reading).toBeGreaterThan(access);
+      if (end !== "unmount") {
+        drawsReading(box, "Peer.\n");
+        const kept = page.scope.getByRole("alert", {
+          name: /changed by another person/,
+        }).textContent;
+        expect(kept).toContain("Other local");
+        expect(kept).not.toMatch(/Your text:\s*\*\s*\n\n/);
+      }
+      await jump(SAVE_AFTER_MS);
+      expect(page.onSave).not.toHaveBeenCalled();
+      page.view.unmount();
+    });
+  }
+);
+
+test("a due save rechecks authorization before the revocation effect runs", async () => {
+  const recovery: DescriptionRecovery = { madeOn: new Map(), texts: [] };
+  const page = described("Base.\n", true, undefined, undefined, recovery);
+  const { box, handle } = await page.editor();
+  await onFakeClock(async () => {
+    beginComposition(handle);
+    await composeText(handle, " Unwritten.");
+    page.rerender("O.\n");
+    page.rerender("Base.\n");
+    page.beforeEffects(() => jest.advanceTimersByTime(SAVE_AFTER_MS));
+    page.rerender("Base.\n", false, displayTree("Base.\n"), true);
+    expectAppliedAccess(page, box, false);
+    expect(page.onSave).not.toHaveBeenCalled();
+    expect(recovery.texts).toContain("Base. Unwritten.\n");
+    page.view.unmount();
+  });
+});
 
 test("the description is the documents' editor, named for it, drawn as the markdown it is", async () => {
   const { editor } = described(`${OUTLINE}\n\nRead [the runbook](https://example.com/rb).`);

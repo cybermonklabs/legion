@@ -8,6 +8,7 @@ import {
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import { maxBlockNesting } from "./block-nesting";
+import { recordAtomTransfer } from "./html-atom-facts";
 
 export interface OutlineNode {
   node: Node;
@@ -196,6 +197,10 @@ export function moveOutlineRange(
   const insertion = tr.mapping.slice(firstStep).map(destination);
   tr.insert(insertion, inserted);
   const at = insertion + (wrapper ? 1 : 0);
+  recordAtomTransfer(tr, {
+    source: { step: firstStep, from, to },
+    destination: { step: tr.steps.length - 1, from: at, to: at + to - from },
+  });
   tr.setMeta(outlineMoveKey, [
     ...(tr.getMeta(outlineMoveKey) ?? []),
     { from, to, step: firstStep, emptiedList: removeList ? $from.parent : undefined },

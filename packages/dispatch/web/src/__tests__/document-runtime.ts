@@ -283,6 +283,13 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
       },
+      settleCompositionNow() {},
+      whenCompositionEnds() {
+        return undefined;
+      },
+      whenEmptyPreparationEnds() {
+        return undefined;
+      },
       view: {
         dispatch() {},
         dom: root,
