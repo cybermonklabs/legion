@@ -254,6 +254,9 @@ jobs:
           copy_frames_test copy_run_test copy_run_job_test copy_rates_test copy_token_test
           copy_cache_test copy_coverage_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the load cell's GitHub mix counter
+        run: python3 -m unittest -v test_github_mix
+        working-directory: scripts/e2e
 
       # Native fixture builds use this Go toolchain.
       - id: setup-go
@@ -294,7 +297,6 @@ jobs:
       - name: Set up Bazel for the selector harnesses
         uses: ./.github/actions/setup-bazel
         with:
-          restore-disk-cache: 'false'
           export-go-env: 'true'
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
@@ -361,7 +363,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: tooling-checks
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
