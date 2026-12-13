@@ -134,7 +134,7 @@ export function renderAdvice(
   ) {
     triageAdviceShown.add(key);
     lines.push(
-      `${key} is still in triage — nobody can see its development status. See the \`dispatch\` skill, "Issue status is yours to move".`
+      `${key} is still in triage — nobody can see its development status. See the \`using-dispatch\` skill.`
     );
   }
 
@@ -152,7 +152,7 @@ export function renderAdvice(
       const ask = openAsks[index];
       if (ask === undefined) break;
       lines.push(
-        `You still have an open ask on ${key}: "${ask.question.slice(0, 80)}" (${ask.id}). Still needed? See the \`dispatch\` skill, "Close what you opened".`
+        `You still have an open ask on ${key}: "${ask.question.slice(0, 80)}" (${ask.id}). Still needed? See the \`using-dispatch\` skill.`
       );
     }
   }
@@ -264,7 +264,7 @@ export function renderAdvice(
     // Only the cap itself can stand for more: a server from before the cap sends exact counts above it.
     const sent = cadence === SESSION_WRITES_SINCE_HUMAN_MAX ? `${cadence} or more` : `${cadence}`;
     lines.push(
-      `Posted. You've sent ${sent} messages on ${key} with no human response. ${middle} See the \`dispatch\` skill, "Structure over stream".`
+      `Posted. You've sent ${sent} messages on ${key} with no human response. ${middle} See the \`using-dispatch\` skill.`
     );
   }
 

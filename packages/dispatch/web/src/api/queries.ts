@@ -222,9 +222,10 @@ export interface ReferenceTargetsAnswer {
 /** What the `dispatch://` references a page names point at (`GET /api/v1/reference-targets`): a
  *  page that names many references reads their names with this query, in as few requests as
  *  both bounds of one request allow. The key holds the references themselves, sorted, so two
- *  surfaces naming the same set share one answer and a set that grows by one is a read of its
- *  own rather than a stale hit. An empty set is never read: `enabled` is off, because a read of
- *  nothing still costs a request.
+ *  surfaces naming the same set and history mode share one answer and a set that grows by one
+ *  is a read of its own rather than a stale hit. An empty set is never read: `enabled` is off,
+ *  because a read of nothing still costs a request. History reads have a separate cache entry
+ *  so an earlier default answer cannot hide `last_held`.
  *
  *  A set past either bound of one request is read in batches (`referenceTargetBatches`), every
  *  address named in exactly one of them, so a page naming more references than one request
@@ -234,14 +235,21 @@ export interface ReferenceTargetsAnswer {
  *  message addresses passes. A set inside both bounds is one request. The batches are built
  *  when the query runs, not when its options are made.
  */
-export const referenceTargetsQuery = (refs: readonly string[]) => {
+export const referenceTargetsQuery = (refs: readonly string[], options?: { history?: boolean }) => {
+  const history = options?.history === true;
   const named = [...new Set(refs)].sort();
   return queryOptions({
     enabled: named.length > 0,
-    queryKey: ["reference-targets", named],
+    queryKey: history
+      ? ["reference-targets", named, { history: true }]
+      : ["reference-targets", named],
     queryFn: async (): Promise<ReferenceTargetsAnswer> => {
       const answers = await Promise.all(
-        referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
+        referenceTargetBatches(named).map((batch) =>
+          history
+            ? api.getReferenceTargets(batch, { history: true })
+            : api.getReferenceTargets(batch)
+        )
       );
       return { targets: answers.flatMap((answer) => answer.targets ?? []) };
     },
@@ -289,10 +297,10 @@ export const myRepliesCountQuery = () =>
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed explicitly or by their own answer or reply.
- *  Reading a thread does not take it away. The Inbox page and its drawer read this and
- *  nothing else does - a surface that wants one owner's unread set reads `myRepliesOwnerQuery`
- *  below. */
+ *  list, read or not, less what they have dismissed with Dismiss or by their own answer, review or
+ *  decline of an ask. Reading a thread, or replying in it, does not take it away. The Inbox page
+ *  and its drawer read this and nothing else does - a surface that wants one owner's unread set
+ *  reads `myRepliesOwnerQuery` below. */
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],

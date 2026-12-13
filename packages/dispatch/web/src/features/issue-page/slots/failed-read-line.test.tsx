@@ -5,11 +5,13 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { focusPageMain } from "../../shell/roving";
 import { presetPath } from "../issue-address";
+import { framesByHand } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
-import { TAB_STOP_ROW } from "../tree-focus";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { FAILED_READ_RETRY, FailedReadLine } from "./failed-read-line";
+import { FailedReadLine } from "./failed-read-line";
 import { ViewStage } from "./stage";
 
 // A failed read's line, as each view drawn in the stage is to draw it. The views here are
@@ -442,16 +444,24 @@ function RefusedTreeView({ late }: { late: boolean }): ReactNode {
 
 /** The issue page's chords (`useIssueKeymap`), a control elsewhere on the page, and a stage that
  *  draws the Verification view at that view's address. */
-function ChordPage({ late }: { late: boolean }): ReactNode {
+function ChordPage({ late, landing = false }: { late: boolean; landing?: boolean }): ReactNode {
   useIssueKeymap(ISSUE);
   const { pathname } = useLocation();
   return (
     <>
       <button type="button">Elsewhere</button>
       {pathname === presetPath(ISSUE, "verification") ? (
-        <ViewStage>
-          <RefusedTreeView late={late} />
-        </ViewStage>
+        landing ? (
+          <div aria-label={CONTROL_LABELS.tree} hidden role="tree" tabIndex={-1}>
+            <button data-node-row="" tabIndex={0} type="button">
+              Drawn row
+            </button>
+          </div>
+        ) : (
+          <ViewStage>
+            <RefusedTreeView late={late} />
+          </ViewStage>
+        )
       ) : null}
     </>
   );
@@ -697,7 +707,7 @@ test("a view opened from another page gives its failed read's Retry the focus th
 function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
-    main.current?.focus();
+    focusPageMain(main.current);
   }, []);
   return (
     <main ref={main} tabIndex={-1}>
@@ -757,3 +767,55 @@ test("a view that draws its rows in the commit its page mounts in takes back the
     page.unmount();
   }
 });
+
+test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
+  "the view chord's reachPart retry respects a %s",
+  async (after) => {
+    const held = framesByHand();
+    const page = render(
+      <MemoryRouter initialEntries={[presetPath(ISSUE, "conversation")]}>
+        <KeymapProvider>
+          <ChordPage landing late={false} />
+        </KeymapProvider>
+      </MemoryRouter>
+    );
+    const controls = render(
+      <div>
+        <button type="button">Another control</button>
+      </div>
+    );
+    try {
+      const source = page.getByRole("button", { name: "Elsewhere" });
+      act(() => source.focus());
+      await userEvent.keyboard("tk");
+      const tree = page.container.querySelector<HTMLElement>('[role="tree"]');
+      if (tree === null) throw new Error("the view chord drew no tree");
+      expect(tree).toHaveAttribute("hidden");
+      expect(held.asked()).toHaveLength(1);
+      await held.run();
+      expect(held.asked()).toHaveLength(1);
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else if (after === "unrelated focus loss") {
+        const elsewhere = controls.getByRole("button", { name: "Another control" });
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        elsewhere.remove();
+        expect(document.body).toHaveFocus();
+      }
+      tree.hidden = false;
+      await held.run();
+      expect(document.activeElement, "reachPart ignored the chord's focus watch").toBe(
+        after === "no later act"
+          ? page.getByRole("button", { name: "Drawn row" })
+          : after === "reader act"
+            ? source
+            : document.body
+      );
+    } finally {
+      page.unmount();
+      controls.unmount();
+      held.restore();
+    }
+  }
+);

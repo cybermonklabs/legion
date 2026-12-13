@@ -249,11 +249,12 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 // resumeOwedDelivery sends one owed attempt, as a repeat under its write's key sends it, bound to
 // its number and holding no claim of its own: an attempt a live sender took in the meantime, or
 // that settled, is left as it is, and no attempt of the sweep's own is opened. A mention attempt
-// whose session must take an earlier event of the comment's owner first, or whose read of that
-// rule failed (mentionHeldForOrder), is handed, under the claim the send took, to this process's
-// mention sender, whose lane for that session sends it once the outbox has sent that event. A
-// definition's side question has no attempt and takes no claim: it is sent as its Define sends
-// it, under the definition's key (resumeSideQuestion).
+// whose recipient - a session, or a role it is published for - must take an earlier event of
+// the comment's owner first, or whose read of that rule failed (mentionHeldForOrder), is handed,
+// under the claim the send took, to this process's mention sender, whose lane for the mention
+// sends it once the outbox has sent that event. A definition's side question has no attempt and
+// takes no claim: it is sent as its Define sends it, under the definition's key
+// (resumeSideQuestion).
 func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) error {
 	if owed.definitionID != "" {
 		return s.resumeSideQuestion(ctx, owed.definitionID)

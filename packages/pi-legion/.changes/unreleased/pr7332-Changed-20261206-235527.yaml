@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Carry #7606, #7553 and #7027 by correcting the existing skills and review agents.
+  Architect and controller prompts recognize ancestor approvals and stopped parent phases.
+  Parent acceptance uses evidence naming the child merges it needs, not an automatic last round.
+  Review gates cover the work delivered, and nearby unrelated fixes are no longer compulsory.
+  Test plans use existing coverage and scope their lists to the requested, affected subjects.
+  Requested estimates go in task-body text instead of a size attribute.
+  The legion-pr-state skill names the base's `required_review_thread_resolution` as the only hold on a merge for an open thread, and sends that refusal to the reviewer and the architect.
+  The skill holds the merger's queue rules: no take-out to change an entry's place, no rerun of a merge group, a report and no take-out for an entry held `UNMERGEABLE` on a failed merge group, one entry again for each removal that was not the entry's fault, and none at the third removal of the same failure.
+  It counts two `DIRTY` reads as a conflict only for a head outside the merge queue, and a base merge makes no dequeue.
+  The architect prompt keeps steps in the plan, writes a check only for a real failure, and has fresh readers review each spec version before the person.
+time: 2026-12-06T23:55:27Z
+custom:
+  Issue: pr7332

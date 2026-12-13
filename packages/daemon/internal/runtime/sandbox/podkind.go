@@ -75,7 +75,7 @@ type podKind interface {
 	// initContainers are the pod's init containers, and initVolumes the volumes only they mount,
 	// besides the pod's own volume and config home.
 	initContainers(r *Runtime, l launch) []corev1.Container
-	initVolumes(l launch) []corev1.Volume
+	initVolumes(r *Runtime, l launch) []corev1.Volume
 	// container is the name of the pod's one container, which runs `legion launcher` for every
 	// role of roles, and launcherContainer that container: its command, the mounts of every role's
 	// own volumes and the pod's shared ones, and the kubelet-resolved environment (resolved).
@@ -286,15 +286,8 @@ func (r *Runtime) agentSlots(roles []claim.Role, agents map[claim.Agent]claim.Ro
 	return slots
 }
 
-// prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
-// the workspace's place on the issue's disk (WorkspaceDir), and the reviewer's own clone of the
-// issue beside it (workspace.ReviewLocation), which the reviewer works in. It runs at every launch
-// and expects nothing of that disk. The pod's own disk is created with the pod and deleted with
-// it (INFRA-80). A kept volume (keptVolume) outlives the pod, so a new pod of the issue finds on
-// it what the pods before it left. Only a new or replacement pod provisions its workspace
-// (provision, which relaunch runs only when it replaces the pod), and a role launched into the
-// live pod finds the workspace the roles before it left. docs/kubernetes.md, "The disk dies with
-// its pod", states which launch is which.
+// prepare locates the issue workspace, which all of its roles use. Only a new
+// pod or a replacement provisions that workspace.
 func (issuePod) prepare(l *launch) error {
 	spec := l.spec
 	if spec.Repository.IsZero() {
@@ -304,22 +297,18 @@ func (issuePod) prepare(l *launch) error {
 	if err != nil {
 		return err
 	}
-	l.workspace, l.roleWorkspace = dir, dir
-	if spec.Role == claim.RoleReviewer {
-		if l.roleWorkspace, err = workspace.ReviewLocation(TreeRoot, spec.Repository, spec.Issue); err != nil {
-			return err
-		}
-	}
+	l.workspace = dir
 	return nil
 }
 
 // WorkspaceDir is the directory of issue's workspace of repository in its pod: its place on the
 // issue's disk (workspace.Location under TreeRoot), the working directory of every role container
-// of the pod (issuePod.prepare), and so the directory each agent of the issue starts in. The
-// workflow engine names it in every task it composes (workflow.Config.WorkspaceDir, which the
-// daemon reads from here), and the daemon names it to the roles of an issue's next pod for the
-// workspace that a pod of another repository left on a kept volume (internal/daemon's
-// keptDiskMessage), so a change of the pod's layout moves all three.
+// of the pod (issuePod.prepare), and the LEGION_WORKSPACE every role is told, which every agent of
+// the issue starts in (internal/launcher's roleWorkspace). The workflow engine names it in every
+// task it composes (workflow.Config.WorkspaceDir, which the daemon reads from here), and the daemon
+// names it to the roles of an issue's next pod for the workspace that a pod of another repository
+// left on a kept volume (internal/daemon's keptDiskMessage), so a change of the pod's layout moves
+// all three.
 func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(TreeRoot, repository, issue)
 	if err != nil {
@@ -427,19 +416,34 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	}}
 }
 
-// initVolumes are the provisioning material workspace-init mounts: the provisioning Secret, with
-// the provisioning token and the repository cache's bearer token, and its in-memory TMPDIR.
-func (issuePod) initVolumes(l launch) []corev1.Volume {
+// initVolumes are the provisioning material workspace-init mounts: the provisioning Secret
+// (provisionItems) and its in-memory TMPDIR.
+func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	return []corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: secretName(l.name),
-			Items: []corev1.KeyToPath{
-				{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
-			},
+			SecretName:  secretName(l.name),
+			Items:       r.provisionItems(),
 			DefaultMode: new(int32(0o440)),
 		}}},
 		{Name: tempVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
 	}
+}
+
+// provisionItems are the items of a provisioning Secret's volume, an issue pod's (initVolumes) and
+// a repository cache's (cachePodTemplate): the provisioning token, the repository cache's bearer
+// token and, where one is configured, the git origin's CA bundle (gitOriginItems), each at its
+// key's name.
+func (r *Runtime) provisionItems() []corev1.KeyToPath {
+	return append([]corev1.KeyToPath{
+		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
+	}, r.gitOriginItems()...)
+}
+
+// provisionData is the data of a provisioning Secret, an issue pod's (issuePod.provision) and a
+// repository cache's (writeCacheSecret): token, the repository cache's bearer token and, where one
+// is configured, the git origin's CA bundle (withGitOriginCA).
+func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
+	return r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)})
 }
 
 // launcherContainer is an issue pod's one container, `roles`: `legion launcher` in its roles-dir
@@ -658,21 +662,21 @@ func roleHomesVolumes() []corev1.Volume {
 	return []corev1.Volume{{Name: roleHomesVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 }
 
-// agentEnv tells each agent its tree, issue and workspace (roleWorkspace: the reviewer's own clone
-// for the reviewer, with the head the daemon gives it, which its role-init checks that clone out
-// at, where the spec names one, and the default branch it checks it out at where the daemon gives
-// no head and origin no longer holds the issue's branch), the issue key it stamps into its commits
-// where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that stamps
-// none), where its gh reads its credentials, and uv's directories on the issue's volume.
+// agentEnv tells each agent its tree, issue and workspace (the issue workspace, which every role
+// is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
+// commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
+// stamps none), and, to a reviewer the daemon gives a recorded head, that head and the pull
+// request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv); then where its gh reads
+// its credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var trailer, review []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.spec.Role == claim.RoleReviewer {
-		review = []corev1.EnvVar{{Name: "LEGION_DEFAULT_BRANCH", Value: l.spec.DefaultBranch}}
-		if l.spec.ReviewHead != "" {
-			review = append(review, corev1.EnvVar{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead})
+	if l.spec.Role == claim.RoleReviewer && l.spec.ReviewHead != "" {
+		review = []corev1.EnvVar{
+			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
+			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
 	}
 	return slices.Concat(
@@ -681,7 +685,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
 		trailer,
-		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.roleWorkspace}},
+		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,
 		ghAgentEnv(l),
 		[]corev1.EnvVar{
@@ -749,7 +753,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	if err := r.upsertSecret(ctx, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)},
+		Data:       r.provisionData(token, bearer),
 	}); err != nil {
 		return fmt.Errorf("write its provisioning secret: %w", err)
 	}
@@ -914,7 +918,7 @@ func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
 }
 
 // initVolumes are none: the controller's pod runs no init container.
-func (controllerPod) initVolumes(launch) []corev1.Volume { return nil }
+func (controllerPod) initVolumes(*Runtime, launch) []corev1.Volume { return nil }
 
 // agentEnv tells the agent LEGION_CONTROLLER=1, its pane marker, where its gh reads its
 // credentials (ghAgentEnv), and nothing a tree agent alone needs: no tree, issue or workspace, and

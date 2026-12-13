@@ -40,6 +40,14 @@ A decision whose text changed is drawn with its new text.
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
 
+An agent conversation's empty message box keeps a one-row height at every width.
+Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
+A pending session switch keeps its waiting hint instead.
+The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+A nonempty draft still grows to fit multiple lines.
+With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
+This uses an additional controls row instead of cutting off the delivery mode.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
@@ -295,16 +303,17 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
 starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
-That script runs the container from its pinned image, pgvector on PostgreSQL 18, the version
-Dispatch's tests and dev databases run; Dispatch's migrations need its `vector` extension. They
-also need `btree_gin`, a contrib extension that PostgreSQL includes, and a migration creates each
-of the two extensions. The script refuses a `dispatch-pg` on any other image or major and prints the
-commands that dump its databases and restore them into a new container on the pinned image,
-quoted so they paste as they read. The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
-`PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
-unset, the OS chooses each, so two instances never collide; set, the port is used as given, and
-an occupied one fails with `address already in use`. psql runs without `PGHOSTADDR`
-(`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
+That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+A migration creates each of the three extensions.
+A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
+The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
+unset, the OS chooses each, so two instances never collide.
+Set, the port is used as given, and an occupied one fails with `address already in use`.
+psql runs without `PGHOSTADDR` (`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
 
 `DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
 passes on as `DISPATCH_SPEC_ROOTS`.

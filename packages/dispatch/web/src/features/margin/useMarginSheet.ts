@@ -1,7 +1,7 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -74,7 +74,9 @@ function focusedItemFor(
  * `Margin.tsx` unchanged - `MarginProvider` owns the shared state above the router, this owns
  * what the sheet on screen does with it.
  */
-export function useMarginSheet(): MarginSheetModel {
+export function useMarginSheet(
+  addressActs: RefObject<AbortController | undefined>
+): MarginSheetModel {
   const {
     blockFilterId,
     blockPlacements,
@@ -84,6 +86,7 @@ export function useMarginSheet(): MarginSheetModel {
     documentBridge,
     focusBlock,
     focusRequest,
+    grantComposeFocus,
     hoveredItemId,
     hoveredMarkId,
     markPlacements,
@@ -99,6 +102,19 @@ export function useMarginSheet(): MarginSheetModel {
   const store = useHeldSends();
   const queryClient = useQueryClient();
   const { hash, key: locationKey, pathname, search } = useLocation();
+  const navigationType = useNavigationType();
+  const address = `${pathname}${search}${hash}`;
+  const previousLocation = useRef({ address, key: locationKey });
+  const readerNavigation = useRef(false);
+  readerNavigation.current =
+    previousLocation.current.key !== locationKey &&
+    !(navigationType === NavigationType.Replace && previousLocation.current.address !== address);
+  // A navigation's cause lasts through the child dialogs' cleanup in this commit, not through
+  // a later data change or unmount. Correcting an address after a read is no reader navigation.
+  useEffect(() => {
+    previousLocation.current = { address, key: locationKey };
+    readerNavigation.current = false;
+  });
   // The owner's rule (`useMarginOwner`): today's page knows no address of the new page alone.
   const newPage = useIssuePageChoice()[0] === "outline";
   const issueRoute = unknownToShell(pathname, newPage)
@@ -147,6 +163,15 @@ export function useMarginSheet(): MarginSheetModel {
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
+  const readerClosed = useRef({ review: false, thread: false });
+  const openReview = useCallback((ownerId: string) => {
+    readerClosed.current.review = false;
+    setExpandedOwnerId(ownerId);
+  }, []);
+  const openThread = useCallback((key: string) => {
+    readerClosed.current.thread = false;
+    setSheetThreadKey(key);
+  }, []);
   // Threads whose reply holds a send of its own, out or refused, in the held-send store: each
   // stays in the list it was in (`useMarginItems`'s `held`), whoever resolves it meanwhile.
   const heldReplies = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
@@ -171,6 +196,7 @@ export function useMarginSheet(): MarginSheetModel {
   // again brings it back, and the list's card says it is kept meanwhile (`ThreadCard`).
   const closeThread = useCallback(() => {
     if (sheetReplySendingNow()) return;
+    readerClosed.current.thread = true;
     setSheetThreadKey(undefined);
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
@@ -340,23 +366,34 @@ export function useMarginSheet(): MarginSheetModel {
   // sheet over it. On a desktop the margin is already on screen and nothing opens.
   const openCompactSheet = useCallback(() => {
     if (ownerId !== undefined && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
-      setExpandedOwnerId(ownerId);
+      openReview(ownerId);
     }
-  }, [ownerId]);
+  }, [openReview, ownerId]);
   const selectedBlockFocus = useRef<string | undefined>(undefined);
+  // Distinguishes a card the reader picked from this navigation's address mark; see the module
+  // doc of `components/focus-place.ts`.
+  const pickedRoute = useRef<string | undefined>(undefined);
+  // Selects `id` and shows its card: a resolved thread's among the resolved threads, which the
+  // margin otherwise folds away. Returns the item's thread, where it is one.
+  const showMarginItem = useCallback(
+    (id: string) => {
+      selectItem(id);
+      const thread = threadsByKey.get(id);
+      if (thread?.resolved === true) setShowResolved(true);
+      return thread;
+    },
+    [selectItem, threadsByKey]
+  );
   // `openPhoneThread`: a mark click or card tap opens the thread in the phone's dialog; a
   // route-driven selection (a comment or ask deep link) only highlights the card — on a phone
   // the link's destination is the Conversation turn, which a modal dialog would cover.
   const selectMarginItem = useCallback(
     (id: string, openPhoneThread = true) => {
-      selectItem(id);
-      const thread = threadsByKey.get(id);
+      if (openPhoneThread) pickedRoute.current = routeItemKey;
+      const thread = showMarginItem(id);
       if (thread === undefined) {
         setExpandedThreadKey(undefined);
         return;
-      }
-      if (thread.resolved) {
-        setShowResolved(true);
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
         // A phone thread lives in the Thread dialog, never expanded inline (`onToggleThread`
@@ -364,16 +401,16 @@ export function useMarginSheet(): MarginSheetModel {
         // card is reachable, but leaves the thread collapsed.
         if (openPhoneThread) {
           setExpandedThreadKey(thread.key);
-          setExpandedOwnerId(ownerId);
-          setSheetThreadKey(thread.key);
+          openReview(ownerId);
+          openThread(thread.key);
         } else if (owner?.kind === "document") {
-          setExpandedOwnerId(ownerId);
+          openReview(ownerId);
         }
         return;
       }
       setExpandedThreadKey(thread.key);
     },
-    [owner, ownerId, selectItem, threadsByKey]
+    [openReview, openThread, owner, ownerId, routeItemKey, showMarginItem]
   );
   const onToggleThread = useCallback(
     (key: string) => {
@@ -397,24 +434,28 @@ export function useMarginSheet(): MarginSheetModel {
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
-        setExpandedOwnerId(ownerId);
-        setSheetThreadKey(key);
+        openReview(ownerId);
+        openThread(key);
         return;
       }
       setExpandedThreadKey((current) => (current === key ? undefined : key));
     },
-    [documentBridge, focusBlock, ownerId, selectItem, threadsByKey]
+    [documentBridge, focusBlock, openReview, openThread, ownerId, selectItem, threadsByKey]
   );
   const sheetExpanded = ownerId !== undefined && expandedOwnerId === ownerId;
   const toggleSheet = useCallback(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
+      readerClosed.current.review = !nextExpanded;
+      if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
+        grantComposeFocus(visibleArtifactId);
+      }
       setExpandedOwnerId(nextExpanded ? ownerId : undefined);
       if (!nextExpanded) {
         closeThread();
       }
     },
-    [closeThread, ownerId, sheetExpanded]
+    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
   );
   // The composer's Close, Escape and Discard. The open compose ends unsaved; a refusal the store
   // holds for the document goes, its draft and its mark with it (`MarginProvider` takes the mark).
@@ -461,7 +502,13 @@ export function useMarginSheet(): MarginSheetModel {
   }, [cancelCompose, composeOffers, documentCompose, isClosed]);
   // Coming back to a document that holds a compose of the margin's shows it: the compose held for
   // the document, or the one still open for it, and a thread whose reply is held, opened as the
-  // reader left it. Once per arrival, once the document's threads are in. A send the reader
+  // reader left it. Once per arrival, once the document's threads are in. Both are the arrival's
+  // landings, which answer the reader's following or loading of the address only while they have
+  // not acted since (`answersArrival`): the compose is shown - the Comments tab, the compact
+  // sheet, the rail and Details opened for it - and the thread opened, whose reply takes the
+  // focus, only then. Threads that come in after the reader acted elsewhere leave both where they
+  // are, the compose mounted with its draft and its refusal, the reply held for its thread, and
+  // open nothing; the module doc of `components/focus-place.ts` states the rule. A send the reader
   // stopped waits aside for the newer compose that took its place (`marginComposeKeptKey`); with
   // no compose open for the document - the tree that set it aside has ended, as a sign-in after a
   // lapse ends it - it goes back under its compose's own name unchanged, at the words and under
@@ -487,13 +534,19 @@ export function useMarginSheet(): MarginSheetModel {
     if (pendingCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
       store.setAside(keptKey, sendKey);
     }
-    if (store.get(sendKey) !== undefined || pendingCompose !== undefined) {
+    // The margin's address watch (`addressActs`) ends at the reader's first act since they
+    // followed or loaded the address. The compose's reveal and the held thread's opening each
+    // take the focus, so each answers the arrival only while that watch is live, as the
+    // address's own landing does.
+    const answersArrival = addressActs.current?.signal.aborted !== true;
+    if (answersArrival && (store.get(sendKey) !== undefined || pendingCompose !== undefined)) {
       revealCompose(visibleArtifactId);
     }
     const heldThread = [...heldReplyKeys].find((key) => threadsByKey.has(key));
-    if (heldThread !== undefined) selectMarginItem(heldThread);
+    if (answersArrival && heldThread !== undefined) selectMarginItem(heldThread);
     setArrivedOn(visibleArtifactId);
   }, [
+    addressActs,
     commentsPending,
     heldReplyKeys,
     pendingCompose,
@@ -537,13 +590,15 @@ export function useMarginSheet(): MarginSheetModel {
   }, [documentCompose, heldRequest, owner, turnedAway]);
   // A project-document item link has nowhere else to land, so the compact sheet opens on it.
   // An issue's comment or ask deep link lands on its Conversation turn; the margin selects the
-  // card without covering that turn with the sheet.
+  // card without covering that turn with the sheet. The open sheet is a dialog that takes the
+  // focus, so it opens only while the address's watch is live (`addressActs`); see the module
+  // doc of `components/focus-place.ts`.
   const documentItemId = documentRoute?.item?.id;
   useEffect(() => {
-    if (documentItemId !== undefined) {
+    if (documentItemId !== undefined && addressActs.current?.signal.aborted !== true) {
       openCompactSheet();
     }
-  }, [documentItemId, openCompactSheet]);
+  }, [addressActs, documentItemId, openCompactSheet]);
   useEffect(() => {
     if (blockFilterId === undefined) {
       return;
@@ -641,11 +696,15 @@ export function useMarginSheet(): MarginSheetModel {
     // The selection is applied once per link; the quote is still brought into view the first
     // time the open document can be asked, which is often a later pass than this one.
     // An item that is a node of the new page's outline is marked and no more
-    // (`routeItemBesideDocument`).
+    // (`routeItemBesideDocument`). A card that comes in after the reader's first act since the
+    // address (`addressActs`) is selected and shown, and its quote brought into view, but its
+    // thread stays shut and a phone's review panel closed, since either would take the focus;
+    // the module doc of `components/focus-place.ts` states the rule.
     if (appliedRouteItem.current !== routeItemKey) {
       appliedRouteItem.current = routeItemKey;
-      if (routeItemBesideDocument) selectMarginItem(routeItemId, false);
-      else selectItem(routeItemId);
+      if (!routeItemBesideDocument) selectItem(routeItemId);
+      else if (addressActs.current?.signal.aborted === true) showMarginItem(routeItemId);
+      else selectMarginItem(routeItemId, false);
     }
     const markId = marginItemMarkId(item);
     // Only once the open document has reported that mark. `focusMark` is a one-shot scroll into
@@ -664,6 +723,7 @@ export function useMarginSheet(): MarginSheetModel {
     focusedRouteMark.current = `${routeItemKey}:${markId}`;
     documentBridge.focusMark(markId);
   }, [
+    addressActs,
     documentBridge,
     marginItems,
     markPlacements,
@@ -672,11 +732,10 @@ export function useMarginSheet(): MarginSheetModel {
     routeItemKey,
     selectItem,
     selectMarginItem,
+    showMarginItem,
   ]);
-  // The address's landing on a card beside its document, one per navigation, once the margin
-  // holds that card: the card is what a reader who followed the link asked to see, so a closed
-  // Details opens for it (`Margin.tsx`), as it does for a compose and a picked card. An item that
-  // is a node of the new page's outline lands on that node instead and opens nothing.
+  // Reports the address's card to Details once the margin holds it; see the module doc of
+  // `components/focus-place.ts`.
   const landedCard =
     routeItemBesideDocument &&
     routeItemKey !== undefined &&
@@ -708,6 +767,7 @@ export function useMarginSheet(): MarginSheetModel {
   });
 
   return {
+    readerNavigated: () => readerNavigation.current,
     actions: {
       onEditingChange: setEditingCommentId,
       closeComposer,
@@ -768,11 +828,12 @@ export function useMarginSheet(): MarginSheetModel {
       hoveredItemId,
       hoveredMarkId,
       landedCard,
-      routeMarkedItemId: routeItemBesideDocument ? undefined : routeItemId,
+      routeMarkedItemId: pickedRoute.current === routeItemKey ? undefined : routeItemId,
       selectedItemId: displayedSelectedItemId,
       showResolved,
     },
     sheet: {
+      closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
       replySending: sheetReplySending,
@@ -780,7 +841,13 @@ export function useMarginSheet(): MarginSheetModel {
       toggle: toggleSheet,
     },
     tab: {
-      set: setTab,
+      // Only this reader-facing setter grants focus. Arrival and owner effects use setTab directly.
+      set: (next) => {
+        if (next === "comments" && tab !== next && visibleArtifactId !== undefined) {
+          grantComposeFocus(visibleArtifactId);
+        }
+        setTab(next);
+      },
       value: tab,
     },
   };

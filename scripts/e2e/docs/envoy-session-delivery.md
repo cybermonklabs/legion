@@ -83,7 +83,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 - a Claude Code session, `legion claude-bridge -- claude -p --input-format stream-json
   --output-format stream-json --verbose --replay-user-messages --thinking-display summarized …`,
   configured as `packages/daemon/internal/runtime/tmux/claude.go` configures a Legion pane:
-  an MCP config that runs claude-envoy's `dist/envoy-channel.js`, both plugin directories, `LEGION_CLAUDE_INBOX` from the bridge.
+  an MCP config that runs claude-envoy's `dist/envoy-channel.js`, the claude-envoy plugin directory and the implementer's generated plugin directories, `LEGION_CLAUDE_INBOX` from the bridge.
   The claude-envoy plugin is the run's own copy, built from this checkout into its work directory (`packages/claude-envoy/scripts/build.ts --out`), since a pull request's tree carries no fresh `dist/` or `legion/`.
   Claude Code is `bunx --package @anthropic-ai/claude-code@<version> claude`.
 
@@ -113,7 +113,8 @@ Then eight windows run, each with one disruption, and every event of the window 
 | h | the Claude Code session SIGKILLed and replaced by one whose id has never registered, with the window's one envelope published on that id's own agent subject, and stored, before it starts |
 
 Every server takes its port from [`lib/held-port.py`](./lib/held-port.md#libheld-portpy), never a port picked free a moment earlier.
-natsd binds the client and monitor ports the kernel chooses (`-p -1 -m -1`), and the script reads both from its log.
+natsd binds the client and monitor ports the kernel chooses (`-p -1 -m -1`) on a loopback address of its own (127.0.0.1 off Linux), and the script reads both addresses from its log;
+the proxies dial natsd there, and listen on 127.0.0.1 themselves, on their keepers' ports.
 Every other server restarts in a window, and a configuration names its port before it first starts:
 the sessions' `envoy.json` names listener `shared` and a proxy, and Dispatch's environment names listener `dispatch` and its proxy.
 So each serves on a copy of a listening socket a keeper (`held-port.py keep`, one per server) holds for the whole run:

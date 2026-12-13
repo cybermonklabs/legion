@@ -165,6 +165,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Kept a decision";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
+    case "references.published":
+      return `References published from version ${event.payload.version}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
     case "project.controller_changed":
@@ -340,8 +342,12 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
-    case "issue.pull_request_attribution_changed":
-      return `Pull request ${event.payload.repo}#${event.payload.number} moved from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "issue.pull_request_attribution_changed": {
+      const { repo, number, from, to, source, reason } = event.payload;
+      // The reason is drawn as characters: the reading list's
+      // `attribution-move-reason` (`DISPATCH_READING_SURFACES`).
+      return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
+    }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
     // Dispatch's outbox writes it, as a system actor, when an event's copy for a role reached no

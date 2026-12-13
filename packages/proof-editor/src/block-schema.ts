@@ -22,13 +22,12 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-import { lineFeedText, lineNumber } from "./line-feeds.js";
 import {
   minutesAttributeText,
   parseMinutesAttribute,
   validateMinutesAttribute,
 } from "./minutes-attribute.js";
-import { paragraphLineReader } from "./paragraph-lines.js";
+import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -138,8 +137,6 @@ type MarkdownNode = {
   name?: string;
   attributes?: Record<string, string>;
   children?: MarkdownNode[];
-  /** A list item's task state: a boolean where it holds a checkbox. */
-  checked?: boolean | null;
   position?: {
     start?: { line?: number; offset?: number };
     end?: { offset?: number };
@@ -298,6 +295,15 @@ function parseAttribute(
 type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 
 /**
+ * An attribute with no default introduced below this manifest version keeps its
+ * unset key (`writtenDefault`). One introduced at this version or later holds null
+ * when absent. y-prosemirror omits null attributes from new Yjs elements, so older
+ * readers receive no unknown keys. An older reader rejects an unknown attribute
+ * even when its key has no value.
+ */
+const absentAsNullSince = 6;
+
+/**
  * The value a block that names none holds for `attribute`, in an editor of schema version
  * `version`, as the document service's writtenDefault reads it: the attribute's default, with
  * exceptions that hold none. A server attribute: the server writes it into a block or nobody does,
@@ -306,15 +312,16 @@ type TypedAttributeValue = string | boolean | number | readonly string[] | null 
  * live document (y-prosemirror writes every attribute the editor's node holds into the shared one;
  * a node the editor creates, as a paste does, carries it as undefined, which y-prosemirror writes
  * as a key with no value and the server reads as null, so as absent: pmdoc's nullReadsAbsent).
- * And an attribute this editor may not create yet, and a staged one (its `creatable_since` above
- * its `since`) with no default once the editor may create it, which hold null: y-prosemirror omits
- * null attributes from new Yjs elements, but writes undefined ones, and an older reader that does
- * not know the attribute rejects even an unset key.
+ * And an attribute this editor may not create yet, and one with no default that manifest version
+ * `absentAsNullSince` or a later one added, once the editor may create it, which hold null:
+ * y-prosemirror omits null attributes from new Yjs elements, but writes undefined ones, and an
+ * older reader that does not know the attribute rejects even an unset key. Each staged attribute
+ * (its `creatable_since` above its `since`) is such an attribute, and so is one that its version
+ * both reads and creates.
  */
 function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
   if (!creatable(version, attribute)) return null;
-  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1))
-    return null;
+  if (attribute.default === undefined && (attribute.since ?? 1) >= absentAsNullSince) return null;
   return attribute.server ? undefined : attribute.default;
 }
 
@@ -580,36 +587,8 @@ export function unsupportedDirectiveReason(line: string, directives: number): st
 }
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
-  const ancestors: MarkdownNode[] = [];
-  const source = lineFeedText(markdown);
-  const paragraphLineRefusal = paragraphLineReader(source, unsupportedDirectiveReason);
-  const { text } = source;
-  const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
-    if (node.type === "paragraph") {
-      const start = node.position?.start;
-      const end = node.position?.end;
-      if (start?.offset !== undefined && end?.offset !== undefined) {
-        const refusal = paragraphLineRefusal({
-          start: start.offset,
-          end: end.offset,
-          ancestors,
-          opensWithCheckbox,
-          directives,
-        });
-        if (refusal) throw new Error(`line ${lineNumber(text, refusal.offset)}: ${refusal.reason}`);
-      }
-    }
-    const inner = node.type === "containerDirective" ? directives + 1 : directives;
-    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
-    const checkboxParagraph =
-      typeof node.checked === "boolean"
-        ? node.children?.find((child) => child.type === "paragraph")
-        : undefined;
-    ancestors.push(node);
-    for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
-    ancestors.pop();
-  };
-  reject(tree, 0);
+  const refusal = firstRefusedParagraphLine(tree, markdown, unsupportedDirectiveReason);
+  if (refusal !== undefined) throw new Error(refusal);
 }
 
 export function remarkTypedBlocks(schema: BlockSchema) {

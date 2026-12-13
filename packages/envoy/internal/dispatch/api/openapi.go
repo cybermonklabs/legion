@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/swaggest/jsonschema-go"
@@ -135,6 +136,10 @@ type openAPIEmitter struct {
 	// whose required set is the fields that tag themselves required rather than the fields Go's
 	// marshaller always writes (openAPIRequestBodyTypes).
 	requestBodies map[reflect.Type]bool
+	// writeAnswers are the components a write's success answer names, each of which declares the
+	// optional write_recipients member in place (recipientAnswer), though no field of its Go type
+	// writes it: the write's handler adds it to the encoded answer (writeRecipientWriter).
+	writeAnswers map[string]bool
 	// failures are the refusals gathered so far, each a whole sentence.
 	failures []string
 }
@@ -152,6 +157,7 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
+		writeAnswers:  map[string]bool{},
 	}
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
@@ -795,7 +801,19 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 		e.fail("render schema %s: %v", name, err)
 		return
 	}
-	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
+	components := e.reflector.SpecEns().ComponentsEns()
+	// Reflecting another root can redeclare a shared write-answer component.
+	if properties, ok := simple["properties"].(map[string]any); ok {
+		if previous, ok := components.Schemas[name]["properties"].(map[string]any); ok {
+			if recipients, present := previous["write_recipients"]; present {
+				properties["write_recipients"] = recipients
+			}
+		}
+	}
+	if name == openAPISchemaName(reflect.TypeFor[model.WriteRecipients]()) {
+		simple["description"] = writeRecipientAnswerDescription
+	}
+	components.WithSchemasItem(name, simple)
 }
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
@@ -1207,9 +1225,9 @@ func openAPIPathParameters(pattern string) []string {
 	return names
 }
 
-// queryParameters are the keys one query struct declares, each an optional parameter of the type
-// its field carries: the handlers read every one of these with `Get` or `Has`, so none is required
-// and none can be null, only absent.
+// queryParameters are the keys one nondecoded query struct declares. Presence and integer
+// bounds/defaults use the same required, min, max and default tags as decoded query fields;
+// the handler is responsible for enforcing them. Parameters cannot be null, only absent.
 func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrReference, error) {
 	structure := reflect.TypeOf(params)
 	if structure.Kind() != reflect.Struct {
@@ -1243,11 +1261,28 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		if err != nil {
 			return nil, fmt.Errorf("render the schema of %s.%s: %w", structure.Name(), field.Name, err)
 		}
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &openapi31.Parameter{
+		for _, tag := range []struct{ name, keyword string }{
+			{"min", "minimum"}, {"max", "maximum"}, {"default", "default"},
+		} {
+			raw, tagged := field.Tag.Lookup(tag.name)
+			if !tagged {
+				continue
+			}
+			number, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || (field.Type.Kind() != reflect.Int && field.Type.Kind() != reflect.Int64) {
+				return nil, fmt.Errorf("%s.%s: %s:%q requires an integer field and value", structure.Name(), field.Name, tag.name, raw)
+			}
+			schema[tag.keyword] = number
+		}
+		parameter := &openapi31.Parameter{
 			Name:   key,
 			In:     openapi31.ParameterInQuery,
 			Schema: schema,
-		}})
+		}
+		if field.Tag.Get("required") == "true" {
+			parameter.WithRequired(true)
+		}
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
 	return parameters, nil
 }
@@ -1585,6 +1620,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		if err != nil {
 			return err
 		}
+		if reportsWriteRecipients(route) && status >= 200 && status < 300 {
+			schema, err = e.recipientAnswer(schema)
+			if err != nil {
+				return err
+			}
+		}
 		return at.hold(schema)
 	}
 
@@ -1596,6 +1637,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		}
 		if shape.Nullable {
 			schema = openAPINullable(schema)
+		}
+		if reportsWriteRecipients(route) {
+			schema, err = e.recipientAnswer(schema)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := success.hold(schema); err != nil {
 			return nil, err
@@ -1619,6 +1666,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		schema, err := e.advisedAnswer(also.Body, also.Advice, also.OtherAdvice)
 		if err != nil {
 			return nil, err
+		}
+		if reportsWriteRecipients(route) && also.Status >= 200 && also.Status < 300 {
+			schema, err = e.recipientAnswer(schema)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := answer(also.Status).hold(schema); err != nil {
 			return nil, err

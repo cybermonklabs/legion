@@ -130,6 +130,11 @@ type OperatorClaim struct {
 	// its process or failed for another reason. The controller's claim is on no claim view of the
 	// state, so these routes are where its cause is read.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`
+	// (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where the claim_launches
+	// row of that launch names none or the claim has none. The controller's claim is on no claim
+	// view of the state, so these routes are where its launch's profile is read.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // BudgetsView is the claim's retry counters (`supervise.Budgets`).
@@ -165,7 +170,8 @@ type DeliveryView struct {
 	// routes, so no field of the view serves the id either.
 	Task string `json:"task"`
 	// Phase is the issue phase the task was queued for, and empty for a task of no phase — an
-	// operator's own, an architect's. It is what says whether a pending task is still the work to
+	// operator's own, an architect's. With the issue's generation, and at step the running step's
+	// role (record.Issue.StepIsOf), it is what says whether a pending task is still the work to
 	// do, so an operator reading a claim can see it rather than infer it from the task's prose.
 	Phase       phase.Phase `json:"phase,omitempty"`
 	QueuedAt    time.Time   `json:"queuedAt"`
@@ -303,6 +309,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Step:               StepViewOf(step),
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
+		LaunchProfile:      c.LaunchProfile,
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{

@@ -39,10 +39,17 @@ func referenceHistoryVariant(w http.ResponseWriter, r *http.Request) bool {
 	return history
 }
 
-// documentBlockHistory is the document-block history adapter shared by target details and
-// deleted-block navigation. Native node-tree owners must attach their versioned history adapter
-// here when RN3 is available; their versions must not be inferred from document versions.
-// This adapter uses only the document block index and its recorded history.
+// credentialedReferenceReader keeps the identity selected for graph visibility while restoring
+// the request credential that Recorded drops. History also checks project access, which refuses
+// an unresolved actor; replacing who with the caller would discard the selected read-as identity.
+func credentialedReferenceReader(ctx context.Context, who model.Actor) model.Actor {
+	who.Credential = resolvedCredential(ctx)
+	return who
+}
+
+// Only the document block index records the version relation this reader can authorize.
+// Native node-tree owners have no RN3 binding here; their versions cannot be inferred from
+// document versions.
 func (s *server) documentBlockHistory(ctx context.Context, who model.Actor, ref text.Ref) (model.GraphNode, int, error) {
 	if ref.Kind != "block" || ref.Item != "" {
 		return model.GraphNode{}, 0, nil
@@ -58,7 +65,7 @@ func (s *server) documentBlockHistory(ctx context.Context, who model.Actor, ref 
 	if err != nil || !found {
 		return model.GraphNode{}, 0, err
 	}
-	version, err := refs.LastHeldBlockVersion(ctx, s.deps.Store.Pool, who, document.ID, target.ID, ref.Block)
+	version, err := refs.LastHeldBlockVersion(ctx, s.deps.Store.Pool, credentialedReferenceReader(ctx, who), document.ID, target.ID, ref.Block)
 	return document, version, err
 }
 

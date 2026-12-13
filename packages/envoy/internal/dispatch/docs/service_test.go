@@ -488,18 +488,18 @@ const (
 	respelledLooseList = "- first\n- second\n\n- third\n"
 )
 
-// respellLatestVersion stores markdown as artifactID's latest version, stamped with a renderer
-// version other than this build's, as a build of that renderer version would have stored its
-// spelling of the document, and returns the version's number.
-func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) int {
+// respellLatestVersion stores markdown as artifactID's latest version, stamped with renderer, as
+// a build of that renderer version would have stored its spelling of the document, and returns the
+// version's number.
+func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string, renderer int) int {
 	t.Helper()
 	var number int
 	if err := database.Pool.QueryRow(context.Background(), `
 		update artifact_versions set markdown = $2, renderer_version = $3
 		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
 		returning number
-	`, artifactID, markdown, pmdoc.RendererVersion-1).Scan(&number); err != nil {
-		t.Fatalf("store another renderer version's spelling as the latest version: %v", err)
+	`, artifactID, markdown, renderer).Scan(&number); err != nil {
+		t.Fatalf("store renderer version %d's spelling as the latest version: %v", renderer, err)
 	}
 	return number
 }
@@ -544,7 +544,7 @@ func TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTre
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, looseList)
 	settleCurrentGeneration(t, service, artifactID)
-	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 	typeAndUndo(t, service, artifactID)
 

@@ -32,6 +32,7 @@ import {
   putIssueState,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
@@ -1087,8 +1088,13 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expect(left, "An invalid address has no pane to close with w").toBeFocused();
 });
 
-// SLOW(>=2s): read back in a streamed transcript and use its temporary jump control.
-test("Jump to latest and disabled row actions return focus to the pane", async ({ page }) => {
+// @webkit: the focused-control removal clause of "The Playwright configuration": the reader's
+// Shift+S narrows the pane area, which disables the focused Open to the side; see the module doc
+// of `components/focus-place.ts`.
+// SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.
+test("Jump to latest and disabled row actions return focus to the pane @webkit", async ({
+  page,
+}) => {
   const [first, second] = await seedWorkspaceAgents(2);
   await putAgentState(second.id, { pinned: true });
   await seedFocusTranscript(
@@ -1129,6 +1135,298 @@ test("Jump to latest and disabled row actions return focus to the pane", async (
   await expect(split).toHaveAttribute("disabled", "");
   await expect(split).toBeVisible();
   await expect(left, "The pane must take focus after Open to the side is disabled").toBeFocused();
+
+  // Showing the sidebar is the reader's key, but it changes no viewport dimensions. Its loss
+  // needs the actual shell binding to arm the workspace hand-off before changing the preference.
+  await page.getByRole("button", { name: "Hide sidebar" }).click();
+  await expect(split).toBeEnabled();
+  await split.focus();
+  await expect(split).toBeFocused();
+  await page.keyboard.press("Shift+S");
+  expect(await page.evaluate(() => window.innerWidth)).toBe(1280);
+  await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+  await expect(split).toHaveAttribute("disabled", "");
+  await expect(split).toBeVisible();
+  await expect(
+    left,
+    "Shift+S must hand the disabled workspace control's focus to the pane"
+  ).toBeFocused();
+});
+
+// A live update is no act of the reader's. The session's next frame rewrites the turn that holds a
+// link while the link holds the focus, with no press or key of the reader's: the turn comes back
+// without the link, and the focus stays on the page's body with nothing scrolled, since the
+// workspace hands a focus on only for a loss the reader's press, key or window caused
+// (`workspace-focus.ts`).
+// SLOW(>=2s): seed two agents and a transcript, load the live view, then publish a live frame.
+test("a live frame that takes the focused transcript link away leaves the focus on the body and scrolls nothing", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await seedFocusTranscript(first.id, [
+    `Continue reading: [Open the second conversation](dispatch://agent/${second.id}).`,
+  ]);
+  await page.goto(liveAddress(first));
+  const left = pane(page, "left");
+  await expectPane(left, first);
+  const link = left.getByRole("link", { name: "Open the second conversation" });
+  // Focused by the page's own call, not by a press: no press or key of the reader's is armed.
+  await link.focus();
+  await expect(link).toBeFocused();
+  const offsets = await scrollOffsets(page);
+  const before = await offsets();
+
+  // The same turn as `seedFocusTranscript` seeded it, at a later `seq`, without the link.
+  const rewritten = "Continue reading in the second conversation.";
+  await publishAgentStreamFrame(first.id, {
+    kind: "message",
+    message: {
+      at: 1_000,
+      id: "focus-0",
+      parts: [{ text: rewritten, type: "text" }],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 2,
+    v: 1,
+  });
+  await expect(left.getByText(rewritten, { exact: true })).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await expectStillOnBody(page, offsets, before, "a live frame took the focused link away");
+});
+
+// SLOW(>=2s): resize a clamped split, stream away its focused link, then change another tab's sidebar.
+test("a resize absorbed by the open column does not excuse a later streamed focus loss", async ({
+  context,
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await seedFocusTranscript(first.id, [
+    `Continue reading: [Open the second conversation](dispatch://agent/${second.id}).`,
+  ]);
+  // A real preference write in another tab later changes this workspace's geometry, not its
+  // viewport. Prepare that tab before putting the reader's focus on the transcript link.
+  const other = await context.newPage();
+  try {
+    await other.goto("/agents");
+    await expect(other.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await page.goto(liveAddress(first, second));
+    const left = pane(page, "left");
+    await expectPane(left, first);
+    await expectPane(pane(page, "right"), second);
+    const column = openColumn(page);
+    const handle = column.getByRole("separator", { name: "Resize open agents" });
+    const start = await centerOf(handle);
+    await dragPointer(page, handle, { x: start.x - 100, y: start.y });
+    await expectWidth(column, 243);
+    await expectPaneWidths(page, 390, 390);
+    const area = page.getByTestId("agent-pane-area");
+    await expectWidth(area, 804);
+
+    const link = left.getByRole("link", { name: "Open the second conversation" });
+    await link.focus();
+    await expect(link).toBeFocused();
+    await page.setViewportSize({ width: 1424, height: 900 });
+    await expectWidth(column, 227);
+    await expectWidth(area, 804);
+    await expectPaneWidths(page, 390, 390);
+    await nextFrames(page);
+    await expect(link).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const rewritten = "Continue reading in the second conversation.";
+    await publishAgentStreamFrame(first.id, {
+      kind: "message",
+      message: {
+        at: 1_000,
+        id: "focus-0",
+        parts: [{ text: rewritten, type: "text" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    });
+    await expect(left.getByText(rewritten, { exact: true })).toBeVisible();
+    await expect(link).toHaveCount(0);
+    await expectStillOnBody(page, offsets, before, "a later live frame took the link away");
+
+    await other.getByRole("button", { name: "Hide sidebar" }).click();
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThan(804);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab changed the sidebar after the loss"
+    );
+  } finally {
+    await other.close();
+  }
+});
+
+// Another tab's sidebar is no act of this tab's reader's. Both tabs keep the one
+// sidebar preference, so Show sidebar pressed in the other tab shows this tab's sidebar too, at the
+// same viewport, and narrows its pane area below two panes' room: the right pane that holds the
+// focus goes, while the left conversation stays. The focus stays on the page's body with nothing
+// scrolled, since the workspace moves a focus only for a loss this tab's press, key or viewport
+// caused (`workspace-focus.ts`). At 1300 px the pane area is 932 px wide with the sidebar hidden
+// and 707 px with it shown, where the open column takes its 200 px least: two panes need 804.
+// SLOW(>=2s): seed two agents, hide the sidebar, load a split, then show the sidebar in another tab.
+test("a sidebar shown in another tab that takes away the focused right conversation leaves the focus on the body and scrolls nothing", async ({
+  context,
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  const other = await context.newPage();
+  try {
+    await other.goto("/agents");
+    await other.getByRole("button", { name: "Hide sidebar" }).click();
+    const showInOther = other.getByRole("button", { name: "Show sidebar" });
+    await expect(showInOther).toBeVisible();
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await page.goto(liveAddress(first, second));
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    const left = pane(page, "left");
+    const right = pane(page, "right");
+    await expectPane(left, first);
+    await expectPane(right, second);
+    const area = page.getByTestId("agent-pane-area");
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThanOrEqual(804);
+
+    // Focused by the page's own call, not by a press: no press or key of the reader's is armed.
+    const box = composer(right);
+    await box.focus();
+    await expect(box).toBeFocused();
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await showInOther.click();
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeLessThan(804);
+    await expect(right).toHaveCount(0);
+    await expectPane(left, first);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab showed the sidebar and took the right pane away"
+    );
+  } finally {
+    await other.close();
+  }
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": another tab's
+// sidebar takes the focused right composer away; see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seed a populated follower, remove the other pane through a sidebar preference, then resize a multiline draft.
+test("an empty composer keeps a populated transcript still when another tab removes the focused pane @webkit", async ({
+  context,
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await seedFocusTranscript(
+    first.id,
+    Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
+  );
+  await seedFocusTranscript(second.id, []);
+  const other = await context.newPage();
+  try {
+    await other.goto("/agents");
+    await other.getByRole("button", { name: "Hide sidebar" }).click();
+    const showInOther = other.getByRole("button", { name: "Show sidebar" });
+    await expect(showInOther).toBeVisible();
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await page.goto(liveAddress(first, second));
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    const left = pane(page, "left");
+    const right = pane(page, "right");
+    await expectPane(left, first);
+    await expectPane(right, second);
+    const thread = left.getByTestId("agent-thread");
+    await expect(thread.locator("[data-message-id]")).toHaveCount(40);
+    await expect(right.locator("[data-message-id]")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        thread.evaluate(
+          (node) =>
+            node.scrollHeight > node.clientHeight &&
+            node.scrollHeight - node.scrollTop - node.clientHeight < 8
+        )
+      )
+      .toBe(true);
+    expect(await settledScrollTop(thread)).toBeGreaterThan(0);
+    const retained = await thread.evaluateHandle((node) => node);
+    const widthBefore = await left.evaluate((node) => node.clientWidth);
+    const input = composer(left);
+    await expect(input).toHaveValue("");
+    // These seeded sessions have fixed names and modes, and publish no commands.
+    const hint = await input.evaluate(
+      (node: HTMLTextAreaElement) => node.getAttribute("aria-label") ?? node.placeholder
+    );
+    if (hint === "") throw new Error("the empty composer has no hint whose wrapping the row reads");
+    const inputHeight = () => input.evaluate((node) => node.getBoundingClientRect().height);
+    // The row's scope: the whole hint is wider than the box in the split pane and fits on one
+    // line once the pane widens, so a box sized by its hint would shrink then.
+    const hintFits = () =>
+      input.evaluate((node: HTMLTextAreaElement, text) => {
+        const style = getComputedStyle(node);
+        const measure = document.createElement("canvas").getContext("2d");
+        if (measure === null) throw new Error("no 2d canvas to measure the composer hint with");
+        measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const room =
+          node.clientWidth -
+          Number.parseFloat(style.paddingLeft) -
+          Number.parseFloat(style.paddingRight);
+        return measure.measureText(text).width <= room;
+      }, hint);
+    const emptyHeight = await settledValue("the empty composer's height", inputHeight);
+    expect(await hintFits(), "the whole hint must not fit in the split pane").toBe(false);
+    await expect
+      .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeLessThanOrEqual(0);
+    const area = page.getByTestId("agent-pane-area");
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThanOrEqual(804);
+
+    await composer(right).focus();
+    await expect(composer(right)).toBeFocused();
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await showInOther.click();
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeLessThan(804);
+    await expect(right).toHaveCount(0);
+    await expectPane(left, first);
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeGreaterThan(widthBefore);
+    await expect
+      .poll(hintFits, { message: "the whole hint must fit in the widened pane" })
+      .toBe(true);
+    expect(await thread.evaluate((node, previous) => node === previous, retained)).toBe(true);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab removed the other pane beside the populated transcript"
+    );
+    await expect.poll(inputHeight).toBe(emptyHeight);
+    await expect
+      .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeLessThanOrEqual(0);
+    await expect(input).toHaveAttribute("title", hint);
+    await expect(input).toHaveAccessibleName(hint);
+
+    await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
+    await expect.poll(inputHeight).toBeGreaterThan(emptyHeight);
+    await input.fill("");
+    await expect.poll(inputHeight).toBe(emptyHeight);
+    await expect(input).toHaveAttribute("title", hint);
+  } finally {
+    await other.close();
+  }
 });
 
 // SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.

@@ -6,14 +6,20 @@ is the operator's, delivered through `runtime.kubernetes.pod` and `provider_keys
 [`pod.yml`](pod.yml) is the pieces an operator supplies, in the shape the daemon loads, and
 [`models.yml`](models.yml) and [`overlay.yml`](overlay.yml) are the two files its ConfigMap holds,
 on the model names every other agent uses. The Go live harnesses run on all three.
+`models.yml` routes two providers through the operator's model gateway, Anthropic and an
+OpenAI-compatible endpoint, and `overlay.yml` runs the roles that write on Claude and the
+cross-check roles on GPT ([Which model reads another's work](#which-model-reads-anothers-work)).
 
-**The key-file alternative.** An operator with no model gateway in front of Anthropic — Stage 4a's
+**The key-file alternative.** An operator with no model gateway — Stage 4a's
 GKE run, `LEGION_E2E_MODEL_ROUTE=key-file` — uses [`pod-key-file.yml`](pod-key-file.yml) and
 [`models-key-file.yml`](models-key-file.yml) instead: `provider_keys` (`runtime.kubernetes.
-provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY}`) delivers the key straight into the agent's environment as a
-providers-Secret key, so there is no gateway token to audience and `pod-key-file.yml` carries no
+provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY, OPENAI_API_KEY: OPENAI_API_KEY}`) maps
+Anthropic's and OpenAI's keys straight into the agent's environment as providers-Secret keys, so
+there is no gateway token to audience and `pod-key-file.yml` carries no
 `operator-token` volume. Everything else — the ConfigMap mount, the ServiceAccount, the Foundry
-override — is unchanged from `pod.yml`.
+override — is unchanged from `pod.yml`. Stage 4a's key-file run gives its pods `ANTHROPIC_API_KEY`
+and no OpenAI key, so its copies of `models-key-file.yml` and `overlay.yml` take the
+[one-provider override](#one-provider).
 
 ## What an operator supplies
 
@@ -22,11 +28,13 @@ override — is unchanged from `pod.yml`.
 - **A mount path for each.** `models.yml` goes where the worker image's Oh My Pi profile reads it,
   `/home/legion/.omp/profiles/legion/agent/models.yml`. `overlay.yml` goes anywhere the operator
   chooses, and `pod.env`'s `PI_CONFIG_FILES` names that path.
-- **The credential the provider's key command reads, as a mounted file.** `models.yml`'s `apiKey`
+- **The credential each provider's key command reads, as a mounted file.** `models.yml`'s `apiKey`
   is a command (`!cat <path>`), and `pod.yml` mounts the directory holding it at
   `/var/run/operator`.
-- **The model endpoint's base URL**, which the operator puts in place of `models.yml`'s
-  `${MODEL_BASE_URL}` placeholder in their own copy, so the repository holds no endpoint.
+- **Each model endpoint's base URL**, which the operator puts in place of `models.yml`'s
+  placeholders in their own copy, so the repository holds no endpoint: the gateway's Anthropic
+  endpoint for `${MODEL_BASE_URL}`, and its OpenAI Responses endpoint, `/v1` included, for
+  `${OPENAI_MODEL_BASE_URL}` (Oh My Pi calls `<base URL>/responses`).
 - **The audience its model endpoint accepts on the pod's projected ServiceAccount token**, which the
   operator puts in place of `pod.yml`'s `${MODEL_TOKEN_AUDIENCE}` placeholder when copying `pod.yml`
   into `legion.yaml`, so the repository holds no audience either.
@@ -41,16 +49,16 @@ filesystem error.
 ## Standing it up
 
 Copy `models.yml` and `overlay.yml` into a directory of the operator's own (for example
-`~/.local/state/legion-model-config`), put the model endpoint's base URL in place of
-`${MODEL_BASE_URL}` in that copy of `models.yml`, and write both into the ConfigMap,
-`legion-operator-route` in namespace `legion`:
+`~/.local/state/legion-model-config`), put each model endpoint's base URL in place of
+`${MODEL_BASE_URL}` and `${OPENAI_MODEL_BASE_URL}` in that copy of `models.yml`, and write both
+into the ConfigMap, `legion-operator-route` in namespace `legion`:
 
 ```bash
 deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>
 ```
 
 `--context` is required, and the output names the cluster it wrote to. `apply.sh` refuses a
-`models.yml` still holding the placeholder. Then put `pod.yml` under `runtime.kubernetes.pod` in
+`models.yml` still holding either placeholder. Then put `pod.yml` under `runtime.kubernetes.pod` in
 the deployment's `legion.yaml`, with the gateway's audience in place of `${MODEL_TOKEN_AUDIENCE}`
 and the ServiceAccount the pods run as in place of `${POD_SERVICE_ACCOUNT}`, and run
 `legion config check --config <file>`, which applies the daemon's own collision checks and
@@ -91,10 +99,11 @@ built-in chat role and the session starts, silently, on a model that is no model
 directory's and reachable from no pod.
 
 A bump of `.omp-pin` moves each `modelRoles` line in `overlay.yml` to the newest model of the same
-family the new pin catalogues (`omp models anthropic` on the new build) and the model route
-serves, never to another family, and adds that model to `enabledModels` and to `models.yml` and
-`models-key-file.yml`. A gateway serves only the ids it was set up for and answers any other with
-404, so on the gateway route run one `omp -p --model @<role> "Reply ok."` turn through the new
+series (a newer Opus for an Opus, a newer GPT Sol for a GPT Sol) that the new pin catalogues
+(`omp models anthropic` and `omp models openai` on the new build) and the model route serves,
+never to another series or vendor. It also adds that model to `enabledModels` and to `models.yml`
+and `models-key-file.yml`. A gateway serves only the ids it was set up for and answers any other
+with 404, so on the gateway route run one `omp -p --model @<role> "Reply ok."` turn through the new
 `models.yml` for each new model id before applying.
 An older model can leave all three once no role and no fallback chain names it.
 A resumed session does not need it, since each launch names its model with `--model`.
@@ -114,6 +123,33 @@ stop the tool declaring the ConfigMap before the operator's directory takes over
 The ConfigMap carries no `legion.dev/project` label. A live harness run creates its own copy under a
 run-scoped name and deletes only objects labelled with its own run's project, so it never touches
 this one.
+
+## Which model reads another's work
+
+The example runs the roles that write on Claude and the cross-check roles on GPT. `default`,
+`plan` and `deep` (the deep-worker agent) name `anthropic/claude-fable-5-1`; `review` and `oracle`
+name `openai/gpt-6.1-sol`. The agents that read a plan, a spec, a design or a change run on
+those two: plan-reviewer, fresh-reader, goal-red-team and the thermonuclear reviewers on `@review`,
+and spec-reviewer and design-outsider on `@oracle`.
+So the work is read on another vendor's model than the one that wrote it.
+This is the example's default, not a rule:
+Legion refuses no review by the writer's vendor.
+
+### One provider
+
+An installation whose one provider is Anthropic runs as well. The steps below keep the roles that
+write on Claude and remove OpenAI, so they do not fit an installation whose one provider is OpenAI.
+In the operator's own copies:
+
+- set `review` and `oracle` under `modelRoles` in `overlay.yml` to models of that provider (on
+  Anthropic, for example, `anthropic/claude-opus-5:high`), take `openai/gpt-6.1-sol` out of
+  `enabledModels`, and add `openai` to `disabledProviders`, so no session reaches OpenAI;
+- remove the `openai` provider from `models.yml` (or `models-key-file.yml`), so `apply.sh` has no
+  `${OPENAI_MODEL_BASE_URL}` to refuse; on the key-file route, leave `OPENAI_API_KEY` out of
+  `provider_keys`.
+
+The daemon's image probe then holds `review` and `oracle` to that provider's models, each with a key
+that works, as it holds every role the task agents name.
 
 ## Signing in as the Legion machine user
 
@@ -140,15 +176,17 @@ Every value is the operator's, passed as flags in their own `models.yml`:
 The service-account token is the projected token `pod.yml` already mounts at
 `/var/run/operator/token`, with the operator's dedicated sign-in audience in place of
 `${MODEL_TOKEN_AUDIENCE}`; `legion config check` refuses that placeholder unfilled, and the
-pods' `${POD_SERVICE_ACCOUNT}` the same way. Set `X-Api-Key` to the same command.
+pods' `${POD_SERVICE_ACCOUNT}` the same way. Set each provider's `apiKey`, and anthropic's
+`X-Api-Key`, to the same command.
 
 ## How the pieces compose
 
 `runtime.kubernetes.pod` delivers **files and variables**; `provider_keys` delivers **variables from
 a Secret**, and they meet nowhere:
 
-- The route's credential is a **file**, which `models.yml`'s key command reads. It needs no
-  `provider_keys` entry, and using one would put the key in the agent's environment for no gain.
+- The route's credential is a **file**, which each provider's key command in `models.yml` reads. It
+  needs no `provider_keys` entry, and using one would put the key in the agent's environment for no
+  gain.
 - `provider_keys` names variables Oh My Pi or the extension reads that must come from the providers
   Secret. The shim exports each into the Oh My Pi child's environment only, after the pod's own
   variables, so a `provider_keys` name that collides with one of `pod.env` is refused at config load.

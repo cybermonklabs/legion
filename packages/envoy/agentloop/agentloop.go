@@ -402,6 +402,14 @@ type Result struct {
 	// Detail says what happened, for a log rather than for a wire.
 	Fault  Fault
 	Detail string
+	// Status is the HTTP error status, a 4xx or a 5xx, that the provider answered the final
+	// attempt of the run's last model call with, where the run ended on FaultProviderError for
+	// that answer: the status the one retry did not clear (doc.go, "The retry"). It is a number
+	// and nothing of the provider's body or the endpoint's URL, so a caller may show it where it
+	// shows no Detail. It is zero on every other result: a final attempt that got no answer (a
+	// transport error), one the provider answered with a success whose stream then broke or
+	// carried an error, and every other fault.
+	Status int
 }
 
 // Fault is why a run ended short of an answer. A caller that publishes a reason of its own maps

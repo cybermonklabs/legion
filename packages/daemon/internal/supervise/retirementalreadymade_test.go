@@ -17,61 +17,206 @@ import (
 // event was dropped by supervisor.decisionFailed in internal/daemon: the claim stopped deciding
 // anything at all, for good, and only a daemon restart moved it.
 //
-// Read as the retirement the store has already made, it moves memory to match the row, marks the
-// claim write owed — the same transaction rolled it back with the delete, so what the row holds
-// of the claim is older than what this retirement wrote — and lets the decision go on.
+// The row holds the claim written by that transaction. Later claim changes remain owed.
 func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing.T) {
-	h, counted := newCountedHarness(t)
+	h := newHarness(t)
 	h.reach(StateWorking)
 	delivery := h.pending().ID
 
 	// The store has committed the retirement and the daemon never read the answer: the row holds
 	// no such delivery, and memory still holds it.
 	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State = StateIdle
+	h.store.claims[testToken] = row
 	delete(h.store.deliveries, testToken)
 	h.store.mu.Unlock()
 
-	// The turn ends, and the settle behind it retires the task the turn ran.
-	h.must(StreamTurnEnd{Claim: testToken})
+	// A retry of that retirement meets the missing delivery before making another claim write.
+	h.m.mu.Lock()
+	h.m.claim.State = StateIdle
+	err := h.m.retirePending(h.ctx)
+	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatalf("read the committed retirement: %v", err)
+	}
 
 	h.wantState(StateIdle)
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("pending = %+v, want %s gone: the store holds no such delivery, so memory holds none either", p, delivery)
 	}
 	if h.m.owedWrite == nil {
-		t.Fatal("the retirement the store had already made left no claim write owed")
-	}
-	if owed := h.records.of(owedWriteLine); len(owed) != 1 {
-		t.Fatalf("the owed write is logged %d times, want once", len(owed))
-	} else if store, ok := owed[0].attr("store"); !ok || store.String() != "RetireDelivery" {
-		t.Fatalf("the owed line names the store method %v, want the retirement whose transaction rolled the claim write back", store)
+		t.Fatal("the later claim write was not left owed")
 	}
 	if lines := h.logs.lines("the store holds no such delivery", delivery); len(lines) != 1 {
 		t.Fatalf("the refusal is logged %d times, want once: %v", len(lines), lines)
 	}
-
-	// The claim's next decision reaches the machine rather than being dropped at its head, and
-	// the repair makes the claim write that retirement's transaction rolled back.
-	attempted := counted.mark()
 	h.observe(runtime.Alive)
-
-	if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim"}) {
-		t.Fatalf("the repairing decision asked for %v, want the one owed claim write: nothing is left to retire", asked)
-	}
-	if h.m.owedWrite != nil {
-		t.Fatal("the write is still owed after the repair made it")
-	}
 	stored := h.store.load(testToken)
 	if stored.State != StateIdle {
-		t.Fatalf("the repaired row reads %s, want idle", stored.State)
+		t.Fatalf("the committed row reads %s, want idle", stored.State)
 	}
 	if stored.Pending != nil {
-		t.Fatalf("the stored claim holds %+v, want no delivery: the store retired it before the answer was lost", stored.Pending)
+		t.Fatalf("the stored claim holds %+v, want no delivery", stored.Pending)
 	}
 
 	// And the claim goes on deciding: the next event reaches the transition table.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantState(StateWorking)
+}
+
+// An ordinary claim write must preserve the completion the committed retirement wrote.
+func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
+	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State = StateIdle
+	row.CompletedPhase = want
+	h.store.claims[testToken] = row
+	delete(h.store.deliveries, testToken)
+	h.store.mu.Unlock()
+
+	h.m.mu.Lock()
+	err := h.m.retirePending(h.ctx)
+	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatalf("read the committed retirement: %v", err)
+	}
+	h.observe(runtime.Alive)
+	if got := h.store.load(testToken).CompletedPhase; got != want {
+		t.Fatalf("the stored completion after a committed retirement is %+v, want %+v", got, want)
+	}
+}
+
+// A retirement whose reply was lost is marked owed. Its retry preserves the completion.
+func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want the lost answer", err)
+	}
+	h.store.fail("RetireDelivery", nil)
+	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
+	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State, row.CompletedPhase = StateIdle, want
+	h.store.claims[testToken] = row
+	delete(h.store.deliveries, testToken)
+	h.store.mu.Unlock()
+	h.observe(runtime.Alive)
+	if got := h.store.load(testToken).CompletedPhase; got != want {
+		t.Fatalf("the stored completion after repairing the retirement is %+v, want %+v", got, want)
+	}
+}
+
+// A cut retirement can have committed while another owed claim write holds its actions.
+func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := h.withSecrets()
+	h.reach(StateWorking)
+	pending := h.pending()
+	loc := h.locator()
+	h.store.mu.Lock()
+	delete(h.store.deliveries, h.token)
+	h.store.mu.Unlock()
+	h.m.mu.Lock()
+	h.m.claim.Pending = nil
+	h.m.owedWrite = &owedClaimWrite{
+		retire: pending.ID,
+		after: afterRecord{
+			stops:  []processStop{{loc: &loc}},
+			revoke: []Enrollment{{ID: "owed-enrollment"}},
+		},
+	}
+	h.m.mu.Unlock()
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantCalls("Suspend", 1)
+	if got := broker.revocations(); !slices.Equal(got, []string{"owed-enrollment"}) {
+		t.Fatalf("revocations = %v, want the owed enrollment revoked", got)
+	}
+	h.wantState(StateIdle)
+}
+
+// A pause stop can be owed beside a retirement. It must not write an older completion over the
+// retirement that committed while its answer was lost.
+func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
+		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
+	h.must(StreamTurnStart{Claim: h.token})
+	delivery := h.promptInTurn()
+	if delivery == "" {
+		t.Fatal("the assignment prompt is not outstanding")
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want a lost answer", err)
+	}
+	h.store.fail("RetireDelivery", nil)
+	stops := &stopTransaction{store: h.store}
+	h.m.mu.Lock()
+	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
+		h.m.mu.Unlock()
+		t.Fatal("the failed retirement left no retirement owed")
+	}
+	want := h.m.owedWrite.completion
+	if want.Session == "" {
+		h.m.mu.Unlock()
+		t.Fatal("the failed retirement has no completion to commit")
+	}
+	h.m.deps.PauseStopped = stops.PauseStopped
+	h.m.owedWrite.stops = []PauseStop{{Pause: 7}}
+	h.m.mu.Unlock()
+	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State, row.CompletedPhase = StateIdle, want
+	h.store.claims[testToken] = row
+	delete(h.store.deliveries, testToken)
+	h.store.mu.Unlock()
+	h.observe(runtime.Alive)
+	if got := h.store.load(testToken).CompletedPhase; got != want {
+		t.Fatalf("the pause repair overwrote the committed completion %+v with %+v", want, got)
+	}
+	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
+}
+
+// A pause repair does not own completion fields even when the owed retirement had no new
+// completion evidence of its own. Another committed write's evidence stays in the row.
+func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.store.fail("RetireDelivery", errBoom)
+	if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, errBoom) {
+		t.Fatalf("the first retirement returned %v, want a lost answer", err)
+	}
+	h.store.fail("RetireDelivery", nil)
+	stops := &stopTransaction{store: h.store}
+	h.m.mu.Lock()
+	if h.m.owedWrite == nil || h.m.owedWrite.retire == "" {
+		h.m.mu.Unlock()
+		t.Fatal("the failed retirement left no retirement owed")
+	}
+	h.m.deps.PauseStopped = stops.PauseStopped
+	h.m.owedWrite.stops = []PauseStop{{Pause: 7}}
+	h.m.mu.Unlock()
+	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
+	h.store.mu.Lock()
+	row := h.store.claims[testToken]
+	row.State, row.CompletedPhase = StateIdle, want
+	h.store.claims[testToken] = row
+	delete(h.store.deliveries, testToken)
+	h.store.mu.Unlock()
+	h.observe(runtime.Alive)
+	if got := h.store.load(testToken).CompletedPhase; got != want {
+		t.Fatalf("the pause repair overwrote the stored completion %+v with %+v", want, got)
+	}
+	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
 }
 
 // The store's other refusal of a delete that removed no row is no retirement already made, and

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -106,7 +107,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	t.Helper()
 	// Each launcher's private directory is a numbered subdirectory of this root, and the unix
 	// socket of a generation's session database proxy is `<dir>/g<n>/.s.PGSQL.5432`. A unix
-	// socket path is bounded at 107 bytes (docs/testing.md), so the root comes from testtmp.Dir,
+	// socket path is bounded (docs/testing.md), so the root comes from testtmp.Dir,
 	// told the longest path a launcher builds under it: a counter, the generation directory and
 	// the session socket's name, written with the constants production uses. The helper measures
 	// the root it made against that path and takes a shorter base where the machine's own
@@ -210,7 +211,7 @@ func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
 			continue
 		}
 		rendered := ghconfig.Rendered{Hosts: string(hosts), Config: string(data[sandbox.GitHubConfigKey(dir)])}
-		if _, err := ghconfig.Write(filepath.Join(root, filepath.FromSlash(dir)), rendered); err != nil {
+		if _, err := ghconfig.Write(filepath.Join(root, filepath.FromSlash(dir)), rendered, paneuser.Modes{}); err != nil {
 			p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
 			return
 		}

@@ -374,6 +374,11 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	if !ok {
 		return
 	}
+	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
+	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
+	// the upload warned of one that holds a lone carriage return before it trimmed the name
+	// (warnOfALoneCR).
+	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return
@@ -420,16 +425,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 		}
 	}
 	input.contentType = storedType
-	// Whether the credential is a person's, for the check of who writes an issue's spec or
-	// Verification document (refuseSpecWriter), read before storeArtifact opens its transaction.
-	// Every upload to an issue reads it, a file's too: a file named verification.md takes the slug
-	// that reads as the issue's Verification document (documentPlays). An upload to a project or to
-	// a session reads nothing for it.
-	writer := specWriter{actor: actor}
-	if target.IssueKey != nil {
-		writer = s.specWriterOf(r, actor)
-	}
-	s.storeArtifact(w, r, input, writer, kind, target, answer)
+	s.storeArtifact(w, r, input, actor, kind, target, answer)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
@@ -457,6 +453,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
+	warnOfALoneCR(r, "name", body.Name)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -572,7 +569,9 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 	if !read {
 		return artifactUploadInput{}, false
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
+	sentName := r.FormValue("name")
+	warnOfALoneCR(r, "name", sentName)
+	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
 		if err == nil {
@@ -820,18 +819,16 @@ func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
 	input artifactUploadInput,
-	writer specWriter,
+	actor model.Actor,
 	kind string,
 	target artifactTarget,
 	answer uploadAnswer,
 ) {
-	actor := writer.actor
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
 	// A file's object is written before the transaction opens, once the refusals the transaction
-	// would make, the check of who writes the issue's Verification document among them, have been
-	// made (putUploadedFile, artifact_files.go).
-	if !s.putUploadedFile(w, r, writer, kind, sha, input, target) {
+	// would make have been made (putUploadedFile, artifact_files.go).
+	if !s.putUploadedFile(w, r, kind, sha, input, target) {
 		return
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
@@ -907,8 +904,8 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, nil, slug); err != nil {
-			s.writeHandlerError(w, r, err)
+		if refusal := fileUnderRoleNameRefusal(target, kind, input.name, nil, slug); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
 			return
 		}
 		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
@@ -934,8 +931,8 @@ func (s *server) storeArtifact(
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	} else if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, &artifact, ""); err != nil {
-		s.writeHandlerError(w, r, err)
+	} else if refusal := fileUnderRoleNameRefusal(target, kind, input.name, &artifact, ""); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	} else if artifact.Retired {
 		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), tx, artifact, input.name))
@@ -987,19 +984,6 @@ func (s *server) storeArtifact(
 				return
 			}
 			artifact.Role = *role
-		}
-	}
-	// The check of who writes an issue's spec or Verification document, on the row as this upload
-	// leaves it - a new one with the role its slug gave it, an older one with its role repaired -
-	// before the first document call, so an upload that would change nothing is refused too. It
-	// judges a file as well as a document: a file row whose slug is verification-md, which takes no
-	// role, is the issue's Verification document by that slug (specWriterDocumentName). Where a
-	// file store holds files, the same check answered a file first, before its object was written
-	// (refuseUploadBeforeItsObject); this one decides, under the owner's lock.
-	if target.IssueKey != nil {
-		if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
 		}
 	}
 	// A project artifact's owner is the artifact itself, and until here this transaction has not
@@ -1862,7 +1846,8 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	if !ok {
 		return
 	}
-	summary := strings.TrimSpace(input.Summary)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 	if summary == "" {
 		writeError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
@@ -1871,8 +1856,6 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Read before the transaction opens (specWriterOf), for the check below.
-	writer := s.specWriterOf(r, actor)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1892,12 +1875,6 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	}
 	if artifact.Kind != "doc" {
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	// The check of who writes an issue's spec or Verification document, under the owner's lock and
-	// before the document call, so a named version that would change nothing is refused too.
-	if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -2092,12 +2069,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		release = sync.OnceFunc(acquired)
 		defer release()
 	}
-	// Read before the transaction opens (specWriterOf), for the check below, and only for a document
-	// the check holds: the check passes every other document without reading the writer.
-	writer := specWriter{actor: actor}
-	if _, held := specWriterDocumentName(artifact); held {
-		writer = s.specWriterOf(r, actor)
-	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2117,12 +2088,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The check of who writes an issue's spec or Verification document, under the owner's lock and
-	// before ApplyOps, so an edit that would change nothing is refused too.
-	if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	if personScoped {
@@ -2138,7 +2103,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// A batch that left the document as it was names no version, however deliberate its summary,
 	// so edits that change nothing never pile up byte-identical versions.
 	if edit.Changed {
-		summary := strings.TrimSpace(input.Summary)
+		// Stored with line feeds alone, as a named version's summary is (nameVersion).
+		summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 		if summary != "" {
 			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {
@@ -2230,9 +2196,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
 	// code and containers, which a caller's own reading of that markdown would only approximate.
+	// Resolve the live caller inside the checks' shared allowance. callerViewer preserves the
+	// access-log identity and returns the original caller-resolution error.
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+			func(ctx context.Context) (model.Viewer, error) { return s.callerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
@@ -3119,9 +3088,9 @@ func createRoleNameRefusal(name, slug, role string) error {
 // it by its slug while holding no text either of them reads. A project's or a session's artifact
 // plays no role (documentPlays), and a slug the owner already holds mints another (plan-md-2),
 // which plays none either, so both answer nil, as a document upload does.
-// The places that refuse an upload ask it, behind the writer check (refuseFileUnderRoleName),
-// before they compare kinds (refuseUploadBeforeItsObject, storeArtifact), so a file under the name
-// of a role document that is already a document reads this refusal and not ARTIFACT_KIND_MISMATCH.
+// The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
+// storeArtifact), so a file under the name of a role document that is already a document reads
+// this refusal and not ARTIFACT_KIND_MISMATCH.
 func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil
@@ -3146,28 +3115,6 @@ func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *m
 	return errorf(apicode.ArtifactRoleName,
 		"%q names the issue's %s document (%s), which holds Markdown: upload it as text/markdown (save it as %s and send it with dispatch artifact --name %s --path %s: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name",
 		name, role, slug, document, document, document)
-}
-
-// refuseFileUnderRoleName is fileUnderRoleNameRefusal behind the check of who writes an issue's
-// spec or Verification document (refuseSpecWriterOfDocument): where the rule refuses the file, the
-// check judges first the row the upload would write, found or the new row minted gives it, so a
-// writer the check refuses that document is told who may write it rather than how to send it as
-// Markdown, as it is for the Markdown upload of the same name. Every other upload passes, and the
-// check of the row as the upload leaves it decides it later (storeArtifact). q is the upload's
-// transaction, or the pool before a file's object is written (refuseUploadBeforeItsObject).
-func refuseFileUnderRoleName(ctx context.Context, q queryer, writer specWriter, target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
-	refusal := fileUnderRoleNameRefusal(target, kind, name, found, minted)
-	if refusal == nil {
-		return nil
-	}
-	row := model.Artifact{IssueKey: target.IssueKey, Slug: minted, Name: name, Kind: kind}
-	if found != nil {
-		row = *found
-	}
-	if err := refuseSpecWriterOfDocument(ctx, q, writer, row); err != nil {
-		return err
-	}
-	return refusal
 }
 
 // newArtifactNameRefusal is the 400 refusing a new artifact's name past maxNewArtifactKeyBytes,

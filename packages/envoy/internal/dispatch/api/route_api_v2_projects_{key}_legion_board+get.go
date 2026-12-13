@@ -35,8 +35,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each card gives its issue key, title, priority, resolved_priority (its own priority, else that of the nearest ancestor with a priority), " +
 			"priority_from (the key of that ancestor, or null for its own priority), phase, phase start time, slot, and roles now in a turn. " +
 			"slot_use is working, between_turns, held_children, held_person, or held_idle. It is null for an issue without its own slot. " +
-			"The card gives blockers and what the issue waits on from a person. waiting identifies ready, slot, blocked, or person, with the time since " +
-			"waiting began and the blocking issues. For a parent in awaiting_children, blocked_by lists the open " +
+			"The card gives blockers, under blocked_by and needs, each the same list, and what the issue waits on from a person. " +
+			"waiting identifies ready, slot, blocked, or person, with the time since waiting began and the blocking issues, under " +
+			"blocked_by and needs too. For a parent in awaiting_children, blocked_by and needs list the open " +
 			"children named by the daemon, not blocker links. The card gives waiting_place, the tree root, and " +
 			"children, the number of unstarted descendants without their own card for which this is the nearest ancestor card. " +
 			"The Legion package defines these rules and the waiting line in SlotUse, CardWaiting, and WaitingLine. The facts consumer uses the same rules. " +

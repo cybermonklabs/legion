@@ -164,11 +164,13 @@ func TestALastHeldLinkIsGivenOnlyToAReaderWhoMayReadThatVersion(t *testing.T) {
 			if hidden.Header().Get("ETag") == authorized.Header().Get("ETag") {
 				t.Error("authorized and hidden history share an ETag")
 			}
-			for _, suffix := range []string{"", "@v1"} {
-				request := rig.caller.presenting(t, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(reference+suffix), scopedToken, nil)
-				request.Header.Set(referenceHistoryHeader, "1")
-				if response := rig.serve(request); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "Secret historical words") {
-					t.Errorf("unreadable navigation: status=%d body=%s", response.Code, response.Body.String())
+			for _, path := range []string{"/api/v1/references", "/api/v2/references"} {
+				for _, suffix := range []string{"", "@v1"} {
+					request := rig.caller.presenting(t, http.MethodGet, path+"?to="+url.QueryEscape(reference+suffix), scopedToken, nil)
+					request.Header.Set(referenceHistoryHeader, "1")
+					if response := rig.serve(request); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "Secret historical words") {
+						t.Errorf("unreadable navigation at %s: status=%d body=%s", path, response.Code, response.Body.String())
+					}
 				}
 			}
 		}
@@ -216,6 +218,97 @@ func TestALastHeldLinkIsGivenOnlyToAReaderWhoMayReadThatVersion(t *testing.T) {
 			requireReferenceHistoryVary(t, unchanged)
 		}
 	})
+}
+
+func TestReferenceHistoryUsesTheCredentialOfTheEffectiveReader(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	issue, reference, held := deletedHistorySpec(t, handler, database)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+		Kind: "block", ID: issue.Key + "/spec#ship_it", Supertag: "block", State: graphstore.StateGone,
+		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice", Proven: true}, SourceEvent: graphstore.NoEvent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pinned := reference + "@v" + strconv.Itoa(held)
+	for _, reader := range []struct {
+		name, login string
+		actor       model.Actor
+		readable    bool
+	}{
+		{"the selected author instead of the browser reader", "bob",
+			model.Actor{Kind: "user", ID: "alice", Credential: personCredential, Proven: true}, true},
+		{"the selected session of the author", "bob",
+			model.Actor{Kind: "session", ID: "history-author", Owner: new("alice"), Proven: true,
+				Credential: &model.Credential{Session: "history-author", Projects: []string{"HIST"}}}, true},
+		{"a selected reader instead of the browser author", "alice",
+			model.Actor{Kind: "user", ID: "bob", Credential: personCredential, Proven: true}, false},
+		{"a selected session of nobody", "alice",
+			model.Actor{Kind: "session", ID: "history-reader", Proven: true,
+				Credential: &model.Credential{Session: "history-reader", Projects: []string{"HIST"}}}, false},
+		{"the selected shared credential", "alice", model.Actor{Credential: scopelessCredential}, false},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			read := func(target, etag string) *httptest.ResponseRecorder {
+				t.Helper()
+				request := httptest.NewRequest(http.MethodGet, target, nil)
+				request.Header.Set("X-Dispatch-User", reader.login)
+				request.Header.Set(referenceHistoryHeader, "1")
+				request.Header.Set(displayTreesHeader, "1")
+				if etag != "" {
+					request.Header.Set("If-None-Match", etag)
+				}
+				selected := resolvedCaller{actor: reader.actor, human: reader.actor.Kind == "user"}
+				request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, selected))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
+			}
+			for _, route := range referenceTargetsRoutes {
+				response := read(route.target(reference), "")
+				targets := historyTargets(t, route, response)
+				if len(targets) != 1 {
+					t.Fatalf("%s answered %d targets, want one", route.path, len(targets))
+				}
+				lastHeld := ""
+				if reader.readable {
+					lastHeld = pinned
+				}
+				requireGoneHistoryTarget(t, targets[0], reference, lastHeld)
+				tag := listETagOf(t, response, route.path)
+				unchanged := read(route.target(reference), tag)
+				requireNotModified(t, unchanged, tag, route.path+" selected reader")
+				requireReferenceHistoryVary(t, unchanged)
+			}
+			for _, path := range []string{"/api/v1/references", "/api/v2/references"} {
+				for _, address := range []string{reference, pinned} {
+					response := read(path+"?to="+url.QueryEscape(address), "")
+					if !reader.readable {
+						if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "Ship it") {
+							t.Errorf("%s at %s: status=%d body=%s, want 404 without the author's text", path, address, response.Code, response.Body.String())
+						}
+						continue
+					}
+					if response.Code != http.StatusOK {
+						t.Fatalf("%s at %s: status=%d body=%s", path, address, response.Code, response.Body.String())
+					}
+					node := decodeBody[model.GraphReferences](t, response).Node
+					if node.Pin == nil || node.Pin.Ref != pinned || node.Pin.Version != held || node.Pin.Text != shipIt("Ship it now.") || node.Pin.State != "removed" {
+						t.Errorf("%s at %s: pin=%#v, want the selected author's version %d", path, address, node.Pin, held)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestAnAddressOfADeletedNodeOpensTheVersionThatLastHeldIt(t *testing.T) {

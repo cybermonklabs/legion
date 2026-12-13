@@ -149,6 +149,49 @@ test("the key holds every address the read asked for, without repeats and sorted
   expect(queryKey[1]).toEqual([...new Set(refs)].sort());
 });
 
+test.each([false, true])(
+  "a cached answer with history=%s cannot satisfy the other mode",
+  async (cachedHistory) => {
+    const ref = "dispatch://CORE-1/spec#b-p1";
+    const plain = {
+      targets: [{ gone: true, kind: "block", name: "", ref }],
+    };
+    const withHistory = {
+      targets: [
+        {
+          gone: true,
+          kind: "block",
+          last_held: "dispatch://CORE-1/spec#b-p1@v2",
+          name: "",
+          ref,
+        },
+      ],
+    };
+    const cachedKey = cachedHistory
+      ? referenceTargetsQuery([ref], { history: true }).queryKey
+      : ["reference-targets", [ref]];
+    const requested = cachedHistory
+      ? referenceTargetsQuery([ref])
+      : referenceTargetsQuery([ref], { history: true });
+    const read = spyOn(api, "getReferenceTargets").mockResolvedValue(
+      cachedHistory ? plain : withHistory
+    );
+    const client = new QueryClient();
+    try {
+      client.setQueryData(cachedKey, cachedHistory ? withHistory : plain);
+      const answer = await client.fetchQuery({
+        ...requested,
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      expect(answer).toEqual(cachedHistory ? plain : withHistory);
+      expect(client.getQueryData(cachedKey)).toEqual(cachedHistory ? withHistory : plain);
+    } finally {
+      client.clear();
+      read.mockRestore();
+    }
+  }
+);
+
 // A page that names no reference sends no request: a read of nothing still costs one, so the
 // query is off, and even a fetch of it, which does not read `enabled`, calls the route zero times.
 test("an empty set is not read", async () => {

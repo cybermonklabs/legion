@@ -269,7 +269,8 @@ func nativeCapture(t *testing.T, root, configuration, shape string) {
 	}
 }
 
-func TestReplayCountsFixedSetupOnceAndLaterInvocations(t *testing.T) {
+func measuredBuildFixture(t *testing.T) *Replay {
+	t.Helper()
 	dir := t.TempDir()
 	nativeCapture(t, dir, "first", "cold")
 	nativeCapture(t, dir, "later", "cold")
@@ -288,16 +289,86 @@ func TestReplayCountsFixedSetupOnceAndLaterInvocations(t *testing.T) {
 	}
 	rp := buildFixture(t)
 	rp.Jobs, rp.Times, rp.Sizes, rp.Logs, rp.Changes = jobs, times, sizes, logs, costs.changes()
+	return rp
+}
+
+func TestReplayCountsFixedSetupOnceAndLaterInvocations(t *testing.T) {
+	rp := measuredBuildFixture(t)
 	res := replayResult(t, rp)
 	// changes 20 + fixed 120 (not 190) + gen .218 + later invocation 13.138
 	// (not analysis 4.184 added to it) + test .288 = 153.644 runner/wall seconds.
 	if r := res.Path(pathCold).Run(1); !near(r.Wall, 153.644) || !near(r.Runner, 153.644) || !near(r.BuildExecuted, .218) || !near(r.Executed, .288) || len(res.Missing) != 0 {
 		t.Fatalf("sequential measured invocations: %+v; missing %v", r, res.Missing)
 	}
-	delete(logs.setup, profile{archX86, "later"})
+	delete(rp.Logs.setup, profile{archX86, "later"})
 	res = replayResult(t, rp)
 	if len(res.Missing) == 0 || res.Estimate(time.Time{}, time.Time{}).Complete {
 		t.Fatal("missing later-invocation setup was treated as complete evidence")
+	}
+}
+
+func TestReplayMarksUnmappedRunsAsMissing(t *testing.T) {
+	rp := measuredBuildFixture(t)
+	complete := replayResult(t, rp)
+	if len(complete.Missing) != 0 || complete.Skipped != 0 || !complete.Estimate(time.Time{}, time.Time{}).Complete {
+		t.Fatalf("unmodified measured control is incomplete: missing %v, skipped %d", complete.Missing, complete.Skipped)
+	}
+	// Synthetic selected history adds an unknown tree, not another measurement defect.
+	unmapped := rp.Runs[0]
+	unmapped.ID, unmapped.HeadSHA = 999000, strings.Repeat("e", 40)
+	unmapped.Event, unmapped.Merged, unmapped.Mapped = eventPullRequest, false, false
+	unmapped.Base, unmapped.Tree, unmapped.Change = nil, nil, nil
+	unmapped.Start, unmapped.End = unmapped.Start.Add(time.Minute), unmapped.End.Add(time.Minute)
+	rp.Runs = append(rp.Runs, unmapped)
+	res := replayResult(t, rp)
+	if len(res.Missing) != 1 || !strings.Contains(res.Missing[0], fmt.Sprint(unmapped.ID)) || !strings.Contains(res.Missing[0], unmapped.HeadSHA) {
+		t.Errorf("missing inputs %v; want one gap naming run %d and head %s", res.Missing, unmapped.ID, unmapped.HeadSHA)
+	}
+	if res.Skipped != 1 || res.Merged != complete.Merged {
+		t.Errorf("skipped %d, merged %d; want 1 skipped and %d known merges", res.Skipped, res.Merged, complete.Merged)
+	}
+	for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
+		got, want := res.Path(p), complete.Path(p)
+		known, control := got.Run(1), want.Run(1)
+		if len(got.Runs) != 1 || known == nil {
+			t.Errorf("%s: want only known run 1, got %+v", p, got.Runs)
+		} else if known.Longest != control.Longest ||
+			!near(known.Wall, control.Wall) || !near(known.Runner, control.Runner) ||
+			!near(known.TestSeconds, control.TestSeconds) || !near(known.Executed, control.Executed) ||
+			!near(known.RanAgain, control.RanAgain) || !near(known.BuildExecuted, control.BuildExecuted) ||
+			!near(known.BuildRepeatedPR, control.BuildRepeatedPR) {
+			t.Errorf("%s: known run schedule changed: got %+v; control %+v", p, known, control)
+		}
+		if len(got.Executed) != len(want.Executed) {
+			t.Errorf("%s: %d configured targets, want %d", p, len(got.Executed), len(want.Executed))
+		} else {
+			for i, seconds := range want.Executed {
+				if !near(got.Executed[i], seconds) {
+					t.Errorf("%s: target %d executed %v seconds, want %v", p, i, got.Executed[i], seconds)
+				}
+			}
+		}
+		if got.Cost != want.Cost {
+			t.Errorf("%s: cache request/byte/object counts changed: got %+v; control %+v", p, got.Cost, want.Cost)
+		}
+		if len(got.Jobs) != len(want.Jobs) {
+			t.Errorf("%s: %d costed jobs, want %d", p, len(got.Jobs), len(want.Jobs))
+		}
+		for name, cost := range want.Jobs {
+			if job, ok := got.Jobs[name]; !ok || *job != *cost {
+				t.Errorf("%s: job %s cache counts changed: got %+v; control %+v", p, name, job, cost)
+			}
+		}
+		if !got.Since.Equal(want.Since) || !got.Until.Equal(want.Until) ||
+			!near(got.Storage.ByteHours, want.Storage.ByteHours) || !near(got.Storage.GBMonths, want.Storage.GBMonths) ||
+			got.Storage.Objects != want.Storage.Objects || got.Storage.Expired != want.Storage.Expired ||
+			got.Storage.Unrecorded != want.Storage.Unrecorded || got.Storage.Unexplained != want.Storage.Unexplained ||
+			got.Storage.UnknownCopies != want.Storage.UnknownCopies || got.Storage.Conflicts != want.Storage.Conflicts {
+			t.Errorf("%s: known storage figures changed: got %+v; control %+v", p, got.Storage, want.Storage)
+		}
+	}
+	if res.Estimate(time.Time{}, time.Time{}).Complete {
+		t.Error("a selected unknown tree certified a complete cost estimate")
 	}
 }
 

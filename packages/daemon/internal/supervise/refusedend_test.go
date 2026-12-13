@@ -37,6 +37,8 @@ func (h *harness) takeWrites() { h.refuseWrites(nil) }
 // the state every row below starts from. It returns the refusal the store answered.
 func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.PgError {
 	t.Helper()
+	// This table tests refusal pacing without a simultaneous loss of background work.
+	h.reportActivity()
 	refusal := judgedRefusal()
 	before := h.store.load(h.token).State
 	h.refuseWrites(refusal)
