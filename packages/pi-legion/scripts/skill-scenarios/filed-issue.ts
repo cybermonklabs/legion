@@ -1,8 +1,9 @@
 /**
  * The issue a filing makes, as the Dispatch replay stand-in (replay-writes.ts `#fileIssue`)
  * answers `POST /api/v1/issues` with it and its later reads give it (model.Issue, IssueDetails;
- * api/issue_create.go), and the components an issue's own write chose (`chosenComponents`), which
- * a filing and an update (`#updateIssue`) both set.
+ * api/issue_create.go), and the components (`chosenComponents`) and the dependency list
+ * (`chosenDependencies`) an issue's own write chose, which a filing and an update
+ * (`#updateIssue`) both set.
  */
 import { isJson, type Json, text } from "./replay-values";
 
@@ -39,6 +40,7 @@ export function filedIssue(
     aboveComponents !== undefined && aboveComponents.mode !== "inherit"
       ? aboveComponents
       : undefined;
+  const dependencies = chosenDependencies(input) ?? [];
   return {
     advances: (Array.isArray(input.advances) ? input.advances : []).map((advance) => ({
       id: advance,
@@ -48,7 +50,7 @@ export function filedIssue(
     artifacts: [],
     assignee:
       text(input.assignee) ?? (above?.project === project ? (text(above?.assignee) ?? null) : null),
-    blocked_by: Array.isArray(input.blocked_by) ? input.blocked_by : [],
+    blocked_by: dependencies,
     children: [],
     claim: null,
     closed_at: null,
@@ -70,6 +72,7 @@ export function filedIssue(
     labels: Array.isArray(input.labels) ? input.labels : [],
     last_seen: null,
     last_seq: 1,
+    needs: dependencies,
     number: Number(key.split("-").at(-1)),
     open_asks: [],
     parent,
@@ -111,4 +114,13 @@ export function chosenComponents(input: Json): Json {
     reason: text(input.reason) ?? null,
     unknown: [],
   };
+}
+
+/** The dependency list of a decoded write (api/issue_relations.go decodeIssueWaits): needs
+ *  takes precedence, null is absent, and [] clears; undefined leaves an update unchanged.
+ *  jsonBody leaves type refusals, including blocked_by's diagnostics for identical dual members,
+ *  to the case's parser. Both response spellings use this one list. */
+export function chosenDependencies(input: Json): unknown[] | undefined {
+  const list = Array.isArray(input.needs) ? input.needs : input.blocked_by;
+  return Array.isArray(list) ? list : undefined;
 }
