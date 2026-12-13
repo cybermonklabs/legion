@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -211,24 +209,22 @@ func TestCIVerificationWithoutReaderStillAuthorizesBeforeFailing(t *testing.T) {
 	}
 }
 
-func TestCIVerificationUsesEffectiveRenamedIssueRepository(t *testing.T) {
+func TestCIVerificationUsesTheIssuesNearestRepository(t *testing.T) {
 	t.Parallel()
-	renames := refs.NewRenames([]store.RepoRename{{From: "old/widgets", To: "acme/widgets"}})
-	rig := newCIVerificationRig(t, testServerOptions{renames: renames})
+	rig := newCIVerificationRig(t, testServerOptions{})
 	head := ciVerificationHead()
 	rig.put(t, head)
 	parent := rig.privateProjectRig.issue(t, brokerTestProject, "A repository ancestor", map[string]any{"repo": "acme/widgets"})
 	child := rig.privateProjectRig.issue(t, brokerTestProject, "An inherited CI repository", map[string]any{"parent": parent})
-	seedExec(t, rig.database, "a repository stored before its rename", `update issues set repo = 'old/widgets' where key = $1`, parent)
 	setDefaultRepository(t, rig.handler, brokerTestProject, "acme/other")
 	for _, version := range []string{"v1", "v2"} {
 		requireCIStamp(t, rig.read(t, version, child, head), "18446744073709551615", "9007199254740993")
 		before := rig.reader.calls.Load()
-		old := head
-		old.Owner = "old"
-		requireCIFailedRead(t, rig.read(t, version, child, old), http.StatusNotFound, "NOT_FOUND")
+		projectDefault := head
+		projectDefault.Repo = "other"
+		requireCIFailedRead(t, rig.read(t, version, child, projectDefault), http.StatusNotFound, "NOT_FOUND")
 		if rig.reader.calls.Load() != before {
-			t.Fatalf("%s read CI under the repository's old name", version)
+			t.Fatalf("%s read CI under the project's default in place of the issue's nearest repository", version)
 		}
 	}
 }

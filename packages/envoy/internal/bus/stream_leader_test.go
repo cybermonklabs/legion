@@ -115,6 +115,20 @@ func hasLeader(t *testing.T, ctx context.Context, js nats.JetStreamContext, stre
 	return info.Cluster != nil && info.Cluster.Leader != ""
 }
 
+// raiseAsAnotherProgram raises bucket to three copies as another program's keeper does: the read
+// of its stream (readBucketStream), then the update that raises it (raiseStream); both calls run
+// within ctx, the row's deadline.
+func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamContext, bucket string) {
+	t.Helper()
+	info, err := readBucketStream(ctx, slog.Default(), js, bucket)
+	if err != nil {
+		t.Fatalf("another program's read of %s: %v", bucket, err)
+	}
+	if _, err := raiseStream(ctx, slog.Default(), js, info, 3); err != nil {
+		t.Fatalf("another program's raise: %v", err)
+	}
+}
+
 // rowRead reads stream until a read is answered. Each read takes a context of its own, cut to
 // RequestTimeout and to ctx, the row's deadline, and ends with it, so a read the server leaves
 // unanswered (a member answers some reads with nothing at all, sentAgain) ends before the next is
@@ -193,9 +207,7 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
-		t.Fatalf("another program's raise: %v", err)
-	}
+	raiseAsAnotherProgram(t, wait, js, bucket)
 	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("a start that finds the raised bucket: %v", err)
@@ -221,9 +233,7 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
-		t.Fatalf("another program's raise: %v", err)
-	}
+	raiseAsAnotherProgram(t, wait, js, bucket)
 	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("a start at one copy that finds the raised bucket: %v", err)

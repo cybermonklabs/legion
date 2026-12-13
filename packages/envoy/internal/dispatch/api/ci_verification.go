@@ -65,7 +65,7 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	repository, answered := s.checkIssueRepository(r.Context(), pool, query.Issue)
+	repository, answered := checkIssueRepository(r.Context(), pool, query.Issue)
 	if !answered {
 		s.writeHandlerError(w, r, errors.New("the repository of the CI verification issue could not be read"))
 		return

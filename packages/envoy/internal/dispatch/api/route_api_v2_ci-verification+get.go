@@ -14,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"issue, owner, repo, number and sha are required: a visible issue, a GitHub repository, a positive " +
 			"pull-request number and a 40-character lowercase hex head commit. The caller's current project " +
 			"visibility must include the issue, whose effective repository (its own, its nearest ancestor's or " +
-			"its project's default, under repository renames) must match owner/repo before any CI record is read. " +
+			"its project's default) must match owner/repo before any CI record is read. " +
 			"The match ignores case; the record is read under owner/repo as written, since record keys keep " +
 			"GitHub's spelling, so another casing of the name answers 404. " +
 			"The response contains only verified_rev, the stored uint64 verification-request revision as an exact " +
