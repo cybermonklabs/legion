@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -157,8 +158,8 @@ func requireRouteClosed(t *testing.T, healthy *listenerDeps, webhooks http.Handl
 // A listener with the GitHub webhook route opens the CI evidence bucket by name and never makes it,
 // and takes in no delivery on that route until the bucket is there, granted, and holds the
 // settings that decide how the store behaves (cistore.EvidenceBucketConfig, EvidenceBucketReady).
-// An absent bucket, a lookup the listener's grant refuses (natsgrant.WebhookListener holds no
-// operation of KV_envoy_ci_evidence) and a bucket that differs from its row in one such setting each
+// An absent bucket, a lookup the listener's grant refuses (natsgrant.WebhookListener less its
+// evidence entries, withoutEvidenceAccess) and a bucket that differs from its row in one such setting each
 // leave the start going, with no exit, its GitHub route answering the closed gate's 503 while the
 // Slack route serves, the reason logged at ERROR and named by /healthz, which answers 200
 // degraded. So the row's settings can make no store anywhere: a listener only reads them. Each row
@@ -196,7 +197,7 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 		t.Parallel()
 		listenerSeed, listenerPublic := testnats.User(t)
 		adminSeed, adminPublic := testnats.User(t)
-		grant := natsgrant.WebhookListener("ci-evidence-grant")
+		grant := withoutEvidenceAccess(natsgrant.WebhookListener("ci-evidence-grant"))
 		_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 			testnats.StaticUser{NKey: listenerPublic, Publish: grant.Publish, Subscribe: grant.Subscribe},
 			testnats.StaticUser{NKey: adminPublic, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -379,6 +380,18 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 			return "", true
 		})
 	})
+}
+
+// withoutEvidenceAccess is grant with each entry that reaches the CI evidence bucket taken out: a
+// call or subject naming envoy_ci_evidence or its stream, and the fold's reply prefix. The missing
+// grant is planted here, so the case keeps refusing the lookup once the grant itself holds them.
+func withoutEvidenceAccess(grant natsgrant.Permissions) natsgrant.Permissions {
+	evidence := func(entry string) bool {
+		return strings.Contains(entry, cievidence.EvidenceBucketName) || strings.HasPrefix(entry, natsgrant.ListenerCIEvidenceInbox)
+	}
+	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), evidence)
+	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), evidence)
+	return grant
 }
 
 // The revision loop reads the bucket's existing values through its leader lookups and watch.
