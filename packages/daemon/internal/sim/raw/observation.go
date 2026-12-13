@@ -40,12 +40,13 @@ type observedLine struct {
 
 // Repeats is where the first line of line's observation stands ("<file> line <n>") where line,
 // the line at lineNo of file, is a later line of it, which no reader may read again; it is ""
-// where line is the first line of its id or carries none. A later line has the first line's id,
+// where line is the first line of its id or carries none. A reading hands it lines in the order
+// the daemon wrote them, the earliest-written line of an observation first: collect sorts what
+// it gathered so and writes the carries and the log so. A later line has the first line's id,
 // message and meaning, whatever its own write time. The first line read again from another file,
 // at its own write time, is that same native line held by two carries, and no later line. An id
-// on two messages or two meanings is refused, and so is a later line written before the first:
-// the first line read stands for the observation only where lines are read in the order the
-// daemon wrote them. Each refusal names both lines.
+// on two messages or two meanings is refused, and so is a line written before the first line read
+// of its id, which breaks that order. Each refusal names both lines.
 func (o *Observations) Repeats(file string, lineNo int, line LogLine) (string, error) {
 	head := line.Head()
 	if head.Observation == "" {

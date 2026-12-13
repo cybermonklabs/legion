@@ -3,6 +3,7 @@ package collect
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -110,17 +111,18 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 	}
 	type kept struct {
 		at  time.Time
+		seq int
 		raw json.RawMessage
 	}
 	var lines []kept
-	err := c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, _ [sha256.Size]byte) {
-		lines = append(lines, kept{at: parsed.Head().Time, raw: bytes.Clone(line)})
+	err := c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, _ [sha256.Size]byte, seq int) {
+		lines = append(lines, kept{at: parsed.Head().Time, seq: seq, raw: bytes.Clone(line)})
 		c.lines.keep(parsed)
 	}, nil)
 	if err != nil {
 		return err
 	}
-	slices.SortStableFunc(lines, func(a, b kept) int { return a.at.Compare(b.at) })
+	slices.SortFunc(lines, func(a, b kept) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.seq, b.seq)) })
 	content := make([]json.RawMessage, 0, len(lines))
 	for _, line := range lines {
 		content = append(content, line.raw)
@@ -130,25 +132,53 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 }
 
 // eachDaemonLine hands keep each of the daemon's lines of the inputs' reach in the files an
-// operator gathered, each file held to its manifest, in the order the files give them and each
-// once, the first copy of a line standing for every other: its bytes, which keep copies to hold
-// them past the call, the line it reads as, and its identity (lineIdentity). Pre-reach gate facts
-// and slot and physical-phase state go to their separate carried files, and so do pre-reach
-// history facts; a later line of a pre-reach observation goes to none of them, which hold the
-// first line of each (raw.Observations). A nil keep gathers those alone.
+// operator gathered, each file held to its manifest, each once, the first copy of a line standing
+// for every other: its bytes, which keep copies to hold them past the call, the line it reads as,
+// its identity (lineIdentity) and its place in the gathered order. Pre-reach gate facts and slot
+// and physical-phase state go to their separate carried files, and so do pre-reach history facts.
+// A line that names an observation (raw.Observations) goes to them, or to keep, only once every
+// file is read and only where it is the earliest-written line of its observation, the gathered
+// order breaking a tie, so a repeat written after a stop reaches neither, before the reach or
+// after it, whatever the order of the files. A nil keep gathers the carried files alone.
 // audit, where set, takes each file's whole-file sha256 as the one pass over it reads it, and
 // each pre-reach line before the carries take it (a native-evidence migration's preflight).
 func (c *collection) eachDaemonLine(digests gatheredDigests,
-	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte), audit *sourceAudit,
+	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte, seq int), audit *sourceAudit,
 ) error {
 	files, err := filesOf(c.cfg.Logs, nil)
 	if err != nil {
 		return err
 	}
 	seen := map[[sha256.Size]byte]bool{}
-	var observations raw.Observations
+	var observing []heldObservation
+	seq := 0
 	c.gatheredGates = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedGatesFile)
 	c.gatheredSlots = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedSlotsFile)
+	carry := func(line []byte, parsed raw.LogLine, sum *string, historyListed bool) error {
+		if historyListed {
+			if err := c.history.keep(line, parsed, sum, c.reach); err != nil {
+				return err
+			}
+		}
+		if c.gatheredGates {
+			c.carryGate(raw.SourcedLine{Line: line}, parsed)
+		}
+		if c.gatheredSlots {
+			if err := c.carrySlots(line, parsed, sum); err != nil {
+				return err
+			}
+		}
+		return c.carryPhase(line, parsed, sum)
+	}
+	hand := func(line []byte, parsed raw.LogLine, seq int) error {
+		identity, err := lineIdentity(line)
+		if err != nil || seen[identity] {
+			return err
+		}
+		seen[identity] = true
+		keep(line, parsed, identity, seq)
+		return nil
+	}
 	for _, file := range files {
 		want, err := wantedDigest(file, digests)
 		if err != nil {
@@ -179,49 +209,29 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 			if !when.Before(c.end) {
 				return nil
 			}
-			if when.Before(c.reach) {
-				first, err := observations.Repeats(file, at, parsed)
-				if err != nil {
-					return fmt.Errorf("collect: %w", err)
-				}
-				if historyListed && first == "" {
-					if err := c.history.keep(line, parsed, &sum, c.reach); err != nil {
-						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
-					}
-				}
-				if audit != nil && audit.preReach != nil {
-					if err := audit.preReach(line, parsed, &sum); err != nil {
-						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
-					}
-				}
-				if first != "" {
-					return nil
-				}
-				if c.gatheredGates {
-					c.carryGate(raw.SourcedLine{Line: line}, parsed)
-				}
-				if c.gatheredSlots {
-					if err := c.carrySlots(line, parsed, &sum); err != nil {
-						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
-					}
-				}
-				if err := c.carryPhase(line, parsed, &sum); err != nil {
+			preReach := when.Before(c.reach)
+			if preReach && audit != nil && audit.preReach != nil {
+				if err := audit.preReach(line, parsed, &sum); err != nil {
 					return fmt.Errorf("collect: %s line %d: %w", file, at, err)
 				}
+			}
+			if !preReach && keep == nil {
 				return nil
 			}
-			if keep == nil {
+			seq++
+			if parsed.Head().Observation != "" {
+				observing = append(observing, heldObservation{file: file, at: at, seq: seq, line: bytes.Clone(line),
+					parsed: parsed, sum: &sum, historyListed: historyListed})
 				return nil
 			}
-			identity, err := lineIdentity(line)
+			if preReach {
+				err = carry(line, parsed, &sum, historyListed)
+			} else {
+				err = hand(line, parsed, seq)
+			}
 			if err != nil {
 				return fmt.Errorf("collect: %s line %d: %w", file, at, err)
 			}
-			if seen[identity] {
-				return nil
-			}
-			seen[identity] = true
-			keep(line, parsed, identity)
 			return nil
 		})
 		if err != nil {
@@ -239,7 +249,38 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 			}
 		}
 	}
+	slices.SortStableFunc(observing, func(a, b heldObservation) int { return a.parsed.Head().Time.Compare(b.parsed.Head().Time) })
+	var observations raw.Observations
+	for _, held := range observing {
+		first, err := observations.Repeats(held.file, held.at, held.parsed)
+		if err != nil {
+			return fmt.Errorf("collect: %w", err)
+		}
+		if first != "" {
+			continue
+		}
+		if held.parsed.Head().Time.Before(c.reach) {
+			err = carry(held.line, held.parsed, held.sum, held.historyListed)
+		} else {
+			err = hand(held.line, held.parsed, held.seq)
+		}
+		if err != nil {
+			return fmt.Errorf("collect: %s line %d: %w", held.file, held.at, err)
+		}
+	}
 	return nil
+}
+
+// heldObservation is a line that names an observation, held until every gathered file is read:
+// where it stands, its place in the gathered order, its bytes, the line it reads as, its file's
+// sha256 once that file is read, and whether the history carry reads that file.
+type heldObservation struct {
+	file          string
+	at, seq       int
+	line          []byte
+	parsed        raw.LogLine
+	sum           *string
+	historyListed bool
 }
 
 // keep adds what one daemon line names to the facts the lines give.

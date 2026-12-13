@@ -195,7 +195,7 @@ func (c *collection) gatherRefresh(digests gatheredDigests, daemon, launcher *so
 		return refreshRead{}, err
 	}
 	read := refreshRead{digests: digests}
-	err = c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte) {
+	err = c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte, _ int) {
 		switch at, there := index[identity]; {
 		case there:
 			logged[at].given = true
