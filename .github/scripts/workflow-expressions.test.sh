@@ -530,7 +530,7 @@ class RetainedCallerAdmission(unittest.TestCase):
                     ctx["needs"] = {"changes": {"result": "success", "outputs": prefix["outputs"]}}
                     for caller, output in callers.items():
                         self.assertEqual(prefix["outputs"][output], "true")
-                        self.assertTrue(runs(CI_DOC["jobs"][caller], Evaluator(ctx), caller))
+                        self.assertEqual(runs(CI_DOC["jobs"][caller], Evaluator(ctx), caller), event != "merge_group")
 
         for event, expected in (("pull_request", True), ("schedule", True),
                                 ("merge_group", False), ("workflow_dispatch", False)):
