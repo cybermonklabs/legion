@@ -58,6 +58,28 @@ export const REQUIRED_TEXTS = [
   { name: "quote-autolink-line-feed-reference", md: "> <https://x.y/a>&#10;\n" },
   { name: "feff-before-underscore", md: "\uFEFF_under_ Quokka words" },
   { name: "underscore-without-feff-control", md: "_under_ Quokka words" },
+  ...[
+    [
+      "bullet-sublist-sibling",
+      "* </pre>\n  * Bravo\n* Charlie\n",
+      "- </pre>\n  - Bravo\n- Charlie\n",
+    ],
+    [
+      "bullet-later-item-sublist",
+      "* Alpha\n* </pre>\n  * Bravo\n",
+      "- Alpha\n- </pre>\n  - Bravo\n",
+    ],
+    ["ordered-sublist-sibling", "1. </pre>\n   1. Bravo\n2. Charlie\n", undefined],
+    [
+      "quote-bullet-sublist",
+      "> * </pre>\n>   * Bravo\n> * Charlie\n",
+      "> - </pre>\n>   - Bravo\n> - Charlie\n",
+    ],
+    ["ordered-nested-sublist", "1. Alpha\n   1. </pre>\n      1. Bravo\n", undefined],
+  ].flatMap(([name, browser, rendered]) => [
+    { name: `closing-pre:${name}:browser`, md: browser as string },
+    ...(rendered === undefined ? [] : [{ name: `closing-pre:${name}:rendered`, md: rendered }]),
+  ]),
   { name: "quote-line-feed-reference-control", md: "> a&#10;b\n" },
   { name: "paragraph-line-feed-reference-control", md: "a&#10;b\n" },
   {

@@ -99,6 +99,12 @@ describe("the closed vocabulary", () => {
 });
 
 describe("the U+0085 boundary class", () => {
+  test("a long text node does not use one function argument per code point", () => {
+    expect(nelBoundaryRanges(paragraph(text("x".repeat(200_000))))).toEqual([]);
+    expect(
+      nelBoundaryRanges(paragraph(text(`${"x".repeat(200_000)}\u0085`), text("!Zed", "strong")))
+    ).toEqual([{ mark: "strong", isolation: "isolated" }]);
+  });
   // x, U+0085, then strong over `!Zed`: U+0085 right outside the strong's opening edge and `!`
   // right inside it.
   const marked = paragraph(text("x\u0085"), text("!Zed", "strong"), text(" y"));

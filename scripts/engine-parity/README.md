@@ -82,7 +82,7 @@ Every input is answered by that revision, not by a replacement expectation.
 | Attention-matrix projections | set `inventories` | `attention-corpus.ts` |
 | Broker extract inputs | set `inventories` | `fixtures/spec-extract.jsonl` and `required-inputs.ts`; every text also goes through the broker callers |
 | Typed-block cut controls | set `inventories` | `fixtures/block-cuts.jsonl` |
-| U+FEFF before an underscore run, with a control | set `inventories` | `required-inputs.ts` |
+| U+FEFF before an underscore run, with a control; the five closing-`pre` list spellings, as browser and rendered bytes where they differ | set `inventories` | `required-inputs.ts` |
 | Browser-writer → Go-reader refusals | set `inventories` | `fixtures/projection-read-errors.jsonl` |
 | Document-edit operations | set `operations`; `run.sh` | `OPERATIONS` in `collect-inputs.ts`; `run.sh` also applies `fixtures/html-replacement.jsonl` for the `<br>` class |
 
