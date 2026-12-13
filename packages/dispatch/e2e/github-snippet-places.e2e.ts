@@ -21,6 +21,7 @@ import {
 import {
   type BlockPlaceGroup,
   type PlaceMount,
+  ROW_TEXT_PLACES,
   SPEC_PLACE,
   visitBlockPlaces,
 } from "./markdown-table-places";
@@ -171,6 +172,33 @@ test.describe("a pinned snippet draws in every block-body place", () => {
       );
       expect(visited[0], "the spec, visited first").toBe(SPEC_PLACE);
       expect(visited.length, `places of ${group} beside the spec`).toBeGreaterThan(1);
+    });
+  }
+});
+
+test.describe("a pinned snippet draws in an ask text Dashboard's renderer draws as a block", () => {
+  for (const place of ROW_TEXT_PLACES) {
+    // SLOW(>=2s): opens the spec, then seeds an ask and opens it on the Dashboard or in Threads.
+    test(place, async ({ browser, page }, testInfo) => {
+      const pinned = await seedPlaces();
+      const visited: string[] = [];
+      await visitBlockPlaces(
+        browser,
+        page,
+        testInfo.project.name,
+        "inbox",
+        placeMarkdown(pinned),
+        async (name, scope, mount) => {
+          visited.push(name);
+          await checkPlace(name, scope, mount, pinned);
+        },
+        {
+          // The outline's page, which holds the Threads view.
+          preparePage: (outline) => watchSnippetAnswers(outline.context()),
+          rowText: place,
+        }
+      );
+      expect(visited).toEqual([SPEC_PLACE, place]);
     });
   }
 });

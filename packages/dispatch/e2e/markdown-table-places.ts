@@ -40,6 +40,8 @@ import {
   withOpenedAsk,
 } from "./api";
 import { askNow, asTester, badgeOf, keptRewrite, rewriteRule } from "./ask-card";
+import type { WaitingItem } from "./dashboard-seed";
+import { itemOf, waitingOf } from "./dashboard-support";
 import {
   connectedDot,
   documentEditor,
@@ -91,6 +93,17 @@ const AGENT = asSession(referenceSession);
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
 export const SPEC_PLACE = "spec on its own page";
+
+/** The places of the block bodies Dashboard's `rowText` draws where `markdownText` draws inline
+ *  (`READING_MOUNTS`' ` under rowText` entries). Each is a row of its own (`visitBlockPlaces`'
+ *  `rowText`), so a renderer that draws them inline fails each at its own snippet. */
+export const ROW_TEXT_PLACES = [
+  "ask-option-text (Dashboard option label)",
+  "ask-option-text (Dashboard option description)",
+  "earlier-chosen-option (Dashboard thread's earlier answer)",
+  "resolved-ask (Threads record's resolution reason)",
+] as const;
+export type RowTextPlace = (typeof ROW_TEXT_PLACES)[number];
 
 type OpenPlace = () => Promise<Locator>;
 type NamedPlace = { name: string; open: OpenPlace };
@@ -152,10 +165,16 @@ const inline = (reason: string): ReadingMount => ({ kind: "inline", reason });
 /**
  * Every mount of each rendered row of `DISPATCH_READING_SURFACES` in `web/src`: the element of the
  * renderer, a card or the projection that names the row in its `surface`, or the ask body's
- * `renderText` call that does (whose host's renderer, `markdownText`, draws the text with the
- * variant the call hands it). Each is keyed by its file under `web/src` and the top-level
+ * `renderText` call that does. Each is keyed by its file under `web/src` and the top-level
  * declaration that holds it, with `#n` in source order where that declaration holds more than one
  * mount of the row.
+ *
+ * A `renderText` call draws its text with the renderer the ask body's host hands it (R17):
+ * `markdownText` (`ask-body/ask-text.tsx`), which honors the call's `variant`, or Dashboard's
+ * `rowText` (`dashboard/row-text.tsx`), which draws every text as a block `RowText` and which
+ * `DashboardAskBody` hands the Dashboard and the Threads view. So a call that asks for an inline
+ * text has an entry for each renderer, its key ending ` under markdownText` or ` under rowText`;
+ * a call that asks for a block is a block body under either.
  */
 const READING_MOUNTS: Partial<
   Record<DispatchReadingSurface, Readonly<Record<string, ReadingMount>>>
@@ -230,8 +249,18 @@ const READING_MOUNTS: Partial<
     "features/ask-body/AskCompletionCard.tsx AskEditHistory": body("ask-edit-history"),
   },
   "ask-option-text": {
-    "features/ask-body/AskOptionRow.tsx OptionText #1": inline("OptionText's option label"),
-    "features/ask-body/AskOptionRow.tsx OptionText #2": inline("OptionText's option description"),
+    "features/ask-body/AskOptionRow.tsx OptionText #1 under markdownText": inline(
+      "OptionText's option label"
+    ),
+    "features/ask-body/AskOptionRow.tsx OptionText #1 under rowText": body(
+      "ask-option-text (Dashboard option label)"
+    ),
+    "features/ask-body/AskOptionRow.tsx OptionText #2 under markdownText": inline(
+      "OptionText's option description"
+    ),
+    "features/ask-body/AskOptionRow.tsx OptionText #2 under rowText": body(
+      "ask-option-text (Dashboard option description)"
+    ),
     "features/issue-page/NodeRow.tsx NodeOptions #1": inline(
       "NodeOptions' option label in an outline row"
     ),
@@ -299,8 +328,11 @@ const READING_MOUNTS: Partial<
     "features/activity/EventBody.tsx AskEventBody": inline(
       "AskEventBody's option a replaced answer chose, in the `was:` line"
     ),
-    "features/ask-body/AskCompletionCard.tsx AskAnswerHistory": inline(
+    "features/ask-body/AskCompletionCard.tsx AskAnswerHistory under markdownText": inline(
       "AskAnswerHistory's options an earlier answer chose, in one line"
+    ),
+    "features/ask-body/AskCompletionCard.tsx AskAnswerHistory under rowText": body(
+      "earlier-chosen-option (Dashboard thread's earlier answer)"
     ),
   },
   "event-line": {
@@ -422,8 +454,11 @@ const READING_MOUNTS: Partial<
     ),
   },
   "resolved-ask": {
-    "features/ask-body/AskCompletionCard.tsx ResolvedAsk #1": inline(
+    "features/ask-body/AskCompletionCard.tsx ResolvedAsk #1 under markdownText": inline(
       "ResolvedAsk's resolution reason, in the record's trailing line"
+    ),
+    "features/ask-body/AskCompletionCard.tsx ResolvedAsk #1 under rowText": body(
+      "resolved-ask (Threads record's resolution reason)"
     ),
     "features/ask-body/AskCompletionCard.tsx ResolvedAsk #2": body("resolved-ask"),
   },
@@ -457,7 +492,8 @@ const READING_MOUNTS: Partial<
  * that page navigates (the outline's), so a caller can route that page's requests as it routes
  * `page`'s. `everyMount` visits, beside each row's own route and its alternate host, the routes of
  * the row's other block-body mounts (`READING_MOUNTS`); the table rows, which read one table in
- * each row, leave it off. */
+ * each row, leave it off. `rowText` visits, after the spec, the one place of `ROW_TEXT_PLACES` it
+ * names and nothing else. */
 export async function visitBlockPlaces(
   browser: Browser,
   page: Page,
@@ -468,6 +504,7 @@ export async function visitBlockPlaces(
   options: {
     readonly everyMount?: boolean;
     readonly preparePage?: (page: Page) => Promise<void>;
+    readonly rowText?: RowTextPlace;
   } = {}
 ): Promise<void> {
   const markdown = blockMarkdown();
@@ -1185,6 +1222,82 @@ export async function visitBlockPlaces(
         },
       ],
     };
+    // The Dashboard lists an open ask that waits on the reader (`readersTurn`), as the asks of an
+    // issue assigned to them do, and a closed ask's thread that holds a reply to the reader they
+    // have not read (`useWaitingItems.ts`).
+    const dashboardItem = async (issueKey: string, item: WaitingItem) => {
+      await page.goto(`/issues/${issueKey}/dashboard`);
+      return itemOf(waitingOf(page.locator("#issue-dashboard-panel")), item);
+    };
+    // Each scope holds one field that carries the body, so no other field's snippet can stand in
+    // for it: the option with no description, the option whose label holds no link, the opened
+    // history, whose earlier choice the current options repeat, and the record of an ask whose
+    // question holds no link.
+    const rowTextRoutes: Record<RowTextPlace, OpenPlace> = {
+      "ask-option-text (Dashboard option label)": async () => {
+        const issue = await createIssue({
+          assignee: READER,
+          project: PROJECT,
+          title: "Release check labels",
+        });
+        const asked = await createAsk(
+          issue.key,
+          { options: [{ label: markdown }, { label: "Full checks" }], question: QUESTION },
+          AGENT
+        );
+        const item = await dashboardItem(issue.key, { id: asked.id, kind: "question" });
+        return item.locator("fieldset label").first();
+      },
+      "ask-option-text (Dashboard option description)": async () => {
+        const issue = await createIssue({
+          assignee: READER,
+          project: PROJECT,
+          title: "Release check descriptions",
+        });
+        const asked = await createAsk(
+          issue.key,
+          {
+            options: [{ description: markdown, label: "Smoke checks" }, { label: "Full checks" }],
+            question: QUESTION,
+          },
+          AGENT
+        );
+        const item = await dashboardItem(issue.key, { id: asked.id, kind: "question" });
+        return item.locator("fieldset label").first();
+      },
+      "earlier-chosen-option (Dashboard thread's earlier answer)": async () => {
+        const issue = await createIssue({ project: PROJECT, title: "Release checks answered" });
+        const asked = await createAsk(
+          issue.key,
+          { options: [{ label: markdown }, { label: "Full checks" }], question: QUESTION },
+          AGENT
+        );
+        const first = await answerAsk(asked.id, { expected_edited_at: null, selected: [markdown] });
+        if (first.answer == null) throw new Error("the first answer was not stored");
+        await answerAsk(asked.id, {
+          expected_answer_at: first.answer.at,
+          expected_edited_at: null,
+          selected: ["Full checks"],
+        });
+        await createComment(issue.key, { ask_id: asked.id, body: "The checks are ready." }, AGENT);
+        const item = await dashboardItem(issue.key, { id: asked.id, kind: "thread" });
+        const history = item.locator("details").filter({ hasText: "Show 1 earlier answer" });
+        await history.getByText("Show 1 earlier answer").click();
+        await expect(history).toHaveAttribute("open", "");
+        return history;
+      },
+      "resolved-ask (Threads record's resolution reason)": async () => {
+        const asked = await ask();
+        await resolveAsk(asked.id, { kind: "resolved", reason: markdown }, AGENT);
+        const outlinePage = await getOutlinePage();
+        await outlinePage.goto(`/issues/${key}/threads/${asked.id}`);
+        const record = outlinePage
+          .locator(`[data-thread-record="${asked.id}"]`)
+          .getByTestId(`ask-${asked.id}`);
+        await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+        return record;
+      },
+    };
     const visitPost = (place: string, open: OpenPlace) =>
       test.step(place, async () => {
         const viewport = page.viewportSize();
@@ -1202,27 +1315,37 @@ export async function visitBlockPlaces(
         }
       });
     // Each row's own route and its alternate host, which every caller visits, then the routes of
-    // the row's other block-body mounts, which a caller visits when it asks for every mount.
-    const places = DISPATCH_READING_SURFACES.flatMap(({ rendered, surface }) => {
-      const route = routes[surface];
-      if (!rendered || route === undefined) return [];
-      const more = [
-        ...(route.alternate === undefined ? [] : [{ due: true, ...route.alternate }]),
-        ...(mountRoutes[surface] ?? []).map((mount) => ({
-          due: options.everyMount === true,
-          ...mount,
-        })),
-      ];
-      return [
-        { due: true, group: route.group, name: surface, open: route.open },
-        ...more.map(({ due, name, open }) => ({
-          due,
-          group: route.group,
-          name: `${surface} (${name})`,
-          open,
-        })),
-      ];
-    });
+    // the row's other block-body mounts, which a caller visits when it asks for every mount, and
+    // the place `rowText` names.
+    const owned = options.rowText === undefined;
+    const places = [
+      ...DISPATCH_READING_SURFACES.flatMap(({ rendered, surface }) => {
+        const route = routes[surface];
+        if (!rendered || route === undefined) return [];
+        const more = [
+          ...(route.alternate === undefined ? [] : [{ due: owned, ...route.alternate }]),
+          ...(mountRoutes[surface] ?? []).map((mount) => ({
+            due: owned && options.everyMount === true,
+            ...mount,
+          })),
+        ];
+        return [
+          { due: owned, group: route.group, name: surface, open: route.open },
+          ...more.map(({ due, name, open }) => ({
+            due,
+            group: route.group,
+            name: `${surface} (${name})`,
+            open,
+          })),
+        ];
+      }),
+      ...ROW_TEXT_PLACES.map((name) => ({
+        due: options.rowText === name,
+        group: "inbox" as const,
+        name,
+        open: rowTextRoutes[name],
+      })),
+    ];
     const visited = new Set<string>();
     for (const place of places) {
       if (place.group !== group || !place.due) continue;
