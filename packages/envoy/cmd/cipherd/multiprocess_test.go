@@ -929,9 +929,9 @@ func TestTwoBrokers(t *testing.T) {
 		}
 	})
 
-	// The fan-out spends no rate-limit token on the pod it reaches. Every reread takes the
-	// policy's writer lock for one store read, so the public route is capped broker-wide as well
-	// as per address. Each pod divides its store's whole fleet budget by the pods it counts
+	// The fan-out spends no rate-limit token on the pod it reaches. Each accepted reread
+	// costs independent store reads on every pod, so the public route is capped broker-wide
+	// as well as per address. Each pod divides its store's whole fleet budget by the pods it counts
 	// (api.RereadOverallFor), which at the two this pair runs is a burst of ten with one back
 	// every second, since one accepted reread costs a store read on every pod — the sizing
 	// TestABrokerFleetDerivesItsRereadRate's first row measures. That arithmetic holds only if a

@@ -26,6 +26,8 @@ func profiledWithGroups(t *testing.T, stored []memory.Secret, fake *groupstest.D
 	if err != nil {
 		t.Fatalf("NewCurrent: %v", err)
 	}
+	policytest.WaitEffects(t, cur)
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	return cur
 }
 

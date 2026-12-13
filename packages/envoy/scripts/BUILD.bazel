@@ -521,6 +521,13 @@ exports_files(
     ],
 )
 
+# The Go rig-banner adapter's behavior test executes the canonical Bash decoder.
+# keep
+exports_files(
+    ["lib/rig-banner.sh"],
+    visibility = ["//packages/envoy/internal/cipher/ciphertest:__pkg__"],
+)
+
 # The Dispatch processes test runs the script's registration check.
 # keep
 exports_files(

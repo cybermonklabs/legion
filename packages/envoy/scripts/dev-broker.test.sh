@@ -1404,3 +1404,18 @@ if [[ "$both_status" -ne 2 ]] || ! grep -qF "dev-broker: DEV_BROKER_GCP_* and DE
   exit 1
 fi
 printf 'PASS: either DEV_BROKER_ONEPASSWORD_* setting alone, a budget with no vault, and a vault beside the GCP settings are refused with exit 2 before anything is created\n'
+
+# --- A 1Password vault beside the synthetic AWS read stand is refused with exit 2 before anything
+# is created: each chooses the broker's store, so neither is taken over the other. The run is
+# waited for with wait_for_exit, so a driver that took one store and went on to serve fails this
+# case within its bound rather than hanging the harness. ---
+DEV_BROKER_ONEPASSWORD_VAULT="$onepassword_vault" DEV_BROKER_ONEPASSWORD_TOKEN_FILE="$onepassword_token" \
+  DEV_BROKER_AWS_STAND_URL="http://127.0.0.1:4566" \
+  run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+wait_for_exit 1
+if [[ "$exited_status" -ne 2 ]] || [[ -s "$docker_calls1" ]] || [[ -s "${docker_calls1}.go" ]]; then
+  cat "$log1" >&2
+  echo "FAIL: the AWS read stand and the 1Password settings together exited ${exited_status}; want 2 with no database call and no build" >&2
+  exit 1
+fi
+printf 'PASS: a 1Password vault beside DEV_BROKER_AWS_STAND_URL is refused with exit 2 before anything is created\n'

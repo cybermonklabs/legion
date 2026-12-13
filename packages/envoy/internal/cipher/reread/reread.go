@@ -35,9 +35,7 @@ const Channel = "broker_secret_reread"
 // refreshTimeout bounds the reread one notification drives. OnNotify runs on the listener's one
 // goroutine and the notifications behind it wait, so the reread cannot be left to run for as
 // long as the process does: a store that accepts the connection and never answers would stop the
-// fan-out for this pod entirely. Thirty seconds is long enough for a reread that waits out a full
-// policy reload holding the writer lock and then reads one secret, and a reread that needs more
-// than that is one the pod's own five-minute reload is the backstop for.
+// fan-out for this pod entirely. The pod's five-minute reload is the backstop when this wait expires.
 const refreshTimeout = 30 * time.Second
 
 // ReadMessage is the line a pod logs once it has run the reread of a secret a peer fanned out to

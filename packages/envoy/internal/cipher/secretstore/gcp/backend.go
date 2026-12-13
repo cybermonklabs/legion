@@ -28,7 +28,7 @@ import (
 //
 // Its burst is the default budget's ten, undivided by the replica count for the reason given
 // there: the depth a burst admits is one person's write burst, which the replica count does not
-// change, and what the depth guards is a pod's own writer lock rather than the project's quota.
+// change. The burst admits a transient wave of independent store reads, bounded in frequency by the rate.
 // The whole fleet's transient at that depth is 2 pods × 10 rereads × 2 store reads × 2 metadata
 // reads = 80 metadata reads, eight seconds of the shared 600 a minute, after which the rate above
 // holds the traffic down again.

@@ -1087,6 +1087,236 @@ variables unset; one naming no store; one naming a store with no live tests; and
 given `-timeout 30m`, one of its read contract alone, one whose live tests skipped, and one with
 its three variables unset.
 
+## AWS read stand for process checks
+
+`internal/cipher/secretstore/aws/awstest.NewReadStand(local)` serves an `awstest.Local` through a real loopback HTTP listener on an OS-selected port.
+It answers the AWS SDK's `ListSecrets`, `DescribeSecret` and `GetSecretValue` JSON requests; it contains no broker policy or production test route.
+A Go process driver owns the stand, mutates the provider with `Local.Put` and `Local.Delete`, and calls `stand.Close()` on every exit.
+Two stands can share one `Local` while keeping separate gates and event sequences, so each broker has an attributable endpoint.
+
+Set the child broker's `AWS_ENDPOINT_URL_SECRETS_MANAGER` to `stand.URL()` (the underscore between `SECRETS` and `MANAGER` is required).
+Use an isolated process environment, synthetic `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `AWS_REGION=us-east-1`, empty AWS config/credentials files, and disabled instance metadata.
+The existing production store settings are `BROKER_SECRETS_STORE=aws-secrets-manager`, `BROKER_SECRETS_PREFIX=example/agent-secrets/`, and `BROKER_SECRETS_KMS_KEY_ARN=awstest.KeyARN` (the constant's value, not its Go name).
+Seed each fixture with that same key ARN to avoid a KMS alias lookup; this stand does not serve KMS or STS.
+`awstest.SignInOnly` and `awstest/stand_test.go::standRig` show the SDK-test environment isolation and actual `Backend.ParseConfig`/`OpenStore` wiring.
+
+`stand.Arm(awstest.ListSecrets, "example/agent-secrets/")` holds the next list with exactly that name-filter prefix.
+`stand.Arm(awstest.DescribeSecret, name)` holds the next describe with exactly that `SecretId`; `stand.Arm(awstest.GetSecretValue, awstest.ARN(name))` holds that ARN's next value read.
+Names and ARNs are distinct gate targets, and an empty list target means an unfiltered list.
+Each arm returns a one-shot `ReadGate`; gates for the same operation and target are claimed in arm order.
+After starting the operation, `gate.WaitEntered(ctx)` returns its sequence and acknowledges that its complete success or error response bytes were captured before the wait.
+Mutate `Local` only through its methods, not through maps or date pointers already given to it.
+Later requests can overtake the gate and see the new provider state; `gate.Release()` sends the frozen answer without another provider read.
+Release is idempotent and disarms a gate that has not been claimed.
+`gate.Done()` closes after the handler finishes, or when an unused gate is disarmed.
+Cancellation and stand shutdown end a gate wait, and `Close` waits for admitted handlers.
+
+`stand.Events()` returns an ordered copy of arrival, frozen-entry, release and handler-completion records with operation, target and request sequence, but no values, headers or complete request bodies.
+A handler's written completion does not prove that its SDK client or broker consumed the answer.
+For a process proof, require the real authenticated reread's complete HTTP 200 before releasing the obsolete answer; an unsigned 202 is only acceptance.
+The four named `TestReadStand…` tests in `awstest/stand_test.go` drive the real SDK and store adapter over this listener.
+They prove neither cipherd process reachability nor its five-minute ticker, authenticated HTTP completion, publication controls or any other process-proof result.
+
+The stand is for synthetic development/test data only: no IAM or signature verification, writes, explicit versions, pagination, filters other than one name prefix, binary values, KMS or STS.
+Provider versions and deletion behavior are Local's; value responses carry Local's name, ARN and string, not additional version/timestamp fields.
+The reused loopback service privately retains read request bodies until the stand is discarded; its saved headers are cleared, and that recorder is not exposed.
+Events are retained without truncation for the stand's lifetime.
+
+## Actual-process reread driver
+
+`cmd/cipherd/reread_process_test.go::TestCipherdRereadProcess` is an opt-in `rereadprocess` build.
+It starts the supplied actual broker through `dev-broker.sh`, with one disposable database per stage on the real PostgreSQL server `DEV_BROKER_POSTGRES_URL` names.
+That server must hold only disposable test data and allow database creation.
+The parent run starts and stops the server; this driver creates and drops only its own databases.
+Its Go startup reader uses `internal/cipher/ciphertest.RigBannerExports` and the actual `lib/rig-banner.sh` decoder, waiting for the complete banner and refusing duplicate opening lines.
+Only that block's supported export words are decoded; outside lines and unsupported values are not used, and no log text is evaluated.
+Every listener this driver or its harness starts binds an OS-selected port.
+No mode changes the broker's five-minute policy interval, its authority rules or an HTTP API.
+The process/ticker/control runs belong in an external builds Job, not an issue pod.
+
+### Build and run
+
+All paths are absolute.
+`REREAD_SOURCE_ROOT` is the candidate checkout, with its Git metadata and complete module inputs.
+`BASELINE_SHA` names the comparison commit that checkout holds, through `internal/testbaseline.Commit`; it is not inferred from a branch.
+`TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE` and `GOTMPDIR` belong to the external run's scratch disk.
+The build needs Go 1.27.3; the runtime needs Linux `/proc`, Bash, jq, curl and psql, with no Docker or cloud credential.
+`REREAD_CAPTURE` is a new directory for each invocation: an existing `evidence.jsonl` is refused.
+`REREAD_LABEL` must be `head`, `writer-lock` or `obsolete-metadata`.
+An inherited `ENVOY_TEST_GO_OVERLAY` is refused.
+
+From the candidate's `packages/envoy`, after setting those inputs:
+
+```bash
+go test -tags=rereadprocess -c -o "$TMPDIR/cipherd-reread-driver.test" ./cmd/cipherd || exit "$?"
+DRIVER="$TMPDIR/cipherd-reread-driver.test"
+REREAD_ACTION=build REREAD_LABEL=head REREAD_CAPTURE="$OUT/head-build" \
+  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m || exit "$?"
+code=0
+REREAD_ACTION=run REREAD_LABEL=head REREAD_INPUTS="$OUT/head-build/inputs" \
+  REREAD_CAPTURE="$OUT/head" \
+  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
+printf '%s\n' "$code" >"$OUT/head/test-exit-code"
+test "$code" -eq 0 || exit 1
+```
+
+`OUT` is an absolute scratch output directory.
+Export `REREAD_SOURCE_ROOT`, `BASELINE_SHA` and `DEV_BROKER_POSTGRES_URL` before those commands; never pass a database password as a command argument.
+Build mode performs no process proof.
+It uses `cmdtest.BuildCommand` once per program and copies the six executables into `inputs/bin`, retaining `inputs/manifest.json`.
+The six names are `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
+The manifest records label, source root, actual HEAD, baseline, complete candidate and effective source-tree SHA-256 values, every source-file digest, driver digest, build flags and every binary's SHA-256 and Go build settings.
+Build mode generates its own private `inputs/overlay.json`; only the control's retained `policy/current.go` may replace a candidate file.
+It passes that overlay explicitly to `cmdtest.BuildCommand`, never edits the product tree, and copies executables with `programfile.Write` and its fork-lock guard.
+Run mode requires absolute `REREAD_INPUTS` and verifies the source, HEAD, baseline, label, driver and binary identities against the manifest.
+It never builds a missing executable.
+The source checkout and retained inputs must remain at their recorded absolute paths; rebuild the inputs after moving the candidate.
+A failed build or start is unknown evidence, not a passing row or a caught control.
+
+`DEV_BROKER_BINARIES` is the harness's prebuilt-directory input, matching `dev-stack.sh`'s complete-directory contract.
+`DEV_BROKER_BROKER_BIN` still overrides just the broker.
+Neither input changes memory or GCP store selection.
+`DEV_BROKER_AWS_STAND_URL` selects only the synthetic AWS read stand, is mutually exclusive with the GCP and 1Password inputs, and requires `http://127.0.0.1:<nonzero port>`.
+The harness uses the existing non-memory API front and clears the same forbidden airlock test settings as its GCP mode.
+Only the broker child receives synthetic AWS identity, empty config/credentials files, disabled IMDS and loopback Secrets Manager/KMS/STS endpoints.
+Its real SDK endpoint setting is `AWS_ENDPOINT_URL_SECRETS_MANAGER`.
+The driver checks the child command, executable digest, environment, health and public store settings.
+
+### Assertions and capture
+
+The driver runs three stages: `list`, `describe` and `value`.
+Each stage first proves actual cipherd SDK transport reachability for ListSecrets, DescribeSecret and GetSecretValue.
+It enrolls a session through the existing local issuer and `dev-airlock-stands enroll-pod`, then uses the same complete-response signing helper as `brokerProcess.sessionReread`.
+It reuses `lib/check-stack.sh`'s complete-JSON broker-log reader and the harness's `lib/exec-env.sh` child isolation.
+No session row or policy state is injected into PostgreSQL.
+
+All three stages cover newer served, absent and refused answers.
+The recent-Describe stage changes and observes the cached boot answer before arming each Describe gate, establishing a genuine changed-answer anchor under AWS's nonzero five-minute `ListLag`.
+The value stage also covers both directions of a type change at the same value version: an obsolete malformed decode must not refuse a now-valid type, and an obsolete successful decode must not clear the new type's refusal.
+Other value rows change the value version and retain valid, deleted and malformed-value answers.
+Metadata refusals must keep `tier-tag-malformed`; value refusals must keep `value-malformed`.
+
+For each retained provider answer, `http-before-release` needs the session's complete HTTP 200, full body read and exact `name`, `served`, `reason` and `type` before release.
+An unsigned 202 is never completion.
+The observation guard is one tenth of the real reread route's `wire.ReleaseDeadline`, currently 2.5 seconds.
+It bounds waiting for a lock control, not a new production latency promise.
+The original HTTP requests stay alive after that guard, so a lock control must still complete every authenticated call after release.
+At most five sequential guards spend half the real 25-second route bound.
+All listing-stage calls start before its shared gate opens.
+
+`obsolete-http-completed` records the exact frozen request's successful provider completion.
+That alone is not broker completion.
+The driver holds the next real scheduled ListSecrets entry before observing retention.
+`cmd/cipherd/main.go::policyRefresh` is five minutes; `loadFirstPolicy` constructs `policy.NewCurrent` with it.
+`policy/current.go::NewCurrentOn` calls `Refresh` synchronously, including `readValues`, before `ticks.Next` permits the next tick.
+The only other command-source full refresh is boot's catch-up before bind (`main.go`'s `bootConfig.Catchup`).
+There is no leased-loader scheduled entry in this consumed command/policy source.
+These source paths and their digests are part of the capture; a changed scheduler requires a new applicability review.
+A failed scheduled refresh is unjudged, not successful obsolete-publication proof.
+There is no sleep in place of this completion barrier.
+
+The retained observation performs no POST reread.
+`api/handlers_secrets.go::readSettings` reads `Machine.Policy.Get().Secrets` and `JudgeSeconds` for `GET /v1/settings`'s `judge_keys`.
+Every fixture has a judge tag, so that cached field proves served state and retains a changed guidance marker.
+`policy/metrics.go::NewUnservableSecrets` reads `Current.Get().Refused` on a metrics scrape.
+An absent fixture must occur in neither surface; a refused one must carry its exact refusal reason and not be served.
+The driver also requires no provider event during these two reads, while the next full listing remains blocked, so neither surface can repair an obsolete publication.
+
+`evidence.jsonl` contains 72 required structured rows: the existing 71 observations plus `cleanup`, followed by one terminal `summary`.
+Each observation row has label, action, name, verdict, causal order, timestamp and safe observations.
+HTTP captures retain status, content type, complete-body byte count/SHA-256 and the reread response's four metadata fields, never secret values or credentials.
+The three `<stage>-provider.json` files contain only ReadStand's value-free provider events.
+Do not upload the harness's temporary work directory, process logs, key material or issuer token files.
+The driver's test cleanup stops only its owned process groups, waits for their exits and requires `dev-broker.sh`'s database-drop confirmation for all three stages.
+An unexpected early exit, SIGKILL escalation, missing database-drop marker or output write failure is `UNKNOWN`.
+A provider gate's completion is never evidence that PostgreSQL was disposed of.
+The terminal summary runs after process, database, provider-output and temporary-directory cleanup.
+
+On a terminal write, sync or close error, the driver renames `evidence.jsonl` to `evidence.jsonl.incomplete`.
+If the rename fails, it tries to remove the file.
+If both operations fail, the driver panics and exits `2`.
+The file may still hold a complete passing head or caught-control summary.
+Reject that file regardless of its summary.
+Head acceptance requires raw driver exit `0`.
+A caught control requires raw exit `1`.
+Record the raw driver's exit status, not a wrapper's collapsed failure status.
+Never consume the incomplete file as a process result.
+
+`TestRereadEvidenceRejectsUninvalidatableTerminal` drives the real evidence writer in child test processes.
+It covers the passing head and both exact control failure sets:
+
+- Normal runs retain complete 73-row records with raw exit `0` for head and `1` for caught controls.
+- A terminal write failure leaves no `evidence.jsonl` and a summary-free 72-row `evidence.jsonl.incomplete`.
+- A close error with refused rename and remove operations leaves a complete readable candidate, but raw exit `2` prevents acceptance.
+
+Run the test alone from the candidate's `packages/envoy`:
+
+```sh
+GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=rereadprocess ./cmd/cipherd -run '^TestRereadEvidenceRejectsUninvalidatableTerminal$' -count=1 -v -timeout=5m
+```
+
+This test does not prove a full process, ticker or control result.
+
+`PASS` means that row observed its fact; `FAIL` means its assertion failed; `UNKNOWN` means a prerequisite or completion could not be judged.
+Missing rows become `UNKNOWN`, and a package-only pass or a skipped root is no result.
+The test executable exits nonzero for either failed or unknown evidence, including a caught control.
+The terminal summary lists `required`, `failed`, `unknown`, `control` and `cleanup_finished`; its verdict and the externally recorded native test exit must agree.
+An unrelated native test or cleanup failure makes the summary `UNKNOWN`, even if the expected control assertions also failed.
+Run all three stages: selecting only a subtest leaves the other required rows unknown.
+
+### Exact-candidate causal controls
+
+Build mode retains each control only under that invocation's private `inputs/mutation/current.go`, with `inputs/mutation/identity.json`, `inputs/overlay.json` and `inputs/manifest.json`.
+Each source anchor must match exactly once in the actual candidate.
+There is no fixed old whole-file hash, external control generator or separate scratch judge.
+Control inputs belong in the proving run's private scratch directory, never in the product tree.
+The same already-compiled driver builds and runs each control:
+
+```bash
+for label in writer-lock obsolete-metadata; do
+  REREAD_ACTION=build REREAD_LABEL="$label" REREAD_CAPTURE="$OUT/$label-build" \
+    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m || exit "$?"
+  code=0
+  REREAD_ACTION=run REREAD_LABEL="$label" REREAD_INPUTS="$OUT/$label-build/inputs" \
+    REREAD_HEAD_CAPTURE="$OUT/head" REREAD_CAPTURE="$OUT/$label" \
+    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
+  printf '%s\n' "$code" >"$OUT/$label/test-exit-code"
+  test "$code" -eq 1 || exit 1
+  jq -e -s 'length == 73
+    and ([.[].row] | unique | length == 73)
+    and (.[-1] | .row == "summary" and .verdict == "FAIL"
+      and .control == "CAUGHT" and .unknown == [] and .cleanup_finished)' \
+    "$OUT/$label/evidence.jsonl" || exit 1
+done
+```
+
+`REREAD_HEAD_CAPTURE` must be absolute and contain all 72 passing head rows, its passing terminal summary and the externally recorded zero `test-exit-code`.
+The control run requires identical driver bytes, source candidate, source root, baseline and HEAD, plus different broker bytes.
+It verifies the exact expected `must_fail` and `must_pass` lists retained in each manifest.
+
+| Label | Private mutation | Exact required failures; every other required row must pass |
+| --- | --- | --- |
+| `writer-lock` | Add `sync.Mutex` to `Current` and acquire that one writer mutex in both `Refresh` and `RefreshOne`, across all provider I/O. | Only `http-before-release` for `SERVED`, `ABSENT` and `REFUSED` in `list`, `describe` and `value`, plus `TYPE_SERVED` and `TYPE_REFUSED` in `value` (11 rows). Original complete HTTP responses, obsolete-work barriers, cached retention and cleanup must still pass. |
+| `obsolete-metadata` | Remove only the newer-observation skip in the `described` loop and the merge of newer `before.observations` in `reload`. | Only `cached-retained` for `SERVED`, `ABSENT` and `REFUSED` in `list` and `describe` (6 rows). All 11 HTTP-before-release assertions and every value/version/type/refusal guard must still pass. |
+
+The terminal summary says `control=CAUGHT` only for that exact failure set, with every other required row passing and no missing, unknown or unrelated native failure.
+A caught control still has summary verdict `FAIL` and native test exit 1; the exit alone proves nothing.
+Head requires native exit zero, all 72 required rows passing and a passing terminal summary:
+
+```bash
+test "$(cat "$OUT/head/test-exit-code")" = 0
+jq -e -s 'length == 73
+  and ([.[].row] | unique | length == 73)
+  and ([.[] | select(.row != "summary") | .verdict] | all(. == "PASS"))
+  and (.[-1] | .row == "summary" and .verdict == "PASS"
+    and .failed == [] and .unknown == [] and .cleanup_finished)' \
+  "$OUT/head/evidence.jsonl"
+```
+
+Build/start failure, a missing input, an earlier timeout, `UNKNOWN`, failed cleanup or a different failure never catches a control.
+A build-only summary is not a process result.
+No process, ticker or control result is implied by compiling this driver.
+
 ## aws-moto-check.sh
 
 Runs the built `agent-secrets` against moto's AWS, with no AWS account:

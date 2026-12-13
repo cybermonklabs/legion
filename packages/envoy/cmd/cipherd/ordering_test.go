@@ -4,11 +4,9 @@
 // because the step before it has to have happened first. boot.go holds both as functions whose
 // collaborators are fields (brokerBoot, brokerStop), so every row here drives the real sequence
 // against collaborators of its own and reads back the order the sequence ran them in. The five
-// stop rows need nothing real at all. The seven boot rows bind 127.0.0.1:0 for each port they
-// take, since the binds are among the steps they order, and the one that refuses a boot given no
-// metrics port takes none. The first boot row needs a real Postgres besides, because the race it
-// pins is one Postgres itself decides. Each row's comment names the one edit to boot.go that turns
-// that row red, which is how each of the twelve is measured.
+// stop rows need nothing real at all. Boot rows bind 127.0.0.1:0 for each port they take, since
+// the binds are among the steps they order; a boot refused before binding takes none. The first
+// boot row also needs a real Postgres, because the race it pins is one Postgres itself decides.
 //
 // No row waits on the clock to decide an order: the sequences call each collaborator on one
 // goroutine, so a step recorded as it runs is the order itself, and the one row that does read a
@@ -22,14 +20,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/reread"
@@ -722,5 +724,79 @@ func TestStopDrainsTheMetricsPortBesideTheAPI(t *testing.T) {
 	order := ran.order()
 	if len(order) == 0 || order[len(order)-1] != theServingEnded {
 		t.Fatalf("the stop ran %s; want both shutdowns before %s", &ran, theServingEnded)
+	}
+}
+
+type bootHeldDirectory struct {
+	*groupstest.Directory
+	hold             atomic.Bool
+	entered, release chan struct{}
+}
+
+func (d *bootHeldDirectory) Want(names []string) {
+	if d.hold.CompareAndSwap(true, false) {
+		close(d.entered)
+		<-d.release
+	}
+	d.Directory.Want(names)
+}
+
+func TestBootWaitsForCatchupEffectsAndStopsWaitingOnShutdown(t *testing.T) {
+	t.Parallel()
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprint(shutdown), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &bootHeldDirectory{Directory: groupstest.New(), entered: make(chan struct{}), release: make(chan struct{})}
+				loader := policytest.Loader(memory.New())
+				loader.Groups = d
+				cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				policytest.WaitEffects(t, cur)
+				d.hold.Store(true)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				type result struct {
+					started booted
+					err     error
+				}
+				done := make(chan result, 1)
+				bound := false
+				go func() {
+					started, err := boot(ctx, brokerBoot{
+						LoadPolicy:    func(context.Context) (*policy.Current, error) { return cur, nil },
+						StartListener: func(_ context.Context, _ *policy.Current, connected func()) { connected() },
+						Catchup:       func(ctx context.Context, cur *policy.Current) error { return cur.Refresh(ctx) },
+						Listen:        func() (net.Listener, error) { bound = true; return net.Listen("tcp", "127.0.0.1:0") },
+						ListenMetrics: listenTCP("127.0.0.1:0"), ListenWait: bootListenWait, Log: orderingLog(),
+					})
+					done <- result{started, err}
+				}()
+				<-d.entered
+				synctest.Wait()
+				if bound {
+					t.Fatal("boot bound before the catch-up registered its groups")
+				}
+				if shutdown {
+					cancel()
+					got := <-done
+					if got.err != nil || got.started.Serving != nil || bound {
+						t.Fatalf("shutdown during effect barrier = %+v, bound %t", got, bound)
+					}
+					close(d.release)
+				} else {
+					close(d.release)
+					got := <-done
+					if got.err != nil || !bound || got.started.Serving == nil {
+						t.Fatalf("released boot = %+v, bound %t", got, bound)
+					}
+					got.started.EndServing()
+					got.started.Listener.Close()
+					got.started.MetricsListener.Close()
+				}
+				policytest.WaitEffects(t, cur)
+			})
+		})
 	}
 }

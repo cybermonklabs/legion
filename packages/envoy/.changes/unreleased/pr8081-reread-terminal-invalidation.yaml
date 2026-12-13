@@ -1,0 +1,11 @@
+kind: Fixed
+custom:
+  Issue: pr8081
+body: |-
+  Keep reread process evidence whose terminal record cannot be persisted from counting as a
+  passing head or caught control. A terminal write, sync or close error still renames or
+  removes the evidence file; if both are refused, the driver now aborts with native exit 2
+  rather than the accepted control exit 1, since the complete record may remain readable.
+  A behavioral child-process regression covers the passing head, both exact control failure
+  sets, invalidation after a terminal write failure and a real close error with both
+  invalidation operations refused.
