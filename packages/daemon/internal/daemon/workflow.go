@@ -990,8 +990,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// issue, which the API's routes and the outbox's status rows share (issueLocks).
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
-	w.engine = workflow.New(w.records, engineCfg, log)
-	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	var handlers []intake.Handler
+	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -1018,7 +1018,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
+	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
@@ -1687,6 +1687,17 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
 	}
+}
+
+// composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
+// the daemon's one clock (workflowAdmission), and the chain every fact applies through
+// (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
+// tests composes its handlers with it too, so it runs the daemon's own chain
+// (TestTheRuntimeRigRunsTheDaemonsOwnHandlers).
+func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	engine := workflow.New(records, engineCfg, log)
+	admission := workflowAdmission(records, engine, cfg, clock, log)
+	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
 }
 
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // keptFactsRuntime is reviewReadRuntime with the engine wired for kept facts as the daemon's boot
@@ -42,16 +42,46 @@ func keptFactsRuntimeRenamed(pool *store.Pool, api string, renames ghrepo.Rename
 	return keptFactsRuntimeLogging(pool, api, renames, quietLogger())
 }
 
-// keptFactsRuntimeLogging is keptFactsRuntimeRenamed whose engine writes its log to log.
+// keptFactsRuntimeLogging is keptFactsRuntimeRenamed whose engine writes its log to log. Its engine,
+// admission and handler chain are the daemon's own (composeWorkflow, over engineConfig's engine
+// configuration with kept facts wired as the boot wires them), so a fact applies through the
+// mirror, the engine and admission as it does in a booted daemon
+// (TestTheRuntimeRigRunsTheDaemonsOwnHandlers).
 func keptFactsRuntimeLogging(pool *store.Pool, api string, renames ghrepo.Renames, log *slog.Logger) *workflowRuntime {
 	w := reviewReadRuntime(pool, api)
 	w.repositories = newRepositories("CAPTURE", renames)
-	cfg := workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 10,
-		ReviewAppLogin: reviewReadApp, RepositoryRenames: renames}
-	w.keptFactsConfig(&cfg)
-	w.engine = workflow.New(record.NewStore(), cfg, log)
-	w.handlers = []intake.Handler{w.engine}
+	cfg := config.Config{Project: "CAPTURE", Gates: config.Gates{Design: config.DesignGateRootIssues.Steps()}, ReviewRoundCap: 10, RepositoryRenames: renames, AdmissionCap: 1,
+		Projects: map[string]config.Project{"CAPTURE": {}}}
+	engineCfg := engineConfig(cfg, reviewReadApp, nil)
+	engineCfg.Repositories = testRepositories
+	w.keptFactsConfig(&engineCfg)
+	w.engine, w.admission, w.handlers = composeWorkflow(record.NewStore(), cfg, engineCfg, time.Now, log)
 	return w
+}
+
+// handlerKinds is the type of each handler of a chain, in its order.
+func handlerKinds(handlers []intake.Handler) []string {
+	kinds := make([]string, 0, len(handlers))
+	for _, handler := range handlers {
+		kinds = append(kinds, fmt.Sprintf("%T", handler))
+	}
+	return kinds
+}
+
+// The runtime rig of the kept-facts tests (keptFactsRuntime) applies facts through the chain a
+// booted daemon applies them through: the handlers openWorkflow composes, the Dispatch mirror, the
+// workflow engine and admission, in that order (admit.Handlers), compared by type and order with a
+// runtime openWorkflow opened (copyRuntime, the boot's own constructor).
+//
+// Control: drop one handler from the rig (the mirror), and the two chains differ.
+func TestTheRuntimeRigRunsTheDaemonsOwnHandlers(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	booted := handlerKinds(copyRuntime(t, pool, &copyBoard{}, 1).handlers)
+	rig := handlerKinds(keptFactsRuntime(pool, "http://127.0.0.1:1").handlers)
+	if len(booted) == 0 || !slices.Equal(rig, booted) {
+		t.Fatalf("the rig's handlers = %v, want the booted daemon's %v", rig, booted)
+	}
 }
 
 // forgetCapturePullRequest deletes CAPTURE-1's pull request 86, as a clear takes a row: the daemon
