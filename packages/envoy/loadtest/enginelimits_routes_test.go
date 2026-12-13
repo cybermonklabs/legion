@@ -104,3 +104,96 @@ func TestARouteBatchReadsEachRequestsEngineCalls(t *testing.T) {
 			elCalls(unknown.FirstEngineCalls), elCalls(unknown.EngineCallsPerRequest), unknown.EngineCalls)
 	}
 }
+
+func TestTheRouteDriveMeasuresTheCensusEngineReads(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues":
+			_, _ = io.WriteString(w, `{"key":"ELM-1","primary_artifact_id":"spec-id"}`)
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts"):
+			_, _ = io.WriteString(w, `{"artifact":{"id":"guide-id","slug":"guide"}}`)
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/asks"):
+			_, _ = io.WriteString(w, `{"id":"ask-id","edited_at":null}`)
+		case req.Method == http.MethodPost && strings.Contains(req.URL.Path, "/handoffs/"):
+			_, _ = io.WriteString(w, `{"id":"handoff-id"}`)
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments"):
+			_, _ = io.WriteString(w, `{"id":"comment-id"}`)
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"id":"message-id"}`)
+		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/versions"):
+			_, _ = io.WriteString(w, `{"number":2}`)
+		case req.URL.Path == "/api/v1/artifacts/spec-id":
+			_, _ = io.WriteString(w, `{"slug":"spec"}`)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	defer server.Close()
+	r := &elRun{base: server.URL, client: server.Client(), project: "ELM", lg: log.New(io.Discard, "", 0)}
+	if err := r.routeDocument(context.Background(), 25_600, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	measured := map[string]bool{}
+	for _, row := range r.file.Routes {
+		measured[row.Route] = true
+	}
+	for _, route := range []string{
+		"GET /api/v1/references/questions", "GET /api/v1/issues/{key}/comments", "GET /api/v1/asks/{id}",
+		"GET /api/v1/issues/{key}", "GET /api/v1/comments/{id}", "GET /api/v1/issues/{key}/events",
+		"GET /api/v1/artifacts/{id}/text", "GET /api/v1/issues/{key}/coverage", "GET /api/v1/artifacts/{id}/versions/{number}",
+		"GET /api/v1/me/replies", "GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "GET /api/v1/priorities",
+		"GET /api/v1/inbox", "GET /api/v1/issues/{key}/asks", "GET /api/v1/issues/{key}/messages",
+		"GET /api/v1/issues/{key}/artifacts/{slug}/text", "GET /api/v1/search", "GET /api/v1/issues/{key}/decisions",
+		"GET /api/v1/artifacts/{id}/blocks", "GET /api/v1/issues/{key}/handoffs/{phase}/latest", "GET /api/v1/issues/{key}/results",
+		"GET /api/v1/handoffs/{id}", "GET /api/v1/issues/{key}/messages/{id}", "GET /api/v1/messages/{id}",
+		"GET /api/v1/search/results", "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", "GET /api/v1/schema/blocks",
+		"GET /api/v1/agents/{session_id}/messages", "GET /api/v1/artifacts/{id}/changes", "GET /api/v1/projects/{key}/artifacts/{slug}/text",
+		"POST /api/v1/markdown/round-trip", "PUT /api/v1/issues/{key}/role-holders", "POST /api/v1/issues/{key}/results",
+		"POST /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/artifacts/{id}/edits",
+		"PUT /api/v1/issues/{key}/steps/{id}", "POST /api/v1/markdown/file-round-trip", "PATCH /api/v1/issues/{key}",
+		"POST /api/v1/issues/{key}/handoffs/{phase}", "PUT /api/v1/issues/{key}/design-gates", "PUT /api/v1/issues/{key}/plans/{id}",
+		"POST /api/v1/issues/{key}/results/dry-run", "POST /api/v1/artifacts/{id}/plan-reviews", "PUT /api/v1/me/threads/{id}/read",
+		"PUT /api/v1/me/issues/{key}/state", "POST /api/v1/issues", "POST /api/v1/me/inbox/dismiss",
+		"POST /api/v1/issues/{key}/claim", "POST /api/v1/issues/{key}/asks", "POST /api/v1/issues/{key}/messages",
+		"PATCH /api/v1/comments/{id}", "POST /api/v1/deploys", "POST /api/v1/results/{id}/retract",
+		"POST /api/v1/asks/{id}/answer", "POST /api/v1/artifacts/{id}/approval-requests", "PUT /api/v1/me/documents/{id}/read",
+		"POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/projects/{key}/related", "POST /api/v1/asks/{id}/decline",
+		"PUT /api/v1/issues/{key}/steps/{id}/rating", "PUT /api/v1/projects/{key}/gated-steps", "PATCH /api/v1/asks/{id}",
+		"POST /api/v1/agents/{session_id}/messages", "POST /api/v1/projects/{key}/artifacts", "DELETE /api/v1/issues/{key}/claim",
+		"POST /api/v1/artifacts/{id}/comments", "POST /api/v1/messages/{id}/reply",
+	} {
+		if !measured[route] {
+			t.Errorf("the census found %s, which the busiest hour sends, but the route drive measured none", route)
+		}
+	}
+}
+
+func TestARouteFixtureRequiresTheCreatedDocumentsSlug(t *testing.T) {
+	for _, each := range []struct {
+		name, body string
+		status     int
+		slug       string
+	}{
+		{"created", `{"artifact":{"id":"guide-id","slug":"guide"}}`, http.StatusCreated, "guide"},
+		{"refused", `{"error":{"code":"INVALID_INPUT"}}`, http.StatusBadRequest, ""},
+		{"malformed", `not json`, http.StatusCreated, ""},
+		{"no slug", `{"artifact":{"id":"guide-id"}}`, http.StatusCreated, ""},
+		{"no id", `{"artifact":{"slug":"guide"}}`, http.StatusCreated, ""},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/api/v1/projects/ELM/artifacts" {
+					t.Errorf("fixture sent %s %s", req.Method, req.URL.Path)
+				}
+				w.WriteHeader(each.status)
+				_, _ = io.WriteString(w, each.body)
+			}))
+			defer server.Close()
+			r := &elRun{base: server.URL, client: server.Client()}
+			_, slug, err := r.routeUpload(context.Background(), "/api/v1/projects/ELM", "guide.md", "# Guide\n")
+			if slug != each.slug || (err == nil) != (each.slug != "") {
+				t.Fatalf("upload answered slug %q, error %v; want slug %q and error=%t", slug, err, each.slug, each.slug == "")
+			}
+		})
+	}
+}

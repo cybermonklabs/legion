@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // elRouteComments is how many comments the route drive writes on its issue before it reads: a busy
@@ -18,6 +20,11 @@ const elRouteComments = 20
 // elRouteSession is the agent session that asks the route drive's question, whose answers its
 // answer poll reads.
 const elRouteSession = "ses-engine-limits"
+
+const elRouteVerification = ":::check{#engine-limits surface=\"cli\" run=\"loadgen engine-limits\" negative_control=\"Stop Dispatch before the request.\"}\n" +
+	"The server reads the generated document.\n:::\n"
+
+const elRouteCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // elRouteCost is one route driven as a batch on one seeded issue: after one first request, n
 // requests sent one after another, with Dispatch's CPU from quiet before the first of them to
@@ -51,11 +58,11 @@ type elRoute struct {
 }
 
 // routes seeds one issue for each of sizes, its spec a generated document of that size, and times a
-// batch of n requests of each route the production busiest hour sends most, and of the writes
-// beside them.
-func (r *elRun) routes(ctx context.Context, sizes []int, n int) error {
+// batch of n requests of each read the engine-call census found, the Markdown round trip and a new
+// comment, then a batch of writeN of each other write of production's busiest hour.
+func (r *elRun) routes(ctx context.Context, sizes []int, n, writeN int) error {
 	for _, size := range sizes {
-		if err := r.routeDocument(ctx, size, n); err != nil {
+		if err := r.routeDocument(ctx, size, n, writeN); err != nil {
 			return err
 		}
 	}
@@ -67,7 +74,23 @@ func elCommentBody(key string, i int) string {
 		"**Bold** and _emphasis_ beside %s.\n\n```\nfenced %d\n```\n", i, i, i, key, key, i)
 }
 
-func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
+func (r *elRun) routeUpload(ctx context.Context, owner, name, content string) (string, string, error) {
+	answer := r.request(ctx, http.MethodPost, owner+"/artifacts", "", map[string]any{
+		"name": name, "content": content, "actor": sessionActor(elRouteSession),
+	}, nil)
+	var uploaded struct {
+		Artifact struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}
+	if answer.status/100 != 2 || json.Unmarshal(answer.body, &uploaded) != nil || uploaded.Artifact.ID == "" || uploaded.Artifact.Slug == "" {
+		return "", "", fmt.Errorf("upload %s to %s: %s", name, owner, answer)
+	}
+	return uploaded.Artifact.ID, uploaded.Artifact.Slug, nil
+}
+
+func (r *elRun) routeDocument(ctx context.Context, size, n, writeN int) error {
 	text, err := elGenerate(size)
 	if err != nil {
 		return err
@@ -124,6 +147,79 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 		return fmt.Errorf("answer the ask of %s: %s", name, answered)
 	}
 
+	issuePath := "/api/v1/issues/" + made.Key
+	// The results and coverage reads parse the issue's verification document, and a result of its
+	// check gives the results read a row to answer.
+	if _, _, err := r.routeUpload(ctx, issuePath, "verification.md", elRouteVerification); err != nil {
+		return err
+	}
+	result := r.request(ctx, http.MethodPost, issuePath+"/results", "", map[string]any{
+		"check": "engine-limits", "verdict": "pass", "commit": elRouteCommit,
+		"negative_control": "Stopped Dispatch before the request, and the drive failed.", "actor": sessionActor(elRouteSession),
+	}, nil)
+	if result.status/100 != 2 {
+		return fmt.Errorf("seed the result of %s: %s", name, result)
+	}
+	_, guideSlug, err := r.routeUpload(ctx, "/api/v1/projects/"+r.project, "engine-limits-"+name+".md", text)
+	if err != nil {
+		return err
+	}
+	priority := r.request(ctx, http.MethodPost, "/api/v1/priorities", "person-0", map[string]any{
+		"id": "engine-limits-" + name, "title": "Engine limits " + name, "description": text,
+	}, nil)
+	if priority.status/100 != 2 {
+		return fmt.Errorf("seed the priority of %s: %s", name, priority)
+	}
+	handoffText, err := elGenerate(min(size, contracts.DispatchHandoffBodyMax))
+	if err != nil {
+		return err
+	}
+	handoff := r.request(ctx, http.MethodPost, issuePath+"/handoffs/implement", "", map[string]any{
+		"body": handoffText, "actor": sessionActor(elRouteSession),
+	}, nil)
+	var handed struct {
+		ID string `json:"id"`
+	}
+	if handoff.status/100 != 2 || json.Unmarshal(handoff.body, &handed) != nil || handed.ID == "" {
+		return fmt.Errorf("seed the handoff of %s: %s", name, handoff)
+	}
+	edited := r.request(ctx, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/edits", "", map[string]any{
+		"ops":   []map[string]any{{"op": "replace", "find": revisionToken(0), "with": revisionToken(1)}},
+		"actor": sessionActor(elRouteSession),
+	}, nil)
+	if edited.status/100 != 2 {
+		return fmt.Errorf("seed the second rendering of %s: %s", name, edited)
+	}
+	snapshot := r.request(ctx, http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/versions", "", map[string]any{
+		"summary": "engine-limits route version", "actor": sessionActor(elRouteSession),
+	}, nil)
+	var version struct {
+		Number int `json:"number"`
+	}
+	if snapshot.status/100 != 2 || json.Unmarshal(snapshot.body, &version) != nil || version.Number < 2 {
+		return fmt.Errorf("seed the second version of %s: %s", name, snapshot)
+	}
+	spec := r.request(ctx, http.MethodGet, "/api/v1/artifacts/"+doc.ID, "", nil, nil)
+	var artifact struct {
+		Slug string `json:"slug"`
+	}
+	if spec.status != http.StatusOK || json.Unmarshal(spec.body, &artifact) != nil || artifact.Slug == "" {
+		return fmt.Errorf("read the slug of %s: %s", name, spec)
+	}
+	issueMessage := r.request(ctx, http.MethodPost, issuePath+"/messages", "person-0", map[string]any{"body": elCommentBody(made.Key, 0)}, nil)
+	directMessage := r.request(ctx, http.MethodPost, "/api/v1/agents/"+elRouteSession+"/messages", "person-0", map[string]any{
+		"body": elCommentBody(made.Key, 0), "delivery": "aside",
+	}, nil)
+	var issueSent, directSent struct {
+		ID string `json:"id"`
+	}
+	if issueMessage.status/100 != 2 || json.Unmarshal(issueMessage.body, &issueSent) != nil || issueSent.ID == "" {
+		return fmt.Errorf("seed the issue message of %s: %s", name, issueMessage)
+	}
+	if directMessage.status/100 != 2 || json.Unmarshal(directMessage.body, &directSent) != nil || directSent.ID == "" {
+		return fmt.Errorf("seed the agent message of %s: %s", name, directMessage)
+	}
+
 	trees := map[string]string{"Dispatch-Trees": "1"}
 	get := func(path, person string, headers map[string]string) func(context.Context, int) elAnswer {
 		return func(ctx context.Context, _ int) elAnswer {
@@ -133,7 +229,6 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 	questions := func(kind, id string) string {
 		return "/api/v1/references/questions?kind=" + kind + "&id=" + id
 	}
-	issuePath := "/api/v1/issues/" + made.Key
 	specRef := url.QueryEscape("dispatch://" + made.Key + "/spec")
 	routes := []elRoute{
 		{"GET /api/v1/references/questions", "kind=artifact", get(questions("artifact", doc.ID), "person-0", trees)},
@@ -148,6 +243,29 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 		{"GET /api/v1/issues/{key}/events", "Dispatch-Trees", get(issuePath+"/events", "person-0", trees)},
 		{"GET /api/v1/whoami", "", get("/api/v1/whoami", "", nil)},
 		{"GET /api/v1/artifacts/{id}/text", "", get("/api/v1/artifacts/"+doc.ID+"/text", "", nil)},
+		{"GET /api/v1/issues/{key}/coverage", "", get(issuePath+"/coverage", "", nil)},
+		{"GET /api/v1/artifacts/{id}/versions/{number}", "Dispatch-Trees", get("/api/v1/artifacts/"+doc.ID+"/versions/1", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "Dispatch-Trees", get(issuePath+"/artifacts/"+artifact.Slug+"/versions/"+strconv.Itoa(version.Number), "person-0", trees)},
+		{"GET /api/v1/priorities", "Dispatch-Trees", get("/api/v1/priorities", "person-0", trees)},
+		{"GET /api/v1/search", "q=engine", get("/api/v1/search?q=engine", "person-0", trees)},
+		{"GET /api/v1/artifacts/{id}/blocks", "", get("/api/v1/artifacts/"+doc.ID+"/blocks", "", nil)},
+		{"GET /api/v1/issues/{key}/results", "", get(issuePath+"/results", "", nil)},
+		{"GET /api/v1/handoffs/{id}", "Dispatch-Trees", get("/api/v1/handoffs/"+handed.ID, "person-0", trees)},
+		{"GET /api/v1/search/results", "q=engine", get("/api/v1/search/results?q=engine", "person-0", trees)},
+		{"GET /api/v1/projects/{key}/artifacts/{slug}/blocks", "", get("/api/v1/projects/"+r.project+"/artifacts/"+guideSlug+"/blocks", "", nil)},
+		{"GET /api/v1/schema/blocks", "", get("/api/v1/schema/blocks", "", nil)},
+		{"GET /api/v1/artifacts/{id}/changes", "from=1,to=latest", get("/api/v1/artifacts/"+doc.ID+"/changes?from=1&to="+strconv.Itoa(version.Number), "", nil)},
+		{"GET /api/v1/me/replies", "Dispatch-Trees", get("/api/v1/me/replies", "person-0", trees)},
+		{"GET /api/v1/inbox", "Dispatch-Trees", get("/api/v1/inbox", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/asks", "Dispatch-Trees", get(issuePath+"/asks", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/messages", "Dispatch-Trees", get(issuePath+"/messages", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/artifacts/{slug}/text", "", get(issuePath+"/artifacts/"+artifact.Slug+"/text", "", nil)},
+		{"GET /api/v1/issues/{key}/decisions", "Dispatch-Trees", get(issuePath+"/decisions", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/handoffs/{phase}/latest", "Dispatch-Trees", get(issuePath+"/handoffs/implement/latest", "person-0", trees)},
+		{"GET /api/v1/issues/{key}/messages/{id}", "Dispatch-Trees", get(issuePath+"/messages/"+issueSent.ID, "person-0", trees)},
+		{"GET /api/v1/messages/{id}", "Dispatch-Trees", get("/api/v1/messages/"+directSent.ID, "person-0", trees)},
+		{"GET /api/v1/agents/{session_id}/messages", "Dispatch-Trees", get("/api/v1/agents/"+elRouteSession+"/messages", "person-0", trees)},
+		{"GET /api/v1/projects/{key}/artifacts/{slug}/text", "", get("/api/v1/projects/"+r.project+"/artifacts/"+guideSlug+"/text", "", nil)},
 		{"POST /api/v1/markdown/round-trip", "a comment body", func(ctx context.Context, i int) elAnswer {
 			return r.request(ctx, http.MethodPost, "/api/v1/markdown/round-trip", "", map[string]any{"markdown": elCommentBody(made.Key, i)}, nil)
 		}},
@@ -168,7 +286,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n int) error {
 	} else {
 		r.lg.Printf("%s: the question map answered %d with no ETag, so its 304 is not driven", name, tagged.status)
 	}
-	return nil
+	return r.routeWrites(ctx, doc, text, commentID, directSent.ID, writeN)
 }
 
 // routeCost measures route's first request alone, then its batch of n.

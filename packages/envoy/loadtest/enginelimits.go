@@ -185,7 +185,8 @@ func runEngineLimits(args []string) error {
 	samples := fs.Int("samples", 20, "the requests of each kind on each document")
 	overLimit := fs.Bool("over-limit", true, "send each input of elOverLimitInputs, each followed by a health read and a small write")
 	writes := fs.Bool("writes", true, "time the document requests on a generated document of each of -sizes")
-	routeSamples := fs.Int("route-samples", 0, "the requests of each busiest-hour route in one batch on each of -route-sizes (0: none)")
+	routeSamples := fs.Int("route-samples", 0, "the requests of each busiest-hour read, the Markdown round trip and a new comment in one batch on each of -route-sizes (0: none)")
+	routeWriteSamples := fs.Int("route-write-samples", 10, "the requests of each other busiest-hour write in one batch on each of -route-sizes")
 	routeSizes := fs.String("route-sizes", "25600,"+strconv.Itoa(elDocumentLimit), "the specs' sizes in bytes of the issues the routes read, comma-separated")
 	project := fs.String("project", "ELM", "the project key the drive creates and writes in")
 	if err := parseArgs(fs, args); err != nil {
@@ -202,6 +203,9 @@ func runEngineLimits(args []string) error {
 	}
 	if *routeSamples < 0 {
 		return fmt.Errorf("-route-samples %d: at least 0", *routeSamples)
+	}
+	if *routeWriteSamples < 1 {
+		return fmt.Errorf("-route-write-samples %d: at least 1", *routeWriteSamples)
 	}
 	docSizes, err := elSizes(*sizes)
 	if err != nil {
@@ -251,7 +255,7 @@ func runEngineLimits(args []string) error {
 	}
 	defer pg.Close(context.Background())
 	r.pg = pg
-	err = r.drive(ctx, docSizes, *samples, *writes, routeDocSizes, *routeSamples, *overLimit)
+	err = r.drive(ctx, docSizes, *samples, *writes, routeDocSizes, *routeSamples, *routeWriteSamples, *overLimit)
 	if err != nil {
 		r.file.Unfinished = err.Error()
 	}
@@ -277,7 +281,7 @@ func elSizes(text string) ([]int, error) {
 	return sizes, nil
 }
 
-func (r *elRun) drive(ctx context.Context, sizes []int, samples int, writes bool, routeSizes []int, routeSamples int, overLimit bool) error {
+func (r *elRun) drive(ctx context.Context, sizes []int, samples int, writes bool, routeSizes []int, routeSamples, routeWriteSamples int, overLimit bool) error {
 	created := r.request(ctx, http.MethodPost, "/api/v1/projects", "person-0", map[string]any{"key": r.project, "name": "Engine limits"}, nil)
 	if created.status/100 != 2 && created.status != http.StatusConflict {
 		return fmt.Errorf("create project %s: %s", r.project, created)
@@ -290,7 +294,7 @@ func (r *elRun) drive(ctx context.Context, sizes []int, samples int, writes bool
 		}
 	}
 	if routeSamples > 0 {
-		if err := r.routes(ctx, routeSizes, routeSamples); err != nil {
+		if err := r.routes(ctx, routeSizes, routeSamples, routeWriteSamples); err != nil {
 			return err
 		}
 	}
