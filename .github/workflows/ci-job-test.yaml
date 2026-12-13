@@ -303,6 +303,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
+      - name: Test the tools wrapper's Go build cache choice
+        run: .github/scripts/harness-pool.sh start bazel/tools/with-tools.test.sh bash bazel/tools/with-tools.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)
