@@ -138,6 +138,9 @@ function paintTarget(
     element.querySelector("[data-markdown-pending]") === null &&
     !range?.intersectsNode(element) &&
     (active === null || !element.contains(active));
+  // A body off the screen paints nothing a press waits for, so its first block serves, and its
+  // blocks take no visibility read each: a thread's hundreds of replies are mostly off it.
+  const shown = visible(root, true);
   const texts = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let first: HTMLElement | undefined;
   for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
@@ -146,13 +149,13 @@ function paintTarget(
     if (holder === undefined || holder === null || !root.contains(holder) || !available(holder))
       continue;
     first ??= holder;
-    if (visible(holder)) return holder;
+    if (!shown || visible(holder)) return holder;
   }
   if (first !== undefined) return first;
   for (const image of root.querySelectorAll("img")) {
     if (!available(image)) continue;
     first ??= image;
-    if (visible(image)) return image;
+    if (!shown || visible(image)) return image;
   }
   if (first !== undefined) return first;
   if (
