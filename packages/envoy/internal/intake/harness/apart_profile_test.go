@@ -66,17 +66,21 @@ type apartProfileWork struct {
 
 // apartMigration is one move of the profile's live sessions to a new listener process within
 // apartMoveBound, and the sessions a failed churn left stopped that it started again there.
+// RefusedAttempts counts every move attempt that answered an error, a failed move's last one
+// included, and RetriedMoves the moves the listener took after at least one such attempt.
 type apartMigration struct {
-	Instance     string    `json:"instance"`
-	StartedAt    time.Time `json:"started_at"`
-	Took         string    `json:"took"`
-	Bound        string    `json:"bound"`
-	BoundReached bool      `json:"bound_reached"`
-	Sessions     int       `json:"sessions"`
-	Moved        int       `json:"moved"`
-	MoveFailed   int       `json:"move_failed"`
-	Restores     int       `json:"restores"`
-	Restored     int       `json:"restored"`
+	Instance        string    `json:"instance"`
+	StartedAt       time.Time `json:"started_at"`
+	Took            string    `json:"took"`
+	Bound           string    `json:"bound"`
+	BoundReached    bool      `json:"bound_reached"`
+	Sessions        int       `json:"sessions"`
+	Moved           int       `json:"moved"`
+	MoveFailed      int       `json:"move_failed"`
+	RefusedAttempts int       `json:"refused_attempts"`
+	RetriedMoves    int       `json:"retried_moves"`
+	Restores        int       `json:"restores"`
+	Restored        int       `json:"restored"`
 }
 
 type apartOperationFailure struct {
@@ -576,8 +580,11 @@ const (
 )
 
 // move moves every live session to next and starts again there each session a failed churn left
-// stopped, all within apartMoveBound. Each failed move or start is recorded as an operation
-// failure, and the migration it returns counts them, so a caller's check reads the move whole.
+// stopped, all within apartMoveBound. A move takes the registration retry the profile's other
+// registrations take (apartRegistrationCall), as a client retries a listener's transient refusal;
+// each refused attempt stays in the sessions' registration transcript and is counted here. Each
+// move or start that still fails is recorded as an operation failure, and the migration it
+// returns counts them, so a caller's check reads the move whole.
 func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) apartMigration {
 	t.Helper()
 	w.mu.Lock()
@@ -621,13 +628,17 @@ func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) apart
 		go func() {
 			defer wg.Done()
 			for id := range ch {
-				err := w.sessions.MoveSession(moveCtx, id, instance)
+				refused, err := apartMoveOne(moveCtx, w.sessions, id, instance)
 				counted.Lock()
 				if err != nil {
 					migration.MoveFailed++
 				} else {
 					migration.Moved++
+					if refused > 0 {
+						migration.RetriedMoves++
+					}
 				}
+				migration.RefusedAttempts += refused
 				counted.Unlock()
 				if err != nil {
 					w.failed("session-move", err)
@@ -659,6 +670,27 @@ func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) apart
 	migration.Took = time.Since(migration.StartedAt).String()
 	migration.BoundReached = moveCtx.Err() != nil
 	return migration
+}
+
+// apartMover moves one session to another listener process (envoyload.ListenerSessions.MoveSession).
+type apartMover interface {
+	MoveSession(ctx context.Context, sessionID, listener string) error
+}
+
+// apartMoveOne moves session id to instance, retrying a transient refusal as the profile's other
+// registrations do (apartRegistrationCall), and answers how many of its attempts answered an
+// error. A retried MoveSession sends the same session, epoch, client instance, roles and resume
+// point, since a failed attempt leaves the session it moves in place.
+func apartMoveOne(ctx context.Context, sessions apartMover, id, instance string) (int, error) {
+	refused := 0
+	err := apartRegistrationCall(ctx, func() error {
+		err := sessions.MoveSession(ctx, id, instance)
+		if err != nil {
+			refused++
+		}
+		return err
+	})
+	return refused, err
 }
 
 func (w *apartProfileWork) snapshot(t *testing.T, start, end time.Time) envoyload.StorageToReceiptSummary {
