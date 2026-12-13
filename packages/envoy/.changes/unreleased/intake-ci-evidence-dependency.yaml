@@ -2,5 +2,9 @@ kind: Fixed
 body: |-
   Declare intake's dependency on shared CI evidence so its architecture note
   covers the components its packages import.
+  Keep CI-record regression helpers compatible with the shared record API,
+  and run bank-isolated API-observation regressions alongside other tests.
+  Provision independent listener test servers before startup, and exclude
+  fixture setup from the probe's program-only API observation window.
 custom:
   Issue: pr7752
