@@ -421,7 +421,7 @@ export function useInboxOwnSend({
       return {
         canLand: (form) => {
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
-          return id !== undefined && tookRow(id);
+          return id !== undefined && leaving(id) && (inInbox(id) || tookRow(id));
         },
         // The form stays while its mark keeps its Send (`keepsSend`).
         settling: (press) => {
@@ -522,9 +522,9 @@ export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): v
   }
 }
 
-/** Lands, once the commit is in, the focus the reader's own Send took away with its form, where
- *  that Send took its row (`canLand`, `tookRow`); a focus
- *  already placed elsewhere is never taken back. A form in a list's row hands it to its own row
+/** Lands, once the commit is in, the focus the reader's own Send took away with its form, while
+ *  its row stays in the Inbox or that Send took the row (`canLand`); a focus already placed
+ *  elsewhere is never taken back. A form in a list's row hands it to its own row
  *  while that row stays, else where the row stood (`landWhereRowStood`), by the list's old
  *  ordinal. A form with no row around it, in the reading view or the reading column, reads the
  *  page as it is drawn then (`viewStop`):

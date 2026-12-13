@@ -7130,7 +7130,7 @@ test("a Reply in the drawer keeps its row until the response, then lets the focu
 // lands. A reply keeps its thread, so that loss is the Dismiss's: beside another row or with none
 // left, the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc has the
 // rule).
-test.each(OWN_SEND_SIZES)(
+test.each([...OWN_SEND_SIZES])(
   "a Reply from its card in the drawer with %s listed, its thread dismissed elsewhere, leaves the focus on the body as its row goes",
   async (size) => {
     const user = userEvent.setup();
