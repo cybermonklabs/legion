@@ -733,7 +733,7 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 - `stream_removed`: a framed copy that the stream removed before the session completed it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too.
 
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
-  The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`) or the consumer sweep (`sessionConsumerSweep`), each through `sessionDelivery.deleteConsumer`, which counts only a delete that found a consumer.
+  The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
 
 Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordResumeFloorAt`), and the next registration of that session id makes its consumer at that floor plus 1.
 So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
@@ -827,14 +827,14 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
 `envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
 
-- `redeliver`: `RestartAtFloor` deleted and created the consumer of a relay that restarted with frames awaiting an acknowledgement, as a paused relay does about every 5 seconds at first.
+- `redeliver`: `RestartAtFloor` or `RestartAtFloorDroppingRequests` deleted and created the consumer of a relay that restarted with frames awaiting an acknowledgement, as a paused relay does about every 5 seconds at first.
   It is the routine work of every stalled session, so no alert reads it.
 
 - `lost`: a session whose relay found no consumer, and whose next registration made it again.
 
 - `repair`: `repairRegistered` made a consumer the session's entry lacked.
 
-- `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, or created again a consumer whose next sequence was past the stream's end.
+- `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after the relay's pull itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
 
