@@ -74,7 +74,7 @@ func (p *storedListedJS) StreamNameBySubject(subject string, opts ...nats.JSOpt)
 func TestAStoredPublishRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T) {
 	t.Parallel()
 	client, counted := offSubjectClient(t)
-	ctx := rowWait(t)
+	ctx := countedReads(rowWait(t))
 	realJS := counted.JetStreamContext
 	before, err := realJS.StreamInfo(Stream, nats.Context(ctx))
 	if err != nil {

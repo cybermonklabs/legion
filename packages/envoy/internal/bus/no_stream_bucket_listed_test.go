@@ -132,6 +132,7 @@ func TestABucketWriteRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T) {
 		return revision, err
 	}
 
+	kv.noStreamReadWait = RequestTimeout
 	revision, putErr := kv.Put("key", []byte("value"))
 	observed.mu.Lock()
 	missing := observed.missing

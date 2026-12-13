@@ -176,9 +176,8 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	counted := &countedLegacy{KeyValue: legacy, conn: writerConn}
 	routing := &routingStreams{JetStream: memberStreams[0]}
 	kv := NewKeyValue(counted, watch, routing)
-	kv.noStreamWait = noStreamRowWait
+	kv.noStreamWait = noStreamRowWait(t)
 
-	// Confirm the handle is genuinely usable before any deletion or recreation.
 	beforeRev, beforeErr := kv.Put("before", []byte("initial"))
 	if beforeErr != nil {
 		t.Fatalf("setup failed: initial write on usable handle failed: %v", beforeErr)
@@ -189,17 +188,16 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	}
 	sendsBefore := counted.sends.Load()
 
-	// Delete the initial bucket stream and wait until all three members drop route interest
-	// and report the stream gone so the next real write draws ErrNoStreamResponse directly.
+	// The delete's acknowledgement alone does not prove every member has dropped route interest.
 	if err := adminJS.DeleteStream(stream); err != nil {
 		t.Fatalf("setup failed: delete initial bucket stream %s: %v", stream, err)
 	}
-	testwait.Eventually(t, "all cluster members to drop interest and report stream gone after deletion", func() bool {
+	testwait.Until(t, "all cluster members to drop interest and report stream gone after deletion", func() (error, bool) {
 		if len(c.WithoutInterest("$KV."+bucket+".a")) != len(c.Servers) {
-			return false
+			return nil, false
 		}
 		_, err := adminJS.StreamInfo(stream)
-		return errors.Is(err, nats.ErrStreamNotFound)
+		return err, errors.Is(err, nats.ErrStreamNotFound)
 	})
 
 	var gateMu sync.Mutex
@@ -226,6 +224,7 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	if withHold {
 		var rel func()
 		heldCh, rel = armPreferredMemberHold(stream)
+		kv.noStreamReadWait = RequestTimeout
 		gateMu.Lock()
 		releaseHold = rel
 		gateMu.Unlock()

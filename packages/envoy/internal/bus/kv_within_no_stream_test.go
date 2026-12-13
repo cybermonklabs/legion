@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // modernOpsNoStream drops only the selected modern method's first call. It does
@@ -61,9 +61,14 @@ func modernNoStreamBucket(t *testing.T, bucket string, opts ...ConnectOption) Ke
 	return base
 }
 
-func modernNoStreamHandle(base KeyValue, method string) (KeyValue, *modernOpsNoStream) {
+func modernNoStreamHandle(t *testing.T, base KeyValue, method string) (KeyValue, *modernOpsNoStream) {
+	t.Helper()
 	modern := &modernOpsNoStream{KeyValue: base.WatchHandle(), method: method}
-	return NewKeyValue(base.Legacy(), modern, base.Streams()), modern
+	kv := NewKeyValue(base.Legacy(), modern, base.Streams())
+	// A delayed stream-info answer must not consume the retry before it can be sent.
+	deadline, _ := rowWait(t).Deadline()
+	kv.noStreamWait = time.Until(deadline)
+	return kv, modern
 }
 
 func modernNoStreamSeed(t *testing.T, base KeyValue, key, value string) uint64 {
@@ -113,11 +118,11 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 				// callee cannot store over a marker before writtenWithin retries.
 				method = "Update"
 			}
-			kv, fault := modernNoStreamHandle(base, method)
+			kv, fault := modernNoStreamHandle(t, base, method)
 			if kv.readsFromLeader() != leader {
 				t.Fatal("the modern fault wrapper changed the handle's leader-read policy")
 			}
-			ctx := testwait.Context(t)
+			ctx := rowWait(t)
 			const key = "create.target"
 			const value = "created\x00payload\nwith UTF-8: \u03bb"
 			revision, writeErr := kv.CreateWithin(ctx, key, []byte(value))
@@ -131,7 +136,7 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 
 			// A separately faulted live-key create must still lose at the real
 			// server; returning success or replacing Create with Put cannot pass.
-			conflicting, conflictFault := modernNoStreamHandle(base, method)
+			conflicting, conflictFault := modernNoStreamHandle(t, base, method)
 			conflictRevision, conflict := conflicting.CreateWithin(ctx, key, []byte("must not replace the created value"))
 			kept, keptErr := base.Legacy().Get(key)
 			var apiErr *nats.APIError
@@ -156,8 +161,8 @@ func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) 
 	const value = "updated\x00payload\nwith UTF-8: \u03bb"
 	older := modernNoStreamSeed(t, base, key, "older")
 	current := modernNoStreamSeed(t, base, key, "current")
-	kv, fault := modernNoStreamHandle(base, "Update")
-	ctx := testwait.Context(t)
+	kv, fault := modernNoStreamHandle(t, base, "Update")
+	ctx := rowWait(t)
 	revision, writeErr := kv.UpdateWithin(ctx, key, []byte(value), current)
 	entry, readErr := base.Legacy().Get(key)
 	if revision != current+1 || writeErr != nil || !modernNoStreamEntry(entry, readErr, base.Bucket(), key, value, revision) {
@@ -170,7 +175,7 @@ func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) 
 	// The real stream must reject the stale, nonzero last argument after its
 	// own dropped first call. Zeroing last, using the current revision instead,
 	// or replacing the operation with Put cannot preserve this result.
-	conflicting, conflictFault := modernNoStreamHandle(base, "Update")
+	conflicting, conflictFault := modernNoStreamHandle(t, base, "Update")
 	conflictRevision, conflict := conflicting.UpdateWithin(ctx, key, []byte("must not replace the updated value"), older)
 	kept, keptErr := base.Legacy().Get(key)
 	var apiErr *nats.APIError

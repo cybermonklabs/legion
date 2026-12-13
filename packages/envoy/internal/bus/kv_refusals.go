@@ -73,6 +73,9 @@ func writtenOn[T any](kv KeyValue, subjects func() []string, send func() (T, err
 		}
 		span, cancel := context.WithDeadline(context.Background(), started.Add(kv.noStreamLimit()))
 		defer cancel()
+		if kv.noStreamReadWait > 0 {
+			span = context.WithValue(span, firstReadLimitKey{}, kv.noStreamReadWait)
+		}
 		return sentAgainOn(kv, span, value, err, send)
 	})
 }

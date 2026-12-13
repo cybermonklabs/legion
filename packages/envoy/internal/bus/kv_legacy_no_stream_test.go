@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -67,7 +68,7 @@ func legacyNoStreamBucket(t *testing.T, bucket string) (KeyValue, nats.JetStream
 	base := withinBucket(t, testnats.URL(t), bucket, func(config *nats.KeyValueConfig) {
 		config.History = 8
 	})
-	js, err := base.Conn().JetStream(nats.MaxWait(RequestTimeout))
+	js, err := base.Conn().JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the proof's raw stream reader: %v", err)
 	}
@@ -77,9 +78,14 @@ func legacyNoStreamBucket(t *testing.T, bucket string) (KeyValue, nats.JetStream
 	return base, js
 }
 
-func legacyNoStreamHandle(base KeyValue, method string) (KeyValue, *legacyOpsNoStream) {
+func legacyNoStreamHandle(t *testing.T, base KeyValue, method string) (KeyValue, *legacyOpsNoStream) {
+	t.Helper()
 	legacy := &legacyOpsNoStream{KeyValue: base.Legacy(), method: method}
-	return NewKeyValue(legacy, base.WatchHandle(), base.Streams()), legacy
+	kv := NewKeyValue(legacy, base.WatchHandle(), base.Streams())
+	// A delayed stream-info answer must not consume the retry before it can be sent.
+	deadline, _ := rowWait(t).Deadline()
+	kv.noStreamWait = time.Until(deadline)
+	return kv, legacy
 }
 
 func legacyNoStreamSeed(t *testing.T, raw nats.KeyValue, key, value string) uint64 {
@@ -112,7 +118,7 @@ func TestALegacyPutStringNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	const key = "putstring.target"
 	const value = "putstring\x00payload\nwith UTF-8: \u03bb"
 	before := legacyNoStreamSeed(t, base.Legacy(), key, "old value")
-	kv, fault := legacyNoStreamHandle(base, "PutString")
+	kv, fault := legacyNoStreamHandle(t, base, "PutString")
 	revision, writeErr := kv.PutString(key, value)
 	entry, readErr := base.Legacy().Get(key)
 	if writeErr != nil || fault.sends != 2 || revision != before+1 || !legacyNoStreamEntry(entry, readErr, base.Bucket(), key, value, revision) {
@@ -129,7 +135,7 @@ func TestALegacyCreateNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 	base, _ := legacyNoStreamBucket(t, "kv_legacy_no_stream_create")
 	const key = "create.target"
 	const value = "created\x00payload"
-	kv, fault := legacyNoStreamHandle(base, "Create")
+	kv, fault := legacyNoStreamHandle(t, base, "Create")
 	revision, writeErr := kv.Create(key, []byte(value))
 	entry, readErr := base.Legacy().Get(key)
 	if writeErr != nil || fault.sends != 2 || revision != 2 || !legacyNoStreamEntry(entry, readErr, base.Bucket(), key, value, revision) {
@@ -137,7 +143,7 @@ func TestALegacyCreateNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 	}
 
 	// The same retry path must not turn Create into an unconditional overwrite.
-	conflicting, conflictFault := legacyNoStreamHandle(base, "Create")
+	conflicting, conflictFault := legacyNoStreamHandle(t, base, "Create")
 	_, conflict := conflicting.Create(key, []byte("must not replace the created value"))
 	kept, keptErr := base.Legacy().Get(key)
 	if !IsCASConflict(conflict) || conflictFault.sends != 2 || !legacyNoStreamEntry(kept, keptErr, base.Bucket(), key, value, revision) {
@@ -156,7 +162,7 @@ func TestALegacyUpdateNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
 	const value = "updated\x00payload"
 	older := legacyNoStreamSeed(t, base.Legacy(), key, "older")
 	current := legacyNoStreamSeed(t, base.Legacy(), key, "current")
-	kv, fault := legacyNoStreamHandle(base, "Update")
+	kv, fault := legacyNoStreamHandle(t, base, "Update")
 	revision, writeErr := kv.Update(key, []byte(value), current)
 	entry, readErr := base.Legacy().Get(key)
 	if writeErr != nil || fault.sends != 2 || revision != current+1 || !legacyNoStreamEntry(entry, readErr, base.Bucket(), key, value, revision) {
@@ -165,7 +171,7 @@ func TestALegacyUpdateNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
 
 	// A stale, nonzero last argument must survive both sends, not become zero or
 	// an unconditional put. The server, not a forwarding record, judges it.
-	conflicting, conflictFault := legacyNoStreamHandle(base, "Update")
+	conflicting, conflictFault := legacyNoStreamHandle(t, base, "Update")
 	_, conflict := conflicting.Update(key, []byte("must not replace the updated value"), older)
 	kept, keptErr := base.Legacy().Get(key)
 	if !IsCASConflict(conflict) || conflictFault.sends != 2 || !legacyNoStreamEntry(kept, keptErr, base.Bucket(), key, value, revision) {
@@ -183,12 +189,12 @@ func TestALegacyDeleteNoStreamTookIsSentAgainAndKeepsHistory(t *testing.T) {
 	const key = "delete.target"
 	older := legacyNoStreamSeed(t, base.Legacy(), key, "older")
 	current := legacyNoStreamSeed(t, base.Legacy(), key, "current")
-	kv, fault := legacyNoStreamHandle(base, "Delete")
+	kv, fault := legacyNoStreamHandle(t, base, "Delete")
 	writeErr := kv.Delete(key, nats.LastRevision(current))
 	_, readErr := base.Legacy().Get(key)
-	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, nats.Context(t.Context()))
-	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(t.Context()))
-	currentMessage, currentErr := js.GetMsg("KV_"+base.Bucket(), current, nats.Context(t.Context()))
+	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, nats.Context(rowWait(t)))
+	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(rowWait(t)))
+	currentMessage, currentErr := js.GetMsg("KV_"+base.Bucket(), current, nats.Context(rowWait(t)))
 	if writeErr != nil || fault.sends != 2 || !errors.Is(readErr, nats.ErrKeyNotFound) ||
 		markerErr != nil || marker == nil || marker.Sequence != current+1 || marker.Header.Get("KV-Operation") != "DEL" || len(marker.Data) != 0 ||
 		oldErr != nil || oldMessage == nil || string(oldMessage.Data) != "older" ||
@@ -208,12 +214,12 @@ func TestALegacyPurgeNoStreamTookIsSentAgainAndRemovesHistory(t *testing.T) {
 	const key = "purge.target"
 	older := legacyNoStreamSeed(t, base.Legacy(), key, "older")
 	current := legacyNoStreamSeed(t, base.Legacy(), key, "current")
-	kv, fault := legacyNoStreamHandle(base, "Purge")
+	kv, fault := legacyNoStreamHandle(t, base, "Purge")
 	writeErr := kv.Purge(key, nats.LastRevision(current))
 	_, readErr := base.Legacy().Get(key)
-	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, nats.Context(t.Context()))
-	_, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(t.Context()))
-	_, currentErr := js.GetMsg("KV_"+base.Bucket(), current, nats.Context(t.Context()))
+	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, nats.Context(rowWait(t)))
+	_, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(rowWait(t)))
+	_, currentErr := js.GetMsg("KV_"+base.Bucket(), current, nats.Context(rowWait(t)))
 	if writeErr != nil || fault.sends != 2 || !errors.Is(readErr, nats.ErrKeyNotFound) ||
 		markerErr != nil || marker == nil || marker.Sequence != current+1 || marker.Header.Get("KV-Operation") != "PURGE" || marker.Header.Get("Nats-Rollup") != "sub" || len(marker.Data) != 0 ||
 		!errors.Is(oldErr, nats.ErrMsgNotFound) || !errors.Is(currentErr, nats.ErrMsgNotFound) {
@@ -233,7 +239,7 @@ func legacyNoStreamStaleDeleteOption(t *testing.T, base KeyValue, js nats.JetStr
 	const key = "fenced.target"
 	older := legacyNoStreamSeed(t, base.Legacy(), key, "fenced older")
 	current := legacyNoStreamSeed(t, base.Legacy(), key, "fenced current")
-	kv, fault := legacyNoStreamHandle(base, method)
+	kv, fault := legacyNoStreamHandle(t, base, method)
 	var conflict error
 	if method == "Delete" {
 		conflict = kv.Delete(key, nats.LastRevision(older))
@@ -241,7 +247,7 @@ func legacyNoStreamStaleDeleteOption(t *testing.T, base KeyValue, js nats.JetStr
 		conflict = kv.Purge(key, nats.LastRevision(older))
 	}
 	entry, readErr := base.Legacy().Get(key)
-	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(t.Context()))
+	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(rowWait(t)))
 	if !IsCASConflict(conflict) || fault.sends != 2 ||
 		!legacyNoStreamEntry(entry, readErr, base.Bucket(), key, "fenced current", current) ||
 		oldErr != nil || oldMessage == nil || string(oldMessage.Data) != "fenced older" {
