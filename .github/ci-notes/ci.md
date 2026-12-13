@@ -707,8 +707,9 @@ A pull request labelled `priority` merges first. No other change may land ahead 
 with it, which would leave the priority pull request, once approved or queued, to resolve a
 conflict it did not make. The step "Check this change against every approved or queued priority
 pull request" of `targets` runs .github/scripts/priority-conflicts.sh on every run: on a pull
-request and a merge group it judges the change, and on any other event it passes and reads
-nothing. Its failure fails `targets`, so no work job starts and ci-ok fails with it, and the check
+request, a merge group and a [merge-bot staging push](#the-merge-bots-staging-run), it judges
+the change; on any other event it passes and reads nothing. Its failure fails `targets`, so no work
+job starts and ci-ok fails with it, and the check
 is required without a change to main's ruleset. A person asked for exactly that: a blocking check
 that holds every other change to the priority pull requests all the time. The script's header says
 what it reads, what counts as a change's conflict, and why a read it could not make fails the
@@ -744,7 +745,7 @@ new conflict anywhere, inside a file the priority pull request already conflicts
 the check, and one the base's merge holds alike does not. The script's header says how it tells
 them apart.
 
-Both events, because they answer two questions. On a pull request the check tells the author at
+Pull-request and merge-group runs answer two questions. On a pull request the check tells the author at
 once, at the push, and judges the change as the queue will land it, one squash commit on its
 base, so a pull request a priority pull request is stacked on gets the verdict its merge group
 will get. The merge group is the gate: a pull request that passed before a priority pull request
