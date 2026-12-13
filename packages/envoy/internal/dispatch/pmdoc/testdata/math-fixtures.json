@@ -35,6 +35,121 @@
     "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEAAwVpbWFnZSgAAQEDc3JjAXcRZGlzcGF0Y2g6Ly9DT1JFLTEoAAEBA2FsdAF3BmBgYGAKJIcBAQMLbWF0aF9pbmxpbmUHAAEEBgQAAQUBeCgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA=="
   },
   {
+    "name": "math-block-ask",
+    "markdown": "Πριν από την απόφαση, διαβάστε το αποθηκευμένο κείμενο.\n\n:::ask{#ask-1 urgency=\"high\" multiple=\"false\"}\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n* REST: Matches the existing platform\n* gRPC: Adds streaming\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Πριν από την απόφαση, διαβάστε το αποθηκευμένο κείμενο."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "high",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "ask-1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Inline "
+                },
+                {
+                  "type": "math_inline",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "e^{i\\pi} + 1 = 0"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " remains between prose."
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "REST: Matches the existing platform"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "gRPC: Adds streaming"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AS4BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQFlzqDPgc65zr0gzrHPgM+MIM+EzrfOvSDOsc+Az4zPhs6xz4POtywgzrTOuc6xzrLOrM+Dz4TOtSDPhM6/IM6xz4DOv864zrfOus61z4XOvM6tzr3OvyDOus61zq/OvM61zr3Ovy4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMDYXNrBwABOgMJcGFyYWdyYXBoBwABOwYEAAE8B0lubGluZSCHATwDC21hdGhfaW5saW5lBwABRAYEAAFFEGVee2lccGl9ICsgMSA9IDCHAUQGBAABVhcgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAATsHYmxvY2tJZAF3CGItMDAwMDAyhwE7AwtidWxsZXRfbGlzdAcAAW8DCWxpc3RfaXRlbQcAAXADCXBhcmFncmFwaAcAAXEGBAABciNSRVNUOiBNYXRjaGVzIHRoZSBleGlzdGluZyBwbGF0Zm9ybSgAAXEHYmxvY2tJZAF3CGItMDAwMDA1KAABcAVsYWJlbAF3A+KAoigAAXAIbGlzdFR5cGUBdwZidWxsZXQoAAFwBnNwcmVhZAF5KAABcAdibG9ja0lkAXcIYi0wMDAwMDSHAXADCWxpc3RfaXRlbQcAAZsBAwlwYXJhZ3JhcGgHAAGcAQYEAAGdARRnUlBDOiBBZGRzIHN0cmVhbWluZygAAZwBB2Jsb2NrSWQBdwhiLTAwMDAwNygAAZsBBWxhYmVsAXcD4oCiKAABmwEIbGlzdFR5cGUBdwZidWxsZXQoAAGbAQZzcHJlYWQBeSgAAZsBB2Jsb2NrSWQBdwhiLTAwMDAwNigAAW8Gc3ByZWFkAXkoAAFvB2Jsb2NrSWQBdwhiLTAwMDAwMygAAToHdXJnZW5jeQF3BGhpZ2goAAE6CG11bHRpcGxlAXkoAAE6BXN0YXRlAX8oAAE6C2Fuc3dlcmVkX2J5AX8oAAE6C2Fuc3dlcmVkX2F0AX8oAAE6CHNlbGVjdGVkAX8oAAE6BmFuc3dlcgF/KAABOgdpbnZhbGlkAX8oAAE6C2NvcGllZF9mcm9tAX8oAAE6FGNvcGllZF9mcm9tX2RvY3VtZW50AX8oAAE6B2Jsb2NrSWQBdwVhc2stMQA="
+  },
+  {
     "name": "math-canonical",
     "markdown": "A dollar written as an escape or a reference before a formula: a\\$$y$ and &#36;$x$.\n\nIn a link [&#36;$x$](https://example.com/a), and in strong text **\\$$z$**.\n\n| Escaped | Reference |\n| --- | --- |\n| a\\$$y$ | &#36;$x$ |\n\nCanonical sources: $a\\$b$, $x\\\\$, $\\$$, $a\\\\\\$b$ and $\\$1$.\n\nAn escaped backslash before a dollar leaves it bare: a\\\\$$y$ stays text.\n\n| Pipes | In a formula |\n| --- | --- |\n| bare pipes | $\\|x\\|$ |\n| pipes after a backslash | $\\Vert x\\Vert$ and $a\\Vert b$ |\n| a pipe after two backslashes | $a\\\\\\|b$ |\n\nBefore $a\nb$ after.\n\n- Before $a\n  b$ after.\n",
     "pm_json": {

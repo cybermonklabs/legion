@@ -63,16 +63,11 @@ test("math draws in documents, comments, asks, messages and live turns", async (
   const comment = await createComment(issue.key, { body: markdown }, referenceAgent);
   const message = await createMessage(issue.key, { body: markdown }, referenceAgent);
   const ask = await createAsk(issue.key, { question: markdown }, referenceAgent);
-  const blockQuestion = forms.markdown.split("\n").find((line) => line.startsWith("Inline $"));
-  expect(blockQuestion).toMatch(/^Inline \$[^$]+\$ remains between prose\.$/);
   const blockIssue = await createIssue(
     {
       assignee: "alice",
       project: "CORE",
-      spec: fixture("ask").markdown.replace(
-        "Which transport should we expose?",
-        blockQuestion ?? ""
-      ),
+      spec: fixture("math-block-ask").markdown,
       title: "Document-backed math ask",
     },
     referenceAgent
