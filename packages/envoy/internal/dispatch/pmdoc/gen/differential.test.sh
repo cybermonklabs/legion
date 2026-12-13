@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 #
-# differential.sh's refusals of the no-base fact
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), run as a run outside CI runs
+# differential.sh's refusals of the no-base fact, run as a run outside CI runs
 # the script: before it reads the corpus or builds a revision it refuses CI_COMPARISON_KIND of
 # another value and the fact beside --base, given even empty, each by name and with exit 2, and a
 # run with neither still needs --base. A --base the checkout does not hold and an --out of the
