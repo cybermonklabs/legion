@@ -5,11 +5,14 @@ import { blockNestingRefusal } from "./block-nesting.js";
 import type { ElementBudget } from "./element-budget.js";
 
 export class EarlyElementStop extends Error {
+  /** `linesPast` line breaks past `at` start the line that stopped: a table keeps only where its
+   *  head starts until it ends, when its rows are charged. */
   constructor(
     readonly at: number,
     readonly phase: "block" | "inline",
     readonly blockRefusalAt: number | undefined,
-    readonly needsNestingRead: boolean
+    readonly needsNestingRead: boolean,
+    readonly linesPast = 0
   ) {
     super("the parser's native count passed the element guard");
   }
@@ -21,6 +24,14 @@ interface InlineCount {
   nested: number;
   previousDataEnd: number;
   lastAt: number;
+}
+
+interface OpenTable {
+  readonly at: number;
+  readonly width: number;
+  readonly header: boolean;
+  rows: number;
+  rowLine: boolean;
 }
 
 type CountBlock = (kind: string, at: number, units: number, parser?: ParseContext) => void;
@@ -39,7 +50,14 @@ interface WeighedRead {
 
 let weighed: WeighedRead | undefined;
 
-export function weighing<T>(budget: ElementBudget, from: number, early: boolean, read: () => T): T {
+/** Runs `read` under `budget`, answering its result and the nodes its parse counted, which the
+ *  write adds to the nodes its later reads start from. */
+export function weighing<T>(
+  budget: ElementBudget,
+  from: number,
+  early: boolean,
+  read: () => T
+): { readonly result: T; readonly nodes: number } {
   const outer = weighed;
   let blocks = 0;
   let inlines = 0;
@@ -48,18 +66,39 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
   let parser: ParseContext | undefined;
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
+  let table: OpenTable | undefined;
+  // Goldmark's guard held every node a write's parses made against twice its limit, so a read
+  // late in a write starts from the nodes the write's earlier reads made, not from what its
+  // weight has left.
+  const guard = 2 * budget.limit - budget.nodes;
+  const stop = (at: number, phase: "block" | "inline", linesPast = 0): never => {
+    throw new EarlyElementStop(
+      at,
+      phase,
+      parser === undefined ? undefined : blockNestingRefusal(parser),
+      directives > 0 || (phase === "inline" && inlineNestingPossible),
+      linesPast
+    );
+  };
   const charge = (phase: "block" | "inline", at: number, units: number): void => {
     if (at < from || units === 0) return;
     if (phase === "block") blocks += units;
     else inlines += units;
-    if (blocks + inlines > 2 * budget.remaining) {
-      throw new EarlyElementStop(
-        at,
-        phase,
-        parser === undefined ? undefined : blockNestingRefusal(parser),
-        directives > 0 || (phase === "inline" && inlineNestingPossible)
-      );
+    if (blocks + inlines > guard) stop(at, phase);
+  };
+  // Goldmark's table transformer charges every row, the head's included, at the delimiter row's
+  // width when the table's paragraph closes, after each of its lines was charged.
+  const closeTable = (): void => {
+    if (table === undefined) return;
+    const { at, width, header, rows } = table;
+    table = undefined;
+    const charged = rows + (header ? 1 : 0);
+    const passing = Math.floor((guard - blocks - inlines) / width);
+    if (passing < charged) {
+      const row = header ? passing : passing + 1;
+      stop(at, "block", row === 0 ? 0 : row + 1);
     }
+    blocks += charged * width;
   };
   const count: CountBlock = (kind, at, units, context) => {
     if (context !== undefined) parser = context;
@@ -74,12 +113,25 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
         charge("block", at, 1);
         break;
       case "blockLine":
+        charge("block", at, units);
+        if (table === undefined) break;
+        if (table.rowLine) table.rowLine = false;
+        else closeTable();
+        break;
       case "blockQuote":
       case "gfmFootnoteDefinition":
         charge("block", at, 1);
         break;
+      case "tableHead":
+        table = { at, width: units, header: at >= from, rows: 0, rowLine: true };
+        break;
       case "tableRow":
-        charge("block", at, units);
+        if (table === undefined) break;
+        if (at >= from) table.rows++;
+        table.rowLine = true;
+        break;
+      case "flowEnd":
+        closeTable();
         break;
     }
   };
@@ -168,7 +220,7 @@ export function weighing<T>(budget: ElementBudget, from: number, early: boolean,
     refusal: undefined,
   };
   try {
-    return read();
+    return { result: read(), nodes: blocks + inlines };
   } finally {
     weighed = outer;
   }

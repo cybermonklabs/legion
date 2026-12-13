@@ -119,19 +119,25 @@ const packages = [
       { file: "lib/label-end.js", marker: "constructs.elementGuard" },
       { file: "lib/attention.js", marker: "elementGuardMatch" },
       { file: "lib/html-text.js", marker: "inlineSourceFact" },
+      { file: "lib/html-text.js", marker: "unclosedFrom" },
       { file: "lib/autolink.js", marker: "inlineSourceFact" },
       { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
     ],
   },
   {
     name: "micromark-extension-gfm-autolink-literal",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmAutolinkTrailFailed" }],
+    sources: [
+      { file: "lib/syntax.js", marker: "_gfmAutolinkTrailFailed" },
+      { file: "lib/syntax.js", marker: "_gfmAutolinkDomainFailed" },
+      { file: "lib/syntax.js", marker: "unbalancedWalks" },
+    ],
   },
   {
     name: "micromark-extension-gfm-table",
     sources: [
       { file: "lib/edit-map.js", marker: "this.changes" },
       { file: "lib/syntax.js", marker: "elementCount" },
+      { file: "lib/syntax.js", marker: "'tableHead'" },
     ],
   },
   {
@@ -143,11 +149,17 @@ const packages = [
   },
   {
     name: "micromark-extension-gfm-strikethrough",
-    sources: [{ file: "lib/syntax.js", marker: "inlineSourceFact" }],
+    sources: [
+      { file: "lib/syntax.js", marker: "inlineSourceFact" },
+      { file: "lib/syntax.js", marker: "noOpenerBelow" },
+    ],
   },
   {
     name: "mdast-util-gfm-autolink-literal",
-    sources: [{ file: "lib/index.js", marker: "value.indexOf('@', this.lastIndex)" }],
+    sources: [
+      { file: "lib/index.js", marker: "value.indexOf('@', this.lastIndex)" },
+      { file: "lib/index.js", marker: "urlStart" },
+    ],
   },
   {
     name: "mdast-util-from-markdown",
@@ -162,7 +174,10 @@ const packages = [
   },
   {
     name: "mdast-util-find-and-replace",
-    sources: [{ file: "lib/index.js", marker: "function placeOf(siblings, node)" }],
+    sources: [
+      { file: "lib/index.js", marker: "function placeOf(siblings, node)" },
+      { file: "lib/index.js", marker: "parent.children.push(nodes[i])" },
+    ],
   },
   {
     name: "remark-inline-links",
@@ -831,7 +846,7 @@ async function serviceAnswers(changed: Document[]): Promise<Map<string, string>>
     typedBlocks: "strict",
     mintIds: false,
     // MaxDocumentElements in packages/envoy/internal/dispatch/pmdoc/elements.go: one write's.
-    elements: { remaining: 65_536, server: 0 },
+    elements: { remaining: 65_536, server: 0, limit: 65_536, nodes: 0 },
   } as const;
   const answers = new Map<string, string>();
   for (const { label, body } of changed) {

@@ -53,8 +53,10 @@ export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
  *  builds the document, refuses with the kind `elements` and the byte offset that passed it, and
  *  otherwise answers the weight. A strict read with a budget folds the parser's committed block
  *  and line facts before its inline facts, keeping a parse-guard stop separate from the completed
- *  tree's weight. A stop preserves earlier block or typed nesting refusals and names its own
- *  offset rather than weighing the incomplete tree (./element-stop.ts). */
+ *  tree's weight; its guard holds the nodes it counts, beside the ones the write's earlier reads
+ *  counted, against twice the write's limit, and it answers its own count (`guardNodes`). A stop
+ *  preserves earlier block or typed nesting refusals and names its own offset rather than weighing
+ *  the incomplete tree (./element-stop.ts). */
 export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
@@ -115,6 +117,7 @@ export type EngineAnswer =
       readonly syntax?: SyntaxNode;
       readonly askBlocks?: AskBlock[];
       readonly elements?: number;
+      readonly guardNodes?: number;
     }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
   | { readonly attributes: string }
@@ -276,16 +279,22 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       }
     };
     const budget = policy.elements;
-    const parsed =
+    const weighed =
       budget === undefined || policy.typedBlocks !== "strict"
-        ? parse()
+        ? { result: parse(), nodes: undefined }
         : weighing(budget, utf16Offset(markdown, budget.server), count, parse);
+    const parsed = weighed.result;
     if ("answer" in parsed) return parsed.answer;
     if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
     const doc = parsed.doc;
     const blocks = trace.blocks();
     const json = doc.toJSON();
-    const elements = trace.elements === undefined ? {} : { elements: trace.elements };
+    const elements =
+      trace.elements === undefined
+        ? {}
+        : weighed.nodes === undefined
+          ? { elements: trace.elements }
+          : { elements: trace.elements, guardNodes: weighed.nodes };
     // A read that asks for the syntax tree also answers the question blocks it declares, by the
     // one ask-block reader (./ask-block-reader.ts).
     return trace.syntax === undefined
@@ -304,7 +313,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     policy: ReadPolicy,
     stop: EarlyElementStop
   ): EngineAnswer => {
-    const { at, blockRefusalAt } = stop;
+    const { blockRefusalAt } = stop;
     if (blockRefusalAt !== undefined) {
       const line = lineBreaks(markdown.slice(0, blockRefusalAt)) + 1;
       return {
@@ -315,6 +324,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         },
       };
     }
+    const at = lineStartPast(markdown, stop.at, stop.linesPast);
     // Only native openers can make a nesting refusal; ordinary lines need no second parse.
     if (stop.needsNestingRead) {
       const lineFeed = markdown.indexOf("\n", at);
@@ -882,6 +892,16 @@ function lineBreaks(text: string): number {
   let count = 0;
   for (const _ of text.matchAll(LINE_ENDING)) count += 1;
   return count;
+}
+
+/** Where the line `lines` line breaks past offset `at` of `text` starts. */
+function lineStartPast(text: string, at: number, lines: number): number {
+  if (lines === 0) return at;
+  const ending = new RegExp(LINE_ENDING.source, "g");
+  ending.lastIndex = at;
+  let start = at;
+  for (let line = 0; line < lines && ending.exec(text) !== null; line++) start = ending.lastIndex;
+  return start;
 }
 
 function firstLine(text: string): string {

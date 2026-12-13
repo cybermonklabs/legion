@@ -19,9 +19,11 @@ beforeAll(async () => {
   await host.ready;
 });
 
-/** A strict read of `markdown` with `remaining` elements left of its budget, or with none. */
+/** A strict read of `markdown` with `remaining` elements left of its budget, or with none, as the
+ *  first read of a write whose limit is `remaining`. */
 function read(markdown: string, remaining?: number, server = 0): EngineAnswer {
-  const elements = remaining === undefined ? {} : { elements: { remaining, server } };
+  const elements =
+    remaining === undefined ? {} : { elements: { remaining, server, limit: remaining, nodes: 0 } };
   return host.call({
     op: "read",
     markdown,
@@ -38,6 +40,9 @@ function refusal(answer: EngineAnswer): { message: string; line?: number; kind?:
 const inlineNesting = `${"**".repeat(101)}x${"**".repeat(101)}`;
 const blockNesting = `${"> ".repeat(101)}x\n`;
 const typedNesting = `${":::callout{}\n".repeat(33)}x\n${":::\n".repeat(33)}`;
+const mebibyte = 1 << 20;
+const tableHead = "| a | b |\n| - | - |\n";
+const tableRow = "| x | y |\n";
 
 test.each([
   ["list items", () => "- a\n"],
@@ -145,6 +150,13 @@ test.each([
   ["typed nesting after a list", () => `${"- a\n".repeat(70_000)}\n${typedNesting}`, 65_536],
   ["524288 plain lines", () => "a\n".repeat(1 << 19), 131_073],
   ["70000 plain lines", () => "a\n".repeat(70_000), 61_074],
+  [
+    "a 1 MiB two-column table",
+    () => `${tableHead}${tableRow.repeat(Math.floor(mebibyte / 10) + 1)}`.slice(0, mebibyte),
+    13_109,
+  ],
+  ["a table a blank line closes", () => `${tableHead}${tableRow.repeat(70_000)}\nend\n`, 30_537],
+  ["a table a heading closes", () => `${tableHead}${tableRow.repeat(70_000)}# end\n`, 30_536],
 ] as const)("a strict read keeps the parser guard's line for %s", (_shape, markdown, line) => {
   const source = markdown();
   const stopped = refusal(read(source, 65_536));
@@ -164,4 +176,22 @@ test("a strict guard counts each mark made by attention resolution", () => {
   const stopped = refusal(read("*a* ".repeat(300), 650));
   expect(stopped.kind).toBe("elements");
   expect(JSON.parse(stopped.message).stopped).toBe(true);
+});
+
+test("a strict guard holds the nodes a write's reads counted against twice its limit", () => {
+  const items = "- a\n".repeat(100);
+  const call = (remaining: number, nodes: number): EngineAnswer =>
+    host.call({
+      op: "read",
+      markdown: items,
+      policy: { ...strict, elements: { remaining, server: 0, limit: 65_536, nodes } },
+    });
+  const first = call(65_536, 0);
+  const counted = "guardNodes" in first && first.guardNodes !== undefined ? first.guardNodes : 0;
+  expect(counted).toBeGreaterThan(0);
+  expect(call(65_536, 2 * 65_536 - counted)).toHaveProperty("doc");
+  expect(JSON.parse(refusal(call(65_536, 2 * 65_536 - counted + 1)).message).stopped).toBe(true);
+  // Ten elements left of the write's limit leave the guard to the write's nodes: the read weighs
+  // the whole tree and names where its weight passes what is left.
+  expect(JSON.parse(refusal(call(10, 0)).message).stopped).toBeUndefined();
 });

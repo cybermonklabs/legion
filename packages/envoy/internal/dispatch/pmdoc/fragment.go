@@ -124,11 +124,10 @@ const SearchSnippetWords = 24
 // comment is none to the display read, which pairs the two after it otherwise than the cut does;
 // a comment that starts a line runs its block of HTML over blank lines to the line that holds its
 // `-->`, so a paragraph under it is that block's text in the source and a paragraph of its own in
-// the cut; and a fence line inside a block of HTML opens a code block to text.CodeRanges and none
-// to the display read (TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen). A removal
-// the balancer makes can too: "```a`" without its last backtick opens a fenced code block, and a
-// removal inside what the display read draws as code, a line of a fenced block the cut ends in or
-// a code span it pairs otherwise than cutSpans does, takes a byte out of that code.
+// the cut. A removal the balancer makes can too: "```a`" without its last backtick opens a fenced
+// code block, and a removal inside what the display read draws as code, a line of a fenced block
+// the cut ends in or a code span it pairs otherwise than cutSpans does, takes a byte out of that
+// code.
 //
 // A hit is read three times at most, each read one display parse of a text no longer than the
 // source with the headline set back: the source so, before the answer where a cut inside a code
@@ -244,8 +243,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 			// The block's first line is put in front where the source's display read opens a
 			// fenced block on it, with its own line ending, a line feed, a CR LF or a lone carriage
 			// return, as the source has them: an indented block's first line is code of its own,
-			// whatever it holds, and a line text.CodeRanges reads as a fence opens none to the
-			// display read inside a block of HTML.
+			// whatever it holds, and a display mode can read a block differently from raw syntax.
 			readWhole()
 			if openerEnd := snippetLineEnd(source, block.Start); held.opensFenceOn(block.Start, openerEnd) {
 				if strings.HasPrefix(source[openerEnd:], "\r\n") {
@@ -338,9 +336,20 @@ func widenSnippet(source string, from, to int, code []text.CodeRange, links []te
 			}
 		}
 		for _, link := range links {
-			if link.Address[0] >= 0 {
-				widen(link.Open, link.Close)
+			if link.Address[0] < 0 {
+				continue
 			}
+			// A link written on one line with no bracket in its words is taken whole; a
+			// link whose words hold a bracket or a line ending stays within ts_headline's
+			// window so the balancer mends only the part the cut holds.
+			words := link.Open + 1
+			if source[link.Open] == '!' {
+				words++
+			}
+			if words <= link.Words && strings.ContainsAny(source[words:link.Words], "[]\r\n") {
+				continue
+			}
+			widen(link.Open, link.Close)
 		}
 		for _, tag := range tags {
 			widen(tag.start, tag.end)
@@ -406,8 +415,8 @@ func countWords(text string) int {
 }
 
 // balanceCutMarkdown removes the cut's unmatched inline delimiters as the parser reports them.
-// A link left open at the cut's end keeps its words. A code span left open at the end is removed
-// only where no prose follows its opener. Removals keep text-search tags and never join backticks.
+// A link cut at either edge keeps its words. A code span left open at the end is removed only
+// where no prose follows its opener. Removals keep text-search tags and never join backticks.
 // It answers the balanced text and the pieces of fragment it keeps.
 func balanceCutMarkdown(fragment string) (string, []sourcePiece, error) {
 	kept := appendPiece(nil, 0, len(fragment), 0)
@@ -422,6 +431,17 @@ func balanceCutMarkdown(fragment string) (string, []sourcePiece, error) {
 			continue
 		}
 		current, kept = mended, takenOut(kept, removals[:])
+		root, err = ReadInlineSyntax(current)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	mended, tailRemovals, err := mendCutLinkTail(current, root)
+	if err != nil {
+		return "", nil, err
+	}
+	if mended != current {
+		current, kept = mended, takenOut(kept, tailRemovals[:])
 		root, err = ReadInlineSyntax(current)
 		if err != nil {
 			return "", nil, err
@@ -580,6 +600,53 @@ func mendCutLink(source string, root *SyntaxNode, destination bool) (string, [2]
 		}
 	}
 	return source[:start] + source[words:wordsEnd], [2]cutRemoval{{start, words}, {wordsEnd, end}}
+}
+
+// mendCutLinkTail mends a closed link's tail at the start of a cut whose opening `[` was cut off.
+// The engine decides destination, angle brackets, parentheses and title by reading "[" + source
+// inline; Go checks only the balancer's backtick, text-search tag and code-span constraints.
+func mendCutLinkTail(source string, root *SyntaxNode) (string, [2]cutRemoval, error) {
+	var none [2]cutRemoval
+	if strings.IndexByte(source, ']') < 0 {
+		return source, none, nil
+	}
+	probed, err := ReadInlineSyntax("[" + source)
+	if err != nil {
+		return "", none, err
+	}
+	wordsEnd, end := -1, -1
+	WalkSyntax(probed, func(node *SyntaxNode) bool {
+		if node.Type == "link" && node.From == 0 && node.Data != nil && node.Data.Resource != nil &&
+			node.To <= len(source)+1 && node.Data.Resource.LabelEnd > 0 && node.Data.Resource.LabelEnd+2 <= node.To {
+			wordsEnd = node.Data.Resource.LabelEnd - 1
+			end = node.To - 1
+			return false
+		}
+		return true
+	})
+	if wordsEnd < 0 {
+		return source, none, nil
+	}
+	if joinsBackticks(source, wordsEnd, end) {
+		return source, none, nil
+	}
+	for _, tag := range headlineTags(source) {
+		if takesTag(tag, wordsEnd, end) && (tag.start < wordsEnd+2 || tag.end > end-1) {
+			return source, none, nil
+		}
+	}
+	for _, span := range cutSpansOf(source, root) {
+		if span.end <= 0 || span.start >= end {
+			continue
+		}
+		if span.end > end ||
+			(span.start <= wordsEnd && wordsEnd < span.end) ||
+			(span.start <= wordsEnd+1 && wordsEnd+1 < span.end) ||
+			(span.start <= end-1 && end-1 < span.end) {
+			return source, none, nil
+		}
+	}
+	return source[:wordsEnd] + source[end:], [2]cutRemoval{{0, 0}, {wordsEnd, end}}, nil
 }
 
 // cutRemoval is a range [start, stop) of a fragment the balancer takes out.

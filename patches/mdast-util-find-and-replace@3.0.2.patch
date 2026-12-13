@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index af84ba60dd09bee196f7271555bd5ea70e870cf6..e378e41a3cf321c104be41ec740f03bc41d3be0f 100644
+index af84ba60dd09bee196f7271555bd5ea70e870cf6..e32082a85f720b34257db8431273f5632c0500ec 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -80,11 +80,64 @@ export function findAndReplace(tree, list, options) {
@@ -85,10 +85,21 @@ index af84ba60dd09bee196f7271555bd5ea70e870cf6..e378e41a3cf321c104be41ec740f03bc
      let change = false
      /** @type {Array<PhrasingContent>} */
      let nodes = []
-@@ -191,6 +244,15 @@ export function findAndReplace(tree, list, options) {
+@@ -190,7 +243,25 @@ export function findAndReplace(tree, list, options) {
+         nodes.push({type: 'text', value: node.value.slice(start)})
        }
  
-       parent.children.splice(index, 1, ...nodes)
+-      parent.children.splice(index, 1, ...nodes)
++      // Spreading a paragraph's worth of replacements into `splice` passes each node as a call
++      // argument and overflows V8's call stack on ~65k bare links.
++      const at =
++        index < 0
++          ? Math.max(parent.children.length + index, 0)
++          : Math.min(index, parent.children.length)
++      const tail = parent.children.slice(at + 1)
++      parent.children.length = at
++      for (let i = 0; i < nodes.length; i++) parent.children.push(nodes[i])
++      for (let i = 0; i < tail.length; i++) parent.children.push(tail[i])
 +      const known = places.get(siblings)
 +
 +      if (known) {

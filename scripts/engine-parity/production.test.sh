@@ -184,7 +184,7 @@ for part in build policy classifier; do
   if [ "$status" = 2 ] && grep -q "refuses to resume: the $part differs" "$root/refuse-$part.err"; then
     ok "a resume refuses a checkpoint of another $part"
   else
-    fail "refuse $part" "exit $status"
+    fail "refuse $part" "exit $status; $(grep '^production: ' "$root/refuse-$part.err" | tail -n 2 | tr '\n' ' ')"
   fi
 done
 copy=$(scratch_for refuse-population)
@@ -195,7 +195,7 @@ status=$?
 if [ "$status" = 2 ] && grep -q 'refuses to resume: the population differs' "$root/refuse-population.err"; then
   ok "a resume refuses a population that is not the planned one"
 else
-  fail "refuse population" "exit $status"
+  fail "refuse population" "exit $status; $(grep '^production: ' "$root/refuse-population.err" | tail -n 2 | tr '\n' ' ')"
 fi
 
 # 6. A chunk killed before its commit contributes nothing, and leaves no text.
