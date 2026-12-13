@@ -29,8 +29,8 @@ const claimsReadsVersion = 20261205105245
 const claimsWithoutDeduplicationVersion = 20261212194018
 
 // beforeClaimsReadIndexes builds the schema before claims_reads, not the measurement's merge-base
-// schema: every embedded migration except claims_reads and claims_without_deduplication, applied
-// and recorded in version order, and a store on it. Those it records include
+// claims_without_deduplication, which alters its indexes, each applied in version order and
+// recorded as it ran, and a store on it. Those it records include
 // the migrations whose versions are above claims_reads', such as
 // 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its

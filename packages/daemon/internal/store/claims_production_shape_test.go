@@ -26,7 +26,7 @@ const productionShapeBaseStepAgentClaims = `select token from claims where issue
 		select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
 		order by token`
 
-const productionShapeDeadBulk = claimseed.DeadBulk
+const productionShapeDeadBulk = 2000
 
 type productionShapeStats struct {
 	pages, allVisible int32
@@ -93,7 +93,7 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 	if err != nil {
 		t.Fatal("parse the snapshot connection's configuration")
 	}
-	// The store's idle transaction bound would end the snapshot before the dead rows are written.
+	// A pool's idle transaction bound would end the snapshot before the dead rows are written.
 	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
 	if err != nil {
 		t.Fatal(err)
