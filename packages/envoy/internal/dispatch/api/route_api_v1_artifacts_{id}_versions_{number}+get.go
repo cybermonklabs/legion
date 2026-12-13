@@ -52,8 +52,7 @@ var _ = declareRoute(routeDecl{
 		"primary (true only for an issue's primary document), the document's slug where primary is false, " +
 		"the block id, and pin, the pinned version or 0 for none. A typed block that repeats the non-empty " +
 		"id of one before it is not listed. An empty document answers an empty list. A version whose tree " +
-		"Dispatch could not build, or part of which the strict read refuses and the tree shows as literal " +
-		"text, carries no typed_blocks.",
+		"Dispatch could not build, or any part of which the strict read refuses, carries no typed_blocks.",
 	Handler:   (*server).getArtifactVersion,
 	Successor: successorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
 	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
