@@ -421,7 +421,11 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 	if len(children) == 0 {
 		return nil
 	}
-	nodes := slices.Grow(slices.Clip(emptyChildren), len(children))
+	single := len(children) == 1
+	nodes := emptyChildren
+	if !single {
+		nodes = slices.Grow(slices.Clip(nodes), len(children))
+	}
 	updateWork.Add(uint64(len(children)))
 	for _, child := range children {
 		if child.isText() {
@@ -429,16 +433,26 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 			if err != nil {
 				return err
 			}
-			nodes = append(nodes, text)
+			if single {
+				frag.InsertText(txn, index, text)
+			} else {
+				nodes = append(nodes, text)
+			}
 			continue
 		}
 		element, err := createTypeFromElementNode(txn, child.element)
 		if err != nil {
 			return err
 		}
-		nodes = append(nodes, element)
+		if single {
+			frag.InsertElement(txn, index, element)
+		} else {
+			nodes = append(nodes, element)
+		}
 	}
-	frag.Insert(txn, index, nodes...)
+	if !single {
+		frag.Insert(txn, index, nodes...)
+	}
 	return nil
 }
 
