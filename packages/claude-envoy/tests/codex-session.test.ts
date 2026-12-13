@@ -1415,11 +1415,15 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
   )
   const refusing = prepared?.handoff()
   await handing.promise
-  // A frame that did not wait would have saved its record and posted its own refusal by now.
-  await state.idle()
-  await nextTurn()
-  expect(replies).toHaveLength(1)
-  posted.resolve()
+  try {
+    // A frame that did not wait would have saved its record and posted its own refusal by now.
+    await nextTurn()
+    await state.idle()
+    await nextTurn()
+    expect(replies).toHaveLength(1)
+  } finally {
+    posted.resolve()
+  }
   await Promise.all([recovering, refusing])
   expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
   expect(state.receiptConfirmed(key)).toBe(true)
@@ -1441,6 +1445,7 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   const replies: { body?: string; error?: string }[] = []
   const requests: string[] = []
   const warnings: string[] = []
+  const lines: string[] = []
   const acceptOpen = Promise.withResolvers<void>()
   const acceptCommitted = Promise.withResolvers<void>()
   const router = createCodexUserTurnRouter({
@@ -1476,6 +1481,9 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
     warn: (text) => {
       warnings.push(text)
     },
+    log: (line) => {
+      lines.push(line)
+    },
   })
   const preparing = router.prepare(
     frame("steer", body),
@@ -1484,6 +1492,7 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   )
   await acceptOpen.promise
   await router.recover()
+  expect(lines).toEqual([recoveryQueuedLine({ key: `${MESSAGE}#1` })])
   expect(replies).toEqual([])
   acceptCommitted.resolve()
   const prepared = await preparing
@@ -1493,7 +1502,6 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
     "the command refusal to be recorded answered",
     () => state.command(`${MESSAGE}#1`) === "answered",
   )
-  await nextTurn()
   expect(replies).toHaveLength(1)
   expect(requests).toEqual(["accept"])
   expect(warnings).toEqual([])
@@ -1863,6 +1871,8 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
       () => undefined,
     )
     again = Promise.resolve(second?.handoff())
+    // A frame that did not wait would have saved its record and posted its own refusal by now.
+    await nextTurn()
     await state.idle()
     await nextTurn()
     expect(replies).toHaveLength(1)
@@ -1876,10 +1886,11 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
 
 // Between a Send's accept and the end of its queue call the frame owns the attempt's handoff: its
 // claim, which the queue call runs under (`queueToCodex`). Here Codex writes the Send's row before
-// its queue call returns, so Codex no longer holds it unwritten (`hostHolds`) and only that claim
-// stands between the Send and a second path. A recovery pass that comes meanwhile finds the attempt
-// the frame's and queues nothing; a frame of the same Send that comes back meanwhile asks Dispatch
-// nothing and queues nothing either. Codex gets the Send once.
+// its queue call returns, and the row's write receipt fails, so the attempt stays reserved and
+// Codex no longer holds it unwritten (`hostHolds`): only the frame's claim keeps a second path off
+// it. A recovery pass that comes meanwhile finds the attempt the frame's and queues nothing; a frame
+// of the same Send that comes back meanwhile asks Dispatch nothing and queues nothing either. Codex
+// gets the Send once.
 for (const second of ["a recovery pass", "a redelivered frame"] as const) {
   test(`${second} while a Codex frame's queue call is in flight asks Dispatch nothing meanwhile and queues nothing`, async () => {
     const file = userTurnStateFile(directory, `queue-in-flight-${second}`)
@@ -1894,7 +1905,10 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
     const queuing = Promise.withResolvers<void>()
     const queued = Promise.withResolvers<void>()
     let deliveries = 0
-    let written = false
+    const stream = startCodexAgentStream({
+      connection: fakeConnection().connection,
+      sessionId: "s1",
+    })
     const router = createCodexUserTurnRouter({
       taken: () => undefined,
       sessionId: () => "s1",
@@ -1912,7 +1926,7 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
           },
           confirmMessageDeliveryWritten: async () => {
             requests.push("written")
-            return { ...answer, write_receipt: "written" }
+            throw new Error("receipt HTTP failure")
           },
         }) as unknown as DispatchClient,
       reply: async () => {
@@ -1921,48 +1935,60 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
       deliver: async () => {
         deliveries++
         if (deliveries > 1) return
-        written = true
+        stream.event({
+          kind: "native-user",
+          id: "native-row",
+          at: 1,
+          text: dispatchPrompt(MESSAGE, answer.body),
+        })
         queuing.resolve()
         await queued.promise
       },
-      expect: () => undefined,
-      wasWritten: () => written,
+      expect: stream.expect,
+      wasWritten: (id) => stream.hasWritten(id),
       ask: async () => {
         throw new Error("a plain Send has no side question")
       },
       warn: () => undefined,
       log: () => undefined,
     })
-    const prepared = await router.prepare(
-      frame("steer", "frame"),
-      () => undefined,
-      () => undefined,
-    )
-    const handing = prepared?.handoff()
-    let other: Promise<unknown> | undefined
     try {
-      await queuing.promise
-      other =
-        second === "a recovery pass"
-          ? router.recover()
-          : router
-              .prepare(
-                frame("steer", "frame"),
-                () => undefined,
-                () => undefined,
-              )
-              .then(
-                async (again): Promise<unknown> => await again?.handoff(),
-                (error: unknown) => error,
-              )
+      const prepared = await router.prepare(
+        frame("steer", "frame"),
+        () => undefined,
+        () => undefined,
+      )
+      const handing = prepared?.handoff()
+      let other: Promise<unknown> | undefined
+      try {
+        await queuing.promise
+        await until("the row's write receipt to fail", () => requests.includes("written"))
+        await state.idle()
+        expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+        other =
+          second === "a recovery pass"
+            ? router.recover()
+            : router
+                .prepare(
+                  frame("steer", "frame"),
+                  () => undefined,
+                  () => undefined,
+                )
+                .then(
+                  async (again): Promise<unknown> => await again?.handoff(),
+                  (error: unknown) => error,
+                )
+        await nextTurn()
+        expect(requests).toEqual(["accept", "written"])
+      } finally {
+        queued.resolve()
+      }
+      await Promise.all([handing, other])
       await nextTurn()
-      expect(requests).toEqual(["accept"])
+      expect(deliveries).toBe(1)
     } finally {
-      queued.resolve()
+      stream.stop()
     }
-    await Promise.all([handing, other])
-    await nextTurn()
-    expect(deliveries).toBe(1)
   })
 }
 
