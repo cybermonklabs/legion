@@ -44,10 +44,9 @@ func TestTheProductionBuildRefusesEachTestSetting(t *testing.T) {
 	}
 }
 
-// baseHookRequests is the 34 test hook requests: each of the 17 hooks at its /api/v1 path and at
-// its /api/v2/_test path. {id} is a document's id, {session_id} a session's and {point} a
-// live-write pause point. dispatchd-test answers each 200 or 204, and the production build answers
-// each 404.
+// baseHookRequests probes each hook at its /api/v1 path and at its /api/v2/_test path.
+// {id} is a document's id, {session_id} a session's and {point} a live-write pause point.
+// The production build answers every request 404.
 var baseHookRequests = []struct{ method, path, body string }{
 	{http.MethodPost, "/api/v1/agents/{session_id}/stream/_test/publish", `{"v":1,"text":"w1"}`},
 	{http.MethodGet, "/api/v1/artifacts/_test/rooms", ""},
@@ -63,6 +62,10 @@ var baseHookRequests = []struct{ method, path, body string }{
 	{http.MethodGet, "/api/v1/messages/_test/queued", ""},
 	{http.MethodPost, "/api/v1/settings/new-issue/_test", `{"label":"w1","session":""}`},
 	{http.MethodPost, "/api/v1/writes/_test/slow", `{"method":"POST","path":"/api/v1/issues","delay_ms":0}`},
+	{http.MethodPost, "/api/v1/writes/_test/conflicts", `{"method":"POST","path":"/api/v1/issues","sqlstate":"40001"}`},
+	{http.MethodDelete, "/api/v1/writes/_test/conflicts/{id}", ""},
+	{http.MethodGet, "/api/v1/writes/_test/attempts", ""},
+	{http.MethodPost, "/api/v1/artifacts/_test/recovery-holds", `{"artifact_id":"{id}","delay_ms":0}`},
 	{http.MethodPost, "/api/v2/_test/agents/{session_id}/stream/publish", `{"v":1,"text":"w1"}`},
 	{http.MethodGet, "/api/v2/_test/artifacts/rooms", ""},
 	{http.MethodGet, "/api/v2/_test/artifacts/{id}/ask-attributes", ""},
@@ -77,6 +80,10 @@ var baseHookRequests = []struct{ method, path, body string }{
 	{http.MethodGet, "/api/v2/_test/messages/queued", ""},
 	{http.MethodPost, "/api/v2/_test/settings/new-issue", `{"label":"w1","session":""}`},
 	{http.MethodPost, "/api/v2/_test/writes/slow", `{"method":"POST","path":"/api/v1/issues","delay_ms":0}`},
+	{http.MethodPost, "/api/v2/_test/writes/conflicts", `{"method":"POST","path":"/api/v1/issues","sqlstate":"40001"}`},
+	{http.MethodDelete, "/api/v2/_test/writes/conflicts/{id}", ""},
+	{http.MethodGet, "/api/v2/_test/writes/attempts", ""},
+	{http.MethodPost, "/api/v2/_test/artifacts/recovery-holds", `{"artifact_id":"{id}","delay_ms":0}`},
 	{http.MethodPost, "/api/v1/artifacts/{id}/_test/newer-content", ""},
 	{http.MethodPost, "/api/v1/artifacts/{id}/_test/emptied-task", ""},
 	{http.MethodPost, "/api/v1/artifacts/{id}/_test/outside-schema", ""},
@@ -87,8 +94,8 @@ var baseHookRequests = []struct{ method, path, body string }{
 
 // The production build's binary, on Postgres with NATS off, serves no test hook. Started with
 // DISPATCH_TEST_HOOKS=1, which the base took to mount its hooks, it refuses to start, naming the
-// setting. Started with no DISPATCH_TEST_* setting at all, it answers each of the base's 34 hook
-// requests 404, and its boot log says the agent conversation relay is off and a targeted message
+// setting. Started with no DISPATCH_TEST_* setting at all, it answers every hook request 404,
+// and its boot log says the agent conversation relay is off and a targeted message
 // to a session no store holds fails: the twins of the in-process stream and recorder dispatchd-test
 // serves (testHookAgentStream, testHookAgentPublisher) answer nil.
 func TestTheProductionBuildServesNoHook(t *testing.T) {
@@ -118,12 +125,9 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 	process.createProject(t, "HOOK", "Hook probe")
 	_, artifactID := process.createIssueIn(t, "HOOK", "Hook seed issue", "# Seed\n\nHook probe document.\n")
 	placed := strings.NewReplacer("{id}", artifactID, "{session_id}", "11111111-1111-4111-8111-111111111111", "{point}", "after-commit")
-	if len(baseHookRequests) != 34 {
-		t.Fatalf("the list holds %d hook requests, want the base's 34", len(baseHookRequests))
-	}
 	for _, request := range baseHookRequests {
 		path := placed.Replace(request.path)
-		if answer := process.send(t, request.method, path, request.body, asUser(dispatchTestLogin)); answer.status != http.StatusNotFound {
+		if answer := process.send(t, request.method, path, placed.Replace(request.body), asUser(dispatchTestLogin)); answer.status != http.StatusNotFound {
 			t.Errorf("%s %s answered %s, want 404: the production build serves no test hook", request.method, path, answer)
 		}
 	}
