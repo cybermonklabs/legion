@@ -110,3 +110,18 @@ end:
 func isSpaceOrNewline(c byte) bool {
 	return c == ' ' || c == '\n'
 }
+
+// width is the true width of the backtick run of width bytes at at: a run recorded there, or one
+// read from a recorded run's second byte, after a backslash escaped its first.
+func (t *compactRuns) width(at, width int) int {
+	if t == nil {
+		return width
+	}
+	if index, ok := t.find(at); ok && width == 3 {
+		return t.runs[index].length
+	}
+	if index, ok := t.find(at - 1); ok && width == 2 {
+		return t.runs[index].length - 1
+	}
+	return width
+}

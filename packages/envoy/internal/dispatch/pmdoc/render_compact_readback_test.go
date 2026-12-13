@@ -569,6 +569,11 @@ func compactReadRows() []struct {
 		{"run-in-transformed-address", "www&#46;example.com/" + five + "x y"},
 		{"lead-written", "\ue0003\ue000 x " + six + " y"},
 		{"lead-referenced", "&#xE000;3&#xE000; x " + six + " y"},
+		{"run-in-image-alt-source-title", "![a " + five + " b](/" + six + " \"t " + six + "`\") x"},
+		{"run-beside-footnote-reference", "x [^a] " + six + " y [^a]"},
+		{"nested-label-985", "[" + strings.Repeat("x", 985) + five + "z" + five + "[[a](/u)]]"},
+		{"nested-label-986", "[" + strings.Repeat("x", 986) + five + "z" + five + "[[a](/u)]]"},
+		{"nested-label-987", "[" + strings.Repeat("x", 987) + five + "z" + five + "[[a](/u)]]"},
 	} {
 		rows = append(rows, struct {
 			name, written string
@@ -669,12 +674,18 @@ func TestCompactReadBackMatchesTheFullRead(t *testing.T) {
 	}
 	for _, row := range compactReadRows() {
 		nodes, err := ParseInline(row.written, nil)
+		if strings.Contains(row.written, "[^a]") {
+			var doc *Node
+			if doc, err = Parse(row.written + "\n\n[^a]: note\n"); err == nil {
+				nodes = doc.Children[0].Children
+			}
+		}
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
 		before := counts["valued_runs"]
 		check(row.name, nodes, []byte(row.written), row.fences)
-		if counts["valued_runs"] == before && !strings.HasPrefix(row.name, "alt-") && !strings.HasPrefix(row.name, "escaped-backtick") {
+		if counts["valued_runs"] == before && !strings.HasPrefix(row.name, "alt-") && !strings.HasPrefix(row.name, "escaped-backtick") && !strings.HasPrefix(row.name, "nested-label") {
 			t.Errorf("%s: no run was written with a sentinel", row.name)
 		}
 	}
@@ -733,6 +744,24 @@ func TestMatchesValueReadsSentinelsByTheirCount(t *testing.T) {
 	} {
 		if matches := matchesValue(test.got, test.want, lead); matches != test.matches {
 			t.Errorf("matchesValue(%q, %q) = %t, want %t", test.got, test.want, matches, test.matches)
+		}
+	}
+}
+
+func TestConsumedOpenerTailMatchesTheFullReading(t *testing.T) {
+	written := []byte("\\````x\ny```")
+	compact, table := compactWriting(written, []oracleFence{{1, 1, 4}})
+	for _, rules := range []delimiterRules{editorRules, storedRules, flankingRules} {
+		full := newInlineReader(rules)
+		nodes, _, err := parseInlineWithDefinitions(string(written), nil, full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := readCompact(compact, table, nil, inlineSignature(nodes), compactInlineReader(rules))
+		got, _ := json.Marshal(read.nodes)
+		want, _ := json.Marshal(nodes)
+		if read.err != nil || !bytes.Equal(expandSentinels(got, read.lead), want) {
+			t.Errorf("rules %d: compact %s (%v), full %s", rules, expandSentinels(got, read.lead), read.err, want)
 		}
 	}
 }

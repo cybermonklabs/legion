@@ -13,9 +13,9 @@ type compactRun struct {
 }
 
 // compactRuns is a compact writing's runs in the order they stand. A reader finds it in its parse
-// context (compactRunsKey) and reads each run at its true length: the code span parser
-// (codeSpanParser) and the link parser's bound on open labels (linkLabelStateLength). Every other
-// reader reads a run's three bytes, which hold the same character.
+// context (compactRunsKey) and measures with a run's true length wherever a length decides what it
+// reads, as the link parser's bound on open labels does (linkLabelStateLength). Every other read
+// sees a run's three bytes, which hold the same character.
 type compactRuns struct {
 	runs []compactRun
 	// extra is, for each run, how many bytes it and the runs before it stand for past their three.
@@ -33,21 +33,6 @@ func compactRunsOf(pc parser.Context) *compactRuns {
 func (t *compactRuns) find(at int) (int, bool) {
 	index := sort.Search(len(t.runs), func(index int) bool { return t.runs[index].at >= at })
 	return index, index < len(t.runs) && t.runs[index].at == at
-}
-
-// width is the true width of the backtick run of width bytes at at: a run recorded there, or one
-// read from a recorded run's second byte, after a backslash escaped its first.
-func (t *compactRuns) width(at, width int) int {
-	if t == nil {
-		return width
-	}
-	if index, ok := t.find(at); ok && width == 3 {
-		return t.runs[index].length
-	}
-	if index, ok := t.find(at - 1); ok && width == 2 {
-		return t.runs[index].length - 1
-	}
-	return width
 }
 
 // trueOffset is the offset in the full writing that compact offset at stands for, and false at a

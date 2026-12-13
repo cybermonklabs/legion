@@ -33,6 +33,9 @@
 //     segments materialized from source, or Reference: true when values came from a reference.
 //  3. linkLabelContext adapts parser.Context so IsInLinkLabel reads this copy's linkLabelStateKey
 //     as well as the wrapped context's private key (readSource).
+//  4. linkLabelStateLength measures the distance between open labels in the full writing's bytes
+//     where the parse context holds a compact run table (compactRunsOf, compactRuns.trueOffset);
+//     without a table it is upstream's byte distance.
 
 package pmdoc
 
@@ -115,11 +118,13 @@ func (s *linkLabelState) Kind() ast.NodeKind {
 	return kindLinkLabelState
 }
 
-func linkLabelStateLength(v *linkLabelState) int {
+func linkLabelStateLength(v *linkLabelState, runs *compactRuns) int {
 	if v == nil || v.Last == nil || v.First == nil {
 		return 0
 	}
-	return v.Last.Segment.Stop - v.First.Segment.Start
+	stop, _ := runs.trueOffset(v.Last.Segment.Stop)
+	start, _ := runs.trueOffset(v.First.Segment.Start)
+	return stop - start
 }
 
 func pushLinkLabelState(pc parser.Context, v *linkLabelState) {
@@ -216,7 +221,7 @@ func (s *linkParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Conte
 	removeLinkLabelState(pc, last)
 	// CommonMark spec says:
 	//  > A link label can have at most 999 characters inside the square brackets.
-	if linkLabelStateLength(tlist.(*linkLabelState)) > 998 {
+	if linkLabelStateLength(tlist.(*linkLabelState), compactRunsOf(pc)) > 998 {
 		ast.MergeOrReplaceTextSegment(last.Parent(), last, last.Segment)
 		_ = popLinkBottom(pc)
 		return nil
