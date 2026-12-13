@@ -153,6 +153,8 @@ body: |-
   or unserved answer is counted. A renewal Cipher refuses drops the grant at that answer, one no
   decision answers keeps it until its end, and a grant whose end passes, or that is ended, while
   its renewal waits for an answer leaves its repositories uncovered at that moment.
+  A late renewal answer reports the elapsed predecessor end before replacing it, even if the
+  expiry callback has not run.
   A successor Cipher answers `404 NOT_FOUND` drops the grant as revoked. The `intake grant`
   answer line names `replaces`, `max_lifetime_seconds` and the served grant's
   `grant_lifetime_seconds`.

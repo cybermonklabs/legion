@@ -325,6 +325,7 @@ After `400 GRANT_NEVER_ENDS` no successor of the grant is asked.
 A successor refused `GRANT_REQUIRES_LIFETIME` with a bound below the grant's lifetime is asked again at once as a request of its own at that bound, the grant staying in use until the new one is served.
 A successor refused `404 NOT_FOUND` drops the grant as `revoked`, and a request of its own is asked at once.
 A grant whose stated end passes, or that a refused call or a live read ends, leaves its repositories uncovered at that moment, also while a request for the next grant waits for Cipher's answer, and no call goes through it after.
+Before using an answer that arrived after the previous grant's end, the Keeper reports that elapsed end even if its expiry timer has not run.
 
 The shared Cipher client reads a pending request's status immediately, asking the broker to hold each read for its existing 20-second limit.
 Only a pending reply returned before that hold gets the CLI's 2, 4, 8, then 10-second capped wait before the next read.

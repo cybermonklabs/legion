@@ -393,6 +393,50 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 				t.Fatalf("a call after the grant's end answered %v; want %v, sent through no grant", err, cipherclient.ErrNoGrant)
 			}
 		}},
+		{name: "a renewal answered after expiry before its end callback runs", secret: true, run: func(t *testing.T, env *grantEnv) {
+			var renewal atomic.Bool
+			held := make(chan struct{}, 1)
+			resume := make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			env.wire.base = grantWire(func(request *http.Request) (*http.Response, error) {
+				response, err := http.DefaultTransport.RoundTrip(request)
+				if err != nil || !renewal.Load() || request.Method != http.MethodPost || request.URL.Path != "/v1/requests" {
+					return response, err
+				}
+				held <- struct{}{}
+				select {
+				case <-resume:
+					return response, nil
+				case <-request.Context().Done():
+					response.Body.Close()
+					return nil, request.Context().Err()
+				}
+			})
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			first, end := servedGrant(t, env.log), servedEnd(t, env.log)
+			renewal.Store(true)
+			env.clk.Set(end.Add(-renewLead))
+			testwait.Receive(t, "the successor's answer held on its way from Cipher", held)
+			// Advance the time read by Now without firing timers: the expiry callback has not run.
+			env.clk.StepWall(renewLead)
+			if reasons := env.Reasons(); len(reasons) != 0 {
+				t.Fatalf("before the answer or expiry callback ran, uncovered %v", reasons)
+			}
+			release()
+			testwait.Until(t, "the elapsed end reported before any coverage lookup", func() ([]string, bool) {
+				reasons := env.Reasons()
+				return reasons, slices.Equal(reasons, []string{github.ReasonEnded})
+			})
+			testwait.Until(t, "the successor in use after reporting the gap", func() (bool, bool) {
+				covered := keeper.Covered()
+				return covered, covered && servedGrant(t, env.log) != first
+			})
+			if reasons := env.Reasons(); !slices.Equal(reasons, []string{github.ReasonEnded}) {
+				t.Fatalf("the successor left uncovered %v; want only the predecessor's ended event", reasons)
+			}
+		}},
 		{name: "a grant revoked while its renewal is unanswered", secret: true, run: func(t *testing.T, env *grantEnv) {
 			renewal, held := holdRenewal(t, env)
 			keeper := env.keeper(t)
