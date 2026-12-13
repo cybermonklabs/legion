@@ -43,6 +43,8 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			}
 			state.Number = "1"
 			state.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 2, Status: "completed", Conclusion: "success"}
+			state.Checks["pr-title"] = cistore.Check{Name: "pr-title", CheckRunID: 3, Status: "completed", Conclusion: "success"}
+			state.Checks["private-names"] = cistore.Check{Name: "private-names", CheckRunID: 4, Status: "completed", Conclusion: "success"}
 			run := state.Checks[tc.run]
 			run.Conclusion = tc.conclusion
 			state.Checks[tc.run] = run
@@ -87,7 +89,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 				}
 				return
 			}
-			requireLeftOut(t, groups[0], mergebot.LeftOut{Number: 1, Rank: pr.Rank, Reason: tc.reason, Check: tc.check})
+			requireLeftOut(t, groups[0], mergebot.LeftOut{Number: 1, Head: pr.Head, Rank: pr.Rank, Reason: tc.reason, Check: tc.check})
 		})
 	}
 }

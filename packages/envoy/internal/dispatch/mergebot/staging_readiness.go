@@ -49,7 +49,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 		}
 		admission := seen.evaluation.Admissions[index]
 		results := IssueResults{Read: true}
-		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.ApprovalCheck).Ready {
+		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
 		if pr.Rank.HasIssue {
@@ -65,7 +65,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 				return false, true
 			}
 		}
-		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.ApprovalCheck).Ready {
+		if !Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			return false, true
 		}
 	}

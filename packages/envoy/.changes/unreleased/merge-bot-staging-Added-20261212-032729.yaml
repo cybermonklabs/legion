@@ -6,6 +6,9 @@ body: |-
   checks and tests a final merge-group tree when no passed staging proves it.
   Recovery, failure attribution, exact-key flaky retries, holds and cooldowns
   survive restarts. Read-only staging and tree-check routes report the evidence.
+  Staging evidence follows graph CI's leg selection and attempt identities.
+  Main-based members require private-names at the staged head; stacked layers
+  need that check before queue entry. The checker reports private-names readiness.
   Production remains off or print until cutover approval; retry-record stays off
   unless explicitly enabled.
 time: 2026-12-12T03:27:29.794Z

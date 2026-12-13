@@ -90,6 +90,19 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 	}
 }
 
+func TestStagingReadyAtConclusionRefusesAnUnreadDefaultBranch(t *testing.T) {
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "test-arm64 (1)", Status: "in_progress"}}
+	r.step(t)
+	r.readiness.Snapshot.DefaultBranch = ""
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingNotReady {
+		t.Fatalf("unread default branch ended staging with %s, want not_ready", st.Verdict)
+	}
+}
+
 func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
