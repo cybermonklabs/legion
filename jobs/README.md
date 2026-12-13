@@ -130,8 +130,8 @@ The run prints one `ROW <label> exit=… expect=… held=…` line per row and `
 Each step must answer as stated; the first that does not ends the run.
 
 1. `install-head`, `contracts`.
-2. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
-3. `preflight`: `zz-compare/preflight.ts /work/src zz-compare/reviewer-contracts-v37.json` in `packages/proof-editor`, the plan v157 ledger's bounded controls; exit 0. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, the count of plan v159's reader steps over every generated Enter case, with each step-5 case named; exit 0.
+2. `preflight`: `zz-compare/preflight.ts /work/src zz-compare/reviewer-contracts-v38.json` in `packages/proof-editor`, the plan v157 ledger's bounded controls and all 213 reviewer contracts; exit 0. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, the count of plan v159's reader steps over every generated Enter case, with each step-5 case named; exit 0.
+3. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
 4. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
 5. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
 

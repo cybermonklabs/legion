@@ -5,9 +5,9 @@ test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set), one ste
 the first step that does not answer as it must ends the run:
 
 1. the install and Dispatch's contracts at the checkout under test;
-2. the tool's fixtures and classifier controls (zz-compare/fixtures.ts), which must exit 0;
-3. the plan v157 ledger's bounded controls (zz-compare/preflight.ts), which must exit 0, and the
+2. the plan v157 ledger's bounded controls (zz-compare/preflight.ts), which must exit 0, and the
    count of plan v159's reader steps over every generated Enter case (zz-compare/reader-steps.ts);
+3. the tool's fixtures and classifier controls (zz-compare/fixtures.ts), which must exit 0;
 4. each negative control: a checkout of the control commit, its install, the tool's run on the
    control's texts with SHARDS=1, which must exit 1 (its observed exit is kept in run-job-exit
    beside its output), and the control's proof (lib/compare_proofs.py), which must find that
@@ -54,9 +54,9 @@ def body(job):
     results.mkdir(parents=True, exist_ok=True)
     job.run('install-head', ['bun', 'install', '--frozen-lockfile'], src)
     job.run('contracts', ['bun', 'run', 'build:contracts'], src / 'packages/dispatch')
-    job.run('fixtures', ['bun', TOOL / 'fixtures.ts', src], src / 'packages/proof-editor')
-    job.run('preflight', ['bun', TOOL / 'preflight.ts', src, TOOL / 'reviewer-contracts-v37.json'], src / 'packages/proof-editor')
+    job.run('preflight', ['bun', TOOL / 'preflight.ts', src, TOOL / 'reviewer-contracts-v38.json'], src / 'packages/proof-editor')
     job.run('reader-steps', ['bun', TOOL / 'reader-steps.ts', src, results / 'reader-steps.json'], src / 'packages/proof-editor')
+    job.run('fixtures', ['bun', TOOL / 'fixtures.ts', src], src / 'packages/proof-editor')
     controls = {}
     job.state['verdicts'] = {'controls': controls}
     for name, stem, commit, texts in CONTROLS:

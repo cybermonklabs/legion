@@ -101,19 +101,19 @@ function judge(contract: Contract): string | undefined {
       outcome = "browser's own";
       after = `${text.slice(0, from)}\n${text.slice(from)}`;
       marks = [from + 1];
-    } else if (edit.start === edit.end && edit.text === "") outcome = "no edit";
-    else {
-      after = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+    } else {
       marks = [edit.caret];
+      if (edit.start === edit.end && edit.text === "") outcome = "no edit";
+      else after = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
     }
   } else {
     const outdent = key === "stab";
     const edit = from === to ? tab.listTabEdit(text, from, outdent) : tab.listSelectionTabEdit(text, from, to, outdent);
     if (edit === undefined) outcome = "browser's own";
-    else if (edit.start === edit.end && edit.replacement === "") outcome = "no edit";
     else {
-      after = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
       marks = marks.map((at) => edit.map(at));
+      if (edit.start === edit.end && edit.replacement === "") outcome = "no edit";
+      else after = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
     }
   }
   const { expect } = contract;
@@ -151,6 +151,7 @@ function judge(contract: Contract): string | undefined {
   // the box, and its own newline writes a line break.
   if (after !== expect) return `${outcome} ${JSON.stringify(after)}`;
   if (expect === text && outcome !== "no edit") return outcome;
+  if (expect === text && (marks[0] !== from || marks.at(-1) !== to)) return `caret ${JSON.stringify(marks)}`;
   if (contract.expectCaret != null && (marks.length !== 1 || marks[0] !== contract.expectCaret)) return `caret ${JSON.stringify(marks)}`;
   return undefined;
 }
@@ -264,6 +265,26 @@ function modelMove(text: string, items: ItemPlaces[], spec: never): { text: stri
   const move = plainNewlineAt(text, parse as never, items, spec);
   return move ?? "no move";
 }
+
+// A1's model counterpart must refuse the same-line quote without repairing away its code context.
+row(
+  "A1-model",
+  (
+    [
+      ["same-line", "    code\n- > - b", 15, "    code\n- > - \n  > - b", "empty-item-read-as-words"],
+      ["nested", "    code\n- > > - b", 17, "    code\n- > > - \n  > > - b", "empty-item-read-as-words"],
+      ["top", "    code\n> - b", 13, "    code\n> - \n> - b", "empty-item-read-as-words"],
+      ["earlier-line", "    code\n- >\n  > - b", 19, "    code\n- >\n  > - \n  > - b", undefined],
+    ] as const
+  ).flatMap(([name, text, caret, expected, reason]) => {
+    const { items, spec } = specAt(text, caret);
+    const move = plainNewlineAt(text, parse as never, items, spec as never);
+    const refusal = readBackRefusalAt(text, parse as never, items, spec as never);
+    return move?.text === expected && refusal?.reason === reason
+      ? []
+      : [`${name}: ${JSON.stringify({ move, refusal })}`];
+  })
+);
 const typedAt = (move: { text: string; caret: number }) => `${move.text.slice(0, move.caret)}Zed${move.text.slice(move.caret)}`;
 
 const e3: [string, string, number, string][] = [

@@ -1467,10 +1467,12 @@ function readAsWords(
  *  one bullet, a thematic break that CommonMark reads before a list item, the split item and the
  *  new one take the other bullet (`- - - b` gives `- - * ` / `    * b`); and where the box's
  *  reader, reading the whole result, reads no item at the emptied marker in its own container,
- *  depth and quotes, a blank line goes before that line where the reader then reads it so and
- *  reads every block above it as before the key, as after a paragraph's line or a link reference
- *  definition, which an item with nothing after its marker cannot interrupt (plan v156); else the
- *  result stays for the refusals to judge. Its caret is right before that rest. */
+ *  depth and quotes, a blank line goes before that line, inside only the quotes that go on to it
+ *  from the line above, where the reader then reads it so and reads every block above it as
+ *  before the key, as after a paragraph's line or a link reference definition, which an item with
+ *  nothing after its marker cannot interrupt (plan v156); else, as after indented code, which the
+ *  reader holds open across a blank line (`    code` / `> - b`), the result stays for the refusals
+ *  to judge. Its caret is right before that rest. */
 function splitCandidate(
   reading: BoxReading,
   item: ListItem,
@@ -1562,22 +1564,34 @@ function splitCandidate(
   if (emptied) {
     const left = reading.units.find((each) => each.node === item.node);
     const headSource = result[at - 1].source;
-    // Each line down to the item's own as a source line of the text before the key: a blank line
-    // put before the item's line stands for that line, so a quote the line opened opens on it.
-    const reads = (texts: readonly string[], line: number) => {
+    // Each line down to the item's own as its source line in the text before the key. The blank
+    // line has none: a block that opened on it is no unit, so an item it held reads in another.
+    const reads = (texts: readonly string[], line: number, sourceOf: (each: number) => number | undefined) => {
       const read = boxTextOf(texts.join("\n"), parse);
       const tree = parse(read.text);
       const found = listItemsOf(read.text, tree).find((each) => each.startLine === read.lineIn[line] && each.markerIndex === item.markerIndex);
       if (found === undefined || left === undefined || headSource === undefined) return false;
-      const units = unitsOf(read.text, tree, read.sourceLines.map((each) => (each === undefined || each > line ? undefined : result[Math.min(each, at - 1)].source)));
+      const units = unitsOf(read.text, tree, read.sourceLines.map((each) => (each === undefined || each > line ? undefined : sourceOf(each))));
       const unit = units.find((each) => each.node === found.node);
       const above = (all: readonly Unit[]) => JSON.stringify(all.filter((each) => each.line < headSource).map((each) => [each.id, readingOf(each, each.container)]));
       return unit?.container === left.container && unit.depth === left.depth && unit.quotes === left.quotes && above(units) === above(reading.units);
     };
-    const spaced = [...written.slice(0, at - 1), indentOf(written[at - 1]).lead.trimEnd(), ...written.slice(at - 1)];
-    if (!reads(written, at - 1) && reads(spaced, at)) {
-      written = spaced;
-      made = at + 1;
+    if (!reads(written, at - 1, (each) => result[each].source)) {
+      // Opening a quote on this blank line would end the block held open at the item's marker.
+      // Keep only quote ancestors that began before the item's line.
+      let quotes = 0;
+      if (left !== undefined)
+        for (let holder: Unit | undefined = left; holder !== undefined; ) {
+          if (holder.kind === "blockquote" && holder.line < left.line) quotes++;
+          const container: string | null = holder.container;
+          holder = reading.units.find((each) => each.id === container);
+        }
+      const blank = quotes === 0 ? "" : `${indentOf(written[at - 1]).lead.split(">").slice(0, quotes).join(">")}>`;
+      const spaced = [...written.slice(0, at - 1), blank, ...written.slice(at - 1)];
+      if (reads(spaced, at, (each) => (each === at - 1 ? undefined : result[Math.min(each, at - 1)].source))) {
+        written = spaced;
+        made = at + 1;
+      }
     }
   }
   return {

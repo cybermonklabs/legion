@@ -1787,5 +1787,29 @@
     "caret": 8,
     "expect": "> - > - \n>   > - b",
     "expectCaret": 17
+  },
+  {
+    "id": "N-chain-num-10",
+    "key": "nl",
+    "text": "- a\n  1.\t\n     - kid",
+    "caret": 10,
+    "expect": "- a\n  1.\t\n     - \n     - kid",
+    "expectCaret": 25
+  },
+  {
+    "id": "N-chain-num-16",
+    "key": "nl",
+    "text": "- a\n  1.\t\n     - kid",
+    "caret": 16,
+    "expect": "- a\n  1.\t\n     - \n     - kid",
+    "expectCaret": 25
+  },
+  {
+    "id": "N-chain-num-17",
+    "key": "nl",
+    "text": "- a\n  1.\t\n     - kid",
+    "caret": 17,
+    "expect": "- a\n  1.\t\n     - \n     - kid",
+    "expectCaret": 25
   }
 ]
