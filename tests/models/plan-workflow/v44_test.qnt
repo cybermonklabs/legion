@@ -480,15 +480,99 @@ module v44_test {
     .then(fixFail::runFix(0)).then(fixFail::report(2, false)).then(fixFail::report(3, false))
     .then(fixFail::failFix(0, true, -1)).then(fixFail::afterFix(0)).expect(fixFailStopped)
   run failedFixNoCommitDrainedStopsTest = fixFailedDrained(false).then(fixFail::settle(0)).expect(fixFailStopped)
-  // R25, default-common-head: only a drained fix whose settle returns or stops the task skips the common head. At the
-  // replay's last state, the same drained fix with no commit, no failure, no held step and no report taken would let
-  // the settle go on to the next group, so the reviewer's report at 11 against the task's head 11 and 12 holds it.
+  // R25, default-common-head: only a drained fix whose settle returns or stops the task skips the common head. This
+  // checks the guard on a constructed state, not a reached one: the replay's last state with its drained fix made one
+  // with no commit, no failure, no held step and no report taken, whose settle would go on to the next group, so the
+  // reviewer's report at 11 against the task's head 11 and 12 holds it.
   run drainedFixGoingOnNeedsCommonHeadTest = fixFailedDrained(true).then(fixFail::ciResult(0, "pass")).expect({
     val s = fixFail::state
     val goingOn = s.fix.get(0).with("pushed", false).with("failed", false)
     s.fix.get(0).gotRep == false and s.fix.get(0).held < 0 and fixFail::settles(s, 0) and
       not(fixFail::settles(s.with("fix", s.fix.set(0, goingOn)), 0))
   })
+
+  // Task 1's tester attests task 0, so a barrier other than task 0's own can return it; the attesters may each push
+  // one cleanup commit.
+  pure val DRAIN_RETURNS = named("fix-failure").with("bounds",
+    named("fix-failure").bounds.with("cleanups", 1)).with("plan",
+    defaultPlan.with("tasks", defaultPlan.tasks.put(1,
+      td(Set()).with("attests", Set(0)).with("hasAttests", true)))
+      .with("steps", defaultPlan.steps.put(5, sd(1, 0, Tester, 5))))
+  import v44_cases(CASE = DRAIN_RETURNS, FAULT = "") as drain from "./v44_cases"
+
+  // R7a: a fix that passed drains only where a report of its group failed (`afterFixOutcome`), and that failed report
+  // exempts the drain's settle from the common head by itself (`acceptableSettlement`). So each settle below, of a
+  // drained fix that pushed, took a report or holds a step, takes the first way: the task returns to the earliest step
+  // that the reports and the fix name, and the steps after it run again at the task's head.
+  run pushedFixWithLateFailureDrainsTest = drain::defaultFixRunning.then(drain::acquire(2))
+    .then(drain::endFix(0, true)).then(drain::failReport(2, Set(0), -1)).then(drain::afterFix(0))
+    .then(drain::report(3, false))
+    .expect(drain::state.fix.get(0).st == "drain" and drain::state.fix.get(0).pushed and
+      not(drain::state.fix.get(0).gotRep) and drain::state.fix.get(0).held == -1 and
+      not(drain::state.fix.get(0).failed) and not(drain::state.rep.get(2).ok) and
+      drain::state.rep.get(3).rd == Set(11) and drain::state.head.get(0) == Set(11, 12) and
+      drain::canSettle(0) and drain::safe)
+    .then(drain::settle(0))
+    .expect(drain::state.pos.get(0) == 1 and drain::state.returns.get(0) == 1 and
+      drain::state.base.get(0) == Set(11, 12) and drain::state.fix.get(0).st == "none" and drain::safe)
+    .then(drain::group(0, 1, true)).then(drain::report(2, false)).then(drain::report(3, false))
+    .then(drain::settle(0))
+    .expect(drain::state.pos.get(0) == 3 and drain::state.rep.get(2).rd == Set(11, 12, 13) and
+      drain::state.rep.get(3).rd == Set(11, 12, 13) and drain::safe)
+
+  // Task 1's tester reads another base, so its barrier returns task 0 alone, to the implementer that the running fix
+  // holds, and the fix takes the report.
+  run reportTakingFixWithLateFailureDrainsTest = drain::defaultFixRunning.then(drain::start(1))
+    .then(drain::acquire(5)).then(drain::failReport(5, Set(0), -1)).then(drain::settle(1))
+    .expect(drain::state.fix.get(0).gotRep and drain::state.returns.get(0) == 0 and drain::safe)
+    .then(drain::acquire(2)).then(drain::endFix(0, false)).then(drain::failReport(2, Set(0), -1))
+    .then(drain::afterFix(0)).then(drain::report(3, true))
+    .expect(drain::state.fix.get(0).st == "drain" and drain::state.fix.get(0).gotRep and
+      not(drain::state.fix.get(0).pushed) and drain::state.fix.get(0).held == -1 and
+      not(drain::state.fix.get(0).failed) and not(drain::state.rep.get(2).ok) and
+      drain::state.rep.get(2).rd == Set(11) and drain::state.head.get(0) == Set(11, 31) and
+      drain::canSettle(0) and drain::safe)
+    .then(drain::settle(0))
+    .expect(drain::state.pos.get(0) == 1 and drain::state.returns.get(0) == 1 and
+      drain::state.base.get(0) == Set(11, 31) and drain::state.fix.get(0).st == "none" and drain::safe)
+    .then(drain::group(0, 1, true)).then(drain::report(2, false)).then(drain::report(3, false))
+    .then(drain::settle(0))
+    .expect(drain::state.pos.get(0) == 3 and drain::state.rep.get(2).rd == Set(11, 12, 31) and
+      drain::state.rep.get(3).rd == Set(11, 12, 31) and drain::safe)
+
+  // Task 1's return comes after the fix ended, so the ended fix holds the step instead of taking the report.
+  run heldStepFixWithLateFailureDrainsTest = drain::defaultFixRunning.then(drain::start(1))
+    .then(drain::acquire(2)).then(drain::failReport(2, Set(0), -1)).then(drain::endFix(0, false))
+    .then(drain::acquire(5)).then(drain::failReport(5, Set(0), -1)).then(drain::settle(1))
+    .expect(drain::state.fix.get(0).held == 1 and drain::state.returns.get(0) == 0 and drain::safe)
+    .then(drain::afterFix(0)).then(drain::report(3, true))
+    .expect(drain::state.fix.get(0).st == "drain" and drain::state.fix.get(0).held == 1 and
+      not(drain::state.fix.get(0).pushed) and not(drain::state.fix.get(0).gotRep) and
+      not(drain::state.fix.get(0).failed) and not(drain::state.rep.get(2).ok) and
+      drain::state.rep.get(2).rd == Set(11) and drain::state.head.get(0) == Set(11, 31) and
+      drain::canSettle(0) and drain::safe)
+    .then(drain::settle(0))
+    .expect(drain::state.pos.get(0) == 1 and drain::state.returns.get(0) == 1 and
+      drain::state.base.get(0) == Set(11, 31) and drain::state.fix.get(0).st == "none" and drain::safe)
+    .then(drain::group(0, 1, true)).then(drain::report(2, false)).then(drain::report(3, false))
+    .then(drain::settle(0))
+    .expect(drain::state.pos.get(0) == 3 and drain::state.rep.get(2).rd == Set(11, 12, 31) and
+      drain::state.rep.get(3).rd == Set(11, 12, 31) and drain::safe)
+
+  // R7, R7a: the fix fails with no commit and names no step, and the reviewer's cleanup moves the head past the
+  // tester's pass. Only the failed fix exempts this drain's settle from the common head, and the settle stops the task
+  // with its owner told.
+  run failedFixAloneExemptsStaleDrainTest = drain::defaultFixRunning.then(drain::report(2, false))
+    .then(drain::failFix(0, false, -1)).then(drain::afterFix(0)).then(drain::report(3, true))
+    .expect(drain::state.fix.get(0).st == "drain" and drain::state.fix.get(0).failed and
+      not(drain::state.fix.get(0).pushed) and not(drain::state.fix.get(0).gotRep) and
+      drain::state.fix.get(0).held == -1 and drain::state.probe.get(0) == Set() and
+      drain::state.rep.get(2).ok and drain::state.rep.get(3).ok and
+      drain::state.rep.get(2).rd == Set(11) and drain::state.head.get(0) == Set(11, 31) and
+      drain::canSettle(0) and drain::safe)
+    .then(drain::settle(0))
+    .expect(drain::phaseOf(0) == "stopped" and drain::state.notices.contains((0, "no-return")) and
+      drain::state.returns.get(0) == 0 and drain::state.fix.get(0).st == "none" and drain::safe)
 
   // R13, R22, R23 and the Design: after task 0 merged, the agreed check fails and the production look ends with no
   // observation. Legion tells the owner at once and again at its periodic turn. Once the merger ended, the next change

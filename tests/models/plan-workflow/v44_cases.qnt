@@ -182,6 +182,8 @@ module v44_cases {
   action runFix(t) = w::runFix(t)
   action endFix(t, push) = w::doEndFix(t, push)
   action afterFix(t) = w::afterFix(t)
+  action defaultFixRunning = init.then(start(0)).then(group(0, 0, false)).then(group(0, 1, true))
+    .then(ciResult(0, "fail")).then(startFix(0)).then(runFix(0))
   action ownerReadyPrefix = init.then(start(0)).then(start(4)).then(group(4, 4, true))
     .then(group(4, 5, false)).then(tell(4)).then(start(1)).then(group(1, 0, true))
     .then(group(1, 1, false)).then(tell(1)).then(ci(1)).then(last(1))
