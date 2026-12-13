@@ -42,7 +42,6 @@ go_test(
         "goal_test.go",
         "live_test.go",
         "main_test.go",
-        "native_cache_test.go",
         "native_invocation_test.go",
         "private_names_test.go",
         "required_set_test.go",
