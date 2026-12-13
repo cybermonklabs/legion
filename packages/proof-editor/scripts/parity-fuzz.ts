@@ -1,19 +1,21 @@
 #!/usr/bin/env bun
 /**
- * The old-against-new fuzz for this package's markdown engine: the ten patched dependencies and
+ * The old-against-new fuzz for this package's markdown engine: the twelve patched dependencies and
  * the block-nesting bound, each read against the unpatched packages as the oracle.
  *
  *   cd packages/proof-editor && bun run parity-fuzz
  *
  * What it compares, over every document it generates and every document it reads:
  *
- * - **The ten patches** (`patches/micromark@4.0.2.patch`,
+ * - **The twelve patches** (`patches/micromark@4.0.2.patch`,
  *   `patches/micromark-core-commonmark@2.0.3.patch`,
  *   `patches/micromark-util-subtokenize@2.1.0.patch`,
  *   `patches/micromark-extension-gfm-autolink-literal@2.1.0.patch`,
  *   `patches/micromark-extension-gfm-table@2.1.1.patch`,
  *   `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
+ *   `patches/micromark-extension-gfm-strikethrough@2.1.0.patch`,
  *   `patches/mdast-util-from-markdown@2.0.3.patch`,
+ *   `patches/mdast-util-to-markdown@2.1.2.patch`,
  *   `patches/mdast-util-gfm-autolink-literal@2.0.1.patch`,
  *   `patches/mdast-util-find-and-replace@3.0.2.patch`,
  *   `patches/remark-inline-links@7.0.0.patch`), which claim the same output in less time.
@@ -34,11 +36,12 @@
  *   make of caller markdown, must refuse it; that read runs in this process, so the run needs no
  *   Go. Any other document the bound changed fails the run.
  *
- * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
- * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the ten patches and that the workspace's carry all ten, so a comparison of a
- * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
- * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
+ * The oracle is installed under `$TMPDIR`, with each package and transitive dependency the
+ * workspace resolves pinned to its version, and the workspace's own `node_modules` is never
+ * written to. Before comparison the run refuses version drift and checks every optimization
+ * marker: the workspace carries every marker and the oracle carries none. A partially patched or
+ * drifted oracle cannot pass unnoticed, and the bound, once installed, does change the reading of
+ * a chain past it, so a wrap that reached no construct cannot pass either.
  *
  * The alphabet follows
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
@@ -60,6 +63,16 @@ import type { Extension } from "micromark-util-types";
 import { boundBlockNesting } from "../src/block-nesting.js";
 import { recordExtensionContentStarts } from "../src/container-content-starts.js";
 import { directiveContainerSyntax } from "../src/directive-container.js";
+import {
+  checkVersions,
+  type Dependency,
+  dependencyTree,
+  locate,
+  oracleManifest,
+  packages,
+  patchState,
+  type Tree,
+} from "./parity-oracle.js";
 
 const packageDirectory = join(import.meta.dir, "..");
 const repository = join(packageDirectory, "..", "..");
@@ -90,164 +103,12 @@ function options(): Settings {
   };
 }
 
-const packages = [
-  {
-    name: "micromark",
-    sources: [
-      { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
-      { file: "lib/initialize/document.js", marker: "elementCount" },
-      { file: "lib/initialize/text.js", marker: "elementCount" },
-      { file: "lib/initialize/text.js", marker: "elementGuard" },
-      { file: "lib/create-tokenizer.js", marker: "lastFinishedChunks" },
-    ],
-  },
-  {
-    name: "micromark-util-subtokenize",
-    sources: [{ file: "index.js", marker: "events.left = eventsArray" }],
-  },
-  {
-    name: "micromark-core-commonmark",
-    sources: [
-      { file: "lib/label-end.js", marker: "_labelEndSeen" },
-      { file: "lib/label-end.js", marker: "_resourceTitleFailed" },
-      { file: "lib/attention.js", marker: "noOpenerBelow" },
-      { file: "lib/list.js", marker: "markdownLineEnding" },
-      { file: "lib/list.js", marker: "elementCount" },
-      { file: "lib/hard-break-escape.js", marker: "elementCount" },
-      { file: "lib/attention.js", marker: "inlineSourceFact" },
-      { file: "lib/code-text.js", marker: "inlineSourceFact" },
-      { file: "lib/label-end.js", marker: "inlineSourceFact" },
-      { file: "lib/label-end.js", marker: "constructs.elementGuard" },
-      { file: "lib/attention.js", marker: "elementGuardMatch" },
-      { file: "lib/html-text.js", marker: "inlineSourceFact" },
-      { file: "lib/html-text.js", marker: "unclosedFrom" },
-      { file: "lib/autolink.js", marker: "inlineSourceFact" },
-      { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
-      { file: "lib/thematic-break.js", marker: "stopsInChunk" },
-    ],
-  },
-  {
-    name: "micromark-extension-gfm-autolink-literal",
-    sources: [
-      { file: "lib/syntax.js", marker: "_gfmAutolinkTrailFailed" },
-      { file: "lib/syntax.js", marker: "_gfmAutolinkDomainFailed" },
-      { file: "lib/syntax.js", marker: "unbalancedWalks" },
-      { file: "lib/syntax.js", marker: "previousEmailAhead" },
-    ],
-  },
-  {
-    name: "micromark-extension-gfm-table",
-    sources: [
-      { file: "lib/edit-map.js", marker: "this.changes" },
-      { file: "lib/syntax.js", marker: "elementCount" },
-      { file: "lib/syntax.js", marker: "'tableHead'" },
-    ],
-  },
-  {
-    name: "micromark-extension-gfm-footnote",
-    sources: [
-      { file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" },
-      { file: "lib/syntax.js", marker: "definedFootnotes" },
-    ],
-  },
-  {
-    name: "micromark-extension-gfm-strikethrough",
-    sources: [
-      { file: "lib/syntax.js", marker: "inlineSourceFact" },
-      { file: "lib/syntax.js", marker: "noOpenerBelow" },
-      { file: "lib/syntax.js", marker: "strikethroughResolvedSpan" },
-    ],
-  },
-  {
-    name: "mdast-util-gfm-autolink-literal",
-    sources: [
-      { file: "lib/index.js", marker: "value.indexOf('@', this.lastIndex)" },
-      { file: "lib/index.js", marker: "urlStart" },
-    ],
-  },
-  {
-    name: "mdast-util-from-markdown",
-    sources: [
-      { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
-      { file: "lib/index.js", marker: "inlineNestingCap" },
-    ],
-  },
-  {
-    name: "mdast-util-to-markdown",
-    sources: [{ file: "lib/util/safe.js", marker: "position in infos" }],
-  },
-  {
-    name: "mdast-util-find-and-replace",
-    sources: [
-      { file: "lib/index.js", marker: "function placeOf(siblings, node)" },
-      { file: "lib/index.js", marker: "parent.children.push(nodes[i])" },
-    ],
-  },
-  {
-    name: "remark-inline-links",
-    sources: [{ file: "lib/index.js", marker: "function inline(parent)" }],
-  },
-] as const;
-
-type Tree = Record<string, string>;
-
 /**
- * Where each package the fuzz needs stands, resolved from `from` through the package that depends
- * on it, so the walk holds in this workspace's isolated layout and in the oracle's hoisted one.
+ * Installs the unpatched reading dependencies under `$TMPDIR`, including their transitive
+ * dependencies, at the versions the workspace resolves. A matching installation is kept.
  */
-function locate(from: string): Tree {
-  const at: Tree = {};
-  const resolve = (name: string, source: string): string => {
-    at[name] = dirname(Bun.resolveSync(name, source));
-    return at[name];
-  };
-  const remarkParse = resolve("remark-parse", from);
-  const fromMarkdown = resolve("mdast-util-from-markdown", remarkParse);
-  const micromark = resolve("micromark", fromMarkdown);
-  resolve("micromark-util-subtokenize", micromark);
-  resolve("micromark-core-commonmark", from);
-  const remarkGfm = resolve("remark-gfm", from);
-  const gfm = resolve("micromark-extension-gfm", remarkGfm);
-  resolve("micromark-extension-gfm-autolink-literal", gfm);
-  resolve("micromark-extension-gfm-table", gfm);
-  resolve("micromark-extension-gfm-footnote", gfm);
-  resolve("micromark-extension-gfm-strikethrough", gfm);
-  const mdastGfm = resolve("mdast-util-gfm", remarkGfm);
-  // GFM's email and URL literals are found again in the tree, by these two. The oracle takes
-  // the workspace's versions of them too: an install left to choose takes newer ones, which read
-  // `dispatch://person/john.doe@example.com` otherwise, and that difference is no patch's.
-  const autolinkLiteral = resolve("mdast-util-gfm-autolink-literal", mdastGfm);
-  resolve("mdast-util-find-and-replace", autolinkLiteral);
-  resolve("remark-inline-links", from);
-  resolve("mdast-util-to-markdown", from);
-  return at;
-}
-
-function patchState(at: Tree): Record<string, boolean> {
-  const state: Record<string, boolean> = {};
-  for (const { name, sources } of packages) {
-    state[name] = sources.every(({ file, marker }) =>
-      readFileSync(join(at[name], file), "utf8").includes(marker)
-    );
-  }
-  return state;
-}
-
-/**
- * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, and
- * answers where they stand. A tree already there at those versions is kept.
- */
-function installOracle(directory: string, at: Tree): Tree {
-  const dependencies: Record<string, string> = {};
-  for (const name of Object.keys(at)) {
-    dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
-  }
-  // The point of this tree: the same versions as the workspace resolves, none of them patched.
-  const manifest = `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
-    null,
-    2
-  )}\n`;
+function installOracle(directory: string, expected: Record<string, Dependency>): Tree {
+  const manifest = oracleManifest(expected);
   mkdirSync(directory, { recursive: true });
   const manifestPath = join(directory, "package.json");
   const installed = join(directory, "node_modules");
@@ -261,6 +122,7 @@ function installOracle(directory: string, at: Tree): Tree {
     });
     if (install.exitCode !== 0) throw new Error(`bun install in ${directory} failed`);
   }
+  checkVersions(expected, directory);
   return locate(directory);
 }
 
@@ -869,13 +731,9 @@ interface Family {
 
 const settings = options();
 const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, patchedAt);
-const patched = patchState(patchedAt);
-const unpatched = patchState(oracleAt);
-for (const { name } of packages) {
-  if (!patched[name]) throw new Error(`${name} in this workspace carries no patch`);
-  if (unpatched[name]) throw new Error(`${name} in the oracle carries its patch`);
-}
+const oracleAt = installOracle(settings.oracle, dependencyTree(patchedAt));
+patchState(patchedAt, true);
+patchState(oracleAt, false);
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
 console.log(`oracle:  ${dirname(dirname(oracleAt.micromark))}`);
 for (const { name } of packages) {
