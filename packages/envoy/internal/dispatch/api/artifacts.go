@@ -860,6 +860,7 @@ func (s *server) storeArtifact(
 		return
 	}
 	defer tx.Rollback(r.Context())
+	defer answerOn(w, tx)()
 	// The upload runs in two phases (write_queue.go): every lock, read and the document work run
 	// here, holding no transaction id, and each write - the artifact, the document's, the version,
 	// the event - is queued at the point it is made, for Commit to run back to back.
@@ -1935,6 +1936,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		return
 	}
 	defer tx.Rollback(r.Context())
+	defer answerOn(w, tx)()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2148,6 +2150,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	defer tx.Rollback(r.Context())
+	defer answerOn(w, tx)()
 	eventOwner := ownerForArtifact(artifact)
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
 	if err != nil {
