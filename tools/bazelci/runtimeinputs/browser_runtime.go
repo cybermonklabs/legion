@@ -385,14 +385,15 @@ func (r *runner) browserRuntimeFor(root, profile string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	libraries, err := c.browserDynamicLibraries(dynamic, selected.LoaderDirectories, selected.LoaderFiles...)
+	requireDocsCapture := profile == ""
+	libraries, err := c.browserDynamicLibraries(dynamic, selected.LoaderDirectories, requireDocsCapture, selected.LoaderFiles...)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range slices.Sorted(maps.Keys(c.loaders)) {
 		loader := c.loaders[source]
 		c.loader = loader
-		contextLibraries, err := c.browserDynamicLibraries(dynamic, selected.LoaderDirectories, selected.LoaderFiles...)
+		contextLibraries, err := c.browserDynamicLibraries(dynamic, selected.LoaderDirectories, requireDocsCapture, selected.LoaderFiles...)
 		c.loader = nil
 		if err != nil {
 			return nil, err
@@ -1100,12 +1101,12 @@ func (c *browserClosure) fontConfiguration(path string) error {
 	}
 }
 
-// PCI, Wayland and XCB shared-memory libraries were mapped by the native capture;
-// VA produced only negative lookups. Keep the latter absent when unavailable, and
-// declare its bytes if a later host can resolve it.
+// Docs' Chromium capture mapped PCI, Wayland and XCB shared-memory libraries;
+// it established no required-extra-library set for the prepared browser profiles.
+// VA produced only negative lookups.
 var browserDynamicSONAMEs = [...]string{"libpci.so.3", "libwayland-client.so.0", "libxcb-shm.so.0", "libva.so.2"}
 
-func (c *browserClosure) browserDynamicLibraries(report string, directories []string, loaderFiles ...string) (map[string]any, error) {
+func (c *browserClosure) browserDynamicLibraries(report string, directories []string, requireDocsCapture bool, loaderFiles ...string) (map[string]any, error) {
 	for _, dir := range directories {
 		if !filepath.IsAbs(dir) {
 			return nil, errors.New("browser runtime discovery returned a relative loader directory")
@@ -1113,7 +1114,7 @@ func (c *browserClosure) browserDynamicLibraries(report string, directories []st
 	}
 	requests := map[string]bool{}
 	for _, name := range browserDynamicSONAMEs {
-		requests[name] = name != "libva.so.2"
+		requests[name] = requireDocsCapture && name != "libva.so.2"
 	}
 	candidates := map[string]any{}
 	addRequests := func(text string) error {

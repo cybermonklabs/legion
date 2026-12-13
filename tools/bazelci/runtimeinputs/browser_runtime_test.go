@@ -179,8 +179,16 @@ esac
 	}
 }
 
-func TestBrowserRuntimeWebKitWrapperLibraryContexts(t *testing.T) {
-	root, host := fixtureRunner(t)
+func fixtureBrowserWebKitWrapper(order string) string {
+	return "#!/bin/sh\n" + `MYDIR="$(dirname $(readlink -f $0))"` + "\n" +
+		`export WEBKIT_EXEC_PATH="${MYDIR}/bin"` + "\n" +
+		`export WEBKIT_INJECTED_BUNDLE_PATH="${MYDIR}/lib"` + "\n" +
+		`export LD_LIBRARY_PATH="` + order + "\"\n" +
+		`exec "${MYDIR}/bin/MiniBrowser" "$@"` + "\n"
+}
+
+func fixtureBrowserWebKit(t *testing.T, root string) browserRuntimePayload {
+	t.Helper()
 	directory := root + "/webkit"
 	dispatcher := directory + "/pw_run.sh"
 	writeFixture(t, dispatcher, `#!/bin/sh
@@ -194,16 +202,9 @@ exec "$MINIBROWSER" "$@"
 `, 0o755)
 	writeFixture(t, root+"/shared.so", "\x7fELF shared browser process", 0o755)
 	writeFixture(t, root+"/ambient/libcollision.so", "\x7fELF ambient collision", 0o644)
-	wrapper := func(order string) string {
-		return "#!/bin/sh\n" + `MYDIR="$(dirname $(readlink -f $0))"` + "\n" +
-			`export WEBKIT_EXEC_PATH="${MYDIR}/bin"` + "\n" +
-			`export WEBKIT_INJECTED_BUNDLE_PATH="${MYDIR}/lib"` + "\n" +
-			`export LD_LIBRARY_PATH="` + order + "\"\n" +
-			`exec "${MYDIR}/bin/MiniBrowser" "$@"` + "\n"
-	}
 	for _, name := range []string{"gtk", "wpe"} {
 		base := directory + "/" + name
-		writeFixture(t, base+"/MiniBrowser", wrapper("${MYDIR}/lib:${MYDIR}/sys/lib"), 0o755)
+		writeFixture(t, base+"/MiniBrowser", fixtureBrowserWebKitWrapper("${MYDIR}/lib:${MYDIR}/sys/lib"), 0o755)
 		for _, subdir := range []string{"lib", "sys/lib"} {
 			writeFixture(t, base+"/"+subdir+"/libcollision.so", "\x7fELF "+name+" "+subdir+" library", 0o644)
 		}
@@ -231,13 +232,19 @@ if [ "$1" = '`+root+`/shared.so' ]; then
   fi
 fi
 `, 0o755)
+	return browserRuntimePayload{
+		Engine: "webkit", Directory: directory, Executable: dispatcher,
+		LibraryDirectories: []string{directory + "/gtk", directory + "/wpe"},
+	}
+}
+
+func TestBrowserRuntimeWebKitWrapperLibraryContexts(t *testing.T) {
+	root, host := fixtureRunner(t)
+	payload := fixtureBrowserWebKit(t, root)
+	directory := payload.Directory
 	t.Setenv("LD_LIBRARY_PATH", root+"/ambient")
 	compute := func() (*browserClosure, error) {
 		c := newBrowserClosure(newRunner(host), 200, 1<<20)
-		payload := browserRuntimePayload{
-			Engine: "webkit", Directory: directory, Executable: dispatcher,
-			LibraryDirectories: []string{directory + "/gtk", directory + "/wpe"},
-		}
 		if err := c.prepareBrowserPayload(payload); err != nil {
 			return nil, err
 		}
@@ -263,7 +270,7 @@ fi
 	assertLibrary(closure, "gtk", "lib")
 	assertLibrary(closure, "wpe", "lib")
 	before := identityOf(t, closure.value())
-	writeFixture(t, directory+"/wpe/MiniBrowser", wrapper("${MYDIR}/sys/lib:${MYDIR}/lib"), 0o755)
+	writeFixture(t, directory+"/wpe/MiniBrowser", fixtureBrowserWebKitWrapper("${MYDIR}/sys/lib:${MYDIR}/lib"), 0o755)
 	closure, err = compute()
 	if err != nil {
 		t.Fatal(err)
@@ -325,16 +332,22 @@ func fixtureBrowserRuntime(t *testing.T, profile ...string) (string, Host) {
 		if err := os.MkdirAll(root+"/packages/dispatch", 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeFixture(t, root+"/selected/"+profile[0], "\x7fELF selected browser", 0o755)
 		engine := strings.TrimSuffix(profile[0], "-alone")
 		if engine != "firefox" && engine != "webkit" {
 			engine = "chromium"
 		}
-		selection["browsers"] = []browserRuntimePayload{{
+		payload := browserRuntimePayload{
 			Project: profile[0], Engine: engine,
 			Executable: root + "/selected/" + profile[0], Directory: root + "/selected",
 			LibraryDirectories: []string{root + "/selected"},
-		}}
+		}
+		if engine == "webkit" {
+			payload = fixtureBrowserWebKit(t, root)
+			payload.Project = profile[0]
+		} else {
+			writeFixture(t, payload.Executable, "\x7fELF selected browser", 0o755)
+		}
+		selection["browsers"] = []browserRuntimePayload{payload}
 		if engine == "firefox" {
 			writeFixture(t, root+"/selected/dependentlibs.list", "libfixture.so\n", 0o644)
 			writeFixture(t, root+"/selected/libfixture.so", "bundled Firefox library", 0o644)
@@ -431,7 +444,7 @@ func TestBrowserRuntimeOptInPreservesUnselectedIdentity(t *testing.T) {
 }
 
 func TestBrowserRuntimeMissingInputsRefuse(t *testing.T) {
-	for _, name := range []string{"browser/chrome", "fonts/fallback.ttf", "fontconfig/fonts.conf", "locales/locale-archive", "zones/Etc/UTC", "loader/cache", "modules/registry.js", "bin1/fc-conflist", "bin1/locale", "bin1/bun", "dynamic/libpci.so.3"} {
+	for _, name := range []string{"browser/chrome", "fonts/fallback.ttf", "fontconfig/fonts.conf", "locales/locale-archive", "zones/Etc/UTC", "loader/cache", "modules/registry.js", "bin1/fc-conflist", "bin1/locale", "bin1/bun", "dynamic/libpci.so.3", "dynamic/libwayland-client.so.0", "dynamic/libxcb-shm.so.0"} {
 		t.Run(name, func(t *testing.T) {
 			root, host := fixtureBrowserRuntime(t)
 			if err := os.Remove(root + "/" + name); err != nil {
@@ -616,14 +629,14 @@ func TestBrowserRuntimeNegativeVALookup(t *testing.T) {
 		report += name + " (libc6) => " + root + "/dynamic/" + name + "\n"
 	}
 	c := newBrowserClosure(newRunner(host), 100, 1<<20)
-	libraries, err := c.browserDynamicLibraries(report, []string{root + "/dynamic"})
+	libraries, err := c.browserDynamicLibraries(report, []string{root + "/dynamic"}, true)
 	if err != nil || libraries["libva.so.2"] == nil {
 		t.Fatalf("native negative VA lookup became a required library: %#v, %v", libraries, err)
 	}
 	before := identityOf(t, c.value())
 	writeFixture(t, root+"/dynamic/libva.so.2", "new VA library", 0o644)
 	c = newBrowserClosure(newRunner(host), 100, 1<<20)
-	if _, err := c.browserDynamicLibraries(report, []string{root + "/dynamic"}); err != nil {
+	if _, err := c.browserDynamicLibraries(report, []string{root + "/dynamic"}, true); err != nil {
 		t.Fatal(err)
 	}
 	if identityOf(t, c.value()) == before {
@@ -772,4 +785,154 @@ func TestBrowserRuntimeProfilePayloads(t *testing.T) {
 			t.Fatal("docs-only discovery satisfied a Firefox profile")
 		}
 	})
+}
+
+func TestBrowserRuntimePreparedDynamicLibraryCandidates(t *testing.T) {
+	for _, profile := range []string{"chromium-alone", "firefox-alone", "webkit-alone"} {
+		t.Run(profile, func(t *testing.T) {
+			root, host := fixtureBrowserRuntime(t, profile)
+			t.Setenv("LD_LIBRARY_PATH", "")
+			t.Setenv("LD_PRELOAD", "")
+			t.Setenv("LD_AUDIT", "")
+			names := []string{"libpci.so.3", "libwayland-client.so.0", "libxcb-shm.so.0", "libva.so.2"}
+			for _, name := range names {
+				if err := os.Remove(root + "/dynamic/" + name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			compute := func() map[string]any {
+				t.Helper()
+				value, err := newRunner(host).browserRuntimeFor(root, profile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return value.(map[string]any)
+			}
+			assertCandidate := func(value map[string]any, name string, present bool) {
+				t.Helper()
+				path := root + "/dynamic/" + name
+				closure := value["closure"].(map[string]any)
+				missing := closure["missing"].(map[string]any)
+				assert := func(candidates map[string]any) {
+					t.Helper()
+					paths, ok := candidates[name].([]string)
+					if !ok || !present && len(paths) != 0 || present && (len(paths) != 1 || paths[0] != path) {
+						t.Fatalf("dynamic candidate %s, present=%t: %#v", name, present, candidates[name])
+					}
+				}
+				assert(value["dynamic_libraries"].(map[string]any))
+				for _, raw := range closure["loader_contexts"].(map[string]any) {
+					context := raw.(map[string]any)
+					assert(context["dynamic_libraries"].(map[string]any))
+					for _, directory := range strings.Split(context["LD_LIBRARY_PATH"].(string), ":") {
+						if _, exists := missing[directory+"/"+name]; !exists {
+							t.Fatalf("context-specific negative candidate was omitted: %s/%s", directory, name)
+						}
+					}
+				}
+				if !present {
+					if _, exists := missing[path]; !exists {
+						t.Fatalf("negative native candidate was omitted: %s", path)
+					}
+				}
+			}
+			value := compute()
+			for _, name := range names {
+				assertCandidate(value, name, false)
+			}
+			absent := identityOf(t, value)
+			before := absent
+			for _, name := range names {
+				target := root + "/library-data/" + name
+				writeFixture(t, target, "\x7fELF optional "+name, 0o644)
+				path := root + "/dynamic/" + name
+				if err := os.Symlink("../library-data/"+name, path); err != nil {
+					t.Fatal(err)
+				}
+				value = compute()
+				assertCandidate(value, name, true)
+				appeared := identityOf(t, value)
+				if appeared == before {
+					t.Fatalf("new optional candidate did not change identity: %s", name)
+				}
+				writeFixture(t, target, "\x7fELF changed optional "+name, 0o644)
+				changed := identityOf(t, compute())
+				if changed == appeared {
+					t.Fatalf("optional candidate bytes were omitted: %s", name)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../library-data/./"+name, path); err != nil {
+					t.Fatal(err)
+				}
+				before = identityOf(t, compute())
+				if before == changed {
+					t.Fatalf("optional candidate alias spelling was omitted: %s", name)
+				}
+			}
+			for _, name := range names {
+				if err := os.Remove(root + "/dynamic/" + name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if identityOf(t, compute()) != absent {
+				t.Fatal("absent candidates retained unconsumed library bytes")
+			}
+		})
+	}
+}
+
+func TestBrowserRuntimePreparedDynamicLibraryRequirements(t *testing.T) {
+	for _, source := range []string{"LD_PRELOAD", "LD_AUDIT", "ld.so.preload", "absolute preload"} {
+		t.Run(source, func(t *testing.T) {
+			root, host := fixtureRunner(t)
+			t.Setenv("LD_LIBRARY_PATH", "")
+			t.Setenv("LD_PRELOAD", "")
+			t.Setenv("LD_AUDIT", "")
+			c := newBrowserClosure(newRunner(host), 100, 1<<20)
+			var loaderFiles []string
+			expected := "missing native loader family libpci.so.3"
+			switch source {
+			case "ld.so.preload":
+				path := root + "/loader/ld.so.preload"
+				writeFixture(t, path, "libpci.so.3\n", 0o644)
+				if err := c.add(path, false); err != nil {
+					t.Fatal(err)
+				}
+				loaderFiles = []string{path}
+			case "absolute preload":
+				expected = root + "/missing/libpci.so.3"
+				t.Setenv("LD_PRELOAD", expected)
+			default:
+				t.Setenv(source, "libpci.so.3")
+			}
+			if value, err := c.browserDynamicLibraries("", []string{root + "/dynamic"}, false, loaderFiles...); err == nil || value != nil || !strings.Contains(err.Error(), expected) {
+				t.Fatalf("missing explicit loader input returned %#v, %v", value, err)
+			}
+		})
+	}
+	for _, source := range []string{"browser", "optional candidate"} {
+		t.Run("ELF dependency/"+source, func(t *testing.T) {
+			const profile = "firefox-alone"
+			root, host := fixtureBrowserRuntime(t, profile)
+			t.Setenv("LD_LIBRARY_PATH", "")
+			t.Setenv("LD_PRELOAD", "")
+			t.Setenv("LD_AUDIT", "")
+			for _, name := range []string{"libpci.so.3", "libwayland-client.so.0", "libxcb-shm.so.0", "libva.so.2"} {
+				if err := os.Remove(root + "/dynamic/" + name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			program := root + "/selected/" + profile
+			if source == "optional candidate" {
+				program = root + "/dynamic/libpci.so.3"
+				writeFixture(t, program, "\x7fELF optional candidate", 0o644)
+			}
+			writeFixture(t, root+"/bin1/ldd", "#!/bin/sh\nif [ \"$1\" = '"+program+"' ]; then printf 'libwayland-client.so.0 => not found\\n'; exit 1; fi\nprintf '%s' \"$FAKE_LDD_OUTPUT\"\n", 0o755)
+			if value, err := newRunner(host).browserRuntimeFor(root, profile); err == nil || value != nil || !strings.Contains(err.Error(), "unresolved runtime library") {
+				t.Fatalf("missing ELF dependency returned %#v, %v", value, err)
+			}
+		})
+	}
 }

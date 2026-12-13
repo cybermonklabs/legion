@@ -241,6 +241,8 @@ The seven non-shard Dispatch browser labels use `runtime-inputs browser --profil
 Their existing direct-call helper prepares actual Dispatch/issuer/dashboard/previous/optional-retention inputs, native PostgreSQL phase metadata and the selected browser/native payloads through the same Go collector.
 Explicit prepared-path mode remains available; `--discover-runtime` reads the installed Playwright registry with the current project configuration and reuses the existing bounded loader/font/locale/timezone primitives.
 Firefox's preload manifest and each WebKit wrapper's ordered library path select separate loader contexts, so a shared ELF cannot reuse another browser process's colliding library resolution.
+The Docs capture's positive PCI, Wayland and XCB requirements apply only to Docs.
+Prepared profiles retain those candidates and their negative lookup records without requiring libraries observed only in the Docs workload; explicit preloads and resolved ELF dependencies remain required.
 The four alone profiles keep the unchanged image's PostgreSQL 18 binaries and producer-selected `pg_config` support trees.
 Multiprocess, embedder and ask-card keep the native digest-pinned Docker provider, image defaults, Unix sockets and stall semantics.
 These targets use the shared Bun checkout publisher and tool executor and retain their reports through the existing BEP restorer.
