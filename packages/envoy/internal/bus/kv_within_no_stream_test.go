@@ -118,7 +118,7 @@ func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 			base := modernNoStreamBucket(t, "kv_within_no_stream_create_"+name, opts...)
 			method := "Create"
 			if leader {
-				// createFromLeader writes through the modern Update twin. Its
+				// createOverMarker writes through the modern Update twin. Its
 				// first no-stream answer reads a genuinely absent key, so the
 				// callee cannot store over a marker before writtenWithin retries.
 				method = "Update"
@@ -330,7 +330,7 @@ func TestACountingHandleCountsNoSendItsContextHadEndedFor(t *testing.T) {
 // marker's revision, and counts each, since each bucket write counts when it is sent; it stores
 // its value. Over an absent key it sends and counts one write, and over a live value one create
 // that the stream refuses with nats.ErrKeyExists. Each row runs on a plain handle and on one that
-// reads from the stream leader (WithStreamMessageReads, createFromLeader).
+// reads from the stream leader (WithStreamMessageReads, createOverMarker).
 func TestACountingHandleCountsEachSendOfACreateWithin(t *testing.T) {
 	t.Parallel()
 	for _, leader := range []bool{false, true} {
@@ -385,6 +385,72 @@ func TestACountingHandleCountsEachSendOfACreateWithin(t *testing.T) {
 					}
 					if got := series.count.Load(); got != row.want {
 						t.Fatalf("CreateWithin over a %s key counted %d sends, want %d", row.over, got, row.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// A counting handle's legacy Create counts each bucket write it sends as CreateWithin does: over a
+// key whose newest entry is a delete or purge marker the refused create at revision 0 and the
+// write over the marker, 2, and it stores its value; over an absent key 1; over a live value the
+// one refused create, answered nats.ErrKeyExists. Each row runs on a plain handle and on one whose
+// legacy handle reads from the stream leader (WithStreamMessageReads, streamMessageReads).
+func TestACountingHandleCountsEachSendOfALegacyCreate(t *testing.T) {
+	t.Parallel()
+	for _, leader := range []bool{false, true} {
+		name := "plain"
+		var opts []ConnectOption
+		if leader {
+			name = "leader"
+			opts = append(opts, WithStreamMessageReads())
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			base := modernNoStreamBucket(t, "kv_counted_legacy_create_"+name, opts...)
+			if base.readsFromLeader() != leader {
+				t.Fatalf("the bucket reads from the leader: %v, want %v", base.readsFromLeader(), leader)
+			}
+			for _, row := range []struct {
+				over    string
+				want    int64
+				refused bool
+			}{
+				{"delete", 2, false},
+				{"purge", 2, false},
+				{"absent", 1, false},
+				{"live", 1, true},
+			} {
+				t.Run(row.over, func(t *testing.T) {
+					key := "counted.legacy.create." + row.over
+					if row.over != "absent" {
+						modernNoStreamSeed(t, base, key, "seeded")
+					}
+					switch row.over {
+					case "delete":
+						if err := base.Legacy().Delete(key); err != nil {
+							t.Fatalf("delete %s: %v", key, err)
+						}
+					case "purge":
+						if err := base.Legacy().Purge(key); err != nil {
+							t.Fatalf("purge %s: %v", key, err)
+						}
+					}
+					series := &sentCount{}
+					revision, err := base.CountingSends(series).Create(key, []byte("created"))
+					if row.refused {
+						if revision != 0 || !errors.Is(err, nats.ErrKeyExists) {
+							t.Fatalf("Create over a live value must be refused with nats.ErrKeyExists: revision %d, error %v", revision, err)
+						}
+					} else {
+						entry, readErr := base.Legacy().Get(key)
+						if err != nil || !modernNoStreamEntry(entry, readErr, base.Bucket(), key, "created", revision) {
+							t.Fatalf("Create over a %s key must store its value: revision %d, error %v, entry %v, read %v", row.over, revision, err, entry, readErr)
+						}
+					}
+					if got := series.count.Load(); got != row.want {
+						t.Fatalf("Create over a %s key counted %d sends, want %d", row.over, got, row.want)
 					}
 				})
 			}
