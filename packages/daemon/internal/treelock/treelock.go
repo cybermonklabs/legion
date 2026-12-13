@@ -56,7 +56,10 @@ type Scope struct {
 	// and no tree where it does not (ForPullRequestIfRecorded, recordedPullRequests).
 	OptionalPullRequests []PullRequestRef
 	Heads                []HeadRef
-	Base                 *BaseRef
+	// OptionalHeads are heads whose pull requests' trees the scope takes where the record holds
+	// one on the head, and no tree where it does not (ForPullRequestHeadIfRecorded, recordedHeads).
+	OptionalHeads []HeadRef
+	Base          *BaseRef
 	// IssueKeys are issues whose own key, `issue/<key>`, the take holds beside the tree keys: the
 	// key of an issue that is not recorded, which a resting step's writers and readers of an
 	// unrecorded ancestor all hold (ProjectReadOfAncestors, the design_gates fence).
@@ -77,9 +80,25 @@ type Scope struct {
 	Merged *MergedRef
 	// Approval is a pull request whose approval the write applies (ForApproval): before it takes
 	// any lock, the take reads whether that pull request's issue stands in reviewing, where the
-	// approval owes the issue's slot (an admission grant), and answers ErrConditionFailed there, so
-	// the write runs again exclusive.
+	// approval owes the issue's slot (an admission grant), and answers ErrSlotOwed there, so the
+	// write begins exclusive; it reads that again once it holds the tree's key.
 	Approval *PullRequestRef
+	// Resting names the steps of other trees a cue writes onto (their pending-basis seeds and
+	// notices): those resting on an issue, on an ancestor's document, or pending on an ancestor's
+	// request. The take also holds, read before it, the tree of each such step (withRestingTrees); a
+	// step that starts resting after that read is of a tree the take does not hold, and the write to
+	// it trips the write fence, so the write runs again exclusive.
+	Resting *RestingRef
+	// Admits is a labelled issue whose Dispatch update the write applies: before it takes any
+	// lock, the take reads whether the record holds the issue, and where it does not answers
+	// ErrAdmission, so the write begins exclusive (its record is admission's).
+	Admits string
+	// Moves is an issue whose labelled todo the write applies: before it takes any lock, the take
+	// reads whether the todo moves the issue, a child, out of its tree to a root of its own (its
+	// root missing, done or lingering: admission's orphan and hand-over), and where it does answers
+	// ErrTreeMove, so the write begins exclusive; it reads that again once it holds its keys, and
+	// ends a shared attempt with no write where it now does (ErrConditionFailed).
+	Moves string
 	// Projects are projects whose barriers the take holds beside its own and those of the trees
 	// it resolves: the projects an earlier attempt of the same write resolved (spec R2), and for
 	// an exclusive take every project whose barrier it takes, in exclusive mode.
@@ -93,7 +112,7 @@ type Scope struct {
 // the issues, pull requests, heads or claims to resolve.
 func (s Scope) needsResolve() bool {
 	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.OptionalPullRequests) != 0 ||
-		len(s.Claims) != 0 || len(s.Heads) != 0 || len(s.Sessions) != 0
+		len(s.Claims) != 0 || len(s.Heads) != 0 || len(s.OptionalHeads) != 0 || len(s.Sessions) != 0
 }
 
 // Exclusive is the scope of a write that crosses trees: the barrier exclusive.
@@ -133,15 +152,6 @@ func ForIssueIfRecorded(issue string) Scope {
 // (workflow's ownPullRequests leaves that project's pull requests out).
 func ForOwnIssueIfRecorded(issue string) Scope {
 	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}, OwnProjectOnly: true}
-}
-
-// ForPullRequestHead is the scope of a push to branch, the head branch of a pull request an
-// issue links in repo: the tree of every pull request recorded on that head, or LGT03 where none
-// is. The push is also the base push of branch in baseRepo, the repository GitHub sent it in, so
-// the scope allows that base's read of its open pull requests (ProjectReadOfBase); a write that
-// read leads to on a pull request of another tree trips the write fence.
-func ForPullRequestHead(repo, branch, baseRepo string) Scope {
-	return Scope{Kind: KindTrees, Heads: []HeadRef{{Repo: repo, Branch: branch}}, Base: &BaseRef{Repo: baseRepo, Branch: branch}}
 }
 
 // MergedRef names the merge of pull request Number of Repo into Base, as the merge's fact names it.
@@ -368,6 +378,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return ErrSlotOwed
 		}
 	}
+	if h.taken == nil {
+		if err := startReads(ctx, tx, scope); err != nil {
+			return err
+		}
+	}
 	if len(scope.Sessions) != 0 {
 		if scope, err = withSessionClaims(ctx, tx, h.project, scope); err != nil {
 			return err
@@ -375,6 +390,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	}
 	if len(scope.NewsOfIssues) != 0 {
 		if scope, err = withNewsTrees(ctx, tx, scope); err != nil {
+			return err
+		}
+	}
+	if scope.Resting != nil {
+		if scope, err = withRestingTrees(ctx, tx, scope); err != nil {
 			return err
 		}
 	}
@@ -428,6 +448,9 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		if scope, err = recordedPullRequests(ctx, tx, scope); err != nil {
 			return err
 		}
+		if scope, err = recordedHeads(ctx, tx, scope); err != nil {
+			return err
+		}
 		repos, numbers, err := pullRequestArgs(scope.PullRequests)
 		if err != nil {
 			return err
@@ -464,6 +487,17 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return ErrConditionFailed
 		}
 	}
+	if scope.Moves != "" && scope.Kind == KindTrees {
+		// As for an approval: the read before the take chose the scope, and the read under the
+		// keys decides; a move that a fact committed in between makes needs the exclusive barrier.
+		moves, err := issueMovesOut(ctx, tx, scope.Moves)
+		if err != nil {
+			return err
+		}
+		if moves {
+			return ErrConditionFailed
+		}
+	}
 	return nil
 }
 
@@ -478,6 +512,47 @@ func approvalOwesSlot(ctx context.Context, tx pgx.Tx, ref PullRequestRef) (bool,
 		return false, fmt.Errorf("read whether the approval of %s#%d owes its issue's slot: %w", ref.Repo, ref.Number, err)
 	}
 	return reviewing, nil
+}
+
+// startReads answers, before the take, the start error of a write that begins exclusive: an
+// update of a labelled issue the record does not hold (Scope.Admits, ErrAdmission), and a todo
+// that moves its issue out of its tree (Scope.Moves, ErrTreeMove).
+func startReads(ctx context.Context, tx pgx.Tx, scope Scope) error {
+	if scope.Admits != "" {
+		var recorded bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, scope.Admits).Scan(&recorded); err != nil {
+			return fmt.Errorf("read whether %s is recorded: %w", scope.Admits, err)
+		}
+		if !recorded {
+			return ErrAdmission
+		}
+	}
+	if scope.Moves != "" {
+		moves, err := issueMovesOut(ctx, tx, scope.Moves)
+		if err != nil {
+			return err
+		}
+		if moves {
+			return ErrTreeMove
+		}
+	}
+	return nil
+}
+
+// issueMovesOut is whether a labelled todo of issue moves it out of its tree to a root of its own,
+// as admission's orphan and hand-over re-admit it (admit's applyObservation): the issue is a child
+// of another tree (claim.IsTreeRoot, whose rule this package, which imports no package of the
+// daemon's, writes itself), was not already a labelled todo, and its tree's root is missing, done
+// or lingering (record.Issue.Lingers). It reads more widely than admission decides, which only
+// begins exclusive a todo that need not.
+func issueMovesOut(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var moves bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues c left join issues r on r.key = c.tree
+		where c.key = $1 and c.tree <> c.key and not (c.status = 'todo' and c.handed_over)
+			and (r.key is null or r.phase = 'done' or r.linger_until is not null))`, issue).Scan(&moves); err != nil {
+		return false, fmt.Errorf("read whether a todo of %s moves it out of its tree: %w", issue, err)
+	}
+	return moves, nil
 }
 
 // withSessionClaims is scope naming, beside its claims, the claim of project that holds each of
@@ -554,6 +629,34 @@ func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error)
 	if branch != "" {
 		scope.Base = &BaseRef{Repo: repo, Branch: branch}
 	}
+	return scope, nil
+}
+
+// RestingRef names the steps a cue writes onto (Scope.Resting): those resting on one of Issues (an
+// ancestor a basis opened the step on, or its basis now names; record's GatesRestingOn), those whose
+// basis names one of Artifacts as the ancestor's document (GatesForBasisArtifact), and those pending
+// on one of Asks, an ancestor's open approval request (GatesByPendingAsk).
+type RestingRef struct {
+	Issues, Artifacts, Asks []string
+}
+
+// restingTrees is the trees of the steps a RestingRef names, $1 the issues, $2 the documents and
+// $3 the requests: each read's indexed prefilter, which may name a step the read leaves out, so the
+// take holds at least the trees the cue writes onto.
+const restingTrees = `select coalesce(array_agg(distinct i.tree order by i.tree), '{}')
+	from design_gates g join issues i on i.key = g.issue
+	where g.rests_on && $1::text[] or g.basis_issue = any($1) or g.basis_artifact_id = any($2) or g.basis_pending_ask = any($3)`
+
+// withRestingTrees is scope holding the trees of the steps its cue writes onto (restingTrees),
+// read before the take. A step that starts resting between this read and the take is of a tree the
+// take does not hold: the cue's write to it trips the write fence, and the cue runs again exclusive.
+func withRestingTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
+	resting := scope.Resting
+	var trees []string
+	if err := tx.QueryRow(ctx, restingTrees, nonNil(resting.Issues), nonNil(resting.Artifacts), nonNil(resting.Asks)).Scan(&trees); err != nil {
+		return scope, fmt.Errorf("read the trees of the steps resting on %v: %w", *resting, err)
+	}
+	scope.Trees = append(slices.Clone(scope.Trees), trees...)
 	return scope, nil
 }
 
@@ -802,10 +905,10 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if scope.Kind == KindExclusive || attempt >= MaxAttempts {
 		return Scope{}, "", false
 	}
-	// An approval's ErrSlotOwed after its first attempt (one that a placement or deadlock retry
-	// tried again) is no start: its issue moved to reviewing between attempts, as a stale read before
-	// the take finds it under the key (ErrConditionFailed).
-	if errors.Is(err, ErrConditionFailed) || errors.Is(err, ErrSlotOwed) {
+	// A start error after the first attempt (one that a placement or deadlock retry tried again) is
+	// no start: what it read moved between attempts, as a stale read before the take finds it under
+	// the key (ErrConditionFailed).
+	if _, started := StartOf(err); started || errors.Is(err, ErrConditionFailed) {
 		return ExclusiveOf(scope.Projects...), "condition", true
 	}
 	if errors.Is(err, ErrNeedsExclusive) {
