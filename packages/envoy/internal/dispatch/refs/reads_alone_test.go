@@ -12,10 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// twoBuildTexts are documents as the earlier build and this one store them: each spelling pair
-// of the stored-compatibility rows, and an empty attribute quoted and bare, as a browser before
-// the one engine wrote it, each alone, in a quote, in a list item, in a check and in a decision,
-// and the documents of this package's tests of another writer's spelling.
+// Stored spellings must keep their readings in each containing block. These inputs exercise
+// the compatibility pairs, including quoted and bare empty attributes, alone and inside a
+// quote, list item, check or decision, plus the other-writer documents used by this package.
 func twoBuildTexts() map[string]string {
 	pairs := [][2]string{
 		{"See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n"},
