@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 )
 
@@ -24,6 +25,9 @@ type ServiceConfig struct {
 // Service is a NATS service AddService added, until Stop.
 type Service struct {
 	service micro.Service
+	client  *Client
+	// conn is the connection that owns the service's subscriptions, never a replacement.
+	conn *nats.Conn
 	// ctx is the context every handler of the service runs under, which Stop ends.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -63,20 +67,28 @@ func (c *Client) AddService(config ServiceConfig) (*Service, error) {
 		return nil, fmt.Errorf("bus: add the NATS service %s: %w", config.Name, Reconnecting(err))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{service: service, ctx: ctx, cancel: cancel}, nil
+	return &Service{service: service, client: c, conn: conn, ctx: ctx, cancel: cancel}, nil
 }
 
 // AddEndpoint adds the endpoint name to the service, subscribed on subject in the service's queue
 // group: each request on subject is handed to handle, with a context that ends at Stop, on the
 // endpoint's subscription, one request at a time; a handler that answers later hands its
-// ServiceRequest to a goroutine of its own. A name or subject micro refuses, or a subscription
-// nats.go refuses, is its error.
+// ServiceRequest to a goroutine of its own. Before it returns nil, it flushes the subscription on
+// the service's original connection, bounded by the client's request wait (flushBound) and Stop.
+// A name or subject micro refuses, a subscription nats.go refuses, or a failed flush is its error;
+// a refusal while the connection reconnects is ErrReconnecting. It never retries a failed add or
+// flush.
 func (s *Service) AddEndpoint(name, subject string, handle func(context.Context, *ServiceRequest)) error {
 	err := s.service.AddEndpoint(name, micro.HandlerFunc(func(request micro.Request) {
 		handle(s.ctx, &ServiceRequest{request: request})
 	}), micro.WithEndpointSubject(subject))
 	if err != nil {
 		return fmt.Errorf("bus: add the endpoint %s on %s: %w", name, subject, Reconnecting(err))
+	}
+	ctx, cancel := s.client.flushBound(s.ctx)
+	defer cancel()
+	if err := s.conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("bus: add the endpoint %s on %s: flush its subscription: %w", name, subject, Reconnecting(err))
 	}
 	return nil
 }
