@@ -6951,7 +6951,9 @@ This build also accepts untouched legacy rows: an unpreferred retry keeps their 
 Migration `20261212234329_request_key_wire_answers` repairs already-written recipient envelopes and concurrent writers of that format (Database migrations, above).
 
 `TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback` extends the existing `twobuild` process harness with the fixed rollback reader.
-It seeds legacy and already-enveloped keys before this build migrates, exercises both replay directions on one database, covers a concurrent writer of envelopes, then stops this build and checks old-only replay and new writes.
+It seeds legacy and already-enveloped keys before this build migrates and exercises both replay directions on one database.
+While both builds are live, it simulates a post-migration envelope-format settlement through SQL, then stops this build and checks old-only replay and new writes.
+It does not race the migration's installation or simulate an envelope settlement after the fixed process stops.
 The `204` route removes an ask follower; the array route imports an architecture source through the shared GitHub fake server.
 The test compares exact response bytes, status, content type, preference, key and replay headers, successor links and `Vary`, and counts each write's side effect once.
 The supplied failure capture is the negative control; this proof does not run the unfixed newer build.
@@ -6964,6 +6966,7 @@ DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_RETRY_ROLLBACK_BUILD="
 ```
 
 The runner needs that exact old Git object and the build script's release-floor tag, the pushed repair checkout and its Bun dependencies, Go, Bun, NATS, and an isolated test Postgres server with Dispatch's extensions.
+A shallow checkout must fetch the history joining its head to the rollback commit and release-floor tag; fetching those two objects alone does not establish their ancestry.
 Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that test server; the command passes it through Dispatch's `DISPATCH_TEST_DATABASE_URL`.
 Never use the sessions database or a production database.
 The build script accepts an already-complete build of the same commit.

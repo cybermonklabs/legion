@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -198,7 +199,11 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		if status == http.StatusNoContent {
 			w.ResponseWriter.WriteHeader(status)
 		} else {
-			WriteJSON(w.ResponseWriter, status, body)
+			w.Header().Set("Content-Type", "application/json")
+			w.ResponseWriter.WriteHeader(status)
+			if _, err := w.ResponseWriter.Write(append(encoded, '\n')); err != nil {
+				slog.Warn("dispatch: write json failed", "error", err)
+			}
 		}
 		return
 	}
