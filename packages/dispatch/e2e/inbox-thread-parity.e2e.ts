@@ -21,6 +21,7 @@ import {
   listAgentMessages,
   listMyReplies,
   patchIssue,
+  putAgentState,
   replyToMessageDelivery,
 } from "./api";
 import { PRESS_KINDS } from "./inbox-open-press-seed";
@@ -746,6 +747,8 @@ test("an unread agent root outside the newest fifty: read, withdrawal refresh an
   await pollAgentListEvery(context, 1_000);
   const seed = await seedThreadParity(context, baseUrl);
   const thread = seed.threads.agent;
+  // The rail must keep polling even when the selected root leaves the read window.
+  await putAgentState(THREAD_SESSION.session_id, { pinned: true });
   for (let start = 0; start < 50; start += 10) {
     await Promise.all(
       Array.from({ length: 10 }, (_, offset) =>
