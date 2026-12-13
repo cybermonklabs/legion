@@ -279,6 +279,7 @@ packages/envoy:
       - internal/topology
       - envoybus
       - awsbody
+      - cicase
       - internal/oauthrefusal
       - internal/pgmigrate/pgmigratetest
       - internal/ratelimit
