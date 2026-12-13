@@ -250,3 +250,32 @@ func TestAStaleUpdateMakesAdvanceReadAgain(t *testing.T) {
 		}
 	}
 }
+
+// An update refused because another advance with the same recovery id landed first ends at that
+// advance's generation: the reread finds the id and the advance writes nothing more, so two
+// advances with one id make one step.
+func TestAnAdvanceWhoseIDLandedFirstMakesNoSecondStep(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.put(t, moving(4, "A"))
+	landed := encode(t, moving(5, "B"))
+	var once sync.Once
+	r.server.BeforeUpload(func(bucket, name string) {
+		once.Do(func() { r.server.Put(bucket, name, landed) })
+	})
+
+	if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != 5 {
+		t.Fatalf("Advance(B) on {4, A}, with {5, B} landing before its update = %d, %v; want 5", got, err)
+	}
+	want := []string{
+		"GET read 200",
+		"POST upload ifGenerationMatch=" + strconv.FormatInt(first, 10) + " 412",
+		"GET read 200",
+	}
+	if lines := r.requestsSince(0); !slices.Equal(lines, want) {
+		t.Fatalf("Advance(B) made %v, want %v", lines, want)
+	}
+	if raw, _ := r.stored(t); !bytes.Equal(raw, landed) {
+		t.Fatalf("the object holds %s, want the other advance's %s", raw, landed)
+	}
+}

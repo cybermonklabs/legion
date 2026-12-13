@@ -86,6 +86,7 @@ func TestGenerationObjectRejectsUnreadableBody(t *testing.T) {
 		{"stamp as a number", with("stamp", "5")},
 		{"trailing data after the object", valid + ` x`},
 		{"a second object after the object", valid + `{}`},
+		{"over the read limit", with("recovery_id", `"`+strings.Repeat("x", rolegeneration.MaxBodyBytes)+`"`)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,15 +216,89 @@ func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 
 	negative := int64(-1)
 	for name, b := range map[string]rolegeneration.Body{
-		"generation 0":          moving(0, "A"),
-		"generation past max":   moving(rolegeneration.MaxGeneration+1, "A"),
-		"empty recovery id":     moving(1, ""),
-		"another state":         {Generation: 1, RecoveryID: "A", State: "paused"},
-		"negative from":         {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, From: &negative},
-		"recovery id not UTF-8": moving(1, "\xff"),
+		"generation 0":                         moving(0, "A"),
+		"generation past max":                  moving(rolegeneration.MaxGeneration+1, "A"),
+		"empty recovery id":                    moving(1, ""),
+		"another state":                        {Generation: 1, RecoveryID: "A", State: "paused"},
+		"negative from":                        {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, From: &negative},
+		"recovery id not UTF-8":                moving(1, "\xff"),
+		"over the read limit":                  moving(1, strings.Repeat("x", rolegeneration.MaxBodyBytes)),
+		"JSON escaping exceeds the read limit": moving(1, strings.Repeat("<", rolegeneration.MaxBodyBytes/6)),
 	} {
 		if raw, err := b.Encode(); !errors.Is(err, rolegeneration.ErrUnreadable) {
 			t.Errorf("Encode of a body with %s = %s, %v; want ErrUnreadable", name, raw, err)
 		}
+	}
+}
+
+// No write stores a body Read refuses: a body exactly MaxBodyBytes long is written and read back,
+// and one a byte longer is refused with ErrUnreadable before any upload, leaving the object as it
+// was, for a creation and for an advance.
+func TestBodiesOverTheReadLimitAreNeverWritten(t *testing.T) {
+	t.Parallel()
+	// Generations 1 and 2 are one digit each, so one recovery id makes either body exactly
+	// MaxBodyBytes long.
+	fits := strings.Repeat("x", rolegeneration.MaxBodyBytes-len(encode(t, moving(1, "x")))+1)
+	over := fits + "x"
+	for _, c := range []struct {
+		name    string
+		prepare func(t *testing.T, r rig)
+		write   func(t *testing.T, r rig, recoveryID string) (int64, error)
+		want    int64
+	}{
+		{
+			name:    "CreateAt",
+			prepare: func(*testing.T, rig) {},
+			write: func(t *testing.T, r rig, recoveryID string) (int64, error) {
+				return r.object.CreateAt(t.Context(), recoveryID, 1)
+			},
+			want: 1,
+		},
+		{
+			name:    "Advance",
+			prepare: func(t *testing.T, r rig) { r.put(t, moving(1, "A")) },
+			write: func(t *testing.T, r rig, recoveryID string) (int64, error) {
+				return r.object.Advance(t.Context(), recoveryID)
+			},
+			want: 2,
+		},
+	} {
+		t.Run(c.name+" of a body that fits", func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			c.prepare(t, r)
+			if got, err := c.write(t, r, fits); err != nil || got != c.want {
+				t.Fatalf("%s with a %d-byte recovery id = %d, %v; want %d", c.name, len(fits), got, err, c.want)
+			}
+			if raw, _ := r.stored(t); len(raw) != rolegeneration.MaxBodyBytes {
+				t.Fatalf("%s stored %d bytes, want exactly %d", c.name, len(raw), rolegeneration.MaxBodyBytes)
+			}
+			read, err := r.object.Read(t.Context())
+			if err != nil {
+				t.Fatalf("Read after %s: %v", c.name, err)
+			}
+			if read.Body.Generation != c.want || read.Body.RecoveryID != fits {
+				t.Fatalf("Read after %s holds generation %d and a %d-byte recovery id, want %d and %d bytes",
+					c.name, read.Body.Generation, len(read.Body.RecoveryID), c.want, len(fits))
+			}
+		})
+		t.Run(c.name+" of a body one byte over", func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			c.prepare(t, r)
+			before, beforeGeneration, existed := r.server.Get(testBucket, testName)
+			n := len(r.server.Requests())
+			if got, err := c.write(t, r, over); !errors.Is(err, rolegeneration.ErrUnreadable) {
+				t.Fatalf("%s with a %d-byte recovery id = %d, %v; want ErrUnreadable", c.name, len(over), got, err)
+			}
+			if attempts := uploads(r.server.Requests()[n:]); attempts != 0 {
+				t.Errorf("%s sent %d uploads, want none: %v", c.name, attempts, r.requestsSince(n))
+			}
+			after, afterGeneration, exists := r.server.Get(testBucket, testName)
+			if exists != existed || !bytes.Equal(after, before) || afterGeneration != beforeGeneration {
+				t.Errorf("%s changed the object from %d bytes at object generation %d (present %t) to %d bytes at %d (present %t)",
+					c.name, len(before), beforeGeneration, existed, len(after), afterGeneration, exists)
+			}
+		})
 	}
 }

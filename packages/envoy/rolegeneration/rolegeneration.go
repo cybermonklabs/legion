@@ -44,9 +44,8 @@ var (
 	ErrMaxGeneration = errors.New("rolegeneration: the generation is at its maximum")
 )
 
-// maxBodyBytes bounds the body Read takes: a body is a few hundred bytes at most, and one past
-// this bound is refused rather than held in memory.
-const maxBodyBytes = 64 << 10
+// MaxBodyBytes keeps reads bounded without allowing a write to store a body those reads refuse.
+const MaxBodyBytes = 64 << 10
 
 // Copy is one read of the object: its body, the bytes it was read from, and the Cloud Storage
 // generation number of the object those bytes are, the token a Replace decided from it matches.
@@ -101,8 +100,8 @@ func (o *Object) uri() string { return "gs://" + o.handle.BucketName() + "/" + o
 
 // Read reads the whole body and the object generation number the reader answered with it. A
 // missing object is an error wrapping ErrNoObject and storage.ErrObjectNotExist; a body Decode
-// refuses, or one past maxBodyBytes, wraps ErrUnreadable; a reader that answers no positive object
-// generation is refused, since no write could be decided from it.
+// refuses, one over MaxBodyBytes among them, wraps ErrUnreadable; a reader that answers no positive
+// object generation is refused, since no write could be decided from it.
 func (o *Object) Read(ctx context.Context) (Copy, error) {
 	r, err := o.handle.NewReader(ctx)
 	if errors.Is(err, storage.ErrObjectNotExist) {
@@ -112,14 +111,11 @@ func (o *Object) Read(ctx context.Context) (Copy, error) {
 		return Copy{}, fmt.Errorf("read %s: %w", o.uri(), err)
 	}
 	defer r.Close()
-	raw, err := io.ReadAll(io.LimitReader(r, maxBodyBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(r, MaxBodyBytes+1))
 	if err != nil {
 		return Copy{}, fmt.Errorf("read %s: %w", o.uri(), err)
 	}
 	generation := r.Attrs.Generation
-	if len(raw) > maxBodyBytes {
-		return Copy{}, fmt.Errorf("read %s (object generation %d): %w: the body is over %d bytes", o.uri(), generation, ErrUnreadable, maxBodyBytes)
-	}
 	if generation <= 0 {
 		return Copy{}, fmt.Errorf("read %s: Cloud Storage answered no object generation (%d) with the body", o.uri(), generation)
 	}

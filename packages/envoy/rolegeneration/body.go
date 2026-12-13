@@ -61,13 +61,16 @@ const (
 var bodyKeys = [...]string{keyGeneration, keyRecoveryID, keyState, keyFrom, keyStamp}
 
 // Decode reads a stored body strictly, refusing with an error that wraps ErrUnreadable anything
-// but valid UTF-8 holding one JSON object with exactly the five keys, each once, then nothing but
-// whitespace: generation an integer literal (digits alone, no sign, fraction or exponent) from 1
-// to MaxGeneration, recovery_id a non-empty string, state "moving" or "serving", from null or an
-// integer literal from 0 to MaxGeneration, and stamp null or a string. It reads token by token,
-// keeping each value raw, so it sees a key given twice, which encoding/json's Unmarshal would let
-// the last one win.
+// but valid UTF-8 of at most MaxBodyBytes holding one JSON object with exactly the five keys, each
+// once, then nothing but whitespace: generation an integer literal (digits alone, no sign,
+// fraction or exponent) from 1 to MaxGeneration, recovery_id a non-empty string, state "moving" or
+// "serving", from null or an integer literal from 0 to MaxGeneration, and stamp null or a string.
+// It reads token by token, keeping each value raw, so it sees a key given twice, which
+// encoding/json's Unmarshal would let the last one win.
 func Decode(raw []byte) (Body, error) {
+	if len(raw) > MaxBodyBytes {
+		return Body{}, unreadable("the body is over %d bytes", MaxBodyBytes)
+	}
 	if !utf8.Valid(raw) {
 		return Body{}, unreadable("the body is not UTF-8")
 	}
@@ -158,7 +161,14 @@ func (b Body) Encode() ([]byte, error) {
 	if err := b.check(); err != nil {
 		return nil, err
 	}
-	return json.Marshal(wire(b))
+	raw, err := json.Marshal(wire(b))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxBodyBytes {
+		return nil, unreadable("its encoding is %d bytes, over %d", len(raw), MaxBodyBytes)
+	}
+	return raw, nil
 }
 
 // check refuses a body whose fields Decode would refuse. A string must be valid UTF-8, since
