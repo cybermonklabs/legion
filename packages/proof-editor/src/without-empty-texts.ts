@@ -50,21 +50,22 @@ function withoutEmptyParagraphsBetweenLists(children: MarkdownNode[]): MarkdownN
   const kept: MarkdownNode[] = [];
   for (let index = 0; index < children.length; index += 1) {
     const child = children[index] as MarkdownNode;
-    if (isEmptyParagraph(child)) {
-      let next = index + 1;
-      while (next < children.length && isEmptyParagraph(children[next] as MarkdownNode)) next += 1;
-      const before = kept.at(-1);
-      const after = children[next];
-      if (
-        before?.type === "list" &&
-        after?.type === "list" &&
-        Boolean(before.ordered) === Boolean(after.ordered)
-      ) {
-        index = next - 1;
-        continue;
-      }
+    if (!isEmptyParagraph(child)) {
+      kept.push(child);
+      continue;
     }
-    kept.push(child);
+    let next = index + 1;
+    while (next < children.length && isEmptyParagraph(children[next] as MarkdownNode)) next += 1;
+    const before = kept.at(-1);
+    const after = children[next];
+    if (
+      before?.type !== "list" ||
+      after?.type !== "list" ||
+      Boolean(before.ordered) !== Boolean(after.ordered)
+    ) {
+      for (let at = index; at < next; at += 1) kept.push(children[at] as MarkdownNode);
+    }
+    index = next - 1;
   }
   return kept;
 }

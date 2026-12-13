@@ -9,8 +9,9 @@
  *
  * A read's blocks cut the Markdown at each block's mdast range, in UTF-8 bytes, in a list inside a
  * quote inside a typed block. A write's block of a nested list item's paragraph begins after the
- * item's `- `. A strict read of a typed block the schema does not know answers its refusal, and a
- * paragraph line that opens like a leaf directive answers the line the reader names.
+ * item's `- `, and a write's quote begins on its first line holding more than its marker, where
+ * the Go writer listed it. A strict read of a typed block the schema does not know answers its
+ * refusal, and a paragraph line that opens like a leaf directive answers the line the reader names.
  */
 
 import { expect, test } from "bun:test";
@@ -81,6 +82,13 @@ function cut(markdown: string, span: BlockSpan | undefined): string | undefined 
 
 function spanAt(blocks: readonly BlockSpan[], path: number[]): BlockSpan | undefined {
   return blocks.find((span) => span.path.join() === path.join());
+}
+
+/** The 1-based line and the 0-based UTF-8 column of `markdown`'s UTF-8 offset `offset`. */
+function lineAndColumn(markdown: string, offset: number): [number, number] {
+  const before = Buffer.from(markdown).subarray(0, offset).toString();
+  const lineStart = before.lastIndexOf("\n") + 1;
+  return [before.split("\n").length, Buffer.byteLength(before.slice(lineStart))];
 }
 
 test("every corpus file reads to the engine's document and writes to its bytes", async () => {
@@ -175,6 +183,69 @@ test("a write's block of a nested list item's paragraph begins after its marker"
   expect(cut(markdown, spanAt(blocks, [0, 0, 1, 1, 0]))).toBe("task");
   expect(cut(markdown, spanAt(blocks, [1]))).toBe("> quoted");
   expect(cut(markdown, spanAt(blocks, [1, 0]))).toBe("quoted");
+});
+
+test("a write's quote begins on its first line holding more than its marker", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  // Index rows use these points in the Go writer's listing. Each quote ends at its last line's
+  // end; marker spellings change that line's width, not the point the quote ends at.
+  const rows: [string, string, [number, number, number][]][] = [
+    [
+      "quotes opening with a block that cannot interrupt a paragraph, after a marker-only line",
+      readFileSync(new URL("ordered-list-prefixes.md", corpus), "utf8"),
+      [
+        [5, 2, 5],
+        [8, 2, 8],
+        [8, 4, 8],
+        [11, 2, 11],
+        [21, 0, 21],
+        [25, 0, 25],
+      ],
+    ],
+    ["a quote opening with a list", "- Item.\n  > - a\n  > - b\n", [[2, 2, 3]]],
+    ["a quote opening with fenced code", "- Item.\n  > ```\n  > code\n  > ```\n", [[2, 2, 4]]],
+    [
+      "a marker-only line after a quote's first line, in an item",
+      "- Item.\n  > a\n  >\n  > b\n",
+      [[2, 2, 4]],
+    ],
+    ["a marker-only line after a quote's first line", "> a\n>\n> b\n", [[1, 0, 3]]],
+    ["a quote of a marker-only line, in an item", "- Item.\n  >\n", [[2, 2, 2]]],
+    ["a quote of a marker-only line", ">\n", [[1, 0, 1]]],
+    ["a quote of marker-only lines, in an item", "- Item.\n  >\n  >\n", [[2, 2, 2]]],
+    ["a quote of marker-only lines", ">\n>\n", [[1, 0, 1]]],
+    ["a quote with a lazy continuation", "> quote\ncontinued\n", [[1, 0, 1]]],
+  ];
+  for (const [name, input, quotes] of rows) {
+    const doc = keeping.parseMarkdown(input);
+    const { markdown, blocks } = answered(
+      host.call({ op: "write", doc: doc.toJSON() }),
+      "markdown"
+    );
+    const paths: number[][] = [];
+    const visit = (node: ProseMirrorNode, path: number[]) => {
+      node.forEach((child, _offset, index) => {
+        if (child.type.name === "blockquote") paths.push([...path, index]);
+        if (!child.isTextblock) visit(child, [...path, index]);
+      });
+    };
+    visit(doc, []);
+    const writtenLines = markdown.split("\n");
+    const placed = paths.map((path) => {
+      const span = spanAt(blocks, path);
+      if (span === undefined) return undefined;
+      const [last, column] = lineAndColumn(markdown, span.to);
+      expect({ name, path, column }).toEqual({
+        name,
+        path,
+        column: Buffer.byteLength(writtenLines[last - 1] ?? ""),
+      });
+      return [...lineAndColumn(markdown, span.from), last];
+    });
+    expect({ name, markdown, placed }).toEqual({ name, markdown, placed: quotes });
+  }
 });
 
 test("a write's blocks of a footnote definition opened on the line after its label stand on that line", async () => {
