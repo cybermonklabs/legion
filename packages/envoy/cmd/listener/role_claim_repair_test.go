@@ -1407,7 +1407,7 @@ func holdApplying(t *testing.T, watcher *kvwatch.Watcher) (release func()) {
 // The row holds the role claim watcher's applying (holdApplying) while the claim route writes the
 // claim: the copy then holds it from the route's own write, and the watcher still holds the record.
 // Control: a removal made then is undone once the watcher applies again, with no whole read since,
-// as job 139006597518's scheduled read found the claim already back and counted nothing put back.
+// so a later whole read would find the claim already back and count nothing put back.
 // Then the route writes the claim again under the same hold, and loseRoleFromCopy runs: the hold
 // is let go once a read of the bucket has begun, or once loseRoleFromCopy has returned without one,
 // which fails the row. After it the copy names no holder for the role, and the copy's check finds

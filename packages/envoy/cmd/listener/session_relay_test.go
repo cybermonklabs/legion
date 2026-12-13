@@ -2343,9 +2343,10 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	}
 }
 
-// The main client and role lane fill the account's two connection slots, so the next
-// connection fails without a real-time wait. A role comparison still needs the main
-// connection while it ends; the start must join it before closing that connection.
+// The main client and role lane fill the account's two connection slots. On the held
+// clock, the session-consumer step logs the failure, closes the main connection,
+// and calls the exit callback once with status 1 after ten waits. It cancels the role
+// copy's check before that close, and exits only once the check has returned.
 func TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart(t *testing.T) {
 	t.Parallel()
 	serverConfig := `jetstream {}

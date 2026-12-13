@@ -2639,8 +2639,8 @@ func main() {
 	})
 }
 
-// Startup failures cannot rely on defers: os.Exit bypasses them, and a comparison
-// still running when NATS closes can no longer retire its consumer.
+// listenerStartupExit handles failures before ordered shutdown is available: os.Exit bypasses
+// deferred calls, and an in-flight role comparison still needs NATS for its scan's cleanup.
 type listenerStartupExit struct {
 	roleCheckCancel context.CancelFunc
 	roleCheckDone   <-chan struct{}
@@ -2660,8 +2660,8 @@ func (s listenerStartupExit) fail(cleanup func()) {
 	s.exit(1)
 }
 
-// failStart owns the close so a role comparison still ending can use the main connection.
-// It returns only in tests, which drive the start clock without exiting the process.
+// openSessionDelivery leaves the main connection's close to failStart because an in-flight
+// comparison still needs it. Tests let failStart return to inspect the failure without exiting.
 func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, client *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart, lookup func(string) (string, bool), failStart func(func())) (*sessionDelivery, error) {
 	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start)
 	if err != nil {

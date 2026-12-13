@@ -95,6 +95,8 @@ func TestTheConsumerDeleteWaitSaysNothingWhenNoDeleteRan(t *testing.T) {
 	}
 }
 
+// Cancelling a comparison does not prove its consumer cleanup returned; early exits must wait
+// for that cleanup because os.Exit bypasses defers.
 func TestAStartupFailureJoinsTheRoleCheckBeforeCleanupAndExit(t *testing.T) {
 	t.Parallel()
 	for _, cleanup := range []bool{false, true} {

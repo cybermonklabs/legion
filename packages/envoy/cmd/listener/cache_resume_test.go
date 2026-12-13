@@ -538,7 +538,7 @@ func TestTheSelfHealthRebuildResumesEachWatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ci.EndWatch(testwait.Context(t)) })
-	caches := listenerCaches(registry, sessions, ci)
+	caches := listenerCaches(registry, sessions, ci, nil)
 	for name, p := range probes {
 		testwait.Receive(t, name+" to be constructed", p.ready)
 		waitFor(t, name+" to finish its initial read", p.watcher.Following)

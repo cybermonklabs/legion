@@ -239,6 +239,7 @@ GROUPS = [
         "TestASoftClaimLeavesALiveHolderItsRoleWhileTheSessionsCopyIsBehind",
         "TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes",
         "TestAStandInClosedWhileItAnswersAFrameReportsNothing",
+        "TestAStartupFailureJoinsTheRoleCheckBeforeCleanupAndExit",
         "TestAStoppedSessionUnderTheMaxPayloadIsSentToAndCounted",
         "TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife",
         "TestASweepsPassesFallAtItsPhaseOfTheClock",
