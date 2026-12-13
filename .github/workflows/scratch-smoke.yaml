@@ -1,0 +1,133 @@
+name: Scratch smoke
+on:
+  push:
+    branches: [scratch/smoke]
+env:
+  GOPROXY: https://proxy.golang.org|direct
+jobs:
+  envoy-smoke-units:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
+      ENVOY_SMOKE_HELD_PORT_IMAGE: legion-envoy-smoke-heldport:${{ github.sha }}
+      REPO_ENV: --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Read the smoke image's base images
+        id: base-images
+        run: |
+          {
+            echo "images<<IMAGES"
+            awk '
+              $1 == "ARG" { eq = index($2, "="); if (eq > 0) args[substr($2, 1, eq - 1)] = substr($2, eq + 1) }
+              $1 == "FROM" { image = $2; for (name in args) gsub("[$][{]" name "[}]", args[name], image); print image }
+            ' docker/Dockerfile
+            echo "IMAGES"
+          } >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      - name: Pull test container images
+        uses: ./.github/actions/pull-test-images
+        with:
+          consts: packages/envoy/internal/testnats/nats.go HubImage
+          images: ${{ steps.base-images.outputs.images }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          name: legion-oci
+          use: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Resolve the listener image's declared build values
+        uses: ./.github/actions/proof-values
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: 'false'
+          export-go-env: 'true'
+      - name: Measure the archive builder
+        env:
+          BUILDX_BUILDER: legion-oci
+        run: |
+          mkdir -p "$RUNNER_TEMP/capture"
+          bazel run --config=ci //tools/runtimeids -- DOCKER_SERVER BUILDX BUILDKIT | tee "$RUNNER_TEMP/capture/identities.env" >> "$GITHUB_ENV"
+          printf 'SOURCE_DATE_EPOCH=%s\nDISPATCH_BUILD=%s\n' "$SOURCE_DATE_EPOCH" "$DISPATCH_BUILD" >> "$RUNNER_TEMP/capture/identities.env"
+      - name: Unit smoke-image
+        run: |
+          start=$SECONDS
+          # shellcheck disable=SC2086 # REPO_ENV is five flags
+          bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE $REPO_ENV //packages/envoy:smoke_image 2>&1 | tee "$RUNNER_TEMP/capture/1-smoke-image.log"
+          echo "smoke-image $((SECONDS - start))s" >> "$RUNNER_TEMP/capture/times.txt"
+      - name: List the image's third-party notices
+        run: |
+          flags=(--config=ci --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD
+            --repo_env=LEGION_ID_DOCKER_SERVER --repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT)
+          bazel build "${flags[@]}" //packages/envoy:smoke-image.oci.tar //tools/oci/cmd/load-oci-archive 2>&1 | tee "$RUNNER_TEMP/capture/2-notices-build.log"
+          execroot=$(bazel info "${flags[@]}" execution_root)
+          archive=$(bazel cquery "${flags[@]}" --output=files //packages/envoy:smoke-image.oci.tar)
+          loader=$(bazel cquery "${flags[@]}" --output=files //tools/oci/cmd/load-oci-archive)
+          notices_image=$("$execroot/$loader" "$execroot/$archive" legion-envoy-smoke:notices)
+          echo "$notices_image" | tee "$RUNNER_TEMP/capture/notices-image.txt"
+          docker run --rm --entrypoint ls "$notices_image" -l \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
+          docker run --rm --entrypoint grep "$notices_image" -F -A 4 'ce-noslop' \
+            /usr/share/doc/legion/THIRD_PARTY_NOTICES
+          cp "$execroot/$(bazel cquery "${flags[@]}" --output=files //packages/envoy:smoke-image.metadata.json)" "$RUNNER_TEMP/capture/"
+      - name: Unit smoke
+        run: |
+          start=$SECONDS
+          # shellcheck disable=SC2086 # REPO_ENV is five flags
+          bazel test --config=ci --config=smoke --test_arg=-test.v --test_timeout=300 --test_env=TESTCONTAINERS_RYUK_DISABLED $REPO_ENV \
+            //packages/envoy/internal/smoke:smoke_test 2>&1 | tee "$RUNNER_TEMP/capture/3-smoke.log"
+          echo "smoke $((SECONDS - start))s" >> "$RUNNER_TEMP/capture/times.txt"
+      - name: Unit heldport-image
+        run: |
+          start=$SECONDS
+          # shellcheck disable=SC2086 # REPO_ENV is five flags
+          bazel test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE $REPO_ENV \
+            //packages/envoy/infra/host/heldportwrapper:heldport_image 2>&1 | tee "$RUNNER_TEMP/capture/4-heldport-image.log"
+          echo "heldport-image $((SECONDS - start))s" >> "$RUNNER_TEMP/capture/times.txt"
+          execroot=$(bazel info --config=ci execution_root)
+          # shellcheck disable=SC2086 # REPO_ENV is five flags
+          cp "$execroot/$(bazel cquery --config=ci $REPO_ENV --output=files //packages/envoy/infra/host/heldportwrapper:heldport-image.metadata.json)" "$RUNNER_TEMP/capture/"
+      - name: Install the Pulumi CLI
+        uses: ./.github/actions/install-pulumi
+      - name: Download the docker provider plugin the live tests install
+        id: docker-plugin
+        uses: ./.github/actions/install-docker-plugin
+      - name: Unit pulumi-host
+        env:
+          ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
+        run: |
+          start=$SECONDS
+          # shellcheck disable=SC2086 # REPO_ENV is five flags
+          bazel test --config=ci --config=pulumilive --test_arg=-test.v --test_timeout=900 --test_env=ENVOY_INFRA_DOCKER_PLUGIN \
+            --test_env=TESTCONTAINERS_RYUK_DISABLED $REPO_ENV //packages/envoy/infra/host:host_test 2>&1 | tee "$RUNNER_TEMP/capture/5-pulumi-host.log"
+          echo "pulumi-host $((SECONDS - start))s" >> "$RUNNER_TEMP/capture/times.txt"
+      - name: Count the archive builds
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/capture"
+          for f in [1-5]-*.log; do printf '%s %s\n' "$f" "$(grep -c 'OciArchive\|Building OCI archive\|OCI archive' "$f" || true)"; done | tee archive-actions.txt
+          cat times.txt || true
+      - name: Keep the capture
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: envoy-smoke-units
+          path: |
+            ${{ runner.temp }}/capture
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
