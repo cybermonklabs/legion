@@ -308,44 +308,40 @@ func TestACreateWhoseAnswerIsLostAndThatDidNotLandIsRetired(t *testing.T) {
 // first read is adopted at once (settleOp), which proves nothing of the wait, so at the landing the
 // row requires p2 to have read the record and not to have answered.
 func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness()
-		h.store.put("ses-1", Record{Start: 9, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~N", ReservedAt: time.Now()}})
-		names := h.names("p2")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		type answered struct {
-			sel Selection
-			err error
-		}
-		answer := make(chan answered, 1)
-		go func() {
-			sel, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
-			answer <- answered{sel, err}
-		}()
-		synctest.Wait()
-		if reads := h.store.readCount(); reads == 0 {
-			t.Fatalf("p2 read the record %d times before the candidate landed, want at least once: a candidate already there is adopted at once, which proves nothing of the wait", reads)
-		}
-		select {
-		case got := <-answer:
-			t.Fatalf("p2 answered %+v before the candidate landed; want it waiting on the open create", got)
-		default:
-		}
-		if _, err := h.server.create("ses-1")(context.Background(), "session~N", Start{Seq: 9}); err != nil {
-			t.Fatal(err)
-		}
-		// By the settle age p2 has adopted the candidate or retired it, whatever its poll.
-		synctest.Sleep(testSettleAge)
-		got := <-answer
-		if got.err != nil {
-			t.Fatal(got.err)
-		}
-		if got.sel.Record.Current != "session~N" {
-			t.Fatalf("current %q; want the candidate published once it landed", got.sel.Record.Current)
-		}
-		h.server.createdTwice(t)
-	})
+	h := newHarness()
+	h.store.put("ses-1", Record{Start: 9, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~N", ReservedAt: time.Now()}})
+	names := h.names("p2")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	type answered struct {
+		sel Selection
+		err error
+	}
+	answer := make(chan answered, 1)
+	go func() {
+		sel, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
+		answer <- answered{sel, err}
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if reads := h.store.readCount(); reads == 0 {
+		t.Fatalf("p2 read the record %d times before the candidate landed, want at least once: a candidate already there is adopted at once, which proves nothing of the wait", reads)
+	}
+	select {
+	case got := <-answer:
+		t.Fatalf("p2 answered %+v before the candidate landed; want it waiting on the open create", got)
+	default:
+	}
+	if _, err := h.server.create("ses-1")(context.Background(), "session~N", Start{Seq: 9}); err != nil {
+		t.Fatal(err)
+	}
+	got := <-answer
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if got.sel.Record.Current != "session~N" {
+		t.Fatalf("current %q; want the candidate published once it landed", got.sel.Record.Current)
+	}
+	h.server.createdTwice(t)
 }
 
 func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T) {
