@@ -12,6 +12,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -108,7 +109,7 @@ export function resolveAgent(ref: AgentRef, registry: RegistryTitles): ResolvedA
  *  nobody. */
 export function drawnSessionName(
   ref: SessionRef,
-  registry: AgentRegistry,
+  registry: RegistryTitles,
   words: PageWords | null
 ): { readonly name: string; readonly unnamed: boolean } {
   if (words === null) return { name: resolveAgent(ref, registry).name, unnamed: false };
@@ -204,6 +205,11 @@ export interface AgentStateWords {
 /** The state mark's own words, on every surface whose host gives none. */
 const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
 
+/** A session's state mark, with how long ago it was seen where the registry gives a time
+ *  (`AgentRegistry.lastSeen`): the full list gives one for every session, so a page reading it
+ *  draws `Running · seen …`; the states read gives one for an unresponsive session alone, so a
+ *  running session drawn from it reads `Running` with no seen time, and an unresponsive one
+ *  `Unresponsive · seen …` from either. */
 function AgentStateMark({
   lastSeen,
   state,
@@ -233,42 +239,47 @@ function AgentStateMark({
   );
 }
 
-/** The registry a history list shares among its session names, and how a drawn name counts
- *  itself while it is mounted (`join`, which answers what uncounts it). */
+/** The registry a history list shares among its session names, and how a drawn name counts its
+ *  session in while it is mounted (`join`, which answers what counts it out). */
 interface SharedRegistry {
-  readonly join: () => () => void;
+  readonly join: (sessionId: string) => () => void;
   readonly registry: AgentRegistry;
 }
 
 const SessionRegistryContext = createContext<SharedRegistry | undefined>(undefined);
 
+const NO_SESSIONS: readonly string[] = [];
+
 /**
- * One registry for the session names in a history list, including names in prose. The list
- * reads the cached registry without asking for it, and mounts the one reader that asks
- * (`RegistryReader`) only while a session name is drawn, as that name's own reader would mount:
- * a list that shows no session sends no read of the registry.
+ * One registry reader for the session names in a history list, including names in prose. Each
+ * `useAgentRegistry` reader is an observer of its states chunk of its own, so the list reads for
+ * every session its drawn names count in, once, however many names are drawn. A name counts its
+ * session in from an effect, since a name in prose is known only once it is drawn; the reader's
+ * own naming runs after a commit too. A list that draws no session names none and sends no read.
  */
 export function SharedSessionNames({ children }: { children: ReactNode }): ReactNode {
-  const [names, setNames] = useState(0);
-  const registry = useAgentRegistry(false);
-  const join = useCallback(() => {
-    setNames((count) => count + 1);
-    return () => setNames((count) => count - 1);
+  const counts = useRef(new Map<string, number>());
+  const [sessions, setSessions] = useState(NO_SESSIONS);
+  const registry = useAgentRegistry({ sessions });
+  const join = useCallback((sessionId: string) => {
+    const counted = counts.current;
+    const count = counted.get(sessionId) ?? 0;
+    counted.set(sessionId, count + 1);
+    if (count === 0) setSessions([...counted.keys()]);
+    return () => {
+      const left = (counted.get(sessionId) ?? 1) - 1;
+      if (left > 0) {
+        counted.set(sessionId, left);
+        return;
+      }
+      counted.delete(sessionId);
+      setSessions([...counted.keys()]);
+    };
   }, []);
   const shared = useMemo(() => ({ join, registry }), [join, registry]);
   return (
-    <SessionRegistryContext.Provider value={shared}>
-      {children}
-      {names > 0 ? <RegistryReader /> : null}
-    </SessionRegistryContext.Provider>
+    <SessionRegistryContext.Provider value={shared}>{children}</SessionRegistryContext.Provider>
   );
-}
-
-/** The shared registry's one reader that asks for it and keeps the poller on, mounted while a
- *  session name under `SharedSessionNames` is drawn. */
-function RegistryReader(): null {
-  useAgentRegistry(true);
-  return null;
 }
 
 interface SessionAgentNameProps {
@@ -288,17 +299,23 @@ export function SessionAgentName(props: SessionAgentNameProps): ReactNode {
   );
 }
 
+/** The session `subject` names, by its actor or its bare id. */
+function sessionOf(subject: SessionRef): string {
+  return "actor" in subject ? subject.actor.id : subject.sessionId;
+}
+
 function SharedSessionAgentName({
   shared,
   ...props
 }: SessionAgentNameProps & { shared: SharedRegistry }): ReactNode {
   const { join, registry } = shared;
-  useEffect(() => join(), [join]);
+  const sessionId = sessionOf(props.subject);
+  useEffect(() => join(sessionId), [join, sessionId]);
   return <DrawnSessionAgentName {...props} registry={registry} />;
 }
 
 function ObservedSessionAgentName(props: SessionAgentNameProps): ReactNode {
-  const registry = useAgentRegistry(true);
+  const registry = useAgentRegistry({ sessions: [sessionOf(props.subject)] });
   return <DrawnSessionAgentName {...props} registry={registry} />;
 }
 
