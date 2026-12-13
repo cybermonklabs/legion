@@ -19,6 +19,8 @@ type Run = (args: readonly string[], cwd?: string) => string;
 interface Fault {
   readonly name: string;
   readonly check: string;
+  /** Matched against the check's stderr alone: a passing check logs its readings to stdout, and
+   *  those can name the planted fault. */
   readonly diagnostic: RegExp;
   readonly plant: (root: string, run: Run) => void;
   readonly prepare?: (root: string, run: Run) => void;
@@ -242,13 +244,24 @@ export const consumerFaults: readonly Fault[] = [
     name: "closed-chip-group-over-cap",
     check: "layout",
     diagnostic:
-      /layout:.*(?:group-over-cap|cap).*cap-fault|layout:.*cap-fault.*(?:group-over-cap|cap)/s,
+      /layout: consumer in \w+ at \d+: group-over-cap \[data-layout-group="cap-fault"\] at .*: shows 11 entries; the cap is 10/,
     plant(root, run) {
       amend(
         root,
         source("main.tsx"),
         (text) =>
           `${text}\nconst group = document.createElement("div"); group.dataset.layoutGroup = "cap-fault"; for (let i = 0; i < 11; i++) { const chip = document.createElement("span"); chip.textContent = "Chip " + i; group.append(chip); } document.body.append(group);\n`
+      );
+      buildConsumer(root, run);
+    },
+  },
+  {
+    name: "refused-press-runs",
+    check: "browser",
+    diagnostic: /Ran 1 sample[\s\S]*Ran 2 samples/,
+    plant(root, run) {
+      amend(root, "packages/design/src/components/RefusableButton.tsx", (text) =>
+        text.replace(/ *if \(refusal !== null\) \{[\s\S]*?return;\n *\}\n/, "")
       );
       buildConsumer(root, run);
     },
@@ -304,7 +317,7 @@ export const consumerFaults: readonly Fault[] = [
   {
     name: "missing-shipped-font",
     check: "font-load",
-    diagnostic: /font-load:.*woff2/s,
+    diagnostic: /font-load: \S+\.woff2: Error: .*NetworkError/,
     plant(root) {
       rmSync(resolveBuiltFont(join(root, consumerPath, "dist")));
     },
@@ -408,9 +421,13 @@ export async function runFaults() {
       });
       const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
       process.stdout.write(output);
-      if (result.status === null || result.status === 0 || !fault.diagnostic.test(output))
+      if (
+        result.status === null ||
+        result.status === 0 ||
+        !fault.diagnostic.test(result.stderr ?? "")
+      )
         throw new Error(
-          `${fault.name}: ${fault.check} exited ${result.status}; required diagnostic ${fault.diagnostic}`
+          `${fault.name}: ${fault.check} exited ${result.status}; required diagnostic on stderr ${fault.diagnostic}`
         );
       console.log(
         `PASS fault ${fault.name}: ${fault.check} exited ${result.status}; diagnostic ${fault.diagnostic}`

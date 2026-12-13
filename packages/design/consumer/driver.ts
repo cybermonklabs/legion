@@ -338,7 +338,8 @@ async function interactions(page: Page) {
   const refused = section("buttons").getByRole("button", { name: "Unavailable action" });
   await expect(refused).toHaveAttribute("aria-disabled", "true");
   await expect(refused).toHaveAccessibleDescription("No sample is selected.");
-  // Playwright treats aria-disabled as disabled: DOM click exercises the refusal handler itself.
+  // Playwright treats aria-disabled as disabled: a DOM click reaches the refusal handler itself.
+  // The refused button runs a sample when a press gets through, so the count must stay at one.
   await refused.evaluate((element: HTMLButtonElement) => element.click());
   await expect(section("buttons").getByRole("status")).toHaveText("Ran 1 sample");
   await section("selection").getByRole("checkbox", { name: "Select Alpha" }).check();

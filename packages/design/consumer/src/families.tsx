@@ -274,7 +274,12 @@ function SampleButtons() {
       <RefusableButton refusal={null} onPress={() => setRuns((value) => value + 1)}>
         Run sample
       </RefusableButton>
-      <RefusableButton refusal="No sample is selected.">Unavailable action</RefusableButton>
+      <RefusableButton
+        refusal="No sample is selected."
+        onPress={() => setRuns((value) => value + 1)}
+      >
+        Unavailable action
+      </RefusableButton>
       <p role="status">
         Ran {runs} sample{runs === 1 ? "" : "s"}
       </p>
