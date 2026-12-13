@@ -963,7 +963,11 @@ The path is absolute because Bazel resolves a relative `--downloader_config` aga
 `bazel-shards plan` hashes the base commit with bazel-diff in a detached worktree of its own (`tools/bazelci/cmd/bazel-shards/git.go#impactedTargets`), and bazel-diff, which it runs without `--noBazelrc`, starts Bazel there in the job's environment, so Bazel reads `~/.bazelrc` there as it does in the checkout.
 `common` reaches `mod`, `query` and every other command in both, with or without `--config=ci`, and no module or lock file of either commit changes.
 
-`.github/actions/setup-bazel/downloader-config.test.sh`, a harness of the `test` job after its `setup-bazel` step, holds this with the pinned Bazel.
+When a change makes the graph select another version of `rules_jvm_external` and GitHub refuses that version's URL too, add the two rules for that URL beside the 6.3 rules, and neither move nor replace the 6.3 rules.
+`bazel-shards plan` hashes a commit of `main` as the base with the head's setup, so while `main`'s graph selects 6.3 the base still fetches the 6.3 archive, and a head without the 6.3 rules sends that fetch back to GitHub and fails its own `changes` job.
+Remove the 6.3 rules once `main`'s graph no longer selects 6.3, or once GitHub serves the 6.3 URL again.
+
+`.github/actions/setup-bazel/downloader-config.test.sh`, a harness of the `test` job after its `setup-bazel` step, holds the routing and the integrity above with the pinned Bazel.
 `home-rc.sh` writes a fixture home, and Bazel fetches the modules of a fixture registry that names its archives by `http` URLs, so each URL and each rewrite of it reaches a stand-in proxy (`http_proxy`) that plays `mirror.bazel.build` and `github.com`.
 It runs in a fixture repository's checkout and in a detached worktree of its older commit, each case with a repository cache and an output base of its own: the mirror serves the archive and GitHub is not asked; the mirror lacks it and the GitHub URL serves it; neither serves it, with GitHub's 618 answer; the mirror serves other bytes, which fail the integrity whether or not the GitHub URL then serves the archive; and the 6.2 archive and another repository's release are fetched from their own URLs alone.
 
