@@ -1059,6 +1059,7 @@
         "listener_instance": { "type": "string", "minLength": 1 },
         "client_instance_id": { "type": "string", "minLength": 1 },
         "started_at": { "$ref": "#/$defs/time" },
+        "deleted": { "type": ["boolean", "null"] },
         "role_hand_backs": {
           "type": "array",
           "items": {

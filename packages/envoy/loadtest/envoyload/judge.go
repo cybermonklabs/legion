@@ -107,6 +107,11 @@ type CheckJudgeFunc func(ctx context.Context, input *JudgeInput) ([]ClauseVerdic
 // returns the copy the judge reads, with the copy's own expect_fail or must_pass.
 type CopyTransformFunc func(rec *EndRecord) (*EndRecord, error)
 
+// ControlExitFunc reports whether rec's nonzero child exit is the failure that the control run
+// expects, with expected the run's expanded expected failures. The judge asks it only where nothing
+// else fails the check; where it holds, the exit stays as recorded and is no problem of the check.
+type ControlExitFunc func(rec *EndRecord, expected []string) bool
+
 // JudgeOptions are one judgement's inputs beside the record. RunID is the run -run names, checked
 // against the record and the Job record. JobRecord is the saved final manager Job record. State
 // is every attempt read from storage; Attempt reads the newest attempt's folder.
@@ -125,15 +130,17 @@ type checkContributor struct {
 	fn    CheckJudgeFunc
 }
 
-// judgeRegistry holds the checks' judges and the copy kinds, which each side fills.
+// judgeRegistry holds the checks' judges, the copy kinds and the executors' control-exit judges,
+// which each side fills.
 type judgeRegistry struct {
-	mu     sync.RWMutex
-	checks map[string][]checkContributor
-	copies map[string]CopyTransformFunc
+	mu           sync.RWMutex
+	checks       map[string][]checkContributor
+	copies       map[string]CopyTransformFunc
+	controlExits map[string]ControlExitFunc
 }
 
 func newJudgeRegistry() *judgeRegistry {
-	return &judgeRegistry{checks: map[string][]checkContributor{}, copies: map[string]CopyTransformFunc{}}
+	return &judgeRegistry{checks: map[string][]checkContributor{}, copies: map[string]CopyTransformFunc{}, controlExits: map[string]ControlExitFunc{}}
 }
 
 // defaultJudges is the registry envoy-judge reads: side A's judges, and each other side's
@@ -169,6 +176,13 @@ func RegisterCopyKind(kind string, fn CopyTransformFunc) {
 // LookupCopyKind is the transform of a registered copy kind.
 func LookupCopyKind(kind string) (CopyTransformFunc, bool) {
 	return defaultJudges.copyKind(kind)
+}
+
+// RegisterControlExit adds executor's judge of a control run's nonzero child exit. An executor with
+// none fails every execution that did not succeed. It panics on an empty or taken executor or a nil
+// judge.
+func RegisterControlExit(executor string, fn ControlExitFunc) {
+	defaultJudges.addControlExit(executor, fn)
 }
 
 func (r *judgeRegistry) addCheck(check, owner string, fn CheckJudgeFunc) {
@@ -209,6 +223,24 @@ func (r *judgeRegistry) copyKind(kind string) (CopyTransformFunc, bool) {
 	defer r.mu.RUnlock()
 	fn, ok := r.copies[kind]
 	return fn, ok
+}
+
+func (r *judgeRegistry) addControlExit(executor string, fn ControlExitFunc) {
+	if executor == "" || fn == nil {
+		panic(fmt.Sprintf("control exit of executor %q: empty executor or nil judge", executor))
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, taken := r.controlExits[executor]; taken {
+		panic(fmt.Sprintf("control exit of executor %q is already registered", executor))
+	}
+	r.controlExits[executor] = fn
+}
+
+func (r *judgeRegistry) controlExit(executor string) ControlExitFunc {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.controlExits[executor]
 }
 
 func (r *judgeRegistry) contributors(check string) []checkContributor {
@@ -453,7 +485,7 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 		return report, err
 	}
 	report.Clauses = reconcileVerdicts(m, run.Variant, required, contributors, verdicts, judgeErrs)
-	evaluateReport(&report, m, rec, expected)
+	evaluateReport(&report, m, rec, expected, r.controlExit(rec.Execution.Executor))
 	if len(judgeErrs) > 0 {
 		var msgs []string
 		for owner, err := range judgeErrs {
@@ -624,8 +656,10 @@ func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 // a control with expect_fail passes only when exactly its expanded set fails and every other
 // clause passes. An incomplete clause, a not_available clause where the run may not give one, an
 // attempt that did not end complete (but for invalid_build), and an external test that did not
-// succeed never pass. A pre_counter_baseline record is never a pass of the check.
-func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expected []string) {
+// succeed never pass, except a control's nonzero child exit that its executor's registered judge
+// (controlExit, nil for none) accepts where the run expects failures and nothing else fails.
+// A pre_counter_baseline record is never a pass of the check.
+func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expected []string, controlExit ControlExitFunc) {
 	var failing, incomplete, unavailable []string
 	for _, v := range report.Clauses {
 		clause, _ := m.Clause(v.ID)
@@ -670,7 +704,7 @@ func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expect
 		switch {
 		case exit0 && (len(x.MissingArtifacts) > 0 || len(x.Artifacts) == 0):
 			problems = append(problems, fmt.Sprintf("the %s child exited 0 with %d stored and missing artifacts %v: an exit 0 without its artifacts never passes", x.Executor, len(x.Artifacts), x.MissingArtifacts))
-		case !rec.Succeeded():
+		case !rec.Succeeded() && !(len(problems) == 0 && acceptsControlExit(rec, expected, controlExit)):
 			problems = append(problems, fmt.Sprintf("the %s execution did not succeed: its child's exit, artifacts or finalizers fail", x.Executor))
 		}
 	}
@@ -686,6 +720,21 @@ func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expect
 		}
 	}
 	report.Error = strings.Join(problems, "; ")
+}
+
+func acceptsControlExit(rec *EndRecord, expected []string, accept ControlExitFunc) bool {
+	x := &rec.Execution
+	if accept == nil || len(expected) == 0 || rec.Status != StatusComplete || len(rec.Failures) != 0 ||
+		x.ExternalTest == nil || x.Exit == nil || x.Exit.Code == nil || *x.Exit.Code == 0 || x.Exit.Signal != nil || x.Exit.TimedOut ||
+		len(x.MissingArtifacts) != 0 || len(x.Artifacts) == 0 || len(x.Artifacts) != len(x.ExternalTest.ExpectedArtifacts) {
+		return false
+	}
+	for _, f := range rec.Finalizers {
+		if f.Verdict != VerdictPass {
+			return false
+		}
+	}
+	return accept(rec, expected)
 }
 
 func runMetaOf(rec *EndRecord, state *RunState) RunMeta {

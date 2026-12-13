@@ -342,7 +342,7 @@ func (x apiProofExecutor) run(ctx context.Context, in ExecutorInput) (EndRecord,
 		end, _, err := rec.FinalizeAndPublish(context.WithoutCancel(ctx), FinalizeConfig{
 			Bound: cfg.Bound, CutShort: cut, Failed: !cut,
 			Failures: []FailureRecord{{Kind: kind, Detail: cause.Error(), At: new(time.Now().UTC())}},
-			ShutdownEvidence: func(_ context.Context, _ []ProcessOutput, e *ExecutionRecord) []FailureRecord {
+			ShutdownEvidence: func(_ context.Context, _ []ProcessOutput, e *ExecutionRecord, _ *LoadSections) []FailureRecord {
 				e.Executor = ExecutorAPIAccounting
 				if e.ExternalTest == nil {
 					e.ExternalTest = new(spec.clone())

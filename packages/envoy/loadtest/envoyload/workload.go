@@ -216,6 +216,9 @@ type loadWorkload struct {
 	observer       *nats.Conn
 	observerEntry  map[string]any
 	observerClosed bool
+	shutdownOnce   sync.Once
+	shutdownErr    error
+	shutdownHooks  *driverHooksRecord
 }
 
 // workloadPerson is the person every Dispatch call is made as. Dispatch takes a person's login
@@ -631,8 +634,8 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		var err error
 		for {
 			connection, err = nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", server.ClientPort),
-				nats.UserInfo(HarnessAdminUser, w.secret), nats.Name("harness-admin"),
-				nats.Timeout(time.Second), nats.NoReconnect())
+				nats.UserInfo(HarnessAdminUser, w.secret), nats.Name(HarnessAdminUser),
+				nats.CustomInboxPrefix(harnessAdminInboxPrefix), nats.Timeout(time.Second), nats.NoReconnect())
 			if err == nil {
 				break
 			}
@@ -2265,6 +2268,49 @@ func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, e
 	return failures
 }
 
+// shutdownEvidence stores the programs-stopped hook record through the execution's artifacts,
+// since the recorder refuses ordinary event parts once finalization has claimed the end.
+func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord {
+	var failures []FailureRecord
+	if err := w.stopObservers(ctx); err != nil {
+		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})
+	}
+	if w.shutdownHooks != nil {
+		const name = "driver-programs-stopped.json"
+		if err := os.WriteFile(filepath.Join(w.oc.WorkDir, name), workloadRaw(w.shutdownHooks), 0o600); err != nil {
+			failures = append(failures, FailureRecord{Kind: "artifact", Detail: name + ": " + err.Error()})
+		}
+		artifacts, missing, found := w.oc.Recorder.storeArtifacts(ctx, w.oc.WorkDir, []string{name})
+		execution.Artifacts = append(execution.Artifacts, artifacts...)
+		execution.MissingArtifacts = append(execution.MissingArtifacts, missing...)
+		failures = append(failures, found...)
+		for _, path := range missing {
+			failures = append(failures, FailureRecord{Kind: "missing_artifact", Detail: path})
+		}
+	}
+	failures = append(failures, w.storeServerLogs(ctx, outputs, execution)...)
+	if load != nil {
+		w.recordMu.Lock()
+		load.Programs = workloadRaw(w.programs)
+		w.recordMu.Unlock()
+	}
+	return failures
+}
+
+// stopObservers is shared by audit drain and finalization so cleanup hooks run once while their
+// connections can still observe the programs' final requests and acknowledgements.
+func (w *loadWorkload) stopObservers(ctx context.Context) error {
+	w.shutdownOnce.Do(func() {
+		w.shutdownHooks, w.shutdownErr = w.runDriverHooks(ctx, MomentProgramsStopped, "")
+		w.closeObserver()
+		if w.conn != nil {
+			w.conn.Close()
+		}
+		w.shutdownErr = errors.Join(w.shutdownErr, w.driver().end())
+	})
+	return w.shutdownErr
+}
+
 // Run runs the load workload under rec, its original recorder, until its work deadline, which
 // lies DeadlineReserve before the attempt's. It runs the hooks of the run's observers at each of
 // the driver's moments (DriverMoment), and records the workload cut once the hooks before the end
@@ -2274,7 +2320,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if rec != w.oc.Recorder {
 		return out, errors.New("load workload: a workload belongs to its original recorder")
 	}
-	out.ShutdownEvidence = w.storeServerLogs
+	out.ShutdownEvidence = w.shutdownEvidence
 	reserve := rec.DeadlineAt.Add(-DeadlineReserve)
 	workCtx, cancel := context.WithDeadline(ctx, reserve)
 	defer cancel()
@@ -2321,13 +2367,6 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		defer cancelStop()
 		runErr = errors.Join(runErr, w.evaluator.stop(stopCtx))
 	}()
-	defer func() {
-		if w.conn != nil {
-			w.conn.Close()
-		}
-	}()
-	// The run's observer connection, where an observer opened it, ends with the run.
-	defer w.closeObserver()
 	cluster, err = w.prepareCluster(workCtx)
 	if err != nil {
 		return out, err
@@ -2539,6 +2578,8 @@ type workloadSessions struct {
 	*ListenerSessions
 	work *loadWorkload
 	mu   sync.Mutex
+	// plugins is knobs.session_plugins' offer: schedule session n registers as plugins[n mod len].
+	plugins []sessionPlugin
 	// specs is each running session's spec as its schedule gave it, with its assigned listener.
 	specs         map[string]SessionSpec
 	roles         map[string]string
@@ -2575,14 +2616,19 @@ func keepAliveInterval(interval time.Duration) time.Duration {
 	return interval * 3 / 2
 }
 
-// StartSession starts spec's session, on the listener its number places it on, with the keep-alive
-// interval of its schedule's interval. A session that runs from an earlier step is not started
-// again but reconciled with spec (carrySession).
+// StartSession starts spec's session, on the listener its number places it on, as the plugin
+// knobs.session_plugins offers at that number, with the keep-alive interval of its schedule's
+// interval. A session that runs from an earlier step is not started again but reconciled with spec
+// (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
 	if digits, ok := strings.CutPrefix(spec.ID, scheduleSessionPrefix); ok {
 		number, err := strconv.Atoi(digits)
 		if err != nil {
 			return err
+		}
+		if len(s.plugins) != 0 {
+			plugin := s.plugins[number%len(s.plugins)]
+			spec.Plugin, spec.PluginVersion = plugin.Plugin, plugin.PluginVersion
 		}
 		// A session's place among the listeners' shares is its number times the golden ratio's
 		// conjugate, modulo 1. The places of sessions 0 to n-1 spread evenly over [0, 1) for every
@@ -3350,6 +3396,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	// stops the sessions its schedule drops (beginStep), starts those it adds, and the run's end
 	// abandons them (abandonSessions).
 	if w.sessions == nil {
+		plugins, err := sessionPlugins(w.oc.Run.Run.Knobs[sessionPluginsKnob])
+		if err != nil {
+			return fmt.Errorf("load workload: knobs.%s: %w", sessionPluginsKnob, err)
+		}
 		listeners := map[string]*listenerclient.Client{}
 		for _, replica := range w.liveReplicas() {
 			listeners[replica.InstanceID] = w.clients[replica.InstanceID]
@@ -3367,7 +3417,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			return err
 		}
 		w.recordMu.Lock()
-		w.sessions = &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+		w.sessions = &workloadSessions{ListenerSessions: driver, work: w, plugins: plugins, specs: map[string]SessionSpec{}, roles: map[string]string{}}
 		w.recordMu.Unlock()
 	}
 	sessions := w.sessions
@@ -4709,20 +4759,15 @@ func (a *workloadAudit) close() {
 	}
 }
 
-// finishAudit ends the audit run in the common finalization order: it stops every program,
-// awaits each one's Wait result, both EOFs and its spool's flush, closes the harness's own
-// connection, whose stream observer sends JetStream API requests, and the run's observer
-// connection, and only then drains each server, reads its system VARZ and takes its marker
-// (DrainAndClose), which also stores audit-subjects.json.
+// finishAudit ends the audit run in the common finalization order: it stops every program, awaits
+// each one's Wait result, both EOFs and its spool's flush, runs the cleanup moment, closes the
+// harness's own connection and the observer connection, and only then drains each server, reads
+// its system VARZ and takes its marker (DrainAndClose), which also stores audit-subjects.json.
 func (w *loadWorkload) finishAudit(ctx context.Context) error {
 	return w.audit.engine.DrainAndClose(ctx, AuditShutdown{
 		StopProducers:  w.stopPrograms,
 		AwaitListeners: w.awaitPrograms,
-		StopObservers: func(context.Context) error {
-			w.conn.Close()
-			w.closeObserver()
-			return nil
-		},
+		StopObservers:  w.stopObservers,
 	})
 }
 
@@ -5793,7 +5838,8 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			if err := w.publishStored(ctx, subject, workloadRaw(envelope)); err != nil {
 				return fmt.Errorf("store the held message: %w", err)
 			}
-			hold, err = nats.Connect(proxy.URL(), nats.Name("harness-drive handback hold"), nats.Timeout(5*time.Second), nats.NoReconnect())
+			hold, err = nats.Connect(proxy.URL(), nats.Name(HarnessAdminUser), nats.CustomInboxPrefix(harnessAdminInboxPrefix),
+				nats.Timeout(5*time.Second), nats.NoReconnect())
 			if err != nil {
 				return fmt.Errorf("connect through the proxy: %w", err)
 			}
@@ -5838,7 +5884,8 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			if durable == "" {
 				return errors.New("no durable holds a message to take over")
 			}
-			standby, err := nats.Connect(w.natsURLs(HarnessAdminUser), nats.Name("harness-drive handback standby"), nats.Timeout(5*time.Second))
+			standby, err := nats.Connect(w.natsURLs(HarnessAdminUser), nats.Name(HarnessAdminUser),
+				nats.CustomInboxPrefix(harnessAdminInboxPrefix), nats.Timeout(5*time.Second))
 			if err != nil {
 				return err
 			}
@@ -6117,7 +6164,8 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 		return nil, fmt.Errorf("register %s on %s: %w", session, topic, err)
 	}
 	defer func() {
-		err = errors.Join(err, client.DeleteSession(context.WithoutCancel(ctx), session, instance))
+		_, deleteErr := client.DeleteSession(context.WithoutCancel(ctx), session, instance)
+		err = errors.Join(err, deleteErr)
 	}()
 	if err := e.sleep(ctx, driveRegistryWait); err != nil {
 		return nil, err
@@ -6204,15 +6252,19 @@ const (
 	// evaluator and the run's sessions still running. The run records its workload cut once these
 	// hooks return, and run_end_stop comes after it.
 	MomentBeforeEndStop DriverMoment = "before_end_stop"
+	// MomentProgramsStopped keeps shutdown acknowledgements observable until every measured
+	// process has its Wait result, output EOFs and spool flush, including after a workload error.
+	// Every cleanup hook runs even if another fails; the observer connections close afterward.
+	MomentProgramsStopped DriverMoment = "programs_stopped"
 )
 
 // driverMoments are the moments a hook may be registered at.
-var driverMoments = []DriverMoment{MomentServersServe, MomentFirstGenerationsReady, MomentPhaseStart, MomentProducersStopped, MomentBeforeEndStop}
+var driverMoments = []DriverMoment{MomentServersServe, MomentFirstGenerationsReady, MomentPhaseStart, MomentProducersStopped, MomentBeforeEndStop, MomentProgramsStopped}
 
-// DriverHook is an observer's hook at one moment of a load run (LoadDriver.On). It runs on the
-// run's own goroutine, so the run waits for it, and its error ends the run there, with a workload
-// failure that names the observer and the moment. A hook may keep v and use it from goroutines of
-// its own until the run ends.
+// DriverHook runs synchronously at one driver moment. Its error names the observer and moment in
+// the run's failure. Normal moments stop at the first failure; MomentProgramsStopped instead lets
+// every hook release its resources before the shared observer connection closes.
+// A hook may keep v and use it from goroutines of its own until the run ends.
 type DriverHook func(ctx context.Context, v *DriverView) error
 
 // LoadDriver is the handle a load run's observers take on its driver (ObserverContext.Driver). An
@@ -6468,19 +6520,31 @@ type driverHookRun struct {
 	Error     *string   `json:"error"`
 }
 
-// moment runs the hooks of m on the run's goroutine, in their order, each with a view of its own,
-// and writes a driver_hooks line of them; phase names the phase whose start m is, empty at every
-// other moment. The first hook that fails ends the step, with an error that names its observer and
-// m, and no later hook of m runs. A hook registered outside Prepare fails the step before any hook
-// runs. It is nothing for a run with no driver or no hook at m.
+// moment runs the hooks of m on the run's goroutine and writes a driver_hooks line of them; phase
+// names the phase whose start m is, empty at every other moment. It is for the moments the run
+// reaches before its end: MomentProgramsStopped comes once the recorder takes no event part, so
+// the shutdown evidence keeps its record as an artifact instead (shutdownEvidence).
 func (w *loadWorkload) moment(ctx context.Context, m DriverMoment, phase string) error {
+	record, err := w.runDriverHooks(ctx, m, phase)
+	if record == nil {
+		return err
+	}
+	return errors.Join(err, w.emit(ctx, "driver_hooks", record))
+}
+
+// runDriverHooks runs the hooks of m in their order, each with a view of its own, and answers their
+// record, nil for a run with no driver or no hook at m. A hook registered outside Prepare fails the
+// moment before any hook runs, and the first hook that fails ends it, with an error that names its
+// observer and m. MomentProgramsStopped runs every hook whatever failed before it and joins their
+// errors, since a hook that never runs leaves its taps and readers on a connection about to close.
+func (w *loadWorkload) runDriverHooks(ctx context.Context, m DriverMoment, phase string) (*driverHooksRecord, error) {
 	d := w.driver()
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	hooks, err := d.due(m)
-	if err != nil || len(hooks) == 0 {
-		return err
+	if len(hooks) == 0 || (err != nil && m != MomentProgramsStopped) {
+		return nil, err
 	}
 	at := string(m)
 	record := driverHooksRecord{Moment: m, StartedAt: time.Now().UTC(), Hooks: []driverHookRun{}}
@@ -6493,15 +6557,15 @@ func (w *loadWorkload) moment(ctx context.Context, m DriverMoment, phase string)
 		run.EndedAt = time.Now().UTC()
 		if hookErr != nil {
 			run.Error = new(hookErr.Error())
-			err = fmt.Errorf("load workload: observer %s: driver hook at %s: %w", h.observer, at, hookErr)
+			err = errors.Join(err, fmt.Errorf("load workload: observer %s: driver hook at %s: %w", h.observer, at, hookErr))
 		}
 		record.Hooks = append(record.Hooks, run)
-		if err != nil {
+		if err != nil && m != MomentProgramsStopped {
 			break
 		}
 	}
 	record.EndedAt = time.Now().UTC()
-	return errors.Join(err, w.emit(ctx, "driver_hooks", record))
+	return &record, err
 }
 
 // DriverView is a load run as an observer's hook sees it at one moment (LoadDriver.On): the
@@ -6517,9 +6581,7 @@ type DriverView struct {
 	w *loadWorkload
 }
 
-// ObserverIdentity is the run's observer connection as the servers know it: the user it connects
-// as, its account, the inbox prefix of its requests and the name it carries, which the program map
-// and the audit's known clients file as the observer's (ProgramObserver).
+// ObserverIdentity identifies a harness connection without its credentials.
 type ObserverIdentity struct {
 	User           string
 	Account        string
@@ -6532,10 +6594,19 @@ func (v *DriverView) ObserverIdentity() ObserverIdentity {
 	return ObserverIdentity{User: HarnessObserverUser, Account: AccountENVOY, InboxPrefix: observerInboxPrefix, ConnectionName: HarnessObserverUser}
 }
 
+// HarnessIdentities includes requesters that can close before a monitor samples their connections.
+func (v *DriverView) HarnessIdentities() []ObserverIdentity {
+	return []ObserverIdentity{
+		v.ObserverIdentity(),
+		{User: HarnessAdminUser, Account: AccountENVOY, InboxPrefix: harnessAdminInboxPrefix, ConnectionName: HarnessAdminUser},
+		{User: HarnessUser, Account: AccountENVOY, InboxPrefix: harnessCensusInboxPrefix, ConnectionName: HarnessUser},
+	}
+}
+
 // ObserverConn is the run's observer connection, as HarnessObserverUser to the run's servers with
 // its own inbox prefix (NewObserverUser holds its grant): opened at the first call, answered again
-// at each later one, and closed by the run at its end, before the audit's drain in an audit run.
-// Opening it adds its entry to the program map. An observer subscribes on it and sends its own
+// at each later one, and closed after MomentProgramsStopped, before the audit's drain in an audit
+// run. Opening it adds its entry to the program map. An observer subscribes on it and sends its own
 // reads of the JetStream API; it never closes it.
 func (v *DriverView) ObserverConn(ctx context.Context) (*nats.Conn, error) {
 	if err := ctx.Err(); err != nil {
@@ -6813,6 +6884,22 @@ type OperationClient struct {
 	NATSUser    string
 }
 
+// OperationIdentity omits the credentials of an OperationClient so taps can register it at startup.
+type OperationIdentity struct {
+	NATSUser    string
+	InboxPrefix string
+}
+
+// OperationIdentities lets request taps register future generations before their first request,
+// without exposing the credentials that OperationClient gives a running generation.
+func (v *DriverView) OperationIdentities() map[string]OperationIdentity {
+	identities := make(map[string]OperationIdentity, len(v.w.operationUsers))
+	for instance, user := range v.w.operationUsers {
+		identities[instance] = OperationIdentity{NATSUser: user.Name, InboxPrefix: user.InboxPrefix}
+	}
+	return identities
+}
+
 // OperationClient is the operation client of the running listener generation instanceID, given
 // only in a run that selects an observer other than core, whose checks hold h-v-traffic and whose
 // listener build is the observation build (envoy_observation_test). Each listener generation of
@@ -6890,6 +6977,21 @@ func (v *DriverView) Settle(ctx context.Context) (DriverSettle, error) {
 	return v.w.driver().awaitSettle(ctx)
 }
 
+// PauseRegistrations holds every registration of the run's sessions until resume, and returns once
+// each registration already sent has its answer recorded, so a scrape between them reads a fixed
+// set. A held registration cannot be cut short, so the caller resumes before it stops, moves or
+// waits on anything that registers. It fails where the run has no session driver: before its first
+// step starts its sessions, or once the run abandoned them at its cut.
+func (v *DriverView) PauseRegistrations() (resume func(), err error) {
+	v.w.recordMu.Lock()
+	sessions := v.w.sessions
+	v.w.recordMu.Unlock()
+	if sessions == nil {
+		return nil, errors.New("driver view: the run has no session driver: no step has started its sessions, or the run abandoned them at its cut")
+	}
+	return sessions.PauseRegistrations(), nil
+}
+
 // StoredThrough waits until the run's own ordered stream consumer (OfferedTracker) has recorded
 // the notification stream through seq (OfferedTracker.DrainTo), within ctx, and answers every
 // message it recorded, through seq and past it, in stream order, a copy (OfferedTracker.Stored).
@@ -6926,7 +7028,8 @@ func (w *loadWorkload) publishSettle(ctx context.Context) {
 func (w *loadWorkload) readCensus(ctx context.Context) (read CensusRead) {
 	read = CensusRead{Bucket: bus.CensusBucket, Key: censusstate.FrontierKey, StartedAt: time.Now().UTC()}
 	defer func() { read.CompletedAt = time.Now().UTC() }()
-	conn, err := nats.Connect(w.natsURLs(HarnessUser), nats.Name(HarnessUser), nats.Timeout(5*time.Second), nats.NoReconnect())
+	conn, err := nats.Connect(w.natsURLs(HarnessUser), nats.Name(HarnessUser), nats.CustomInboxPrefix(harnessCensusInboxPrefix),
+		nats.Timeout(5*time.Second), nats.NoReconnect())
 	if err != nil {
 		read.Error = err.Error()
 		return read
@@ -7006,7 +7109,7 @@ func (v *DriverView) Record() DriverRecord {
 	w := v.w
 	rec := DriverRecord{At: time.Now().UTC(), Frames: []FrameTranscript{}, Registrations: []RegistrationTranscript{},
 		Arrivals: []RelayFrameArrival{}, LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{},
-		Ledger: DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}}, ConnectionGaps: []ConnectionGap{}, SubscriptionDrops: []SubscriptionDrop{}}
+		Ledger: DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}, Registrations: []RegistrationTranscript{}, Stops: []StopTranscript{}}, ConnectionGaps: []ConnectionGap{}, SubscriptionDrops: []SubscriptionDrop{}}
 	if sessions := w.recordedSessions(); sessions != nil {
 		rec.Ledger = sessions.driverLedger()
 		rec.ConnectionGaps, rec.SubscriptionDrops = sessions.connectionGapRecords()

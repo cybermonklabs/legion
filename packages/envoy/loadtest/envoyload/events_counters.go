@@ -548,42 +548,6 @@ type refusedSession struct {
 	Reason    string `json:"reason"`
 }
 
-// owingNothing is e's sessions, in order, that owe nothing, at most count of them and none that
-// skip holds, with each one's debt, and each session it examined and refused before the last it
-// took: a session that follows topics, one that answers no frame, and one that owes.
-func owingNothing(e *EventContext, stream MakerStream, count int, skip map[string]bool) ([]SessionSpec, []sessionDebt, []refusedSession, error) {
-	frames := e.Sessions.Transcripts()
-	var specs []SessionSpec
-	var debts []sessionDebt
-	refused := []refusedSession{}
-	for _, spec := range e.SessionSpecs {
-		if len(specs) == count {
-			break
-		}
-		if skip[spec.ID] {
-			continue
-		}
-		reason := ""
-		switch {
-		case len(spec.Topics) > 0:
-			reason = fmt.Sprintf("it follows topics %v", spec.Topics)
-		case spec.Policy.Absent || spec.Policy.Silent:
-			reason = "it answers no frame"
-		default:
-			debt, err := debtOf(stream, frames, spec.ID)
-			if err != nil {
-				return nil, nil, refused, err
-			}
-			if reason = debt.refusal(); reason == "" {
-				specs, debts = append(specs, spec), append(debts, debt)
-				continue
-			}
-		}
-		refused = append(refused, refusedSession{SessionID: spec.ID, Reason: reason})
-	}
-	return specs, debts, refused, nil
-}
-
 // consumerCreated is the first CREATED advisory of session id's consumer after its last DELETED
 // one, in the acknowledgement tap's order, nil for none.
 func consumerCreated(obs AckTapObservation, id string) *ConsumerAdvisory {
@@ -1256,10 +1220,12 @@ type resumedSession struct {
 	Registration RegistrationTranscript `json:"registration"`
 }
 
-// makeResumeSession is the maker of resume_session: each of that many direct-only sessions that
-// owes nothing closes its connection, keeps its consumer and registers again with the same
-// listener, its last done as its resume point. A session that follows topics, answers no frame or
-// owes is refused, and too few that owe nothing fail the step.
+// makeResumeSession is the maker of resume_session: that many times, a fresh restart target that
+// owes nothing (startRestartTarget) closes its connection, keeps its consumer and registers again
+// with the same listener, its last done as its resume point. It starts sessions of its own because
+// a profile's sessions can all follow topics, as the provisional profile's do. A target that does
+// not come to owe nothing is refused and fails the step, as does a registration that is not
+// answered, not accepted or not from its last done.
 func makeResumeSession(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {
 	record = beginEvent(e, event)
 	defer func() { record, err = finishEvent(e, record, err) }()
@@ -1286,16 +1252,17 @@ func makeResumeSession(ctx context.Context, e *EventContext, event ScheduledEven
 	if err != nil {
 		return record, err
 	}
-	specs, debts, refused, err := owingNothing(e, stream, count, nil)
-	record.Fields["refused"] = refused
-	if err != nil {
-		return record, err
-	}
-	if len(specs) < count {
-		return record, fmt.Errorf("resume_session: %d of the %d sessions it asks for owe nothing and follow no topic", len(specs), count)
-	}
-	for i, spec := range specs {
-		own[spec.ID] = true
+	for i := range count {
+		spec, _, debt, err := startRestartTarget(ctx, e, stream, nil, event.Name, i)
+		if spec.ID != "" {
+			own[spec.ID] = true
+		}
+		if err != nil {
+			if spec.ID != "" {
+				record.Fields["refused"] = []refusedSession{{SessionID: spec.ID, Reason: err.Error()}}
+			}
+			return record, err
+		}
 		from := len(e.Sessions.Registrations())
 		if err := connections.ReconnectSession(ctx, spec.ID); err != nil {
 			return record, err
@@ -1304,12 +1271,12 @@ func makeResumeSession(ctx context.Context, e *EventContext, event ScheduledEven
 		if !ok {
 			return record, fmt.Errorf("resume_session: %s has no registration answer from %s", spec.ID, spec.Listener)
 		}
-		resumed = append(resumed, resumedSession{SessionID: spec.ID, Listener: spec.Listener, Resume: debts[i].last, Registration: answer})
+		resumed = append(resumed, resumedSession{SessionID: spec.ID, Listener: spec.Listener, Resume: debt.last, Registration: answer})
 		if err := accepted(resumeSessionEvent, answer); err != nil {
 			return record, err
 		}
-		if answer.ResumeStreamID != debts[i].last.StreamID || answer.ResumeSeq != debts[i].last.Seq {
-			return record, fmt.Errorf("resume_session: %s registered from %s %d, not its last done, %s %d", spec.ID, answer.ResumeStreamID, answer.ResumeSeq, debts[i].last.StreamID, debts[i].last.Seq)
+		if answer.ResumeStreamID != debt.last.StreamID || answer.ResumeSeq != debt.last.Seq {
+			return record, fmt.Errorf("resume_session: %s registered from %s %d, not its last done, %s %d", spec.ID, answer.ResumeStreamID, answer.ResumeSeq, debt.last.StreamID, debt.last.Seq)
 		}
 	}
 	return record, nil
@@ -2596,6 +2563,7 @@ func (s *ListenerSessions) startResumed(ctx context.Context, spec SessionSpec, r
 		rng: profileRNG(s.cfg.Seed, "answers/"+spec.ID), policy: spec.Policy, topics: slices.Clone(spec.Topics),
 		streamID: resume.StreamID, written: resume.Seq,
 	}
+	sess.plugin, sess.pluginVersion = spec.Plugin, spec.PluginVersion
 	s.mu.Lock()
 	switch {
 	case s.closed:

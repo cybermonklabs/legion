@@ -31,8 +31,8 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  	if b == nil {
  		return
  	}
--	b.countAttempt(familyOf(subject), originSDK, callerNone)
-+	b.countAttempt(familyOf(subject), originSDK, JetStreamCaller(b.wrapperCaller.Load()))
+-	b.countAttempt(subject, familyOf(subject), originSDK, callerNone)
++	b.countAttempt(subject, familyOf(subject), originSDK, JetStreamCaller(b.wrapperCaller.Load()))
  }
  
  // SDKAnswer counts an answer to an SDK request on subject, as a JetStream context's trace reports
@@ -40,8 +40,8 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  		return
  	}
  	family := familyOf(subject)
--	b.countAnswer(family, originSDK, callerNone, answerCode(family, payload, header))
-+	b.countAnswer(family, originSDK, JetStreamCaller(b.wrapperCaller.Load()), answerCode(family, payload, header))
+-	b.countAnswer(subject, family, originSDK, callerNone, answerCode(family, payload, header))
++	b.countAnswer(subject, family, originSDK, JetStreamCaller(b.wrapperCaller.Load()), answerCode(family, payload, header))
  }
  
  // RawAttempt counts the attempt of a raw request on subject that a one-request sender of this

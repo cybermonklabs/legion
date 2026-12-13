@@ -63,12 +63,14 @@ const (
 )
 
 // driverReads is what the counters observer reads of side A's driver (DriverView): the observer
-// connection and the identity the program map files it under, the servers and their monitors, each
-// running generation's /metrics, the run's settle, its record so far, the reader cases' driver
-// parts, the probe and the evaluator's scrapes of it, the results folder and the servers' logs. A
-// *DriverView is one; the observer's tests give a double of their own.
+// connection, the harness identities and listener operation clients the program map files, the
+// servers and their monitors, each running generation's /metrics, the run's settle, its record so
+// far, the reader cases' driver parts, the probe and the evaluator's scrapes of it, the results
+// folder and the servers' logs. A *DriverView is one; the observer's tests give a double of their
+// own.
 type driverReads interface {
-	ObserverIdentity() ObserverIdentity
+	HarnessIdentities() []ObserverIdentity
+	OperationIdentities() map[string]OperationIdentity
 	ObserverConn(ctx context.Context) (*nats.Conn, error)
 	Servers() []string
 	Connz(ctx context.Context, server string) ([]json.RawMessage, error)
@@ -76,6 +78,7 @@ type driverReads interface {
 	Generations() []DriverGeneration
 	Metrics(ctx context.Context, instanceID string) ([]byte, error)
 	Settle(ctx context.Context) (DriverSettle, error)
+	PauseRegistrations() (resume func(), err error)
 	StoredThrough(ctx context.Context, seq uint64) ([]StoredMessage, error)
 	Record() DriverRecord
 	ReaderCases() *ReaderCaseDriver
@@ -634,7 +637,7 @@ type stateMoment struct {
 //   - a session is live from each registration its listener accepted (status 200) while the driver
 //     keeps registering it;
 //   - a stop ends its registrations at its start, and the session is gone from its delete's answer
-//     where its listener accepted the delete (status 200);
+//     only where the listener answered deleted:true; a kept or unknown delete leaves it unknown;
 //   - from the start of a hold of its registrations its state is unknown until one of the
 //     observer's reads of its registry names one, from the read's end; the state a read named
 //     holds until the next read, stop or hold, or the next accepted registration, and a read that
@@ -654,7 +657,7 @@ func sessionStatesOf(registrations []RegistrationTranscript, stops []StopTranscr
 	}
 	for _, s := range stops {
 		add(s.SessionID, s.StartedAt, stateStopping, "")
-		if s.Delete.Status == http.StatusOK {
+		if s.Delete.Status == http.StatusOK && s.Deleted != nil && *s.Deleted {
 			add(s.SessionID, cmp.Or(s.Delete.AnsweredAt, s.StartedAt), stateDeleted, registryGone)
 		}
 	}
@@ -1466,7 +1469,7 @@ func (a *countersAttempt) moments() []DriverMoment {
 	if a.censusCase != "" || a.gaugeCase != "" {
 		moments = append(moments, MomentProducersStopped)
 	}
-	return append(moments, MomentBeforeEndStop)
+	return append(moments, MomentBeforeEndStop, MomentProgramsStopped)
 }
 
 // act is the attempt's act at the driver's moment m, on v, the driver's view then; phase is the
@@ -1483,6 +1486,8 @@ func (a *countersAttempt) act(ctx context.Context, m DriverMoment, phase string,
 		return a.afterProducers(ctx, v)
 	case MomentBeforeEndStop:
 		return a.beforeEndStop(ctx, v)
+	case MomentProgramsStopped:
+		return a.cutTaps(ctx)
 	}
 	return fmt.Errorf("counters: no act at the driver's moment %s", m)
 }
@@ -1525,8 +1530,7 @@ func (o *countersObserver) finalizer(fn func(context.Context, *countersAttempt, 
 	}
 }
 
-// shutdownEvidence is the receipts evidence of ShutdownRelayEndFinalizer, as the still running
-// taps and side A's record hold it at the finalization, with the workload cut the record holds.
+// The shutdown cut includes acknowledgements after the earlier settled workload cut.
 func (a *countersAttempt) shutdownEvidence(ctx context.Context, fin *FinalizationInput) (ReceiptsInput, time.Time, error) {
 	if fin.WorkloadCutAt.IsZero() {
 		return ReceiptsInput{}, time.Time{}, errors.New("counters: the record holds no workload cut to divide the shutdown relay ends from the others")
@@ -1552,19 +1556,26 @@ type countersAttempt struct {
 	stopsByPhase          map[string]string
 
 	// scrapeMu orders the scrapes, so each one's request tap sample comes just before it.
-	scrapeMu sync.Mutex
+	scrapeMu      sync.Mutex
+	serverLogsMu  sync.Mutex
+	serverLogRefs map[string]ObjectRef
 
 	mu sync.Mutex
 	// view is the driver's view the attempt reads the run through, from the moment the servers
 	// serve on: each read answers the run as it stands at the read.
 	view          driverReads
 	lifetimes     *ProgramLifetimes
-	observer      HarnessObserverIdentity
+	observers     []HarnessObserverIdentity
+	operations    map[string]OperationIdentity
 	servers       []string
 	requests      *RequestTap
 	subscribedAt  time.Time
 	replies       *ReplyTap
 	acks          *AckTap
+	tapsCut       bool
+	tapsDrainAt   time.Time
+	tapsFlushErr  error
+	requestHealth *TapHealth
 	stream        *StreamReader
 	binding       *BindingReader
 	stopReaders   context.CancelFunc
@@ -1647,10 +1658,11 @@ func newCountersAttempt(run *EffectiveRun, clk clock.Clock) (*countersAttempt, e
 // observer connection, each with one reading taken before it returns, so every compared program's
 // first request, delivery and bind fall inside them, and keeps the run's book of the holds of its
 // sessions' registrations from before any session starts; the attempt reads the run through v from
-// then on. The readers run on a lifetime of their own, past the work deadline, through the
-// finalizers. No reader subscribes a session's relay subject: the send route's probe reads a relay
-// subject no subscription holds as a stopped session (cmd/listener/connection_probe.go), so the
-// relay frames are side A's record of the sessions' own subscriptions.
+// then on. The readers run on a lifetime of their own, past the work deadline until every
+// measured program has stopped. No reader subscribes a session's relay subject: the send route's
+// probe reads a relay subject no subscription holds as a stopped session
+// (cmd/listener/connection_probe.go), so the relay frames are side A's record of the sessions' own
+// subscriptions.
 func (a *countersAttempt) start(ctx context.Context, v driverReads) (err error) {
 	conn, err := v.ObserverConn(ctx)
 	if err != nil {
@@ -1660,15 +1672,18 @@ func (a *countersAttempt) start(ctx context.Context, v driverReads) (err error) 
 	if len(servers) == 0 {
 		return errors.New("counters: the driver names no server for the binding reads")
 	}
-	id := v.ObserverIdentity()
-	observer := HarnessObserverIdentity{Name: id.ConnectionName, NATSUser: id.User, InboxPrefixes: []string{id.InboxPrefix}}
-	lifetimes, err := runLifetimes(a.run, observer, nil)
+	var observers []HarnessObserverIdentity
+	for _, id := range v.HarnessIdentities() {
+		observers = append(observers, HarnessObserverIdentity{Name: id.ConnectionName, NATSUser: id.User, InboxPrefixes: []string{id.InboxPrefix}})
+	}
+	operations := v.OperationIdentities()
+	lifetimes, err := runLifetimes(a.run, observers, operations, nil)
 	if err != nil {
 		return fmt.Errorf("counters: %w", err)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.view, a.lifetimes, a.observer, a.servers = v, lifetimes, observer, slices.Clone(servers)
+	a.view, a.lifetimes, a.observers, a.operations, a.servers = v, lifetimes, observers, operations, slices.Clone(servers)
 	defer func() {
 		if err != nil {
 			a.closeTaps()
@@ -1755,9 +1770,7 @@ func (a *countersAttempt) closeTaps() {
 	a.requests, a.replies, a.acks = nil, nil, nil
 }
 
-// stop ends the scrape rounds, the readers, the taps and the run's book of holds, once the
-// comparison is written.
-func (a *countersAttempt) stop() {
+func (a *countersAttempt) endReaders() {
 	a.endRounds()
 	a.mu.Lock()
 	cancel := a.stopReaders
@@ -1767,6 +1780,43 @@ func (a *countersAttempt) stop() {
 		cancel()
 	}
 	a.readers.Wait()
+}
+
+// The connection owner closes it after this hook; reading live health after that would reject
+// every complete record along with genuinely lost observations.
+func (a *countersAttempt) cutTaps(ctx context.Context) error {
+	a.endReaders()
+	a.mu.Lock()
+	if a.tapsCut {
+		a.mu.Unlock()
+		return nil
+	}
+	requests, replies, acks := a.requests, a.replies, a.acks
+	a.mu.Unlock()
+	if requests == nil || replies == nil || acks == nil {
+		return nil
+	}
+	flushErr := errors.Join(requests.Flush(ctx), replies.Flush(ctx), acks.Flush(ctx))
+	health := requests.Health()
+	drainedAt := a.clock.Now()
+	closeErr := errors.Join(requests.Close(), replies.Close(), acks.Close())
+	a.mu.Lock()
+	a.tapsCut, a.requestHealth = true, &health
+	a.tapsFlushErr = errors.Join(flushErr, closeErr)
+	if a.tapsFlushErr == nil {
+		a.tapsDrainAt = drainedAt
+	}
+	if a.tapsFlushErr != nil {
+		a.readerErrs = append(a.readerErrs, "the taps' shutdown cut: "+a.tapsFlushErr.Error())
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+// stop ends the scrape rounds, the readers, the taps and the run's book of holds, once the
+// comparison is written.
+func (a *countersAttempt) stop() {
+	a.endReaders()
 	a.mu.Lock()
 	a.closeTaps()
 	stopHolds := a.stopHolds
@@ -2418,6 +2468,13 @@ func (s countersSettleSource) TapSnapshot(ctx context.Context) (TapSnapshot, err
 // cut's once the settle compares.
 func (s countersSettleSource) Scrape(ctx context.Context) (SettleScrape, error) {
 	a := s.a
+	if slices.Contains(a.run.Run.Checks, trafficCheck) && a.gaugeCase == "" {
+		resume, err := s.v.PauseRegistrations()
+		if err != nil {
+			return SettleScrape{}, fmt.Errorf("pause registrations for the settled traffic cut: %w", err)
+		}
+		defer resume()
+	}
 	started := a.clock.Now()
 	metrics, err := a.scrape(ctx)
 	completed := a.clock.Now()
@@ -2447,24 +2504,27 @@ func (s countersSettleSource) Scrape(ctx context.Context) (SettleScrape, error) 
 	return scrape, nil
 }
 
-// runLifetimes is the program lifetime map of run: each generation of each program, numbered in
-// the run file's order across every entry of that program (a listener lists one entry for each
-// machine), with the identities the run file gives it and, from started, the host's reading before
-// its exec, and the harness's observer identity.
-func runLifetimes(run *EffectiveRun, observer HarnessObserverIdentity, started map[string]time.Time) (*ProgramLifetimes, error) {
+// runLifetimes keeps the driver's registered identities unchanged while adding the host readings
+// before each measured process started.
+func runLifetimes(run *EffectiveRun, observers []HarnessObserverIdentity, operations map[string]OperationIdentity, started map[string]time.Time) (*ProgramLifetimes, error) {
 	var generations []ProgramLifetime
 	ordinals := map[string]int{}
 	for _, p := range run.Run.Programs {
 		for _, g := range p.Generations {
 			ordinals[p.Program]++
+			prefixes, users := []string{g.InboxPrefix}, []string(nil)
+			if operation, ok := operations[g.InstanceID]; ok {
+				prefixes = append(prefixes, operation.InboxPrefix)
+				users = append(users, operation.NATSUser)
+			}
 			generations = append(generations, ProgramLifetime{
 				ProgramGeneration: ProgramGeneration{Program: p.Program, Generation: ordinals[p.Program]},
 				MachineID:         p.MachineID, InstanceID: g.InstanceID, NATSUser: g.NATSUser,
-				InboxPrefixes: []string{g.InboxPrefix}, ConnectionNames: []string{programConnectionName(p, g)}, Started: started[g.InstanceID],
+				InboxPrefixes: prefixes, AdditionalNATSUsers: users, ConnectionNames: []string{programConnectionName(p, g)}, Started: started[g.InstanceID],
 			})
 		}
 	}
-	return NewProgramLifetimes(generations, []HarnessObserverIdentity{observer})
+	return NewProgramLifetimes(generations, observers)
 }
 
 // listenerMachines is each machine id of the run's listeners, once, in order.
@@ -2583,6 +2643,7 @@ func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) 
 	ev := &CountersEvidence{Run: a.run, Settle: a.settle, Baseline: a.baseline, Phases: slices.Clone(a.phases), Rounds: slices.Clone(a.rounds), Census: a.census, Gauge: a.gauge}
 	ev.BindingProcesses = slices.Clone(a.bindingProcesses)
 	requests, acks, stream, binding, view := a.requests, a.acks, a.stream, a.binding, a.view
+	flushErr := a.tapsFlushErr
 	var missing []string
 	if a.settle != nil && a.settle.State == SettleCompared {
 		ev.Final = a.lastScrape
@@ -2621,8 +2682,8 @@ func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) 
 	}
 	ev.Readings, ev.Binding = stream.Readings(), binding.Reads()
 	obs, err := acks.Observe()
-	if err == nil {
-		err = acks.health().Check("the acknowledgement tap")
+	if flushErr != nil {
+		err = errors.Join(err, fmt.Errorf("the shutdown tap cut: %v: %w", flushErr, ErrTapIncomplete))
 	}
 	if err != nil {
 		ev.AckErr = err
@@ -3081,6 +3142,29 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 		rec.Minutes = nonNilSlice(minuteReadingsOf(ev, firsts, ev.Records.Arrivals, gaps, listeners))
 	}
 	if !rec.BeforeCounters && slices.Contains(run.Checks, trafficCheck) {
+		var generations []string
+		hasProbe := false
+		for _, p := range run.Programs {
+			switch p.Program {
+			case programListener:
+				for _, g := range p.Generations {
+					generations = append(generations, g.InstanceID)
+				}
+			case programProbe:
+				hasProbe = true
+			}
+		}
+		ledgerValues, ledgerProblems := TrafficLedgerValues(TrafficLedgerInput{
+			Ledger: ev.Records.SessionLedger, Events: ev.Records.Events, Cut: ev.Final, Listeners: generations,
+		})
+		if hasProbe {
+			ledgerProblems = append(ledgerProblems, "the probe registers a session the driver's ledger does not hold")
+			ledgerValues = nil
+		}
+		harness.add("traffic_ledger.go (registration and session ledger)", ledgerValues...)
+		for _, p := range ledgerProblems {
+			missing = append(missing, "the registration and session ledger: "+p)
+		}
 		rec.RoleSends, problems = roleSendLogOf(ev)
 		missing = append(missing, problems...)
 		if ev.Records.gap(inputRoleSends) == "" {
@@ -4113,13 +4197,14 @@ func apiSectionNeeded(checks []string) bool {
 // records, read once both taps were flushed after the settle; the terminal fence: the settle's
 // fence and its compared end, the driver's read of every server's log as it stood, and the taps'
 // flush; the servers' log parts and the binding reads' clock margin; the operation evidence; and
-// the newest h-v-api-accounting run of the harness commit the run's results folder holds. It names
+// the newest normal h-v-api-accounting run of the harness commit the results folder holds. It names
 // each input that is missing.
 func (a *countersAttempt) apiInput(ctx context.Context, ev *CountersEvidence, fin *FinalizationInput) (APIAssemblyInput, []string) {
 	a.mu.Lock()
 	in := APIAssemblyInput{HarnessCommit: a.harnessCommit, Programs: a.run.Run.Programs, ModesNotRun: apiModesNotRun(a.run), Scrapes: slices.Clone(a.apiScrapes),
 		RecorderSubscribedAt: a.subscribedAt, Servers: slices.Clone(a.servers), Store: a.store}
-	requests, replies, observer := a.requests, a.replies, a.observer
+	requests, replies, observers, operations := a.requests, a.replies, a.observers, a.operations
+	tapsCut, drainedAt, flushErr, requestHealth := a.tapsCut, a.tapsDrainAt, a.tapsFlushErr, a.requestHealth
 	a.mu.Unlock()
 	var missing []string
 	started := map[string]time.Time{}
@@ -4128,7 +4213,7 @@ func (a *countersAttempt) apiInput(ctx context.Context, ev *CountersEvidence, fi
 			started[o.InstanceID] = o.StartedAt
 		}
 	}
-	lifetimes, err := runLifetimes(a.run, observer, started)
+	lifetimes, err := runLifetimes(a.run, observers, operations, started)
 	if err != nil {
 		missing = append(missing, "the api section's lifetime map: "+err.Error())
 	}
@@ -4152,7 +4237,9 @@ func (a *countersAttempt) apiInput(ctx context.Context, ev *CountersEvidence, fi
 		missing = append(missing, "the servers' logs: "+err.Error())
 	} else {
 		var readAt time.Time
-		in.LogParts, readAt = serverLogParts(logs)
+		var problems []string
+		in.LogParts, readAt, problems = a.serverLogParts(ctx, logs)
+		missing = append(missing, problems...)
 		if len(in.Servers) > 0 && !slices.ContainsFunc(in.Servers, func(server string) bool {
 			return !slices.ContainsFunc(in.LogParts, func(p ServerLogPart) bool { return p.Server == server })
 		}) {
@@ -4162,13 +4249,20 @@ func (a *countersAttempt) apiInput(ctx context.Context, ev *CountersEvidence, fi
 	if requests == nil || replies == nil {
 		return in, append(missing, "the api section's taps: they did not start")
 	}
-	if err := errors.Join(requests.Flush(ctx), replies.Flush(ctx)); err != nil {
-		missing = append(missing, "the api section's taps' last flush: "+err.Error())
-	} else {
-		drained := a.clock.Now()
-		in.Fence.TransportDrainAt, in.Fence.CallbackFenceAt = new(drained), new(drained)
+	switch {
+	case !tapsCut:
+		missing = append(missing, "the api section's taps: no shutdown cut before the observer connection closed")
+	case flushErr != nil:
+		missing = append(missing, "the api section's taps' last flush: "+flushErr.Error())
+	default:
+		in.Fence.TransportDrainAt, in.Fence.CallbackFenceAt = new(drainedAt), new(drainedAt)
 	}
-	in.Requests, in.RequestsLost = requests.Requests(), requests.Health().Check("request tap")
+	in.Requests = requests.Requests()
+	if requestHealth != nil {
+		in.RequestsLost = requestHealth.Check("request tap")
+	} else {
+		in.RequestsLost = requests.Health().Check("request tap")
+	}
 	in.Replies, in.RepliesLost = replies.Replies()
 	in.RecordsReadAt = a.clock.Now()
 	proof, problems := a.proofRun(ctx)
@@ -4199,29 +4293,45 @@ func apiModesNotRun(run *EffectiveRun) []APIModeNotRun {
 		APIModeNotRun{Program: cmdNatstail, Reason: "a run file names no program natstail"})
 }
 
-// serverLogParts is each server's log as the driver read it (DriverView.ServerLogs) as the denials
-// read it: one part from byte 0, its file named, holding every whole line the server had written by
-// the read, which reaches the log's end as the server had written it then (ServerLogPart.EOF); and
-// the latest read's time. The servers run through the finalization, so a log read after the taps'
-// last flush holds each line written before it.
-func serverLogParts(logs []ServerLog) ([]ServerLogPart, time.Time) {
+// Snapshot names include the bytes' hash because the servers keep writing through finalization.
+// A later read must not cite an earlier snapshot's generation.
+func (a *countersAttempt) serverLogParts(ctx context.Context, logs []ServerLog) ([]ServerLogPart, time.Time, []string) {
+	a.serverLogsMu.Lock()
+	defer a.serverLogsMu.Unlock()
 	parts := make([]ServerLogPart, 0, len(logs))
 	var last time.Time
+	var missing []string
 	for _, l := range logs {
-		parts = append(parts, ServerLogPart{Server: l.Server, OutputPart: OutputPart{Length: int64(len(l.Lines)), Object: l.File, SHA256: sha256Hex(l.Lines)},
-			Data: l.Lines, EOF: true})
+		object := fmt.Sprintf("api-server-logs/%s-%s.log", l.Server, sha256Hex(l.Lines))
+		ref, stored := a.serverLogRefs[object]
+		if !stored {
+			if a.store == nil {
+				missing = append(missing, "the server "+l.Server+"'s log snapshot: the attempt has no object store")
+				continue
+			}
+			var err error
+			ref, err = a.store.InsertOnce(ctx, object, octetStream, l.Lines)
+			if err != nil {
+				missing = append(missing, fmt.Sprintf("the server %s's log snapshot: %v", l.Server, err))
+				continue
+			}
+			if a.serverLogRefs == nil {
+				a.serverLogRefs = map[string]ObjectRef{}
+			}
+			a.serverLogRefs[object] = ref
+		}
+		parts = append(parts, ServerLogPart{Server: l.Server,
+			OutputPart: OutputPart{Length: int64(ref.Bytes), Object: ref.Object, ObjectGeneration: ref.ObjectGeneration, SHA256: ref.SHA256},
+			Data:       l.Lines, EOF: true})
 		if l.ReadAt.After(last) {
 			last = l.ReadAt
 		}
 	}
-	return parts, last
+	return parts, last, missing
 }
 
-// proofRun is the newest h-v-api-accounting run of the harness commit the run's results folder
-// holds (DriverView.ResultsFolder), by its attempt's start, nil where it holds none. It names the
-// folder where it cannot be read, and, where it finds no proof, each run whose newest results do
-// not read, which may be that proof: the folder tells a run that holds no results.json (running,
-// failed or killed) from a read that failed by the error's words alone.
+// The newest normal proof is authoritative even if it failed or is incomplete. A later control
+// proves its fault, not the unmodified source that downstream load checks require.
 func (a *countersAttempt) proofRun(ctx context.Context) (*APIProofRun, []string) {
 	a.mu.Lock()
 	v := a.view
@@ -4252,7 +4362,8 @@ func (a *countersAttempt) proofRun(ctx context.Context) (*APIProofRun, []string)
 			problems = append(problems, fmt.Sprintf("the results folder's run %s: %v", id, err))
 			continue
 		}
-		if !slices.Contains(r.End.Run.Checks, apiProofCheck) || r.End.Harness.Commit != a.harnessCommit {
+		if !slices.Contains(r.End.Run.Checks, apiProofCheck) || r.End.Harness.Commit != a.harnessCommit ||
+			r.End.Execution.ExternalTest == nil || r.End.Execution.ExternalTest.Mode != apiProofModeNormal {
 			continue
 		}
 		if best == nil || r.End.Attempt.StartedAt.After(best.End.Attempt.StartedAt) {

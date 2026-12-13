@@ -76,11 +76,14 @@ const (
 )
 
 const (
-	// defaultInboxPrefix is nats.go's own inbox prefix (nats.InboxPrefix without its dot), which
-	// the listener, Dispatch and the harness reply on.
+	// defaultInboxPrefix is nats.go's inbox prefix before a caller selects its own.
 	defaultInboxPrefix = "_INBOX"
 	// authInboxes is every inbox under defaultInboxPrefix.
 	authInboxes = defaultInboxPrefix + ".>"
+	// harnessAdminInboxPrefix and harnessCensusInboxPrefix lie inside the existing _INBOX grants
+	// so request taps can attribute even closed harness connections (runCheck.programs reserves them).
+	harnessAdminInboxPrefix  = defaultInboxPrefix + "." + HarnessAdminUser
+	harnessCensusInboxPrefix = defaultInboxPrefix + "." + HarnessUser
 	// The subject spaces of NATS itself that a refusal's deny names: the JetStream API, a KV
 	// bucket's keys and the stream behind a bucket.
 	authJSAPI    = "$JS.API."
@@ -137,10 +140,10 @@ type AuthUserSpec struct {
 	// MachineID is the machine id the program runs as, which its grant is built for; empty for a
 	// session and the harness.
 	MachineID string
-	// InboxPrefix is the inbox prefix every connection of the generation sets
-	// (nats.CustomInboxPrefix), the one its grant subscribes: nats.go's _INBOX for the listener,
-	// Dispatch and the harness, natsgrant.EdgeInboxPrefix of its machine id for an edge listener,
-	// and empty for a session, which answers requests and makes none.
+	// InboxPrefix is the request inbox prefix each connection for this user sets
+	// (nats.CustomInboxPrefix), inside its existing subscribe grant. prepareCluster replaces a
+	// measured generation's default with its run-file prefix. Sessions make no requests and
+	// leave it empty; the admin and census reader use reserved prefixes under _INBOX.
 	InboxPrefix string
 	// Measured is whether the user is a measured program's.
 	Measured bool
@@ -241,7 +244,14 @@ func NewSessionUser(sessionID, password string) (AuthUserSpec, error) {
 // without JetStream.
 func NewHarnessUsers(password string, includeNOJS bool) []AuthUserSpec {
 	harness := func(name, account string, grant natsgrant.Permissions) AuthUserSpec {
-		return AuthUserSpec{Name: name, Password: password, Account: account, Permissions: grant, Program: ProgramHarness, InboxPrefix: defaultInboxPrefix}
+		prefix := defaultInboxPrefix
+		switch name {
+		case HarnessAdminUser:
+			prefix = harnessAdminInboxPrefix
+		case HarnessUser:
+			prefix = harnessCensusInboxPrefix
+		}
+		return AuthUserSpec{Name: name, Password: password, Account: account, Permissions: grant, Program: ProgramHarness, InboxPrefix: prefix}
 	}
 	users := []AuthUserSpec{
 		harness(HarnessUser, AccountENVOY, natsgrant.Permissions{
@@ -303,6 +313,11 @@ func NewObserverUser(password string, generationPrefixes []string) (AuthUserSpec
 // observerInbox reports whether prefix is the observer's inbox prefix or lies inside it.
 func observerInbox(prefix string) bool {
 	return prefix == observerInboxPrefix || strings.HasPrefix(prefix, observerInboxPrefix+".")
+}
+
+// inboxPrefixesOverlap reports whether a reply under either prefix could be filed under the other.
+func inboxPrefixesOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+".") || strings.HasPrefix(b, a+".")
 }
 
 // operationInbox reports whether prefix is the operation users' inbox prefix or lies inside it.

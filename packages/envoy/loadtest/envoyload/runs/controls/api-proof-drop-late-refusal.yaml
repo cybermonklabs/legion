@@ -1,6 +1,7 @@
 # h-v-api-accounting's source control drop-late-refusal (COUNTERS.md, "The thirty proof controls"),
 # owned by J8/late_raw_refusal: controls/api-proof-drop-late-refusal.patch, in which the bank drops a
-# raw refusal's accounting once a cut has been copied since its attempt. The executor api_accounting
+# raw refusal's accounting once a cut has been copied since its attempt, while still reporting it,
+# so J8's valid closing cut fails its report reconciliation in the exact-delta step. The executor api_accounting
 # runs the unmodified native command, then the same command in a git worktree of the exact head with
 # the patch applied, never the harness's checkout. The control matches when the step below fails in
 # J8 while the unmodified command passed, so api-accounting.native-exact fails.

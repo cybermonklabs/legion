@@ -44,6 +44,9 @@ type APIReport struct {
 	// included, and on an api-attempt-recorded, api-answer-accounted, api-raw-refusal-accounted or
 	// api-operation-settled event the number copied before the count.
 	Epoch uint64 `json:"epoch,omitempty"`
+	// ReportCount is a count report's serial or a cut's watermark of all earlier reports. It is
+	// nil in older captures; an own-head read needs the watermark, including an explicit zero.
+	ReportCount *uint64 `json:"report_count,omitempty"`
 	// AnsweredEpoch is, on an api-operation-settled event, the number of cuts copied before the
 	// latest answer of the outcome's operation since its last outcome; nil for none.
 	AnsweredEpoch *uint64 `json:"answered_epoch,omitempty"`

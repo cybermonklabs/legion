@@ -32,7 +32,7 @@ func observeAPIEvent(api bus.APIObservation) {
 	if api.Offset != nil {
 		point.Offset = strconv.Itoa(*api.Offset)
 	}
-	report := observedAPI{Family: api.Family, Origin: api.Origin, Caller: api.Caller, Code: api.Code, Kind: api.Kind, Outcome: api.Outcome, Offset: api.Offset, Error: api.Error, CallbackID: api.CallbackID, DeliverSubject: api.DeliverSubject, Subject: api.Subject, Epoch: api.Epoch, AnsweredEpoch: api.AnsweredEpoch}
+	report := observedAPI{Family: api.Family, Origin: api.Origin, Caller: api.Caller, Code: api.Code, Kind: api.Kind, Outcome: api.Outcome, Offset: api.Offset, Error: api.Error, CallbackID: api.CallbackID, DeliverSubject: api.DeliverSubject, Subject: api.Subject, Epoch: api.Epoch, ReportCount: api.ReportCount, AnsweredEpoch: api.AnsweredEpoch}
 	describe := func(event *observationEvent) { event.API = &report }
 	switch api.Boundary {
 	case barrierAPIResetRequestParked:

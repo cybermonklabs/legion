@@ -1,6 +1,8 @@
 # h-v-api-accounting's source control drop-coded-answer (COUNTERS.md, "The thirty proof controls"),
 # owned by J1/coded_answers: controls/api-proof-drop-coded-answer.patch, in which the bank omits
-# every native answer that carries a code. The executor api_accounting runs the unmodified native
+# every native answer that carries a code from the first fixture call while still reporting its
+# accounting; startup remains unchanged, and J1's valid closing cut fails its report reconciliation
+# in the exact-delta step. The executor api_accounting runs the unmodified native
 # command, then the same command in a git worktree of the exact head with the patch applied, never
 # the harness's checkout. The control matches when the step below fails in J1 while the unmodified
 # command passed, so api-accounting.native-exact fails.

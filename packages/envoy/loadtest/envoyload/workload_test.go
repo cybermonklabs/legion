@@ -2618,7 +2618,7 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 		Run: run.effective, WorkDir: t.TempDir(),
 		Recorder: startedRecorder(t, run.store, "load-edge-project", "pod-1", time.Now().UTC(), ExecutorLoad),
 	}, run.options)
-	w.secret, w.apiToken = authTestPassword, "load-edge-api-token"
+	w.secret, w.apiToken, w.webhookSecret = authTestPassword, "load-edge-api-token", "load-edge-webhook-secret"
 	w.opts.HTTP = http.DefaultClient
 	// The real listeners take a run's ready bound (buildLoadWorkload's default), not the stubs'.
 	w.opts.ReadyTimeout = 90 * time.Second

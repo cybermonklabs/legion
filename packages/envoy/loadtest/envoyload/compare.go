@@ -18,6 +18,7 @@ package envoyload
 import (
 	"bytes"
 	"cmp"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -874,7 +875,7 @@ type servedGroup struct {
 
 // CompareSeries makes comparison.series from what the build under test served and the harness's
 // values. Each served sample's series must have an inventory row, be served by the baseline build
-// (baselineServed, by program) without being of the two changes, or be exempt; a served series with
+// (baselineServes) without being of the two changes, or be exempt; a served series with
 // none of these is refused. The samples of each row are read by its fleet reading; a row is
 // exercised where its value moved from the baseline scrape, or a gauge read above zero. A row the
 // harness gave no value is incomplete; a harness value with no served series reads not_served.
@@ -886,7 +887,7 @@ func CompareSeries(served []ServedSample, baselineServed map[string][]string, ha
 		row, ok := LookupComparatorRow(s.Program, s.Series, s.Labels, "")
 		if !ok {
 			family := histogramFamily(s.Series, s.Type)
-			if _, exempt := ServedSeriesExemptions[family]; exempt || slices.Contains(baselineServed[s.Program], family) {
+			if _, exempt := ServedSeriesExemptions[family]; exempt || baselineServes(baselineServed, s.Program, family) {
 				continue
 			}
 			problems = append(problems, fmt.Errorf("%s of %s %s has no comparator row", seriesName(s.Series, s.Labels), s.Program, s.InstanceID))
@@ -971,6 +972,36 @@ func CompareSeries(served []ServedSample, baselineServed map[string][]string, ha
 		return nil, errors.Join(problems...)
 	}
 	return rows, nil
+}
+
+// Head-only runs start no baseline generation. These real captures retain the baseline's family
+// declarations even where its counters served no samples (testdata/captured/README.md,
+// "Side B's baseline capture").
+//
+//go:embed testdata/captured/baseline-6cece6d2/metrics/bl0a-end.prom testdata/captured/baseline-6cece6d2/metrics/bdispatch-end.prom
+var baselineCaptureFiles embed.FS
+
+var capturedBaselineServed = func() map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for program, file := range map[string]string{cmdListener: "bl0a-end.prom", cmdDispatch: "bdispatch-end.prom"} {
+		body, err := baselineCaptureFiles.ReadFile("testdata/captured/baseline-6cece6d2/metrics/" + file)
+		if err == nil {
+			out[program], err = servedSeriesOf(body)
+		}
+		if err != nil {
+			panic(fmt.Sprintf("the baseline capture of %s: %v", program, err))
+		}
+	}
+	return out
+}()
+
+func baselineServes(runRead map[string][]string, program, family string) bool {
+	if served, ok := runRead[program]; ok {
+		return slices.Contains(served, family)
+	}
+	// The capture mounted no GitHub route. The baseline registers this gauge only with that
+	// route: cmd/listener/main.go:1572-1573 at 6cece6d2 (1282-1283 at 9c715778).
+	return capturedBaselineServed[program][family] || program == cmdListener && family == "envoy_ci_legacy_records_held"
 }
 
 // histogramFamily is the family name of a sample: a histogram part's family, else its own name.

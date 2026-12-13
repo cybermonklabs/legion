@@ -90,4 +90,9 @@ phases:
         kind: api
 settle:
   bound: 2m
+knobs:
+  session_plugins:
+    - {plugin: "@sjawhar/pi-envoy", plugin_version: "16.11.0"}
+    - {plugin: "@sjawhar/pi-envoy", plugin_version: "16.12.1"}
+    - {plugin: "@sjawhar/claude-envoy", plugin_version: "1.0.0"}
 expect_fail: [traffic.cardinality]

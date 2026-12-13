@@ -1,10 +1,11 @@
 # h-v-traffic at the head with the counters observer: 10 minutes at the one-times profile with its
-# unchanged plugin versions, hooks, actions, sizes, distributions and retries, then the same
-# profile with ten times the live sessions, at which each metric's series count is read again.
-# resume_session has 20 direct-only sessions register again with a resume point, and
-# registration_refusal's no_grant reload at machine-2, which relays no profile session, refuses the
-# session consumers' creates it makes, so the run plants denied API requests beside the accepted
-# ones. COUNTERS.md, "The checks of side B".
+# unchanged hooks, actions, sizes, distributions and retries, then the same profile with ten times
+# the live sessions, at which each metric's series count is read again. The knob session_plugins
+# offers three plugin versions: schedule session n registers as its entry n modulo 3 in both
+# phases, and a session an event starts names none. resume_session has 20 direct-only sessions
+# register again with a resume point, and registration_refusal's no_grant reload at machine-2,
+# which relays no profile session, refuses the session consumers' creates it makes, so the run
+# plants denied API requests beside the accepted ones. COUNTERS.md, "The checks of side B".
 checks: [h-v-traffic]
 driver: listener
 executor: load
@@ -91,4 +92,9 @@ phases:
         kind: api
 settle:
   bound: 2m
+knobs:
+  session_plugins:
+    - {plugin: "@sjawhar/pi-envoy", plugin_version: "16.11.0"}
+    - {plugin: "@sjawhar/pi-envoy", plugin_version: "16.12.1"}
+    - {plugin: "@sjawhar/claude-envoy", plugin_version: "1.0.0"}
 expect_fail: []

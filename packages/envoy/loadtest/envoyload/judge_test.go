@@ -2028,3 +2028,102 @@ func TestTimingVerdictsRejectAnotherSessionsRecord(t *testing.T) {
 		}
 	})
 }
+
+func TestTheJudgeAcceptsOnlyRegisteredControlExits(t *testing.T) {
+	t.Parallel()
+	const check, target = "h-v-job", "job.not-served"
+	m, _ := CheckClauseManifest(check)
+	required, err := m.RequiredClauses("normal")
+	if err != nil || !slices.Contains(required, target) {
+		t.Fatalf("normal clauses %v (%v) lack %s", required, err, target)
+	}
+	want, err := ExpandExpectedFailures(check, []string{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name     string
+		executor string
+		matched  bool
+		clause   ClauseStatus
+		change   func(*EndRecord)
+		passed   bool
+		called   bool
+	}{
+		{"matched control", ExecutorExternalTest, true, ClauseFail, nil, true, true},
+		{"no registered callback", "", true, ClauseFail, nil, false, false},
+		{"another executor's callback", "another-executor", true, ClauseFail, nil, false, false},
+		{"unmatched control", ExecutorExternalTest, false, ClauseFail, nil, false, true},
+		{"incomplete evidence", ExecutorExternalTest, true, ClauseIncomplete, nil, false, false},
+		{"unexpected failed clause", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Run.ExpectFail = nil
+		}, false, false},
+		{"no expected failure", ExecutorExternalTest, true, ClausePass, func(e *EndRecord) {
+			e.Run.ExpectFail = nil
+		}, false, false},
+		{"incomplete attempt", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Status = StatusIncomplete
+		}, false, false},
+		{"failed attempt", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Status = StatusFailed
+		}, false, false},
+		{"execution failure", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Failures = append(e.Failures, FailureRecord{Kind: "execution", Detail: "capture failed"})
+		}, false, false},
+		{"missing artifact", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Execution.Artifacts = nil
+		}, false, false},
+		{"timed-out child", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Execution.Exit.TimedOut = true
+		}, false, false},
+		{"signalled child", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Execution.Exit.Signal = new("SIGTERM")
+		}, false, false},
+		{"failed finalizer beside exit zero", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Execution.Exit.Code = new(0)
+			e.Finalizers = append(e.Finalizers, FinalizerResult{Name: "control", Observer: "core", Verdict: VerdictFail})
+		}, false, false},
+		{"failed finalizer beside nonzero exit", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
+			e.Finalizers = append(e.Finalizers, FinalizerResult{Name: "control", Observer: "core", Verdict: VerdictFail})
+		}, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reg := newJudgeRegistry()
+			reg.addCheck(check, "", func(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
+				out := make([]ClauseVerdict, 0, len(in.Required))
+				for _, id := range in.Required {
+					status := ClausePass
+					if slices.Contains(want, id) {
+						status = row.clause
+					}
+					out = append(out, ClauseVerdict{ID: id, Status: status, Detail: "test verdict"})
+				}
+				return out, nil
+			})
+			called := false
+			if row.executor != "" {
+				reg.addControlExit(row.executor, func(e *EndRecord, expected []string) bool {
+					called = true
+					return e.Execution.Extension["matched"] == true && slices.Equal(expected, want)
+				})
+			}
+			base := judgeBase(check)
+			base["run"].(jobj)["expect_fail"] = jlist(target)
+			base["execution"] = judgeExternal(1, jlist("control.json"), jobj{"schema": 1, "matched": row.matched})
+			end := judgeRecordOf(t, base)
+			if row.change != nil {
+				row.change(end)
+			}
+			report, err := reg.judge(context.Background(), check, end, JudgeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Passed != row.passed || called != row.called {
+				t.Fatalf("passed %t, callback called %t, want %t/%t: %s", report.Passed, called, row.passed, row.called, report.Error)
+			}
+			if end.Succeeded() {
+				t.Fatal("the control's execution was relabelled a success")
+			}
+		})
+	}
+}

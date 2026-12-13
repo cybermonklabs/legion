@@ -551,8 +551,8 @@ func (c *apiProofCase) native(command listenertest.APICommand, result listenerte
 	c.export.write(map[string]any{"record": "native_result", "case": c.id, "test": c.t.Name(), "label": c.open, "at": apiProofTime(time.Now()), "command": command, "result": result})
 }
 
-// sEvidence records the S an assertion of the case bounds: the fixture's accepted publishes by
-// family, or the recorder's requests where the test takes those as S.
+// sEvidence retains the independent S input of an assertion: fixture_accepted_publish names the
+// scripted fixture map, never an observed server outcome; recorder_requests holds actual reads.
 func (c *apiProofCase) sEvidence(source, label string, accepted map[string]uint64) {
 	if c == nil {
 		return

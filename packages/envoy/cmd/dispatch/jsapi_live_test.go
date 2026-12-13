@@ -56,6 +56,8 @@ type liveAPIRig struct {
 	outcomes []settledOperation
 	read     uint64
 	epoch    uint64
+	reports  map[uint64]uint64
+	promised uint64
 	// reads are the stream-info reads the rig's fixture clients started (fixtureRead), clients each
 	// fixture client's inbox prefix by client id, and settled each fixture call's settlement as the
 	// control stream reported it, by call; readsMu guards the three, which concurrent calls write.
@@ -289,6 +291,14 @@ func readRecordedAPICut(t *testing.T, body string, recorded map[string]uint64) l
 
 func (r *liveAPIRig) cutBracketed(t *testing.T) bracketedLiveCut {
 	t.Helper()
+	return r.cutBracketedBeforeReconcile(t, nil)
+}
+
+// cutBracketedBeforeReconcile runs beforeReconcile once the cut is valid and inside its recorder
+// bracket, before readEvents reconciles its counts with their reports: a window opens its
+// exact-delta step there, so a valid cut whose counts disagree with their reports fails that step.
+func (r *liveAPIRig) cutBracketedBeforeReconcile(t *testing.T, beforeReconcile func()) bracketedLiveCut {
+	t.Helper()
 	before := r.snapshot(t)
 	scrape := r.lastEvent(t)
 	body := r.listener.Metrics(t)
@@ -308,6 +318,9 @@ func (r *liveAPIRig) cutBracketed(t *testing.T) bracketedLiveCut {
 			}
 			senders[subject][prefix]++
 		}
+	}
+	if beforeReconcile != nil {
+		beforeReconcile()
 	}
 	epoch := r.readEvents(t, cut)
 	fixture := make(map[string]uint64)
@@ -447,16 +460,16 @@ type countedRequest struct {
 // hold can be armed on it, so the control stream reports each reach as a passed event.
 const apiRawRefusalAccounted = "api-raw-refusal-accounted"
 
-// readEvents reads the control stream of the listener whose cut was just scraped. It returns that
-// cut's number, from its api-cut-copied report, and adds every count and operation outcome report to
-// the rig's until they hold, for each family, as many attempts, answers and refusals counted before
-// the cut as the cut counts, and for each outcome key as many outcomes: a count's report follows the
-// count by moments, so it waits on no clock.
+// readEvents reads the control stream of the listener whose cut was just scraped and returns that
+// cut's number. It waits for every report the cut's watermark promises, since a report can be
+// published after the cut's own; it never waits for the bank's totals to match the reports, which a
+// counting fault never satisfies. With the promised reports in hand a difference is final.
 func (r *liveAPIRig) readEvents(t *testing.T, cut listenertest.APICut) uint64 {
 	t.Helper()
 	control := r.listener.Control
 	if r.eventsOf != r.listener {
 		r.eventsOf, r.counts, r.outcomes, r.read, r.epoch = r.listener, nil, nil, 0, 0
+		r.reports, r.promised = make(map[uint64]uint64), 0
 	}
 	for {
 		for _, event := range control.Events(t, r.read) {
@@ -476,7 +489,10 @@ func (r *liveAPIRig) readEvents(t *testing.T, cut listenertest.APICut) uint64 {
 			}
 			switch event.Barrier {
 			case listenertest.BarrierAPICutCopied:
-				r.epoch = api.Epoch
+				if api.ReportCount == nil {
+					t.Fatal("the current listener's cut has no report watermark")
+				}
+				r.epoch, r.promised = api.Epoch, *api.ReportCount
 			case listenertest.BarrierAPIAttemptRecorded:
 				r.counts = append(r.counts, countedRequest{key: "A " + api.Family + " " + api.Origin + " " + api.Caller, subject: api.Subject, epoch: api.Epoch})
 			case listenertest.BarrierAPIAnswerAccounted:
@@ -489,46 +505,166 @@ func (r *liveAPIRig) readEvents(t *testing.T, cut listenertest.APICut) uint64 {
 					epoch:    api.Epoch,
 					answered: api.AnsweredEpoch,
 				})
+			default:
+				continue
+			}
+			if event.Barrier != listenertest.BarrierAPICutCopied {
+				if api.ReportCount == nil || *api.ReportCount == 0 {
+					t.Fatalf("the current listener's %s report has no positive serial", event.Barrier)
+				}
+				serial := *api.ReportCount
+				if _, duplicate := r.reports[serial]; duplicate {
+					t.Fatalf("the current listener repeated count report %d", serial)
+				}
+				r.reports[serial] = api.Epoch
 			}
 		}
-		reported := make(map[string]uint64)
-		for _, count := range r.counts {
-			if count.epoch < r.epoch {
-				kind, family := count.key[:1], keyFamily(count.key)
-				reported[kind+" "+family]++
-			}
-		}
-		for _, outcome := range r.outcomes {
-			if outcome.epoch < r.epoch {
-				reported[outcome.key]++
-			}
-		}
-		counted := make(map[string]uint64)
-		for family, total := range cut.Families {
-			counted["A "+family], counted["R "+family], counted["F "+family] = total.A, total.R, total.F
-		}
-		for key, n := range cut.Events {
-			if strings.HasPrefix(key, "O ") {
-				counted[key] = n
-			}
-		}
-		complete := true
-		for key, n := range counted {
-			if reported[key] > n {
-				t.Fatalf("the control stream reported %d counts %q before the cut numbered %d, which counts %d", reported[key], key, r.epoch, n)
-			}
-			complete = complete && reported[key] == n
+		complete, err := apiReportFenceComplete(r.reports, r.epoch, r.promised)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if complete {
+			if err := apiReportMismatch(cut, r.counts, r.outcomes, r.epoch); err != nil {
+				t.Fatal(err)
+			}
 			return r.epoch
 		}
-		control.Await(t, r.read, "the report of each count the cut counted", func(event listenertest.Event) bool {
+		control.Await(t, r.read, fmt.Sprintf("every count report through serial %d promised by cut %d", r.promised, r.epoch), func(event listenertest.Event) bool {
 			switch event.Barrier {
 			case listenertest.BarrierAPIAttemptRecorded, listenertest.BarrierAPIAnswerAccounted, apiRawRefusalAccounted, listenertest.BarrierAPIOperationSettled:
 				return true
 			}
 			return false
 		})
+	}
+}
+
+func apiReportFenceComplete(reports map[uint64]uint64, epoch, promised uint64) (bool, error) {
+	if epoch == 0 {
+		return false, fmt.Errorf("the scrape has no cut report")
+	}
+	var received uint64
+	for serial, at := range reports {
+		if serial <= promised {
+			if at >= epoch {
+				return false, fmt.Errorf("cut %d promises report %d, which belongs after cut %d", epoch, serial, at)
+			}
+			received++
+		} else if at < epoch {
+			return false, fmt.Errorf("report %d belongs before cut %d but exceeds its watermark %d", serial, epoch, promised)
+		}
+	}
+	return received == promised, nil
+}
+
+func apiReportMismatch(cut listenertest.APICut, counts []countedRequest, outcomes []settledOperation, epoch uint64) error {
+	reported := make(map[string]uint64)
+	for _, count := range counts {
+		if count.epoch < epoch {
+			reported[count.key[:1]+" "+keyFamily(count.key)]++
+		}
+	}
+	for _, outcome := range outcomes {
+		if outcome.epoch < epoch {
+			reported[outcome.key]++
+		}
+	}
+	counted := make(map[string]uint64)
+	for family, total := range cut.Families {
+		counted["A "+family], counted["R "+family], counted["F "+family] = total.A, total.R, total.F
+	}
+	for key, n := range cut.Events {
+		if strings.HasPrefix(key, "O ") {
+			counted[key] = n
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(reported)) {
+		if reported[key] != counted[key] {
+			return fmt.Errorf("the fenced control stream reported %d counts %q before cut %d, which counts %d", reported[key], key, epoch, counted[key])
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(counted)) {
+		if counted[key] != reported[key] {
+			return fmt.Errorf("cut %d counts %d %q but its complete report fence holds %d", epoch, counted[key], key, reported[key])
+		}
+	}
+	return nil
+}
+
+// A cut can be reported before a count report its copy already promised. The reader waits only for
+// the promised serials, then a bank total that differs from those reports fails at once.
+func TestTheCutReportFenceWaitsForPublicationNotBankEquality(t *testing.T) {
+	t.Parallel()
+	reports := map[uint64]uint64{2: 0, 3: 1}
+	if complete, err := apiReportFenceComplete(reports, 1, 2); complete || err != nil {
+		t.Fatalf("a cut that overtook report 1 reads complete=%t, err=%v", complete, err)
+	}
+	reports[1] = 0
+	if complete, err := apiReportFenceComplete(reports, 1, 2); !complete || err != nil {
+		t.Fatalf("the two promised reports, plus one later report, read complete=%t, err=%v", complete, err)
+	}
+	cut := listenertest.APICut{Families: map[string]listenertest.APITotals{"STREAM.INFO": {A: 1, R: 1}}, Events: map[string]uint64{}}
+	counts := []countedRequest{sdkAttempt("STREAM.INFO", syntheticKV, 0), sdkAnswer("STREAM.INFO", syntheticKV, 0)}
+	if err := apiReportMismatch(cut, counts, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	cut.Families["STREAM.INFO"] = listenertest.APITotals{A: 2, R: 1, B: 1}
+	if err := apiReportMismatch(cut, counts, nil, 1); err == nil || !strings.Contains(err.Error(), `"A STREAM.INFO"`) {
+		t.Fatalf("a complete fence hid a doubled attempt: %v", err)
+	}
+	if _, err := apiReportFenceComplete(map[uint64]uint64{1: 1}, 1, 1); err == nil {
+		t.Fatal("the fence promised a report from its own later epoch")
+	}
+}
+
+func apiRawCallerBalance(cut listenertest.APICut) error {
+	byCaller := make(map[string][2]uint64)
+	for key, n := range cut.Events {
+		fields := strings.Fields(key)
+		if len(fields) < 4 {
+			continue
+		}
+		var caller string
+		resolved := 1
+		switch {
+		case fields[0] == "A" && fields[2] == "raw":
+			caller, resolved = fields[3], 0
+		case fields[0] == "R" && fields[2] == "raw":
+			caller = fields[3]
+		case fields[0] == "F":
+			caller = fields[2]
+		default:
+			continue
+		}
+		group := fields[1] + " " + caller
+		counts := byCaller[group]
+		counts[resolved] += n
+		byCaller[group] = counts
+	}
+	for _, caller := range slices.Sorted(maps.Keys(byCaller)) {
+		counts := byCaller[caller]
+		if counts[1] > counts[0] {
+			return fmt.Errorf("raw %s has %d answers and refusals for %d attempts: its caller attribution cannot settle", caller, counts[1], counts[0])
+		}
+	}
+	return nil
+}
+
+func TestALifetimeDoesNotWaitForMisattributedRawAnswers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		events map[string]uint64
+		bad    bool
+	}{
+		{"an answered attempt", map[string]uint64{"A STREAM.INFO raw kept_lane": 1, "R STREAM.INFO raw kept_lane none": 1}, false},
+		{"a held attempt", map[string]uint64{"A STREAM.INFO raw kept_lane": 1}, false},
+		{"a refused attempt", map[string]uint64{"A STREAM.INFO raw kept_lane": 1, "F STREAM.INFO kept_lane draining": 1}, false},
+		{"the answer has another caller", map[string]uint64{"A STREAM.INFO raw kept_lane": 1, "R STREAM.INFO raw other none": 1}, true},
+	} {
+		if err := apiRawCallerBalance(listenertest.APICut{Events: row.events}); (err != nil) != row.bad {
+			t.Errorf("%s: %v, want bad=%t", row.name, err, row.bad)
+		}
 	}
 }
 
@@ -563,8 +699,9 @@ func (r *liveAPIRig) row(t *testing.T, what string, want map[string]uint64, acce
 	apiProofOf(t).assertion(what + ": native actions")
 	work()
 	apiProofOf(t).assertion(what + ": closing cut")
-	closing := r.cutBracketed(t)
-	apiProofOf(t).assertion(what + ": exact delta")
+	closing := r.cutBracketedBeforeReconcile(t, func() {
+		apiProofOf(t).assertion(what + ": exact delta")
+	})
 	wantAll := maps.Clone(want)
 	acceptedAll := maps.Clone(accepted)
 	reconcileBackground(t, what, r.prefixes[0], opening, closing, wantAll, acceptedAll)
@@ -2145,10 +2282,22 @@ func TestJetStreamRequestObservationsKeepTheirSourcesAndCuts(t *testing.T) {
 	parentT := t
 	t.Run("J9/cuts_and_lifetimes", func(t *testing.T) {
 		apiProofOf(t).entered()
-		liveAPICoherentCuts(t)
-		r.endLifetime(t, "J9 the first listener lifetime's end")
-		r.restart(parentT, t)
 		apiProofOf(t).settled()
+		t.Run("coherent_cuts", func(t *testing.T) {
+			apiProofOf(t).entered()
+			liveAPICoherentCuts(t)
+		})
+		var old *listenertest.APICut
+		t.Run("old_lifetime", func(t *testing.T) {
+			apiProofOf(t).entered()
+			r.endLifetime(t, "J9 the first listener lifetime's end")
+			apiProofOf(t).assertion("J9 restart: old cut")
+			cut := r.cut(t)
+			old = &cut
+			apiProofOf(t).settled()
+		})
+		apiProofOf(t).hookReports(r.listener)
+		t.Run("restart", func(t *testing.T) { r.restart(parentT, t, old) })
 		apiProofOf(t).hookReports(r.listener)
 	})
 	t.Run("J10/every_reset_request", func(t *testing.T) {
@@ -2422,14 +2571,28 @@ func (r *liveAPIRig) endLifetime(t *testing.T, what string) {
 	}
 	for {
 		byLane, bySubject, after := held()
-		epoch := r.scrapeEvents(t)
+		cut := listenertest.MustAPICut(t, r.listener.Metrics(t))
+		epoch := r.readEvents(t, cut)
+		if err := apiRawCallerBalance(cut); err != nil {
+			t.Fatalf("%s: %v; unresolved by lane and subject: %v; the step's holds took: %v", what, err, unresolved(epoch), bySubject)
+		}
 		quiet := true
+		open := make(map[string]int64)
 		for _, lane := range lanes {
 			c := lane.counts(r.counts, 0, epoch)
 			quiet = quiet && c.attempts-c.resolved == byLane[lane.name]
+			open[lane.family] += int64(c.attempts) - int64(c.resolved)
 		}
 		if quiet {
 			break
+		}
+		// A lane resolves only by its own key, and each of its unresolved attempts is unresolved in
+		// its family too; once the fenced cut breaks that, no later count can make the lanes quiet.
+		for _, family := range families {
+			if balance := cut.Families[family].B; open[family] < 0 || open[family] > balance {
+				t.Fatalf("%s: the lanes of %s hold %d unresolved attempts at the cut numbered %d, outside the family's balance %d, so they can never resolve; unresolved by lane and subject: %v; the step's holds took: %v",
+					what, family, open[family], epoch, balance, unresolved(epoch), bySubject)
+			}
 		}
 		_, found := control.AwaitWithin(t, testwait.Context(t), after, "every background attempt of the lanes resolved or held", func(event listenertest.Event) bool {
 			return slices.Contains(families, event.Family) && (event.Barrier == listenertest.BarrierAPIAttemptRecorded ||
@@ -2714,6 +2877,8 @@ func (r *liveAPIRig) nativeUnclearEnds(t *testing.T, counted bool) map[string]li
 
 func (r *liveAPIRig) lateAnswer(t *testing.T) {
 	apiProofOf(t).entered()
+	accepted := map[string]uint64{}
+	apiProofOf(t).sEvidence("fixture_accepted_publish", "J7 late answer accounting", accepted)
 	apiProofOf(t).assertion("J7 late answer accounting: parked answer accounting")
 	r.open(t, "late-answer", "", "")
 	hold := r.listener.Control.Arm(t, listenertest.BarrierAPIAnswerBeforeAccounting, listenertest.Selector{Family: "CONSUMER.INFO", Origin: "sdk"})
@@ -2737,8 +2902,6 @@ func (r *liveAPIRig) lateAnswer(t *testing.T) {
 	apiProofOf(t).assertion("J7 late answer accounting: closing cut")
 	closing := r.cutBracketed(t)
 	want := map[string]uint64{"R CONSUMER.INFO sdk none none": 1}
-	accepted := map[string]uint64{}
-	apiProofOf(t).sEvidence("fixture_accepted_publish", "J7 late answer accounting", accepted)
 	apiProofOf(t).assertion("J7 late answer accounting: exact delta")
 	reconcileBackground(t, "J7 late answer accounting", r.prefixes[0], opening, closing, want, accepted)
 	listenertest.RequireExactAPIDelta(t, "J7 late answer accounting", opening.cut, closing.cut, want)
@@ -2750,6 +2913,8 @@ func (r *liveAPIRig) lateAnswer(t *testing.T) {
 
 func (r *liveAPIRig) lateRefusal(t *testing.T) {
 	apiProofOf(t).entered()
+	accepted := map[string]uint64{}
+	apiProofOf(t).sEvidence("fixture_accepted_publish", "J8 late raw refusal", accepted)
 	apiProofOf(t).assertion("J8 late raw refusal: parked refusal accounting")
 	r.open(t, "late-refusal", "", "")
 	hold := r.listener.Control.Arm(t, listenertest.BarrierAPIRawRefusalBeforeAccounting, listenertest.Selector{Family: "CONSUMER.CREATE", Origin: "raw", Caller: "durable"})
@@ -2771,8 +2936,9 @@ func (r *liveAPIRig) lateRefusal(t *testing.T) {
 		return e.Kind == listenertest.EventAPINativeCallSettled && e.Reason == call
 	})
 	apiProofOf(t).assertion("J8 late raw refusal: closing cut")
-	closing := r.cut(t)
-	apiProofOf(t).assertion("J8 late raw refusal: exact delta")
+	closing := r.cutBracketedBeforeReconcile(t, func() {
+		apiProofOf(t).assertion("J8 late raw refusal: exact delta")
+	}).cut
 	listenertest.RequireExactAPIDelta(t, "J8 late raw refusal", opening, closing, liveAPICounts(
 		map[string]uint64{"F CONSUMER.CREATE durable max_payload": 1},
 		liveOperation("durable", "returned_error", "none", 1),
@@ -2786,9 +2952,8 @@ func (r *liveAPIRig) lateRefusal(t *testing.T) {
 	if b.B0 != 1 || b.B1 != 0 || b.DA != 0 || b.DR != 0 || b.DF != 1 || b.Upper != 0 {
 		t.Fatalf("J8 expected B0=1 B1=0 dA=dR=0 dF=1 both uppers=0; observed %+v", b)
 	}
-	apiProofOf(t).sEvidence("fixture_accepted_publish", "J8 late raw refusal", map[string]uint64{})
 	apiProofOf(t).assertion("J8 late raw refusal: S bounds")
-	requireLiveAPIBounds(t, opening, closing, map[string]uint64{})
+	requireLiveAPIBounds(t, opening, closing, accepted)
 	apiProofOf(t).settled()
 	apiProofOf(t).hookReports(r.listener)
 }
@@ -2891,10 +3056,9 @@ func liveAPICoherentCuts(t *testing.T) {
 	apiProofOf(t).settled()
 }
 
-func (r *liveAPIRig) restart(owner *testing.T, t *testing.T) {
-	apiProofOf(t).assertion("J9 restart: old cut")
-	old := r.cut(t)
-	apiProofOf(t).hookReports(r.listener)
+// restart replaces the rig's listener with one on a fresh prefix and holds its new lifetime against
+// old, the first lifetime's last cut, nil where the first lifetime's end did not read one.
+func (r *liveAPIRig) restart(owner *testing.T, t *testing.T, old *listenertest.APICut) {
 	apiProofOf(t).assertion("J9 restart: old listener stopped")
 	r.listener.Stopped(t)
 	before := wallSeconds(time.Now())
@@ -2908,7 +3072,24 @@ func (r *liveAPIRig) restart(owner *testing.T, t *testing.T) {
 	apiProofOf(t).cut(r.listener.URL, nil, nil, nil, nil)
 	after := wallSeconds(time.Now())
 	apiProofOf(t).hostTime("J9 restart: host after", after)
+	apiProofOf(t).assertion("J9 restart: fresh-prefix startup recorded")
+	if err := r.recorder.Flush(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	recorded := make(map[string]uint64)
+	var totalRecorded uint64
+	for _, subject := range r.recorder.Subjects()[prefix] {
+		recorded[bus.JetStreamAPIFamily(subject)]++
+		totalRecorded++
+	}
+	apiProofOf(t).sEvidence("recorder_requests", "J9 restart: zero-start bounds", recorded)
+	if totalRecorded == 0 {
+		t.Fatalf("J9 fresh prefix %s recorded zero startup/background requests", prefix)
+	}
 	apiProofOf(t).assertion("J9 restart: new lifetime")
+	if old == nil {
+		t.Fatal("J9 restart has no cut of the old lifetime: its end failed")
+	}
 	if old.Lifetime == closing.Lifetime {
 		t.Fatal("J9 listener restart kept its old lifetime")
 	}
@@ -2917,7 +3098,7 @@ func (r *liveAPIRig) restart(owner *testing.T, t *testing.T) {
 		t.Fatalf("J9 host clock bound failed: before %.9f <= start %.9f <= cut %.9f <= after %.9f", before, closing.Start, closing.At, after)
 	}
 	apiProofOf(t).assertion("J9 restart: lifetimes not joined")
-	if _, err := listenertest.APIInterval(old, closing); err == nil {
+	if _, err := listenertest.APIInterval(*old, closing); err == nil {
 		t.Fatal("J9 joined listener lifetimes across a restart")
 	}
 	apiProofOf(t).assertion("J9 restart: equal-sample lifetimes not joined")
@@ -2929,26 +3110,12 @@ func (r *liveAPIRig) restart(owner *testing.T, t *testing.T) {
 		t.Fatal("J9 joined distinct actual listener lifetimes with equal counter samples")
 	}
 	t.Logf("J9 equal-sample supplement rejected distinct actual lifetimes %v -> %v", old.Lifetime, closing.Lifetime)
-	apiProofOf(t).assertion("J9 restart: fresh-prefix startup recorded")
-	if err := r.recorder.Flush(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	recorded := make(map[string]uint64)
-	var totalRecorded uint64
-	for _, subject := range r.recorder.Subjects()[prefix] {
-		recorded[bus.JetStreamAPIFamily(subject)]++
-		totalRecorded++
-	}
-	if totalRecorded == 0 {
-		t.Fatalf("J9 fresh prefix %s recorded zero startup/background requests", prefix)
-	}
 	apiProofOf(t).assertion("J9 restart: fresh-prefix bounds")
 	for family, total := range closing.Families {
 		if total.R > recorded[family] || recorded[family] > total.A-total.F {
 			t.Fatalf("J9 fresh-prefix %s bounds %d <= recorder %d <= A-F %d failed", family, total.R, recorded[family], total.A-total.F)
 		}
 	}
-	apiProofOf(t).sEvidence("recorder_requests", "J9 restart: zero-start bounds", recorded)
 	apiProofOf(t).assertion("J9 restart: zero-start bounds")
 	requireLiveAPIBounds(t, listenertest.APIAtStart(closing), closing, recorded)
 	t.Logf("J9 restarted lifetime expected new identity and host range [%.9f,%.9f]; observed lifetime=%v start=%.9f cut=%.9f; recorder=%v",
@@ -3011,6 +3178,8 @@ func joinResetGenerations(wireGenerations []string, hookReturned []listenertest.
 
 func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.JetStream, clientID, clientPrefix, orderedSubject string, minGenerations int, bound time.Duration) {
 	t.Helper()
+	accepted := map[string]uint64{}
+	apiProofOf(t).sEvidence("fixture_accepted_publish", "J10 "+clientID, accepted)
 	apiProofOf(t).assertion("J10 " + clientID + ": ordered consumer started")
 	t.Logf("J10 %s configured real idle heartbeat=%s stated bound=%s minGenerations=%d", clientID, orderedResetIdleHeartbeat, bound, minGenerations)
 	if _, err := adminJS.Publish(testwait.Context(t), orderedSubject, []byte(`{"event_id":"jsapi-ordered-seed"}`)); err != nil {
@@ -3131,9 +3300,7 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 		want["A "+family+" sdk none"] = count
 		totalCallbacks += count
 	}
-	accepted := map[string]uint64{}
 	fixtureWant := maps.Clone(want)
-	apiProofOf(t).sEvidence("fixture_accepted_publish", "J10 "+clientID, accepted)
 	apiProofOf(t).assertion("J10 " + clientID + ": exact delta")
 	reconcileBackground(t, "J10 "+clientID, r.prefixes[0], opening, closing, want, accepted)
 	listenertest.RequireExactAPIDelta(t, "J10 "+clientID+" reconciled wire generations (RequestSent hook-return accounting completion, not native call return)", opening.cut, closing.cut, want)
@@ -3184,7 +3351,9 @@ func (r *liveAPIRig) everyResetRequest(t *testing.T, adminJS jetstream.JetStream
 		}
 		apiProofOf(t).settled()
 	})
-	r.runResetGenerationsCase(t, adminJS, "ordered", r.prefix+"_ordered", "notifications.team.jsapi_ordered", 1, orderedResetBound)
+	t.Run("ordered", func(t *testing.T) {
+		r.runResetGenerationsCase(t, adminJS, "ordered", r.prefix+"_ordered", "notifications.team.jsapi_ordered", 1, orderedResetBound)
+	})
 	t.Run("forced_second_generation", func(t *testing.T) {
 		// Hold first generation longer than one activity interval (2 * 5s = 10s) so a second native
 		// generation subscribes on the wire and parks its create before Close.
@@ -3198,6 +3367,8 @@ func liveAPIListingPages(t *testing.T, binary string) {
 	apiProofOf(t).settled()
 	for _, failure := range []string{"success", "coded", "held"} {
 		t.Run(failure, func(t *testing.T) {
+			accepted := map[string]uint64{"CONSUMER.NAMES": 2}
+			apiProofOf(t).sEvidence("fixture_accepted_publish", "J3 actual migration "+failure, accepted)
 			apiProofOf(t).assertion("J3 actual migration " + failure + ": setup")
 			_, uri := testnats.Start(t)
 			admin := testnats.Connect(t, uri)
@@ -3345,9 +3516,8 @@ func liveAPIListingPages(t *testing.T, binary string) {
 			}
 			apiProofOf(t).assertion("J3 actual migration " + failure + ": exact delta")
 			listenertest.RequireExactAPIDelta(t, "J3 actual migration "+failure, opening, closing, want)
-			apiProofOf(t).sEvidence("fixture_accepted_publish", "J3 actual migration "+failure, map[string]uint64{"CONSUMER.NAMES": 2})
 			apiProofOf(t).assertion("J3 actual migration " + failure + ": S bounds")
-			requireLiveAPIBounds(t, opening, closing, map[string]uint64{"CONSUMER.NAMES": 2})
+			requireLiveAPIBounds(t, opening, closing, accepted)
 			apiProofOf(t).assertion("J3 actual migration " + failure + ": recorder pages")
 			if err := recorder.Flush(ctx); err != nil {
 				t.Fatal(err)

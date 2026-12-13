@@ -1731,14 +1731,31 @@ func TestEveryRemovalInACensusRunWaitsForTheCensusFloor(t *testing.T) {
 	})
 }
 
+// resumeAnswerWorld is a maker world whose reconnects leave the registration answers changed by
+// change, as a listener that answers a resume wrongly, or not at all, would leave them.
+type resumeAnswerWorld struct {
+	*makerWorld
+	change func([]RegistrationTranscript) []RegistrationTranscript
+}
+
+func (w *resumeAnswerWorld) ReconnectSession(ctx context.Context, id string) error {
+	if err := w.makerWorld.ReconnectSession(ctx, id); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.registrations = w.change(w.registrations)
+	return nil
+}
+
 func TestAResumeRegistrationOwesNothingAndKeepsItsListener(t *testing.T) {
 	t.Parallel()
 	setup := func(t *testing.T) (*makerWorld, *EventContext) {
 		w := newMakerWorld()
 		e := w.context()
-		w.session(t, e, "topics", "r0", makerDoneOnly, "notifications.team.squad")
-		w.session(t, e, "owing", "r0", makerDoneOnly)
-		w.session(t, e, "clear", "r1", makerDoneOnly)
+		w.session(t, e, "topics", "r0", makerDoneOnly, "notifications.load.topic.0", "notifications.load.topic.1")
+		w.session(t, e, "owing", "r0", makerDoneOnly, "notifications.load.topic.0", "notifications.load.topic.1")
+		w.session(t, e, "clear", "r1", makerDoneOnly, "notifications.load.topic.0", "notifications.load.topic.1")
 		w.deliver("topics", bus.RelayReplyDone)
 		w.deliver("owing", bus.RelayReplyDone)
 		w.deliver("owing", "")
@@ -1746,39 +1763,134 @@ func TestAResumeRegistrationOwesNothingAndKeepsItsListener(t *testing.T) {
 		w.deliver("clear", bus.RelayReplyDone)
 		return w, e
 	}
-	t.Run("a session that owes nothing registers again with its own listener and its last done", func(t *testing.T) {
+	t.Run("twenty fresh direct-only sessions resume where the topic-following population is relayed", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			w, e := setup(t)
-			record, err := runMakerEvent(e, "resume_session", map[string]any{"sessions": 1})
+			record, err := runMakerEvent(e, "resume_session", map[string]any{"sessions": 20})
 			if err != nil {
 				t.Fatal(err)
 			}
 			resumed := makerField[[]resumedSession](t, record, "resumed")
-			if len(resumed) != 1 || resumed[0].SessionID != "clear" || resumed[0].Listener != "r1" || resumed[0].Resume.Seq != 5 || resumed[0].Registration.ListenerInstance != "r1" {
-				t.Fatalf("resumed %+v, want clear at r1 from its last done", resumed)
+			if len(resumed) != 20 || len(e.SessionSpecs) != 23 {
+				t.Fatalf("resumed %d sessions with %d run specs, want 20 fresh sessions beside the original 3", len(resumed), len(e.SessionSpecs))
 			}
-			makerBefore(t, w, "disconnect clear", "register move clear r1 resume=5")
-			for _, refused := range []string{"disconnect topics", "disconnect owing"} {
-				if slices.Contains(w.acted(), refused) {
-					t.Fatalf("a refused session was resumed:\n%s", strings.Join(w.acted(), "\n"))
+			for i, r := range resumed {
+				listener := []string{"r0", "r1"}[i%2]
+				seq := uint64(i + 6)
+				if slices.Contains([]string{"topics", "owing", "clear"}, r.SessionID) || r.Listener != listener || r.Resume != (ResumePoint{StreamID: "stream-1", Seq: seq}) {
+					t.Fatalf("resumed %+v, want a fresh session at %s from stream-1 %d", r, listener, seq)
+				}
+				spec := e.SessionSpecs[i+3]
+				if spec.ID != r.SessionID || spec.Listener != listener || len(spec.Topics) != 0 || spec.Policy != makerDoneOnly {
+					t.Fatalf("the run's resume target is not direct-only and answering done at %s: %+v", listener, spec)
+				}
+				answer := r.Registration
+				if answer.Status != 200 || answer.ListenerInstance != listener || answer.ResumeStreamID != "stream-1" || answer.ResumeSeq != seq || len(answer.Topics) != 0 {
+					t.Fatalf("the registration does not carry the fresh session's last done to its own listener: %+v", answer)
+				}
+				frames := slices.DeleteFunc(w.Transcripts(), func(f FrameTranscript) bool { return f.SessionID != r.SessionID })
+				if len(frames) != 1 || frames[0].StreamSeq != seq || frames[0].AnswerWord != bus.RelayReplyDone || frames[0].AnswerErr != "" {
+					t.Fatalf("the resume target has no single completed message at %d: %+v", seq, frames)
+				}
+				makerBefore(t, w, "register start "+r.SessionID, "store "+r.SessionID)
+				makerBefore(t, w, "store "+r.SessionID, "disconnect "+r.SessionID)
+				makerBefore(t, w, "disconnect "+r.SessionID, fmt.Sprintf("register move %s %s resume=%d", r.SessionID, listener, seq))
+				if !w.consumers[r.SessionID] {
+					t.Fatalf("the resumed session %s lost its consumer", r.SessionID)
 				}
 			}
-			refused := makerField[[]refusedSession](t, record, "refused")
-			if len(refused) != 2 || refused[0].SessionID != "topics" || refused[1].SessionID != "owing" {
-				t.Fatalf("refused %+v, want the topic subscriber and the session that owes a frame", refused)
+			for _, id := range []string{"topics", "owing", "clear"} {
+				if _, disconnected := w.callAt("disconnect " + id); disconnected {
+					t.Fatalf("the population session %s was reconnected", id)
+				}
+			}
+			if got := evidenceRegistrations(record, "registration_transcripts"); len(got) != 40 || len(ownSessions(record)) != 20 {
+				t.Fatalf("the event's evidence holds %d registrations of %d sessions, want both registrations of all 20 targets", len(got), len(ownSessions(record)))
+			}
+			if refused := makerField[[]refusedSession](t, record, "refused"); len(refused) != 0 {
+				t.Fatalf("fresh sessions were refused: %+v", refused)
+			}
+			if _, deleted := w.callAt("delete-consumer"); deleted {
+				t.Fatal("resuming deleted a consumer")
 			}
 			requireFaultRecordSchema(t, "resume_session_event", record)
 		})
 	})
-	t.Run("too few sessions that owe nothing fail the step", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			_, e := setup(t)
-			record, err := runMakerEvent(e, "resume_session", map[string]any{"sessions": 2})
-			makerFailed(t, record, err, "owe nothing")
+	for _, row := range []struct {
+		name  string
+		knob  func(w *makerWorld)
+		wants string
+	}{
+		{"no completed frame by the settle bound", func(w *makerWorld) { w.targetWords = []string{} }, "did not answer"},
+		{"an unanswered frame before the last done", func(w *makerWorld) { w.targetWords = []string{"", bus.RelayReplyDone} }, "not answered done"},
+		{"a frame not completed after the last done", func(w *makerWorld) { w.targetWords = []string{bus.RelayReplyDone, bus.RelayReplyReceived} }, "not answered done"},
+		{"a stored message after the last receipt", func(w *makerWorld) { w.targetStray = true }, "after its last receipt"},
+	} {
+		t.Run(row.name+" leaves too few eligible sessions and fails without reconnecting", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				w, e := setup(t)
+				row.knob(w)
+				record, err := runMakerEvent(e, "resume_session", map[string]any{"sessions": 2})
+				makerFailed(t, record, err, row.wants)
+				if got := makerField[[]resumedSession](t, record, "resumed"); len(got) != 0 {
+					t.Fatalf("resumed ineligible sessions: %+v", got)
+				}
+				refused := makerField[[]refusedSession](t, record, "refused")
+				if len(refused) != 1 || !strings.Contains(refused[0].Reason, row.wants) {
+					t.Fatalf("the failed target is absent from the refusal record: %+v", refused)
+				}
+				if _, reconnected := w.callAt("disconnect"); reconnected {
+					t.Fatal("a session was reconnected before it owed nothing")
+				}
+				if elapsed := time.Since(w.began); elapsed > e.SettleBound {
+					t.Fatalf("the receipt wait took %s, beyond the settle bound %s", elapsed, e.SettleBound)
+				}
+				requireFaultRecordSchema(t, "resume_session_event", record)
+			})
 		})
-	})
+	}
+	for _, row := range []struct {
+		name   string
+		change func([]RegistrationTranscript) []RegistrationTranscript
+		wants  string
+	}{
+		{"no registration answer", func(answers []RegistrationTranscript) []RegistrationTranscript {
+			return answers[:len(answers)-1]
+		}, "no registration answer"},
+		{"an answer from another listener", func(answers []RegistrationTranscript) []RegistrationTranscript {
+			answers[len(answers)-1].ListenerInstance = "r2"
+			return answers
+		}, "no registration answer"},
+		{"a refused registration", func(answers []RegistrationTranscript) []RegistrationTranscript {
+			answers[len(answers)-1].Status = 503
+			return answers
+		}, "answered 503"},
+		{"a registration error", func(answers []RegistrationTranscript) []RegistrationTranscript {
+			answers[len(answers)-1].Err = "registration failed"
+			return answers
+		}, "registration failed"},
+		{"a wrong resume stream", func(answers []RegistrationTranscript) []RegistrationTranscript {
+			answers[len(answers)-1].ResumeStreamID = "another-stream"
+			return answers
+		}, "not its last done"},
+		{"a wrong resume sequence", func(answers []RegistrationTranscript) []RegistrationTranscript {
+			answers[len(answers)-1].ResumeSeq++
+			return answers
+		}, "not its last done"},
+	} {
+		t.Run(row.name+" fails the step", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				w, e := setup(t)
+				e.Sessions = &resumeAnswerWorld{makerWorld: w, change: row.change}
+				record, err := runMakerEvent(e, "resume_session", map[string]any{"sessions": 1})
+				makerFailed(t, record, err, row.wants)
+				requireFaultRecordSchema(t, "resume_session_event", record)
+			})
+		})
+	}
 }
 
 // plantWorld is a world whose three replicas each relay one ordinary session, with r0 of m0 the

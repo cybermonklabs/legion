@@ -298,6 +298,7 @@ func apiProofArtifactsClause(ctx context.Context, p *apiProofRecord, end *EndRec
 		var l struct {
 			Record              string `json:"record"`
 			Case                string `json:"case"`
+			Source              string `json:"source"`
 			Program             string `json:"program"`
 			Build               string `json:"build"`
 			SHA256              string `json:"sha256"`
@@ -312,7 +313,9 @@ func apiProofArtifactsClause(ctx context.Context, p *apiProofRecord, end *EndRec
 				binaries[l.Program+"/"+l.Build] = true
 			}
 		case "s_evidence":
-			evidence[l.Case] = true
+			if l.Source == "fixture_accepted_publish" || l.Source == "recorder_requests" {
+				evidence[l.Case] = true
+			}
 		}
 	}
 	for _, b := range []string{"listener/" + apiProofListenerBuild, "dispatch/normal", "listener/counts_off"} {
@@ -329,6 +332,43 @@ func apiProofArtifactsClause(ctx context.Context, p *apiProofRecord, end *EndRec
 		return clause(id, ClauseFail, "%s", joinIssues(issues))
 	}
 	return clause(id, ClausePass, "the export is stored whole with its binaries and the S evidence of every case")
+}
+
+// apiProofAcceptsControlExit admits only the nonzero exit that the API executor's source-control
+// matcher proved. It does not relabel the child or bypass any clause, artifact or finalizer.
+func apiProofAcceptsControlExit(end *EndRecord, expected []string) bool {
+	x := &end.Execution
+	if x.Executor != ExecutorAPIAccounting || x.ExternalTest == nil || x.ExternalTest.Mode != apiProofModeSource ||
+		end.Status != StatusComplete || len(end.Failures) != 0 || !slices.Equal(expected, []string{apiClauseNativeExact}) {
+		return false
+	}
+	if x.Exit == nil || x.Exit.Code == nil || *x.Exit.Code == 0 || x.Exit.Signal != nil || x.Exit.TimedOut ||
+		len(x.MissingArtifacts) != 0 || len(x.Artifacts) == 0 || len(x.Artifacts) != len(x.ExternalTest.ExpectedArtifacts) {
+		return false
+	}
+	for _, f := range end.Finalizers {
+		if f.Verdict != VerdictPass {
+			return false
+		}
+	}
+	plan, err := apiProofPlanOf(apiProofRunView{Checks: end.Run.Checks, Knobs: end.Run.Knobs, ExpectFail: end.Run.ExpectFail,
+		MustPass: end.Run.MustPass, Argv: x.ExternalTest.Argv, Env: x.ExternalTest.Env, Artifacts: x.ExternalTest.ExpectedArtifacts, Mode: x.ExternalTest.Mode})
+	if err != nil || plan == nil {
+		return false
+	}
+	p := readAPIAccountingRun(end).proof
+	if p == nil || p.Mode != apiProofModeSource || p.Control == nil || p.Original == nil || p.Original.Verdict != VerdictPass {
+		return false
+	}
+	c := p.Control
+	if c.apiProofControlPlan != *plan || c.Verdict != VerdictPass || !c.Matched || !c.OriginalPassed || !c.TargetExecuted || !c.TargetFailed ||
+		apiProofEvidenceMissing(p.Native) != "" || *p.Native.Exit.Code != *x.Exit.Code {
+		return false
+	}
+	target, ok := p.Native.caseOf(c.StepCase)
+	return ok && target.executed() && target.Go == "fail" && slices.ContainsFunc(p.Native.Failures, func(f apiProofFailure) bool {
+		return f.Case == c.StepCase && f.Assertion == c.Step
+	})
 }
 
 // apiProofListenerBuild is the build of the listener the native test observes.
@@ -412,6 +452,7 @@ func readSourceProof(rec *ComparisonRecord) ClauseVerdict {
 
 func init() {
 	RegisterCheckClausesJudge(apiProofCheck, SideB, judgeAPIAccounting)
+	RegisterControlExit(ExecutorAPIAccounting, apiProofAcceptsControlExit)
 	RegisterEvidenceClassRule(ClassOwnHeadJSourceProof, apiRowRule("api_proof.go", func(row APIRowEvidence) (RowVerdict, string) {
 		return row.Proof.verdict()
 	}))

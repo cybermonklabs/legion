@@ -510,8 +510,8 @@ func (a *apiAssembly) identity(name string, g ProgramLifetime, d apiDenialEviden
 	return id
 }
 
-// connections are each connection of g's NATS user the /connz reads list, once each, on the server
-// generation whose process the read names.
+// connections are each connection a user of g holds in the checked lifetime map, once each, on
+// the server generation whose process the read names.
 func (a *apiAssembly) connections(name string, g ProgramLifetime, d apiDenialEvidence) []APIConnection {
 	out := []APIConnection{}
 	type key struct {
@@ -522,7 +522,8 @@ func (a *apiAssembly) connections(name string, g ProgramLifetime, d apiDenialEvi
 	for _, read := range a.in.Connz {
 		for _, c := range read.Connections {
 			k := key{read.ServerID, c.CID}
-			if c.AuthorizedUser != g.NATSUser || seen[k] {
+			owner, held := a.in.Lifetimes.byUser[c.AuthorizedUser]
+			if !held || owner.generation < 0 || a.in.Lifetimes.generations[owner.generation].InstanceID != g.InstanceID || seen[k] {
 				continue
 			}
 			seen[k] = true

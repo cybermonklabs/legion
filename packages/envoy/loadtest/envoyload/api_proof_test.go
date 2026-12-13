@@ -167,7 +167,15 @@ func apiProofEnd(t *testing.T, rec apiProofRecord, head string, lines []map[stri
 		m["run"].(jobj)["must_pass"] = false
 		m["run"].(jobj)["knobs"] = jobj{knobAPIProofControl: rec.Control.File, knobAPIProofCase: rec.Control.OwningCase, knobAPIProofStep: rec.Control.Step}
 	}
-	m["execution"] = judgeExternal(0, jlist(apiProofExportDir+"/"+apiProofStream), ext)
+	code := 0
+	if rec.Native.Exit != nil && rec.Native.Exit.Code != nil {
+		code = *rec.Native.Exit.Code
+	}
+	execution := judgeExternal(code, jlist(apiProofArtifacts(rec.Mode)...), ext)
+	execution["executor"] = ExecutorAPIAccounting
+	descriptor := execution["external_test"].(jobj)
+	descriptor["argv"], descriptor["env"], descriptor["mode"] = apiProofArgv, apiProofEnv, rec.Mode
+	m["execution"] = execution
 	m["finalizers"] = []any{jobj{"name": apiProofFinalizerName, "observer": ExecutorAPIAccounting, "verdict": rec.Verdict, "record": record}}
 	if change != nil {
 		change(m)
@@ -341,7 +349,7 @@ func TestAPIProofRejectsAnUnmatchedControlFailure(t *testing.T) {
 				out[i] = c
 			}
 		}
-		return out, apiProofOutput(t, map[string]string{caseTest[stepCase]: "FAIL"}), true
+		return out, apiProofOutput(t, map[string]string{apiProofTest: "FAIL", caseTest[stepCase]: "FAIL"}), true
 	}
 	ids := slices.Sorted(maps.Keys(apiProofControls))
 	sources := 0
@@ -362,11 +370,11 @@ func TestAPIProofRejectsAnUnmatchedControlFailure(t *testing.T) {
 			}
 		}
 		plan := apiProofControlPlan{ID: id, Kind: "source", File: file, OwningCase: apiProofControls[id], Step: step, ExpectedClause: apiClauseNativeExact}
-		judge := func(name string, first, patched apiProofRunResult) JudgeReport {
+		judge := func(first, patched apiProofRunResult, exported []map[string]any) JudgeReport {
 			match := matchAPIProofSourceControl(plan, first, patched)
 			rec := apiProofRecord{Schema: 1, Mode: apiProofModeSource, SourceCommit: testHarnessCommit, Native: patched, Original: &first, Control: &match,
 				Problems: []string{}, Verdict: match.Verdict}
-			end, store := apiProofEnd(t, rec, testHarnessCommit, lines, nil)
+			end, store := apiProofEnd(t, rec, testHarnessCommit, exported, nil)
 			report, _ := apiAccountingReport(t, end, store)
 			return report
 		}
@@ -376,7 +384,7 @@ func TestAPIProofRejectsAnUnmatchedControlFailure(t *testing.T) {
 			continue
 		}
 		patched := apiProofRun(t, failing, output, 1)
-		if r := judge("matched", original, patched); !r.Passed {
+		if r := judge(original, patched, failing); !r.Passed {
 			t.Errorf("%s: the matched control reads %s (%s), want a pass with its one expected failure", id, r.Status, r.Error)
 		}
 		compile := judgeAPIProofRun(apiProofEvidence{exit: &ChildExit{Code: new(2)}, output: []byte("# github.com/sjawhar/envoy/internal/bus\nsyntax error\nFAIL\n"), dir: t.TempDir()}, testHarnessCommit)
@@ -388,17 +396,170 @@ func TestAPIProofRejectsAnUnmatchedControlFailure(t *testing.T) {
 		for _, row := range []struct {
 			name           string
 			first, patched apiProofRunResult
+			exported       []map[string]any
 		}{
-			{"a compile failure with no export", original, compile},
-			{"an unrelated assertion's failure", original, apiProofRun(t, unrelatedLines, unrelatedOutput, 1)},
-			{"a failed unmodified run", patched, patched},
+			{"a compile failure with no export", original, compile, nil},
+			{"an unrelated assertion's failure", original, apiProofRun(t, unrelatedLines, unrelatedOutput, 1), unrelatedLines},
+			{"a failed unmodified run", patched, patched, failing},
 		} {
-			if r := judge(row.name, row.first, row.patched); r.Passed {
+			if r := judge(row.first, row.patched, row.exported); r.Passed {
 				t.Errorf("%s: %s passes the control", id, row.name)
 			}
 		}
 	}
 	if sources != 28 {
 		t.Errorf("judged %d source controls, want the 28 of the thirty that are not saved-input copies", sources)
+	}
+}
+
+func TestAPIProofKeepsAnAbortedWindowsOwnExport(t *testing.T) {
+	t.Parallel()
+	lines := apiProofLines(t)
+	original := apiProofRun(t, lines, apiProofOutput(t, nil), 0)
+	const step = "J8 late raw refusal: exact delta"
+	const test = apiProofTest + "/J8/late_raw_refusal"
+	var scripted map[string]any
+	for _, line := range lines {
+		if line["record"] == "s_evidence" && line["test"] == test {
+			scripted = line
+		}
+	}
+	if scripted == nil || scripted["source"] != "fixture_accepted_publish" {
+		t.Fatal("the capture has no J8 scripted fixture S input")
+	}
+	for _, row := range []struct {
+		name     string
+		before   bool
+		source   string
+		artifact ClauseStatus
+	}{
+		{"the scripted input survives a fatal inside its window", true, "fixture_accepted_publish", ClausePass},
+		{"a fatal before the old S sink discards that record", false, "fixture_accepted_publish", ClauseFail},
+		{"an undeclared source is not S evidence", true, "unknown", ClauseFail},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var exported []map[string]any
+			aborted := false
+			for _, line := range lines {
+				if line["test"] != test {
+					exported = append(exported, line)
+					continue
+				}
+				if line["record"] == "case_finished" {
+					finished := maps.Clone(line)
+					finished["verdict"] = "failed"
+					exported = append(exported, finished)
+					continue
+				}
+				if aborted {
+					if line["record"] == "recorder" {
+						exported = append(exported, line)
+					}
+					continue
+				}
+				if line["record"] == "s_evidence" && row.before {
+					continue
+				}
+				if line["record"] == "assertion" && line["id"] == step {
+					failed := maps.Clone(line)
+					failed["result"] = "failed"
+					exported = append(exported, failed)
+					aborted = true
+					continue
+				}
+				exported = append(exported, line)
+				if line["record"] == "case_started" && row.before {
+					input := maps.Clone(scripted)
+					input["source"] = row.source
+					exported = append(exported, input)
+				}
+			}
+			if !aborted {
+				t.Fatal("the export held no exact-delta assertion to abort")
+			}
+			patched := apiProofRun(t, exported, apiProofOutput(t, map[string]string{apiProofTest: "FAIL", "J8/late_raw_refusal": "FAIL"}), 1)
+			plan := apiProofControlPlan{ID: "drop-late-refusal", Kind: "source", File: "controls/api-proof-drop-late-refusal.patch",
+				OwningCase: "J8", Step: step, ExpectedClause: apiClauseNativeExact}
+			matched := matchAPIProofSourceControl(plan, original, patched)
+			rec := apiProofRecord{Schema: 1, Mode: apiProofModeSource, SourceCommit: testHarnessCommit, Native: patched, Original: &original,
+				Control: &matched, Verdict: matched.Verdict, Problems: []string{}}
+			end, store := apiProofEnd(t, rec, testHarnessCommit, exported, nil)
+			report, clauses := apiAccountingReport(t, end, store)
+			j8, _ := patched.caseOf("J8")
+			if j8.Verdict != "failed" || j8.Go != "fail" || len(j8.Failed) != 1 || j8.Failed[0].Assertion != step ||
+				clauses[apiClauseNativeExact].Status != ClauseFail || clauses["api-accounting.artifacts"].Status != row.artifact ||
+				report.Passed != (row.artifact == ClausePass) {
+				t.Fatalf("J8 %+v; report %+v: a scripted input never completes an aborted window", j8, report)
+			}
+			for _, line := range exported {
+				if line["test"] == test && (line["record"] == "s_evidence" || line["record"] == "assertion" || line["record"] == "case_finished") {
+					data, _ := json.Marshal(line)
+					t.Logf("%s", data)
+				}
+			}
+		})
+	}
+}
+
+func TestTheJudgeKeepsAMatchedNativeControlsFailingExit(t *testing.T) {
+	t.Parallel()
+	lines := apiProofLines(t)
+	original := apiProofRun(t, lines, apiProofOutput(t, nil), 0)
+	failing := slices.Clone(lines)
+	const step = "J6 no requests-in-flight series"
+	for i, line := range failing {
+		switch {
+		case line["record"] == "assertion" && line["id"] == step:
+			failing[i] = maps.Clone(line)
+			failing[i]["result"] = "failed"
+		case line["record"] == "case_finished" && line["case"] == "J6":
+			failing[i] = maps.Clone(line)
+			failing[i]["verdict"] = "failed"
+		}
+	}
+	patched := apiProofRun(t, failing, apiProofOutput(t, map[string]string{apiProofTest: "FAIL", "J6/unclear_ends": "FAIL"}), 1)
+	plan := apiProofControlPlan{ID: "balance-as-inflight", Kind: "source", File: "controls/api-proof-balance-as-inflight.patch",
+		OwningCase: "J6", Step: step, ExpectedClause: apiClauseNativeExact}
+	for _, row := range []struct {
+		name   string
+		proof  func(*apiProofRecord)
+		end    func(*EndRecord)
+		passed bool
+	}{
+		{"the matched native control", nil, nil, true},
+		{"an unmatched failing child", func(p *apiProofRecord) { p.Control.Matched, p.Control.Verdict = false, VerdictFail }, nil, false},
+		{"an incomplete export", func(p *apiProofRecord) { p.Native.Export.Complete = false }, nil, false},
+		{"a normal command with a failing exit", nil, func(e *EndRecord) { e.Execution.ExternalTest.Mode = apiProofModeNormal }, false},
+		{"an unregistered external control", nil, func(e *EndRecord) { e.Execution.Executor = ExecutorExternalTest }, false},
+		{"a different child exit", nil, func(e *EndRecord) { e.Execution.Exit.Code = new(2) }, false},
+		{"a timed-out child", nil, func(e *EndRecord) { e.Execution.Exit.TimedOut = true }, false},
+		{"a missing artifact", nil, func(e *EndRecord) { e.Execution.Artifacts = e.Execution.Artifacts[:1] }, false},
+		{"another execution failure", nil, func(e *EndRecord) {
+			e.Failures = append(e.Failures, FailureRecord{Kind: "execution", Detail: "capture failed"})
+		}, false},
+		{"another failed finalizer", nil, func(e *EndRecord) {
+			e.Finalizers = append(e.Finalizers, FinalizerResult{Name: "another", Observer: "core", Verdict: VerdictFail})
+		}, false},
+		{"an incomplete attempt", nil, func(e *EndRecord) { e.Status = StatusIncomplete }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			matched := matchAPIProofSourceControl(plan, original, patched)
+			proof := apiProofRecord{Schema: 1, Mode: apiProofModeSource, SourceCommit: testHarnessCommit, Native: patched, Original: &original,
+				Control: &matched, Verdict: VerdictPass, Problems: []string{}}
+			if row.proof != nil {
+				row.proof(&proof)
+			}
+			end, store := apiProofEnd(t, proof, testHarnessCommit, failing, nil)
+			if row.end != nil {
+				row.end(end)
+			}
+			report, _ := apiAccountingReport(t, end, store)
+			if report.Passed != row.passed {
+				t.Fatalf("passed %t (%s), want %t: %s", report.Passed, report.Status, row.passed, report.Error)
+			}
+			if end.Succeeded() || *end.Execution.Exit.Code == 0 {
+				t.Fatal("the control's real failing child was relabelled a successful execution")
+			}
+		})
 	}
 }

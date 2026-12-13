@@ -757,6 +757,10 @@ func (c *runCheck) expectations(rf *RunFile) {
 // sideAKnobs are the knobs of README "Knobs", each with the check of its value. A knob of another
 // side is that side's run rule's to check.
 var sideAKnobs = map[string]func(any) error{
+	sessionPluginsKnob: func(v any) error {
+		_, err := sessionPlugins(v)
+		return err
+	},
 	"reads_skew":           durationKnob,
 	"reads_response_delay": durationKnob,
 	"audit_pending_limit":  countKnob,
@@ -973,12 +977,22 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 			if g.Address != "" && !loopbackAddress(g.Address) {
 				c.add("%s: address %q is not a loopback host and port", gw, g.Address)
 			}
+			for prefix, owner := range prefixes {
+				if prefix != g.InboxPrefix && inboxPrefixesOverlap(prefix, g.InboxPrefix) {
+					c.add("%s: inbox_prefix %q overlaps inbox_prefix %q of %s", gw, g.InboxPrefix, prefix, owner)
+				}
+			}
 			c.ownIdentity(prefixes, "inbox_prefix", g.InboxPrefix, gw)
 			if observerInbox(g.InboxPrefix) {
 				c.add("%s: inbox_prefix %q lies inside the harness observer's own, %s", gw, g.InboxPrefix, observerInboxPrefix)
 			}
 			if operationInbox(g.InboxPrefix) {
 				c.add("%s: inbox_prefix %q lies inside the operation clients' own, %s", gw, g.InboxPrefix, operationInboxPrefix)
+			}
+			for _, prefix := range []string{harnessAdminInboxPrefix, harnessCensusInboxPrefix} {
+				if inboxPrefixesOverlap(g.InboxPrefix, prefix) {
+					c.add("%s: inbox_prefix %q overlaps the harness inbox %q", gw, g.InboxPrefix, prefix)
+				}
 			}
 			c.ownIdentity(users, "nats_user", g.NATSUser, gw)
 		}
