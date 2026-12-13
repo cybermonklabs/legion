@@ -1759,14 +1759,14 @@ input is a red row and never a skipped one. Their project retries no row
 The target lists each selection with `--list` before it executes that selection.
 
 What selects the job: its target's data, :e2e_data and
-//packages/envoy:dispatch_e2e_verified_github_go_srcs, which holds the sources of the listener
-and of cmd/dispatch's go_test target (its test files, iap_fixture_entry_test.go among them, and
-every package they import). Only this target names that go_srcs, so a change to cmd/listener
-or cmd/dispatch's tests selects verified-github without running the shard, alone,
-multiprocess, embedder or visual legs. On a run that selects verified-github alone, merge
-skips (neither shard nor alone ran) and posts no early ci-ok, and `.github/workflows/ci.yaml#ci-ok`
-still posts the verdict over dispatch-browser's result at the end of the run. Its traces upload
-on a failure as the two-process job's do ([why](#multiprocess-traces)).
+//packages/envoy:dispatch_e2e_verified_github_go_srcs, which holds the sources of the listener,
+of fixturebuckets and of cmd/dispatch's go_test target (its test files, iap_fixture_entry_test.go
+among them, and every package they import). Only this target names that go_srcs, so a change to
+cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests selects verified-github
+without running the shard, alone, multiprocess, embedder or visual legs. On a run that selects
+verified-github alone, merge skips (neither shard nor alone ran) and posts no early ci-ok, and
+`.github/workflows/ci.yaml#ci-ok` still posts the verdict over dispatch-browser's result at the end
+of the run. Its traces upload on a failure as the two-process job's do ([why](#multiprocess-traces)).
 
 ## Verified GitHub budget
 

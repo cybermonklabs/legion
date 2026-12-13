@@ -399,7 +399,8 @@ step_test(
 # The verified GitHub job (the full lane): UI and ACCOUNT in the two-process OIDC profile, then
 # CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's
 # JetStream and the Postgres notification relay. Its steps pass the prebuilt server, issuer, natsd,
-# webhook listener and test-only IAP server through --test_env; its data adds their Go sources.
+# webhook listener with its fixturebuckets, and test-only IAP server through --test_env; its data
+# adds their Go sources.
 # Each run starts its own stack, runs Chromium with one worker and retries no row.
 step_test(
     name = "e2e_verified_github",

@@ -1173,10 +1173,11 @@ go_srcs(
 )
 
 # What dispatch-browser.yaml's verified-github job builds beside :dispatch_e2e_binaries' commands:
-# the webhook listener, and cmd/dispatch's test binary (`go test -c`), whose test-only entry is
-# the signed-IAP server. Its go_test target holds the package's test files and every package they
-# import; only //packages/dispatch:e2e_verified_github names it, so a change to those files
-# selects verified-github alone and not the other browser legs.
+# the webhook listener, the fixturebuckets that e2e/run-github-listener.sh provisions the listener's
+# bus with, and cmd/dispatch's test binary (`go test -c`), whose test-only entry is the signed-IAP
+# server. Its go_test target holds the package's test files and every package they import; only
+# //packages/dispatch:e2e_verified_github names it, so a change to those files selects
+# verified-github alone and not the other browser legs.
 # keep
 go_srcs(
     name = "dispatch_e2e_verified_github_go_srcs",
@@ -1185,6 +1186,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch:dispatch_test",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
     ],
 )
 
