@@ -387,6 +387,7 @@ class Shape(unittest.TestCase):
             self.assertTrue(writer.get("continue-on-error"), job)
             self.assertEqual(writer.get("timeout-minutes"), 10, job)
             self.assertTrue(runs(writer, Evaluator({}, failure=True), job))
+            self.assertFalse(runs(writer, Evaluator({}, cancelled=True), job), job)
             validate = steps[names.index("Validate this leg's selection")]
             self.assertEqual(validate.get("env", {}).get("CI_LEG_CHECK_RUN_ID"), "${{ job.check_run_id }}", job)
             for step_name, artifact, path in (
@@ -402,6 +403,7 @@ class Shape(unittest.TestCase):
                 self.assertLess(index, len(steps) - 1, job)
                 self.assertTrue(upload.get("continue-on-error"), job)
                 self.assertTrue(runs(upload, Evaluator({}, failure=True), job))
+                self.assertFalse(runs(upload, Evaluator({}, cancelled=True), job), job)
                 self.assertTrue(upload.get("uses", "").startswith("actions/upload-artifact@"), job)
                 self.assertEqual(upload.get("with", {}).get("name"), artifact, job)
                 self.assertEqual(upload.get("with", {}).get("path"), path, job)
