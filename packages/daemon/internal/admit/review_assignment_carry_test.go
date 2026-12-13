@@ -21,8 +21,10 @@ import (
 // tree's reviewer, whose architect never assigned it, reads none. The control carries a child with
 // no assignment, which reads none either, so the case's answer comes from the assignment.
 func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
+	t.Parallel()
 	for _, withAssignment := range []bool{false, true} {
 		t.Run(map[bool]string{false: "control: no assignment", true: "an assignment of the old tree"}[withAssignment], func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
