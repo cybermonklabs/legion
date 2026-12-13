@@ -385,8 +385,12 @@ type Claim struct {
 	// revoked and cleared wherever the process is let go (letGo), so a record for another
 	// incarnation is never acted on.
 	Enrollment *Enrollment
-	State      ClaimState
-	Budgets    Budgets
+	// PodSessionRegistered is the incarnation whose pod-session registration the broker last
+	// took. It survives enrollment clearing and process replacement: a different incarnation
+	// must bind its own key before it can trade, even when the previous process enrolled.
+	PodSessionRegistered string
+	State                ClaimState
+	Budgets              Budgets
 	// LaunchFailureTimes is when each launch failure the launch budget counted (chargeLaunch)
 	// within the last launchFailureWindow was charged, oldest first, and at most
 	// launch_failure_limit of them: the window a claim's launches are held to. A claim whose
@@ -856,7 +860,8 @@ type Claim struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row, and 0
 	// for a claim whose last turn ended with none. A refused turn a prompt ran is counted from that
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
-	// its report (unpromptedTurnEnded), in the one run; a clean prompt result and a clean report,
+	// its report (unpromptedTurnEnded), in the one run, unless the clean report of a later turn
+	// arrived before that report (cleanTurnAfter); a clean prompt result and a clean report,
 	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
@@ -1543,14 +1548,17 @@ type Deps struct {
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
 	// PhaseHolds says whether d, a delivery queued for c, is still the work of c's issue: the
-	// workflow enqueues a task for the phase, run and entry its issue was in, and the outbox refuses
-	// to start a role for a phase or an entry the issue has left (daemon/outbox.go), so a delivery
-	// queued before the phase, the run or the entry moved on is that same staleness one step later
-	// and is dropped rather than sent. The same answer judges a start's work before the claim is
-	// brought back for it (StartWork), as a delivery of that phase and run. It is asked only about a
-	// delivery or a start that names a phase; a task an operator delivered by hand names none and is
-	// never put to it, which the machine decides rather than this answer. d's generation is 0 for a
-	// task of no run, and its entry 0 for a task of no entry. nil holds every delivery.
+	// workflow enqueues a task for the phase, run and entry its issue was in, and at the phase step,
+	// which every role a deployment defines runs as, for the step of c's role, and the outbox refuses
+	// to start a role for a phase, a step or an entry the issue has left (daemon/outbox.go), so a
+	// delivery queued before the phase, the step, the run or the entry moved on is that same
+	// staleness one step later and is dropped rather than sent. The same answer judges a start's work
+	// before the claim is brought back for it (StartWork), as a delivery of that phase and run. A
+	// start that brings a role back and hands it nothing marks its delivery (BringsBack), and the
+	// answer then holds it to its phase and run alone (record.BroughtBackHolds). It is asked only
+	// about a delivery or a start that names a phase; a task an operator delivered by hand names none
+	// and is never put to it, which the machine decides rather than this answer. d's generation is 0
+	// for a task of no run, and its entry 0 for a task of no entry. nil holds every delivery.
 	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
@@ -1691,11 +1699,26 @@ type Deps struct {
 	// topic (internal/daemon's openPodUpdate), and the replacement brings it up on a new image
 	// (internal/daemon's refreshStalePlugins).
 	NoPluginInstall func(c Claim) bool
+	// PaneDataDirs are the directories under which c's own agent keeps the data of the harness
+	// it runs, where the deployment runs its agents as a Unix user of their own: that user's
+	// HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code claim, that
+	// claim's own Claude Code directory and no other claim's. The daemon reads them from the
+	// runtime that launched the claim and the backend its role runs on
+	// (runtime.PaneDataDirsNamer, internal/daemon's paneDataDirs). A registration whose session
+	// file stands under none of them, and one that names no session file at all, is refused
+	// (checkSessionNames): the file a claim records is the path its own agent registered, and
+	// under such a user that agent is that user, so a file anywhere else is one the agent named
+	// and did not write.
+	//
+	// It answers no directory, and nil asks nothing, where the deployment runs its agents as
+	// the daemon's own user or in pods of their own: nothing of a registration is refused here
+	// then, and a claim may record a session file wherever its harness wrote one.
+	PaneDataDirs func(c Claim) []string
 	// TaskConfirmed is told of each claim whose pending delivery a turn has just confirmed: the
-	// agent took the work the daemon gave it. The workflow decides what a root still owes its
-	// architect from that (admission's ReconcileAwaiting), so without it a root whose wait was
-	// held by an untaken task would wait for the next tick. Nil tells no one. It is called inside
-	// the machine's decision, so it returns at once.
+	// agent took the work the daemon gave it. Admission owes a pass on that, and the owed pass
+	// decides what a root still owes its architect (admission's ReconcileAwaiting) within one
+	// rest, so without it a root whose wait was held by an untaken task would wait for the next
+	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
 	// StartAtRefused is told of each task whose start of the working copy at its issue's branch the
 	// shim refused (Delivery.StartAt, runtime.ErrStartAtRefused), with the shim's words: the daemon
@@ -2682,6 +2705,9 @@ type Machine struct {
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond
+	// registrationEvents counts Taken callbacks before they post their event. The keeper cannot
+	// take mu: a decision may hold it while waiting for the keeper's write to finish.
+	registrationEvents atomic.Int64
 	// view is the claim View reports: published under mu as every locked section that can change
 	// the claim ends (unlock) and at every write of the claim (persist), and read without mu, so a
 	// reader never waits on a decision in flight. It carries the place of the wake the pacing holds
@@ -4198,12 +4224,16 @@ func (m *Machine) endTurn() {
 	m.turnsDelivery = ""
 }
 
-// Wait blocks until every send the machine started has had its outcome handled — what a daemon
-// waits for before closing the store the outcome is written to.
+// Wait blocks until every send and registration event the machine started has been handled,
+// before the daemon closes the store. At shutdown it first drains the registration's write,
+// whose Taken callback joins registrationEvents before that write returns.
 func (m *Machine) Wait() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for m.goroutines > 0 {
+	if m.ctx.Err() != nil {
+		m.stopRegistration()
+	}
+	for m.goroutines > 0 || m.registrationEvents.Load() > 0 {
 		m.idle.Wait()
 	}
 }
@@ -4693,7 +4723,8 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 // (relaunchRefused), and its start's work, now done with, is cleared. Whatever task of a phase the
 // claim holds then — the one the start handed it, or one queued during the wait that hands no
 // work its issue still holds — is retired unsent with the suspension (settle), and the start of
-// the role's next work resumes the claim by rule.
+// the role's next work resumes the claim by rule. A suspension for the daemon is no stranded claim
+// of a role that works no step the task stands at (workflow.Stranded).
 //
 // It answers err, the judge's ErrStartLeft, with whatever the suspension's write answered. The
 // decision that raised the launch may be the start's own request, a spawn whose first try failed
@@ -8029,6 +8060,8 @@ func claimOf(ev Event) claim.Token {
 	case MessageMarked:
 		return ev.Claim
 	case SignOffMarked:
+		return ev.Claim
+	case PodSessionTaken:
 		return ev.Claim
 	}
 	return ""

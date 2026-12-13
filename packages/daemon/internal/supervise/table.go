@@ -1103,6 +1103,7 @@ func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
 func (SignOffMarked) isEvent()        {}
+func (PodSessionTaken) isEvent()      {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
@@ -1178,8 +1179,9 @@ const (
 
 	onResumePause eventKind = "resume_pause"
 
-	onMessageMarked eventKind = "message_marked"
-	onSignOffMarked eventKind = "sign_off_marked"
+	onMessageMarked   eventKind = "message_marked"
+	onSignOffMarked   eventKind = "sign_off_marked"
+	onPodSessionTaken eventKind = "pod_session_taken"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -1272,6 +1274,8 @@ func kindOf(ev Event) eventKind {
 		return onMessageMarked
 	case SignOffMarked:
 		return onSignOffMarked
+	case PodSessionTaken:
+		return onPodSessionTaken
 	}
 	return ""
 }
@@ -1848,6 +1852,11 @@ func fillTable(t *builder) {
 	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
 	// queue moves to the first, and nothing else changes.
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
+		nil, slices.Concat(live, processless)...)
+
+	// A taken registration changes no state. Stale incarnations and an inline success already
+	// recorded by its decision are no-ops, including after the process has been let go.
+	t.row(onPodSessionTaken, "record the current process's taken pod-session registration", podSessionTaken,
 		nil, slices.Concat(live, processless)...)
 
 	// The merger's start after the owner's sign-off reaching the claim (SignOffMarked), taken in
@@ -3651,7 +3660,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 // process in no pod (a tmux pane) adds nothing.
 func register(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile); err != nil {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
 		return err
 	}
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
@@ -3690,7 +3699,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // and refused the same way register's is (staleRegistration).
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile); err != nil {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
 		return err
 	}
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
@@ -4053,8 +4062,9 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 // Sandbox is that claim's and nothing else (Runtime.Release, releaseControllerSandbox) — so an
 // issue's pod and the disk it owns go with the separately fenced IssueSuspend, or with the tree
 // cleanup once every claim of the tree has retired. That is why a merged close leaves the
-// implementer's pod standing: its five siblings take this close and no IssueSuspend is queued
-// (workflow/linger.go). A release that fails changes nothing, so the close can be asked again.
+// implementer's pod standing: every other claim of the issue takes this close and no IssueSuspend
+// is queued (workflow/linger.go). A release that fails changes nothing, so the close can be asked
+// again.
 //
 // The claim keeps the session it recorded, both halves of it. A done issue is reopened — a person
 // moves it back, a production check fails — and its roles are started again on the same issue,

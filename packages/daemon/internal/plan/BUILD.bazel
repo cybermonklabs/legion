@@ -25,7 +25,6 @@ go_test(
     name = "plan_test",
     srcs = [
         "compare_test.go",
-        "issue_test.go",
         "merging_refusal_test.go",
         "merging_test.go",
         "needs_read_linux_test.go",
@@ -40,6 +39,7 @@ go_test(
     ],
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
     embed = [":plan"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/phase",

@@ -210,7 +210,7 @@ func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (cont
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), o) }()
+	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), bootEnviron(cfg, o)) }()
 	return ctx, cancel, done
 }
 
