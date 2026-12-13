@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -241,11 +242,12 @@ func TestAGetOfARetiredAddressAnswersNull(t *testing.T) {
 
 // TestAPutOnARetiredAddressWritesItAgain: a PUT names an address for a daemon whose release does
 // not answer the snapshot request. Onto a retired address it writes that address again, typed:
-// retired_at is cleared and the GET answers it. A PUT of another URL onto a retired address, and a
-// PUT of an address onto a project recorded from a snapshot, write another URL than the cursor
-// follows, and reset the cursor as such a write does: it follows no daemon, and records the store
-// it held and the daemon it followed, the retired address or the bus, as the ones before the
-// write.
+// retired_at is cleared and the GET answers it. A PUT of the retired address itself keeps the
+// cursor where it stands, its sequence and store, and owes the read of the address. A PUT of
+// another URL onto a retired address, and a PUT of an address onto a project recorded from a
+// snapshot, write another URL than the cursor follows, and reset the cursor as such a write does:
+// it follows no daemon, and records the store it held and the daemon it followed, the retired
+// address or the bus, as the ones before the write.
 func TestAPutOnARetiredAddressWritesItAgain(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -278,6 +280,18 @@ func TestAPutOnARetiredAddressWritesItAgain(t *testing.T) {
 	}
 
 	put("INFRA", infraURL)
+	var lastSeq int64
+	var stateURL, stateID string
+	var owed []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select state_url, last_seq, state_id, read_reasons from legion_event_cursors where project = 'INFRA'
+	`).Scan(&stateURL, &lastSeq, &stateID, &owed); err != nil {
+		t.Fatalf("read INFRA's Legion cursor: %v", err)
+	}
+	if stateURL != infraURL || lastSeq != 7 || stateID != snapshotStateID || !slices.Equal(owed, []string{legion.ReadReasonAddress}) {
+		t.Errorf("INFRA's cursor after a PUT of its retired address is following %q at %d in %q, owing %v; want it kept following %s at 7 in %s, owing the address read",
+			stateURL, lastSeq, stateID, owed, infraURL, snapshotStateID)
+	}
 
 	const movedURL = "https://legion-linux-2.internal"
 	put("LINUX", movedURL)

@@ -2012,12 +2012,10 @@ func TestAnEventAtOrBelowTheReadsSequenceWritesNothing(t *testing.T) {
 	}
 }
 
-// TestAProjectWithoutAStartingPointIsReadOnceAndNothingReadsItAgain: a project with a setting and
-// no starting point is read whole once at each of the three moments it has none - the durable's
-// first creation and a new setting, with no cursor, and a PUT of the same URL while no message
-// holds a read, which leaves the cursor following no daemon (settingWritten), at the settings wake
-// - and nothing else reads a daemon: a run of events, a wake that changed nothing, all apply with
-// no read.
+// TestAProjectWithoutAStartingPointIsReadOnceAndNothingReadsItAgain covers first discovery,
+// a new setting and revalidation of an unchanged address. Revalidation preserves ingestion
+// progress and reads only the changed project's address; an unrelated settings wake and ordinary
+// events cause no additional reads.
 func TestAProjectWithoutAStartingPointIsReadOnceAndNothingReadsItAgain(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -2045,15 +2043,14 @@ func TestAProjectWithoutAStartingPointIsReadOnceAndNothingReadsItAgain(t *testin
 	rig.publish("LINUX", change(22, "LINUX-1", moved("phase", "testing")))
 	rig.settled()
 
-	// A PUT of the same URL, while no message holds a read, forgets INFRA's starting point: the
-	// cursor keeps no sequence and no store. The daemon's state now holds the three events the
-	// intake applied, as a daemon's would.
+	// The daemon's state now holds the three events the intake applied.
 	infra.serves(daemonState("INFRA", 13, planning("INFRA")))
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", infra.URL, actor); err != nil {
 		t.Fatalf("set INFRA's daemon again: %v", err)
 	}
-	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq != nil || c.stateID != nil || c.readOwed || c.readHolder != nil {
-		t.Fatalf("INFRA's cursor after the PUT of the same URL is %s, want no sequence, no store, nothing owed and no holder", c)
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 13 || c.stateID == nil || *c.stateID != rigStateID ||
+		!slices.Equal(c.readReasons, []string{ReadReasonAddress}) || c.readHolder != nil {
+		t.Fatalf("INFRA's cursor after the PUT of the same URL is %s, want its sequence 13 and store kept, owing only address validation", c)
 	}
 	rig.wakeUp()
 	rig.awaitWholeReads(3)
@@ -2081,9 +2078,9 @@ func TestAProjectWithoutAStartingPointIsReadOnceAndNothingReadsItAgain(t *testin
 	if len(wholeReads) != 3 {
 		t.Fatalf("whole reads = %v, want three", wholeReads)
 	}
-	for _, row := range wholeReads {
-		requireWholeRead(t, row, ReadReasonStart, true)
-	}
+	requireWholeRead(t, wholeReads[0], ReadReasonStart, true)
+	requireWholeRead(t, wholeReads[1], ReadReasonAddress, true)
+	requireWholeRead(t, wholeReads[2], ReadReasonStart, true)
 	if phase := currentValues(t, rig.database, "LINUX")["LINUX-1/phase"]; phase != `"reviewing"` {
 		t.Errorf("LINUX's phase is %s, want its last message's reviewing", phase)
 	}
@@ -2091,9 +2088,10 @@ func TestAProjectWithoutAStartingPointIsReadOnceAndNothingReadsItAgain(t *testin
 	requireLastSeq(t, rig.database, "LINUX", 23)
 	lines := rig.awaitLogRecords(wholeReadLine, 3)
 	var projects []string
-	for _, line := range lines {
-		if line["reason"] != ReadReasonStart || line["level"] != "INFO" {
-			t.Errorf("whole read line %v, want INFO with reason %s", line, ReadReasonStart)
+	for index, line := range lines {
+		wantReason := []string{ReadReasonStart, ReadReasonStart, ReadReasonAddress}[index]
+		if line["reason"] != wantReason || line["level"] != "INFO" {
+			t.Errorf("whole read line %v, want INFO with reason %s", line, wantReason)
 		}
 		projects = append(projects, fmt.Sprint(line["project"]))
 	}

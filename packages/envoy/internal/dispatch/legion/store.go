@@ -316,14 +316,15 @@ func GetSettings(ctx context.Context, db store.Queryer, project string) (Setting
 // retirement of the address it replaces (writeSetting). created_by is the actor that first set the
 // project's setting: a later write changes the URL and the time and keeps it.
 //
-// In the same transaction the write resets the project's cursor or leaves it as it is
-// (settingWritten), by the rule resetCursor holds whole, which says too when the intake then reads
-// the daemon whole. It takes the project's read-source lock first (lockReadSourceWrite), so it
-// takes turns with each write of the project's observations, and with each other write of the
-// setting. It reads the URL the setting named before it under a lock of its row (writeSetting), a
-// new setting's included, so two writes of one project, one of an earlier build among them, take
-// turns and each compares its URL with the one the write before it left. A project with no address
-// before the write had the bus as its source (BusIdentity).
+// In the same transaction the write resets the project's cursor, or leaves it where it stands and
+// owes the read of the address it names again (settingWritten), by the rule resetCursor holds
+// whole, which says too when the intake then reads the daemon whole. It takes the project's
+// read-source lock first (lockReadSourceWrite), so it takes turns with each write of the project's
+// observations, and with each other write of the setting. It reads the URL the setting named
+// before it under a lock of its row (writeSetting), a new setting's included, so two writes of one
+// project, one of an earlier build among them, take turns and each compares its URL with the one
+// the write before it left. A project with no address before the write had the bus as its source
+// (BusIdentity).
 func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string, actor model.Actor) (Settings, error) {
 	createdBy, err := json.Marshal(actor)
 	if err != nil {
@@ -439,9 +440,10 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 // settingWritten is what every write of project's setting, a delete included, does in its own
 // transaction, before being the daemon the project's read source named before the write (its
 // address, or BusIdentity where it had none: ReadSource.Identity) and stateURL the address the
-// write names, "" for a delete. It resets the project's cursor or leaves it as it is (resetCursor),
-// by the rule that resetCursor and cursor.reset hold whole, and notifies SettingsChannel, which
-// reaches the intake at the write's commit (Intake.SettingsChanged).
+// write names, "" for a delete. It resets the project's cursor, or leaves it where it stands and
+// owes the read of the address a write of the same address names (resetCursor), by the rule that
+// resetCursor and cursor.reset hold whole, and notifies SettingsChannel, which reaches the intake
+// at the write's commit (Intake.SettingsChanged).
 func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	err := resetCursor(ctx, tx, project, before, stateURL)
 	if err == nil {

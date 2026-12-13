@@ -81,13 +81,14 @@ type readRuleRow struct {
 // clock on to the end of the delay its steps left the owed read's holder handed back with, up to
 // ReadRetryAfter more (runUntil), which the steps alone do not decide.
 //
-// Seed 1 (30 steps, heldStarts on) draws the held starting read's steps (heldStartStep): with the
-// rule that a write of the same URL keeps the hold reverted (resetCursor kept the cursor only where
-// it followed the write's URL, as at 0a0ea48a), it fails invariant 3 at its last step, a take-over
-// after two held starting reads that end with a third write of the same URL (steps 23 and 28): "the
-// message at stream sequence 9 went back to the stream as hand-back 1 after hand-back 1, and nothing
-// ended its hold between", the failure the model found on 8 seeds at 0dc86e28. It passes with the
-// rule (read-rule-cases row 6.1b).
+// Seed 1 (30 steps, heldStarts on) draws the held starting read's steps (heldStartStep): two held
+// starting reads that end with a take-over (steps 11 and 15) and two that end with a third write of
+// the same URL (steps 23 and 28). It passes with the rule that a write of the same URL keeps the
+// hold reverted too, since a write that resets a cursor naming a holder records that holder as
+// released (cursor.reset), so the hold's count never starts again. The rule itself is guarded by
+// TestASettingWrittenWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinutes,
+// TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease and
+// TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold, which each fail with it reverted.
 //
 // Every other row leaves heldStarts off, so each draws exactly the steps it drew before those steps
 // were added: the six above and seed 1030 keep the steps of a recorded failure, and seeds 8 and 37
@@ -172,11 +173,12 @@ var readRuleInvariants = map[int]string{
 //     daemon's store or a store of its own, with no write, and boots there;
 //   - a take-over of the durable; the intake's clock moving on 5 to 70 seconds;
 //   - where the row turns heldStarts on, which every seed a variable names does, two compound steps
-//     drawn from a second stream of the seed (heldStartStep), each one step in 16: two writes of
-//     the same URL, the second once the intake is idle after the first's wake, and a message of the
-//     setting's daemon, which then holds the starting read where the cursor follows no daemon and
-//     that read is not due (read-rule-cases state S0h); then a third write of the same URL (row
-//     6.1b), or the intake's clock moving past the minute and a take-over (row 7.5);
+//     drawn from a second stream of the seed (heldStartStep), each one step in 16: a delete of the
+//     setting and a write of the same URL, twice, the second pair once the intake is idle after the
+//     first's wake, and a message of the setting's daemon, which then holds the starting read where
+//     the cursor follows no daemon and that read is not due (read-rule-cases state S0h); then a
+//     third write of the same URL (row 6.1b), or the intake's clock moving past the minute and a
+//     take-over (row 7.5);
 //   - where the row turns sources on, which every seed a variable names does, three steps of the
 //     project's read source drawn from a third stream of the seed (sourceStep), each one step in
 //     16: the project's daemon takes the release that answers the snapshot request, or rolls back
@@ -1066,22 +1068,29 @@ func (m *readRuleModel) heldStartStep() bool {
 
 // heldStart records a held starting read's step, whose end is then, and makes a cursor that
 // follows no daemon and whose starting read a message holds, where the state it starts from allows
-// it. A write of the same URL resets a cursor whose read no message holds, and its wake reads the
-// daemon where that read is due. Once the intake is idle, a second write of the same URL resets the
-// cursor again, within the minute of that read unless the read stalled or came late, so the
-// starting read is not due. The setting's daemon then commits and publishes one event, whose
-// message holds the starting read and goes back to the stream for the rest of the minute, and the
-// step ends once the rig is quiet (settle). Where a message held a read already, each write leaves
-// the cursor as it was, and the step ends during that hold. Where withhold is set, it answers the
-// rig's request that withholds the next hand-back of that message (withholdOf), for the caller to
-// release; nil otherwise.
+// it. A delete of the setting and a write of the same URL reset the cursor, the write naming
+// another source than the bus the delete left, and its wake reads the daemon where that read is
+// due. Once the intake is idle, a second delete and write reset the cursor again, within the minute
+// of that read unless the read stalled or came late, so the starting read is not due. The setting's
+// daemon then commits and publishes one event, whose message holds the starting read and goes back
+// to the stream for the rest of the minute, and the step ends once the rig is quiet (settle). Where
+// a message held a read already, the first delete ends that hold (cursor.reset), and its next
+// delivery is finished unapplied. Where withhold is set, it answers the rig's request that
+// withholds the next hand-back of that message (withholdOf), for the caller to release; nil
+// otherwise.
 func (m *readRuleModel) heldStart(then string, withhold bool) *withheldHandBack {
 	d, s := m.setting, m.setting.store
-	m.record("held starting read: a write of the same URL, %s's, and a second once the intake is idle; %s commits %s and publishes it, which holds the starting read where the cursor follows no daemon and the read is not due; then %s",
+	m.record("held starting read: a delete and a write of the same URL, %s's, and a second pair once the intake is idle; %s commits %s and publishes it, which holds the starting read where the cursor follows no daemon and the read is not due; then %s",
 		d.name, d.name, span(s, []map[string]any{{"seq": s.seq + 1}}), then)
-	m.write(d)
+	rewrite := func() {
+		if _, err := DeleteSettings(m.t.Context(), m.rig.database.Pool, "INFRA"); err != nil {
+			m.t.Fatalf("delete INFRA's setting: %v", err)
+		}
+		m.write(d)
+	}
+	rewrite()
 	m.idleAfterWake()
-	m.write(d)
+	rewrite()
 	m.idleAfterWake()
 	var withheld *withheldHandBack
 	if withhold {
