@@ -22,6 +22,7 @@ import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { moveTheBox } from "../features/doc/readers-place";
+import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
@@ -2083,14 +2084,14 @@ type BoxTurn = (box: HTMLElement, two: HTMLElement) => void;
 
 /** Where the focus lands when the press's commit takes away a line's Two, which the press noted in
  *  sight in a box that scrolls, standing from the top of the window to 600 px down it and 400 px
- *  across, after `turns` moved the box and Two, each followed by a frame. The press's write is
- *  held through them, so the press reads what the reader can see of Two at each frame
- *  (`readSight`). `before` moves them before the press. Three, the control drawn at Two's place
- *  once Two goes, stands in sight in the box. happy-dom scrolls nothing, so the box holds its
+ *  across, after `turns` moved the box and Two, each followed by a frame unless
+ *  `removeBeforeFrame` keeps the removal in the same turn. The press's write is held through them,
+ *  so it reads what the reader can see of Two (`readSight`). `before` moves them before the press.
+ *  Three stands in sight once Two goes. happy-dom scrolls nothing, so the box holds its
  *  `scrollTop` and `scrollLeft` by hand. */
 function takenAwayAfterBoxTurns(
   turns: readonly BoxTurn[],
-  before?: BoxTurn
+  { before, removeBeforeFrame = false }: { before?: BoxTurn; removeBeforeFrame?: boolean } = {}
 ): Promise<string | null> {
   return inMain([], async (main) => {
     const box = document.createElement("div");
@@ -2120,7 +2121,7 @@ function takenAwayAfterBoxTurns(
       await frameAndTasks();
       for (const turn of turns) {
         turn(box, two);
-        await frameAndTasks();
+        if (!removeBeforeFrame) await frameAndTasks();
       }
       line.redraw({ labels: ["One", "Three"] });
       answered();
@@ -2188,6 +2189,87 @@ test("a control the reader scrolled out of sight stays theirs when the page's ow
   ).toBe("the page");
 });
 
+// A keeper correction before the next frame must not erase a scroll the reader already made:
+// both moves happen in one turn, and the control stays out of sight through the correction.
+test("a control the reader scrolls out of sight before a keeper corrects its box in the same frame hands the focus to nothing", async () => {
+  const readerThenKeeper: BoxTurn = (box, two) => {
+    readerScrollsTwoAway(box, two);
+    moveTheBox(box, 300);
+    placeAt(two, 700);
+  };
+  expect(await takenAwayAfterBoxTurns([readerThenKeeper])).toBe("the page");
+});
+
+test("successive page corrections in one frame keep the hand-off for a control only the page moved out of sight", async () => {
+  const twoCorrections: BoxTurn = (box, two) => {
+    keeperScrollsTwoAway(box, two);
+    moveTheBox(box, 300);
+    placeAt(two, 700);
+  };
+  expect(await takenAwayAfterBoxTurns([twoCorrections])).toBe("Three");
+});
+
+test("a reader scroll between two page corrections in one frame prevents hand-off of the control they scrolled out of sight", async () => {
+  const readerBetweenCorrections: BoxTurn = (box, two) => {
+    keeperScrollsTwoAway(box, two);
+    box.scrollTop = 1_200;
+    placeAt(two, 700);
+    moveTheBox(box, 300);
+    placeAt(two, 700);
+  };
+  expect(await takenAwayAfterBoxTurns([readerBetweenCorrections])).toBe("the page");
+});
+
+test("a page correction that returns the control to sight permits its immediate removal hand-off before another frame", async () => {
+  const readerThenRecovery: BoxTurn = (box, two) => {
+    box.scrollTop = 900;
+    two.getBoundingClientRect = () => new DOMRect(0, 1_600 - box.scrollTop, 200, 40);
+    moveTheBox(box, 300);
+  };
+  expect(await takenAwayAfterBoxTurns([readerThenRecovery], { removeBeforeFrame: true })).toBe(
+    "Three"
+  );
+});
+
+test("an editor range clamp before a nested window correction preserves page-only hand-off", async () => {
+  const originalTop = window.scrollY;
+  const editorClampThenWindow: BoxTurn = (box, two) => {
+    keeperScrollsTwoAway(box, two);
+    box.setAttribute(EDITOR_BOX_ATTRIBUTE, "");
+    box.style.lineHeight = "20px";
+    const row = box.parentElement;
+    if (row === null) throw new Error("the editor box has no row");
+    row.getBoundingClientRect = () => new DOMRect(0, 2_000 - window.scrollY, 400, 400);
+    // happy-dom does not clamp when a CSS range shrinks, and its style object refuses property
+    // definitions. Model that engine effect at the actual maxHeight write through this box's own
+    // style getter; holdEditorAtBlock and its nested bringOnScreen remain production code.
+    const style = box.style;
+    const clamping = new Proxy(style, {
+      get: (target, property) => {
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+      set: (target, property, value) => {
+        Reflect.set(target, property, value, target);
+        if (property === "maxHeight") {
+          box.scrollTop = 300;
+          placeAt(two, 1_600);
+        }
+        return true;
+      },
+    });
+    Object.defineProperty(box, "style", { configurable: true, get: () => clamping });
+    const stop = holdEditorAtBlock(row, undefined);
+    stop();
+    expect(window.scrollY).toBeGreaterThan(originalTop);
+  };
+  try {
+    expect(await takenAwayAfterBoxTurns([editorClampThenWindow])).toBe("Three");
+  } finally {
+    window.scrollTo(0, originalTop);
+  }
+});
+
 // The reader scrolls the control away, a keeper then corrects the box, and the reader scrolls the
 // box back to where the last read in sight saved it, with the control still out of sight there:
 // standing at the saved place is a save, so the keeper's earlier record is no scroll the page made
@@ -2253,7 +2335,9 @@ test("a control the reader scrolled out of sight back to where the page once lef
     box.scrollTop = 0;
     placeAt(two, 650);
   };
-  expect(await takenAwayAfterBoxTurns([readerBackToTheStart], pageThenReader)).toBe("the page");
+  expect(await takenAwayAfterBoxTurns([readerBackToTheStart], { before: pageThenReader })).toBe(
+    "the page"
+  );
 });
 
 // (du) Armed, and the press's commit takes away the line with its control - its container gone,

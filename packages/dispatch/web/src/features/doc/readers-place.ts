@@ -204,6 +204,37 @@ export function thePageLeftItThereSince(scroller: HTMLElement | null, mark: numb
   );
 }
 
+/** Sight readers at the boundaries of page-owned scrolls. Reading before preserves preceding
+ *  reader movement; reading after the endpoint is recorded permits visibility recovery. */
+const pageScrollReaders = new Set<(scroller: HTMLElement | null) => void>();
+
+/** Watches immediately before page scrolls and after their achieved positions are recorded,
+ *  until the returned dispose runs. Readers must observe without moving focus or scrolling. */
+export function watchPageScroll(read: (scroller: HTMLElement | null) => void): () => void {
+  pageScrollReaders.add(read);
+  return () => {
+    pageScrollReaders.delete(read);
+  };
+}
+
+/** Announces a page-owned scroll before either axis changes. Shared writers do this themselves;
+ *  callers whose editor or scroll-range change moves a box announce it before that operation. */
+export function thePageWillScroll(scroller: HTMLElement | null): void {
+  for (const read of pageScrollReaders) read(scroller);
+}
+
+/** Runs `change`, a page-owned change of `scroller`'s scroll range - a padding, a floor or a
+ *  height cap the box may clamp its offsets to - inside the boundaries of a page scroll: sight is
+ *  read before it, and an offset it moved on either axis is recorded as the page's at once, before
+ *  any nested correction reads sight again. */
+export function changeTheBoxRange(scroller: HTMLElement, change: () => void): void {
+  const top = scroller.scrollTop;
+  const across = scroller.scrollLeft;
+  thePageWillScroll(scroller);
+  change();
+  if (scroller.scrollTop !== top || scroller.scrollLeft !== across) thePageLeftIt(scroller);
+}
+
 // The table of the reader's inputs reads a scroll while a press is held as the press's first
 // movement, and this record is what says which scrolls the page made itself: a box's scroll is
 // told at the box, the page's own at the document.
@@ -225,9 +256,10 @@ export function thePageLeftIt(scroller: HTMLElement | null): void {
   };
   if (scroller === null) {
     thePageLeftTheWindowAt = left;
-    return;
+  } else {
+    thePageLeftBoxesAt.set(scroller, left);
   }
-  thePageLeftBoxesAt.set(scroller, left);
+  for (const read of pageScrollReaders) read(scroller);
 }
 
 /** Scrolls `scroller` itself - the page where null - by `moved` pixels, recording where that
@@ -248,6 +280,7 @@ export function moveTheBox(scroller: HTMLElement | null, moved: number, across =
   if (moved === 0 && across === 0) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollBy(across, moved);
   } else {
@@ -278,6 +311,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
   if (top === whereTheReaderIs(scroller)) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollTo({ top });
   } else {

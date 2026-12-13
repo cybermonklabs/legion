@@ -3,6 +3,7 @@ import {
   scrollportTop,
   thePageLeftIt,
   thePageLeftItThere,
+  thePageWillScroll,
   whatScrolls,
   whereTheReaderIs,
 } from "./readers-place";
@@ -338,6 +339,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       const box = carryingBox();
       const from = whereTheReaderIs(box);
       const selectedBefore = selectionNow();
+      if (drawn !== undefined) thePageWillScroll(box);
       refocus();
       const at = whereTheReaderIs(box);
       // The editor's own focus scroll (`focusBlock`, `focusMark`) moves the box through no call

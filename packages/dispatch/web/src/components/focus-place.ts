@@ -6,6 +6,7 @@ import {
   placeInView,
   thePageLeftItThereSince,
   thePagesOwnScrollCount,
+  watchPageScroll,
 } from "../features/doc/readers-place";
 import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
@@ -1100,10 +1101,10 @@ export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
 }
 
 /** The element the focus was last noted on while a press is armed, and whether the reader has
- *  scrolled it out of their sight: read at every animation frame while the press is armed
- *  (`armPress`), against every box around it that clips it, which `boxes` keeps, while it is in
- *  the page and drawn. A hand-off reads it when it answers a loss of that element, which may have
- *  gone by then, so it holds what the last read before that saw (`outOfSight`). */
+ *  scrolled it out of sight. Read at the focus, each animation frame, and before page-owned
+ *  scroll writes. The last boundary preserves a reader scroll that precedes a correction in
+ *  the same frame. A hand-off keeps the last read before the element leaves; a detached
+ *  element's zero rectangle cannot establish that it is in sight (`outOfSight`). */
 interface Sight {
   readonly boxes: readonly Element[];
   readonly element: HTMLElement;
@@ -1153,18 +1154,11 @@ function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean
   return true;
 }
 
-/** Whether every one of the window and `watched`'s boxes that no longer stands at the scroll
- *  position it saved (`saveScrolls`) stands where a scroll of the page's own place-keeping that
- *  was recorded since that save left it, down it and across it (`thePageLeftItThereSince`,
- *  `features/doc/readers-place.ts`): a scroll the page made to hold the reader still, such as the
- *  Inbox's answer keeper's `moveTheBox` or the reading column's placement, and not one of the
- *  reader's. A box the page moved and the reader then moved stands somewhere else, and one the
- *  reader moved back to where the page left it before the save has no record since, so both
- *  read false. Within one frame, a reader's scroll of a box and then a keeper's correction of the
- *  same box read as the keeper's, so that scroll of the reader's is lost: the keeper writes after
- *  the reader's move and records where the box ends up, and no read stands between to tell the
- *  two apart. In the other order the reader moves the box off the record, and the scroll is
- *  theirs. */
+/** Whether every changed scroll position matches a page-owned record newer than the sight's
+ *  last save, on both axes (`thePageLeftItThereSince`). A record predating the save cannot
+ *  excuse a reader's jump back to an old page position. The before-write watch has already
+ *  read any reader movement preceding a correction, and the caller only accepts these records
+ *  while that read still leaves the element seen. */
 function movedByThePage(scrolls: readonly number[], watched: Sight): boolean {
   const mark = watched.pageScrolls;
   // Not the reader's place: the offsets `saveScrolls` kept, compared to tell that a scroll moved.
@@ -1179,22 +1173,12 @@ function movedByThePage(scrolls: readonly number[], watched: Sight): boolean {
   return true;
 }
 
-/** Reads again whether the reader has scrolled `watched`'s element out of their sight, against
- *  the boxes it keeps. One out of sight now is scrolled out of the reader's sight only where a
- *  scroll took it out: a read since it took the focus has found it in sight, and the window's
- *  scroll position, or that of a box in `boxes`, differs from the last save (`scrolls`). Until a
- *  read has found it in sight no scroll took it from them. A control focused below the fold is
- *  one the engine is still to scroll into view - WebKit does so a frame after the focus - and a
- *  scroll the page makes first can leave it there.
- *  A move caused by the page's own draw, without a scroll, does not count as the reader
- *  scrolling a control out of sight. Merging epics, for example, can move a focused heading
- *  control below the list's visible area without changing any scroll position. Nor does a scroll
- *  the page's own place-keeping made since the last save (`movedByThePage`): a keeper moves what
- *  it draws to hold the reader still, and the reader did not move. Its scrolls become the ones the
- *  next read compares, so a scroll of the reader's in a later frame still counts, while one in an
- *  earlier frame keeps the element theirs: the read neither saves the keeper's scrolls nor gives
- *  the element back once the reader has scrolled it away, short of a read that finds it in sight
- *  again, or every scroll back where the last save left it. */
+/** Reads whether a scroll took the tracked control out of sight. Content moving without a
+ *  scroll is not the reader scrolling away, and a matching fresh page-scroll record can keep
+ *  the last reading. Reading before page writes prevents their new records from hiding an
+ *  earlier reader scroll, even within one frame. Once a read finds the reader scrolled away,
+ *  page records cannot reclaim it: only finding the element in sight again, or every offset
+ *  back at the saved positions, refreshes that baseline. */
 function readSight(watched: Sight): void {
   const { scrolls } = watched;
   // Every position standing where the last save left it is that save again, mark included: a page
@@ -2054,6 +2038,7 @@ function armPress(
     window.clearTimeout(bound);
     ending?.();
     window.cancelAnimationFrame(frame);
+    stopReadingPageScroll();
     document.removeEventListener("pointerdown", onPointer, true);
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("keyup", onKeyUp, true);
@@ -2117,6 +2102,22 @@ function armPress(
     ending = afterComponents(end);
   };
   let bound = window.setTimeout(atBound, ACTION_BOUND_MS);
+  const stopReadingPageScroll = watchPageScroll((scroller) => {
+    const watched = press.sight;
+    if (
+      over ||
+      watched === null ||
+      (scroller !== null && !watched.boxes.includes(scroller)) ||
+      !watched.element.isConnected ||
+      !rendered(watched.element) ||
+      watched.element.matches(":disabled")
+    ) {
+      return;
+    }
+    // This boundary only reads sight. The held-control watch may move focus, so it remains on
+    // its normal frame/commit path rather than re-entering a keeper's scroll here.
+    readSight(watched);
+  });
   document.addEventListener("pointerdown", onPointer, true);
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("keyup", onKeyUp, true);
