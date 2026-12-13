@@ -102,7 +102,8 @@ type ContextConfig struct {
 	// started and has had no registration since, so its view is its own mailbox from the start. A
 	// context with a position whose activation point is unknown reads its merged view, which also
 	// holds every copy of its own mailbox, until it passes the registration marker of its
-	// position's registration_seq.
+	// position's registration_seq. With no Position, the context registers again regardless of
+	// Activated, and learns its new activation point from that registration's marker.
 	Activated bool
 	// Roles are the role leases the context holds, whose role mailboxes it reads.
 	Roles []HeldRole
@@ -515,9 +516,9 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		readOnly:   cc.ReadOnly,
 		projects:   slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
 		topics:     slices.Clone(cc.Topics),
-		registered: cc.Position != nil || cc.Activated,
+		registered: cc.Position != nil,
 	}
-	if cc.Activated {
+	if cc.Activated && c.registered {
 		c.act = activation{known: true}
 	}
 	c.pos.MailboxSubject = mailbox

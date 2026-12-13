@@ -568,6 +568,12 @@ func TestLibsVRestoreMoveARolledBackOrLostPositionPassesHandledCopiesAsRepeats(t
 			cfg.Host = host.run(nil)
 		})
 		r.until("both copies at the restarted session's host", func() bool { return len(copiesAfter(r.host.calls.all(), 2)) >= 2 })
+		admitted := r.registrationOn(tap)
+		written := positionsWritten(t, tap.carried.all(), r.ctx)
+		if len(written) == 0 || written[0].Outcome != native.OutcomeRegistered || written[0].ReadSeq != 0 ||
+			written[0].RegistrationSeq != admitted.Commit.RegistrationSeq || written[0].RegistrationStream != admitted.Commit.RegistrationStream {
+			t.Fatalf("the restarted session wrote %+v, want its registration first at read_seq 0 under commit %+v", written, admitted.Commit)
+		}
 		if got, want := copiesAfter(r.host.calls.all(), 2), []uint64{seqs[0], seqs[1]}; !slices.Equal(got, want) {
 			t.Fatalf("with its position purged, the restarted session's host had the copies %v, want %v once each", got, want)
 		}

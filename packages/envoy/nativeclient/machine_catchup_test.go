@@ -384,6 +384,55 @@ func TestAWatermarkMovedWhileACopysWriteWaitsIsWrittenWithOutcomeHandled(t *test
 	none[nativeclient.WritePosition](t, r.written(w.Write))
 }
 
+// A lost position requires a registration even when the caller knew the old activation point.
+// Neither that hint nor a live copy permits a read or a receipt before the new registration's
+// position is durable. The new registration starts a merged read from read_seq 0 and learns its
+// activation point again, rather than treating the old hint as its activation point.
+func TestAMissingPositionRegistersBeforeReadingEvenWhenActivationWasKnown(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, func(cc *nativeclient.ContextConfig) { cc.Activated = true })
+	if v := r.view(); v.Registered || v.Activated {
+		t.Fatalf("with no position the context starts %+v, want neither registered nor activated", v)
+	}
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	reg := one[nativeclient.SendRegistration](t, effects).Request
+	none[nativeclient.SendCatchup](t, effects)
+	none[nativeclient.Deliver](t, effects)
+	effects = r.tailOK(one[nativeclient.SendTail](t, effects).Request.RequestID, streamA, 3)
+	none[nativeclient.SendCatchup](t, effects)
+	effects = r.live(r.liveCopy(3, 0))
+	none[nativeclient.SendCatchup](t, effects)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+		RequestID: reg.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{
+			Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA, AccountedSeq: 2, AccountedAt: r.now,
+		},
+	}})
+	none[nativeclient.SendCatchup](t, effects)
+	none[nativeclient.Deliver](t, effects)
+	w := one[nativeclient.WritePosition](t, effects)
+	want := native.NativePosition{
+		MailboxStreamID: streamA, MailboxSubject: r.mailbox, RegistrationSeq: 9, RegistrationStream: registrationStream,
+		AccountedSeq: 2, AccountedAt: r.now, Outcome: native.OutcomeRegistered,
+	}
+	if w.Position != want {
+		t.Fatalf("the first write is %+v, want the new registration %+v", w.Position, want)
+	}
+	if _, err := native.EncodeNativePosition(w.Position); err != nil {
+		t.Fatalf("the registration's position cannot be stored: %v", err)
+	}
+	read := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request
+	if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxSeq != nil || read.MailboxStreamID != streamA {
+		t.Fatalf("the first read is %+v, want a merged read from read_seq 0 under %s", read, streamA)
+	}
+	if v := r.view(); !v.Registered || v.Activated {
+		t.Fatalf("after registering the context is %+v, want registered but awaiting its new activation point", v)
+	}
+}
+
 // Rule 9, registration: a registration is one change, whose change id its first attempt draws and
 // every retry carries, each attempt under a request id of its own: the retry after a
 // transfer_pending answer, which waits for its interval with no gap, no delivery and no read

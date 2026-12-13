@@ -189,7 +189,8 @@ func newReplay(init *modelState) (*replay, error) {
 		r.fate[k] = v
 	}
 	// A machine for each session with a context the profile starts with: registered when its
-	// session started, so activated from read_seq 0, and with the position the model gives it.
+	// session started, so activated from read_seq 0. Even an all-zero cursor has its modeled
+	// registration's position; a context that handled copies also keeps its source pair.
 	for _, c := range contexts {
 		k := init.clients[c]
 		if k.st == "idle" {
@@ -205,13 +206,17 @@ func newReplay(init *modelState) (*replay, error) {
 			r.sessions[s.id] = s
 		}
 		cc := client.ContextConfig{ID: r.ids[c], Scope: scopeOf(c), Projects: []string{project}, Topics: initialTopics(init.profile, c), Activated: true}
+		cc.Position = &native.NativePosition{
+			MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
+			RegistrationSeq: uint64(k.reg), RegistrationStream: registrationStream, ReadSeq: uint64(k.rseq),
+			SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq),
+			AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeRegistered,
+		}
 		if k.mseq > 0 || k.rseq > 0 || k.srcSeq > 0 {
-			cc.Position = &native.NativePosition{
-				MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
-				RegistrationSeq: uint64(k.reg), RegistrationStream: registrationStream, ReadSeq: uint64(k.rseq),
-				SourceStreamID: sourceStream, SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq),
-				AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeHandled,
-			}
+			cc.Position.Outcome = native.OutcomeHandled
+		}
+		if k.srcSeq > 0 {
+			cc.Position.SourceStreamID = sourceStream
 		}
 		s.cfg.Contexts = append(s.cfg.Contexts, cc)
 	}
