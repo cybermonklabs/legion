@@ -28,10 +28,12 @@ At stage 1, each `pmdoc` entry point is answered by the engine read its caller m
 | --- | --- |
 | `Parse`, `ParseRendering`, `ParseFragment` at a document's start | strict read, soft breaks `space`, raw HTML refused |
 | `ParseWritten`, `ParseWrittenAsReplacement` | strict read, then the write and its read-back, refused where the read-back is another tree |
-| `ReadForDisplay` `DisplayVersion` | strict read |
-| `ReadForDisplay` `DisplayLatest` | read-only read |
-| `ReadForDisplay` `DisplayBody` | read-only read, raw HTML as text |
+| `ReadForDisplay` `DisplayVersion` | live read, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
+| `ReadForDisplay` `DisplayLatest` | read-only read, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
+| `ReadForDisplay` `DisplayBody` | read-only read, soft breaks `space`, raw HTML as text, no ids minted |
 | `Render` and its variants | write, after stripping the marks `Render` does not write (Proof and Dispatch anchors) |
+
+The display rows are `DISPLAY_POLICIES` in `engine.ts`; `bash scripts/engine-parity/display-policies.test.sh --head <dir>` builds the head's Go dump and holds each of them to the server's own `displayPolicy` (`api/display_policy_test.go`), and a Version read with strict typed blocks fails it.
 
 A read or a fact the engine does not give is counted as uncompared, with its reason, never as equal.
 Until the server's engine host (`packages/proof-editor/src/engine-host.ts`) is in the head, the engine is the headless entry point (`createHeadlessProof`), which gives no source facts, block offsets or layouts, reads no fragment without front matter and has no inline-only or typed-block-children read.
@@ -363,7 +365,7 @@ all classes, distinct across classes	…
 
 - `collect-inputs.ts`, `literals.ts`, `probe-trees.ts`: the input sets.
 - `dump_test.go` and `api/*_test.go`: the Go dump, built with the tag `engineparity` inside a copy of a revision's `packages/envoy`; each api file registers one part of `pmdoc`'s API, so a revision that lacks it leaves that file out.
-- `engine.ts`: the one module the engine is reached through; `engine-dump.ts`: the engine's dump.
+- `engine.ts`: the one module the engine is reached through, and the display read policies; `engine-dump.ts`: the engine's dump; `display-policies.test.sh`: the display policies' test.
 - `canonical.ts`: the canonical tree and the shape of a difference; `compare.ts`: the kinds and the report; `counts.ts`: the counts and their tables; `jsonl.ts`: the line reader and writer.
 - `closed.ts`: the closed vocabulary of a counts-only report; `nel-boundary.ts`: the U+0085 boundary class; `html-after-break.ts`: the hard-break HTML class; `autolink-ends.ts`: the two autolink paragraph-end classes; `closed-vocabulary.test.ts`: their test.
 - `url-end-inputs.ts`: the web-address trees, `main`'s spellings of them and the omit-break candidate spellings.

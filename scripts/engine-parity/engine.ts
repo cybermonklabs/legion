@@ -17,7 +17,7 @@ import type { Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 export type SoftBreaks = "space" | "line" | "inline";
 export type RawHtml = "refuse" | "text";
-export type TypedBlocks = "strict" | "readOnly" | "none";
+export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
 
 export interface ReadPolicy {
   softBreaks: SoftBreaks;
@@ -27,7 +27,22 @@ export interface ReadPolicy {
   /** False reads a leading `---` block as ordinary Markdown, as a fragment written after a
    *  document's start is read. Absent means true. */
   frontMatter?: boolean;
+  /** Latest and Version trim block HTML's terminal line feeds; Body keeps its own HTML policy. */
+  displayHTML?: boolean;
 }
+
+const display: ReadPolicy = {
+  softBreaks: "space",
+  rawHtml: "refuse",
+  typedBlocks: "readOnly",
+  mintIds: false,
+  displayHTML: true,
+};
+export const DISPLAY_POLICIES: Record<string, ReadPolicy> = {
+  display_latest: display,
+  display_version: { ...display, typedBlocks: "live" },
+  display_body: { ...display, rawHtml: "text", displayHTML: false },
+};
 
 export interface JSONMark {
   type: string;
@@ -72,13 +87,20 @@ export function readBlockSchema(root: string): unknown {
 
 interface HeadlessEditor {
   schema: Schema;
-  parseMarkdown(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode;
+  parseMarkdown(
+    markdown: string,
+    softBreaks?: SoftBreaks,
+    rawHtml?: RawHtml,
+    mintIds?: boolean,
+    options?: { displayHTML?: boolean }
+  ): ProseMirrorNode;
   serializeMarkdown(doc: ProseMirrorNode): string;
 }
 
 type HeadlessFactory = (options: {
   blockSchema?: unknown;
   readOnly?: boolean;
+  typedBlocks?: "live";
   blockId?: () => string;
 }) => Promise<HeadlessEditor>;
 
@@ -155,6 +177,7 @@ export async function createParityEngine(
   const editors: Record<TypedBlocks, HeadlessEditor> = {
     strict,
     readOnly: await headless({ blockSchema, readOnly: true, blockId }),
+    live: await headless({ blockSchema, typedBlocks: "live", blockId }),
     none: await headless({ blockId }),
   };
   // A document to write is built as the editor and the host build one from JSON
@@ -173,7 +196,9 @@ export async function createParityEngine(
         const doc = editors[policy.typedBlocks].parseMarkdown(
           markdown,
           policy.softBreaks,
-          policy.rawHtml
+          policy.rawHtml,
+          policy.mintIds,
+          { displayHTML: policy.displayHTML }
         );
         return { doc: doc.toJSON() as JSONNode };
       } catch (error) {
