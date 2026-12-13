@@ -1,12 +1,4 @@
-/** A list, a quote, a paragraph or a task edited in the Proof editor keeps its shape through a
- *  save and a reload, in the Markdown each writer stores: Go's renderer for an issue's spec, and
- *  the editor's own `getMarkdown` for a priority's description. That Markdown holds no thematic
- *  break, no code block the editor's tree does not hold and no backslash that ends a paragraph, it
- *  keeps a hard break that only a space follows, that space and a bold mark on it, and a task whose
- *  words are a space alone, with its box and the code block or sublist under it, and the headless
- *  engine and Go each read it back as the tree the editor showed, each list item at its depth.
- *  Where the edit leaves a text of spaces alone, `getMarkdown` writes what the headless engine
- *  writes of the editor's tree.
+/** Go renders the spec's room tree; descriptions save getMarkdown, so both write paths need edits.
  *  @stack real an issue's live spec, which Go's renderer stores, and a priority's description,
  *  which stores what the editor writes, against a local Dispatch and PostgreSQL */
 import { execFileSync } from "node:child_process";
@@ -51,13 +43,13 @@ interface Run {
   readonly anchor: string;
   /** What the editor shows of the seed. */
   readonly seeded: Shown;
-  /** Where the caret goes: beside `quote`, then moved by the key `move`, where there is one, which
-   *  can extend it to a selection. `at` is where the selection then stands, as `selectionInEditor`
+  /** Where the caret goes: beside `quote`, then moved by `move`'s keys, which can extend it to a
+   *  selection. `at` is where the selection then stands, as `selectionInEditor`
    *  reads it, and `focus` where its focus stands where that is not at `at`. */
   readonly caret: {
     readonly edge: "before" | "after";
     readonly quote: string;
-    readonly move?: string;
+    readonly move?: readonly string[];
     readonly at: readonly [paragraph: string, offset: number];
     readonly focus?: readonly [paragraph: string, offset: number];
   };
@@ -80,9 +72,10 @@ interface Run {
   /** A selector for what the edit draws that no reading of Markdown holds, where there is such a
    *  thing: one element in the editor matches it once the edit is made, and none before. */
   readonly editDraws?: string;
-  /** What the editor shows once the edit is made: what every reload and every reading of the
-   *  stored Markdown must show too. */
   readonly edited: Shown;
+  // Markdown drops an emptied task's box, but a spec reload binds the room's unchanged task tree.
+  readonly readBack?: Shown;
+  readonly reloadedRoom?: Shown;
   /** The types of the edited document's top-level blocks, as the headless engine reads them. */
   readonly blocks: readonly string[];
 }
@@ -109,9 +102,11 @@ const PLAIN = {
 // end the paragraph and turn the break's backslash into text; that space in bold, whose
 // delimiters around a space written as it is would read as a rule; and a task whose words are a
 // space alone, which, written as it is, would read back with no box and with the code block or
-// sublist under it out of the item. Each item is held at its depth, so an empty item that moves a
-// level up or down under an empty parent fails the row. The four runs of a space (`spacesAlone`)
-// also hold getMarkdown's writing to the headless engine's writing of the same tree.
+// sublist under it out of the item; and a task whose words are deleted before a paragraph, whose
+// empty first paragraph, written as nothing, reads back lost, leaving the item only `After`.
+// Each item is held at its depth, so an empty item that moves a level up or down under an empty
+// parent fails the row. The four runs of a space (`spacesAlone`) also hold getMarkdown's writing
+// to the headless engine's writing of the same tree.
 const RUNS: readonly Run[] = [
   {
     property:
@@ -161,7 +156,7 @@ const RUNS: readonly Run[] = [
     },
     // ArrowLeft at the start of Bravo puts the caret in the empty paragraph that opens the outer
     // item of Bravo's line.
-    caret: { edge: "before", quote: "Bravo", move: "ArrowLeft", at: ["", 0] },
+    caret: { edge: "before", quote: "Bravo", move: ["ArrowLeft"], at: ["", 0] },
     // The line break is Shift+Enter, a hard break.
     steps: [
       { keys: (page) => page.keyboard.type("Zed"), lands: "Zed" },
@@ -287,7 +282,13 @@ const RUNS: readonly Run[] = [
     },
     // The task's words are selected as a person selects them with the keyboard, Shift+End from
     // before them, so the selection ends where the paragraph ends.
-    caret: { edge: "before", quote: "foo", move: "Shift+End", at: ["foo", 0], focus: ["foo", 3] },
+    caret: {
+      edge: "before",
+      quote: "foo",
+      move: ["Shift+End"],
+      at: ["foo", 0],
+      focus: ["foo", 3],
+    },
     // The space replaces the task's words, so it is the whole text of the task's paragraph, which
     // each writer writes as a character reference after the box.
     steps: [{ keys: (page) => page.keyboard.type(" "), lands: null }],
@@ -322,7 +323,13 @@ const RUNS: readonly Run[] = [
       tasks: [["foo", false]],
     },
     // Select only the task's words by the same native keyboard route as the code-block row.
-    caret: { edge: "before", quote: "foo", move: "Shift+End", at: ["foo", 0], focus: ["foo", 3] },
+    caret: {
+      edge: "before",
+      quote: "foo",
+      move: ["Shift+End"],
+      at: ["foo", 0],
+      focus: ["foo", 3],
+    },
     steps: [{ keys: (page) => page.keyboard.type(" "), lands: null }],
     rewrites: true,
     spacesAlone: true,
@@ -335,6 +342,44 @@ const RUNS: readonly Run[] = [
       ],
       paragraphs: ["", "k"],
       tasks: [[" ", false]],
+    },
+    blocks: ["bullet_list"],
+  },
+  {
+    property:
+      "Deleting a task's words before a paragraph keeps the item's empty first paragraph and After, in the stored Markdown and in getMarkdown's, and each reload shows both",
+    seed: "task-words-then-a-paragraph",
+    anchor: "After",
+    seeded: {
+      ...PLAIN,
+      items: [["Gone", null, 1]],
+      paragraphs: ["Gone", "After"],
+      tasks: [["Gone", false]],
+    },
+    caret: {
+      edge: "before",
+      quote: "Gone",
+      // Task paragraphs are inline, so Shift+End would also select After on the same visual line.
+      move: ["Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowRight"],
+      at: ["Gone", 0],
+      focus: ["Gone", 4],
+    },
+    steps: [{ keys: (page) => page.keyboard.press("Backspace"), lands: null }],
+    rewrites: true,
+    edited: {
+      ...PLAIN,
+      items: [["", null, 1]],
+      paragraphs: ["", "After"],
+      tasks: [["", false]],
+    },
+    // The writers write no box for an item whose first paragraph is empty, so the Markdown reads
+    // back as a plain item, while the room keeps the task the editor held.
+    readBack: { ...PLAIN, items: [["", null, 1]], paragraphs: ["", "After"] },
+    reloadedRoom: {
+      ...PLAIN,
+      items: [["", null, 1]],
+      paragraphs: ["", "After"],
+      tasks: [["", false]],
     },
     blocks: ["bullet_list"],
   },
@@ -542,7 +587,7 @@ async function placeTheCaret(page: Page, editor: Locator, run: Run): Promise<voi
     await expect(editor.locator(run.editDraws), "the seed draws the edit's mark").toHaveCount(0);
   }
   await placeCaretIn(editor, run.caret.edge, run.caret.quote);
-  if (run.caret.move !== undefined) await page.keyboard.press(run.caret.move);
+  for (const move of run.caret.move ?? []) await page.keyboard.press(move);
   await expect
     .poll(() => selectionInEditor(editor), "the selection stands elsewhere")
     .toEqual({ anchor: run.caret.at, focus: run.caret.focus ?? run.caret.at });
@@ -571,9 +616,6 @@ async function expectTheEdit(
   }
 }
 
-/** Makes `run`'s edit in an issue's spec, which the server stores step by step as Go renders it,
- *  reloads the page, and answers the stored Markdown once the reload shows what the editor showed
- *  before the reload. */
 async function editTheSpec(page: Page, run: Run, testInfo: TestInfo): Promise<string> {
   const issue = await createIssue({
     project: "CORE",
@@ -603,7 +645,11 @@ async function editTheSpec(page: Page, run: Run, testInfo: TestInfo): Promise<st
   try {
     await expect(editor).toContainText(run.anchor);
     await expect(connectedDot(page)).toHaveText("connected");
-    await expectShown(editor, run.edited, "the reloaded spec shows another document");
+    await expectShown(
+      editor,
+      run.reloadedRoom ?? run.edited,
+      "the reloaded spec shows another document"
+    );
     await expectTaskCode(editor, run, "the reloaded spec");
   } finally {
     await attachTaskState(editor, run, "spec", "after-reload", testInfo);
@@ -611,12 +657,6 @@ async function editTheSpec(page: Page, run: Run, testInfo: TestInfo): Promise<st
   return (await getArtifactText(issue.primary_artifact_id)).markdown;
 }
 
-/** Makes `run`'s edit in a priority's description and leaves the editor, which then writes the
- *  Markdown its `getMarkdown` gives where the edit changed it, reloads the page, and answers that
- *  Markdown, the write's own body, once the reload shows what the editor showed before the write
- *  and the server holds it. An edit that changes no Markdown leaves the editor nothing to write,
- *  and it answers the description the server holds. For a run of spaces alone (`spacesAlone`),
- *  it also asserts that the write is what the headless engine writes of the editor's tree. */
 async function editTheDescription(page: Page, run: Run, testInfo: TestInfo): Promise<string> {
   const priority = await createPriority({
     description: fixture(run.seed).markdown,
@@ -656,7 +696,11 @@ async function editTheDescription(page: Page, run: Run, testInfo: TestInfo): Pro
   await page.reload();
   try {
     await expect(editor).toContainText(run.anchor);
-    await expectShown(editor, run.edited, "the reloaded description shows another document");
+    await expectShown(
+      editor,
+      run.readBack ?? run.edited,
+      "the reloaded description shows another document"
+    );
     await expectTaskCode(editor, run, "the reloaded description");
   } finally {
     await attachTaskState(editor, run, "description", "after-reload", testInfo);
@@ -688,20 +732,23 @@ function expectNoFlaw(markdown: string, what: string): void {
     .not.toMatch(BACKSLASH_ENDING_A_PARAGRAPH);
 }
 
-/** Asserts each reader reads `markdown`, which a writer stored for `run`'s edit, as the editor
- *  showed the edit: the headless engine, and Go, whose reading the editor draws when it opens a
- *  new issue holding `markdown`. */
 async function expectReadings(page: Page, run: Run, what: string, markdown: string): Promise<void> {
   expectNoFlaw(markdown, what);
   const { blocks, ...engine } = engineTree(markdown);
   expect
     .soft(blocks, `the engine reads ${what} into other blocks:\n${markdown}`)
     .toEqual(run.blocks);
-  expect.soft(engine, `the engine reads ${what} otherwise:\n${markdown}`).toEqual(run.edited);
+  expect
+    .soft(engine, `the engine reads ${what} otherwise:\n${markdown}`)
+    .toEqual(run.readBack ?? run.edited);
   const go = await goReading(markdown);
   expectNoFlaw(go.markdown, `Go's rendering of ${what}`);
   await openSpec(page, go.key, run.anchor);
-  await expectShown(documentEditor(page), run.edited, `Go reads ${what} otherwise:\n${markdown}`);
+  await expectShown(
+    documentEditor(page),
+    run.readBack ?? run.edited,
+    `Go reads ${what} otherwise:\n${markdown}`
+  );
 }
 
 for (const run of RUNS) {
