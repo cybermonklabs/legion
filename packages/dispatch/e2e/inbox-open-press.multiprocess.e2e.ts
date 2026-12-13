@@ -86,7 +86,7 @@ import { signIn } from "./users";
 
 const out = process.env.INBOX_OPEN_PRESS_OUT;
 
-function listed<T extends string>(name: string, value: string, known: readonly T[]): T[] {
+function namesIn<T extends string>(name: string, value: string, known: readonly T[]): T[] {
   const entries = value.split(",").filter((entry) => entry !== "");
   const unknown = entries.filter((entry) => !(known as readonly string[]).includes(entry));
   if (unknown.length > 0) {
@@ -98,12 +98,12 @@ function listed<T extends string>(name: string, value: string, known: readonly T
 const mode = (process.env.INBOX_OPEN_PRESS_MODE || "gate") as Mode;
 const seedSize = (process.env.INBOX_OPEN_PRESS_SEED || "production") as SeedSize;
 const samples = Number(process.env.INBOX_OPEN_PRESS_SAMPLES || String(REQUIRED_PRESSES));
-const kinds = listed(
+const kinds = namesIn(
   "INBOX_OPEN_PRESS_KINDS",
   process.env.INBOX_OPEN_PRESS_KINDS || PRESS_KINDS.join(","),
   PRESS_KINDS
 );
-const layouts = listed(
+const layouts = namesIn(
   "INBOX_OPEN_PRESS_LAYOUTS",
   process.env.INBOX_OPEN_PRESS_LAYOUTS || LAYOUT_NAMES.join(","),
   LAYOUT_NAMES
@@ -479,6 +479,7 @@ async function openSession(
 /** Sends the page's RUM batch as the page going would, waits until the proxy's receiver holds
  *  each mark the page made, and closes the context. */
 async function closeSession(session: Session): Promise<void> {
+  // The count is read once, at the pagehide that ends this session's marks, by design.
   const made = await session.page.evaluate(() => {
     dispatchEvent(new PageTransitionEvent("pagehide"));
     return window.__press.marks.length;
@@ -518,13 +519,11 @@ async function keysTo(
 ): Promise<string[] | null> {
   const { page } = session;
   const listMode = session.layout !== "desktop" && !reading(session);
-  const from = listMode
-    ? await page.evaluate(
-        () =>
-          document.activeElement?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ??
-          null
-      )
-    : selectedRow(page);
+  // Nothing moves the focus between the last settled press and these keys, so one read holds.
+  const focused = await page.evaluate(
+    () => document.activeElement?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ?? null
+  );
+  const from = listMode ? focused : selectedRow(page);
   const at = from === null ? -1 : order.indexOf(from);
   const to = order.indexOf(target);
   if (at === -1 || to === -1 || at === to) return null;
@@ -633,6 +632,7 @@ async function press(
     await page.waitForTimeout(1_000);
     const { profile } = await cdp.send("Profiler.stop");
     const trace = await browser.stopTracing();
+    // The probe's record is read once, at the moment this run stops the probe.
     const seen = await page.evaluate(() => {
       const value = window.__probe;
       if (value !== undefined) value.stop = true;
