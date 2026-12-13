@@ -1415,6 +1415,10 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
   )
   const refusing = prepared?.handoff()
   await handing.promise
+  // A frame that did not wait would have saved its record and posted its own refusal by now.
+  await state.idle()
+  await nextTurn()
+  expect(replies).toHaveLength(1)
   posted.resolve()
   await Promise.all([recovering, refusing])
   expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
@@ -1424,16 +1428,18 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
 })
 
 // A heartbeat's recovery pass can run while a frame's accept of the same `/` Send is still on its
-// way: the frame wrote the attempt's reservation before the POST, so the pass asks Dispatch to
-// recover it, and Dispatch, which committed the accept first, answers 200. The frame then gets its
-// own 200. Both hold the same accepted attempt, and the person must read Codex's refusal of the
-// command once: the served proof's shared app-server case saw two refusal posts for one attempt.
+// way: the frame wrote the attempt's reservation before the POST, and Dispatch, which committed the
+// accept first, would answer the pass's `/recover` with 200. The pass's step waits behind the
+// accept on the attempt's owner, then finds the frame's claim and asks Dispatch nothing, so the
+// person reads Codex's refusal of the command once, from the frame: the served proof's shared
+// app-server case saw two refusal posts for one attempt.
 test("a Codex / Send a recovery pass recovers while its frame's accept is open is refused once", async () => {
   const file = userTurnStateFile(directory, "slash-recovered-while-accept-open")
   const state = userTurnState(file, await readUserTurnState(file))
   const body = "/unknown-command"
   const answer = { body, delivery: "steer", message_id: MESSAGE, write_receipt: "pending" }
   const replies: { body?: string; error?: string }[] = []
+  const requests: string[] = []
   const warnings: string[] = []
   const acceptOpen = Promise.withResolvers<void>()
   const acceptCommitted = Promise.withResolvers<void>()
@@ -1445,11 +1451,15 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
     dispatch: async () =>
       ({
         acceptMessageDelivery: async () => {
+          requests.push("accept")
           acceptOpen.resolve()
           await acceptCommitted.promise
           return answer
         },
-        recoverMessageDelivery: async () => answer,
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return answer
+        },
       }) as unknown as DispatchClient,
     reply: async (_delivery, result) => {
       replies.push(result)
@@ -1474,6 +1484,7 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   )
   await acceptOpen.promise
   await router.recover()
+  expect(replies).toEqual([])
   acceptCommitted.resolve()
   const prepared = await preparing
   // The frame's refusal saves its queued record before posting, then saves the answered reply.
@@ -1482,7 +1493,9 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
     "the command refusal to be recorded answered",
     () => state.command(`${MESSAGE}#1`) === "answered",
   )
+  await nextTurn()
   expect(replies).toHaveLength(1)
+  expect(requests).toEqual(["accept"])
   expect(warnings).toEqual([])
 })
 
@@ -1850,6 +1863,7 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
       () => undefined,
     )
     again = Promise.resolve(second?.handoff())
+    await state.idle()
     await nextTurn()
     expect(replies).toHaveLength(1)
   } finally {
@@ -1861,10 +1875,11 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
 })
 
 // Between a Send's accept and the end of its queue call the frame owns the attempt's handoff: its
-// claim, which the queue call runs under (`queueToCodex`). A recovery pass that comes while Codex
-// is still taking the Send finds the attempt the frame's and queues nothing; a frame of the same
-// Send that comes back meanwhile asks Dispatch nothing and queues nothing either. Codex gets the
-// Send once.
+// claim, which the queue call runs under (`queueToCodex`). Here Codex writes the Send's row before
+// its queue call returns, so Codex no longer holds it unwritten (`hostHolds`) and only that claim
+// stands between the Send and a second path. A recovery pass that comes meanwhile finds the attempt
+// the frame's and queues nothing; a frame of the same Send that comes back meanwhile asks Dispatch
+// nothing and queues nothing either. Codex gets the Send once.
 for (const second of ["a recovery pass", "a redelivered frame"] as const) {
   test(`${second} while a Codex frame's queue call is in flight asks Dispatch nothing meanwhile and queues nothing`, async () => {
     const file = userTurnStateFile(directory, `queue-in-flight-${second}`)
@@ -1879,6 +1894,7 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
     const queuing = Promise.withResolvers<void>()
     const queued = Promise.withResolvers<void>()
     let deliveries = 0
+    let written = false
     const router = createCodexUserTurnRouter({
       taken: () => undefined,
       sessionId: () => "s1",
@@ -1894,6 +1910,10 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
             requests.push("recover")
             return answer
           },
+          confirmMessageDeliveryWritten: async () => {
+            requests.push("written")
+            return { ...answer, write_receipt: "written" }
+          },
         }) as unknown as DispatchClient,
       reply: async () => {
         throw new Error("a queued Send needs no reply")
@@ -1901,10 +1921,12 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
       deliver: async () => {
         deliveries++
         if (deliveries > 1) return
+        written = true
         queuing.resolve()
         await queued.promise
       },
       expect: () => undefined,
+      wasWritten: () => written,
       ask: async () => {
         throw new Error("a plain Send has no side question")
       },
