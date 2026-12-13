@@ -392,6 +392,57 @@ check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
 
+echo "case: wrapped Go coverage keeps public labels and each inner race setting"
+printf 'build:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
+cat > "$work/wrapper-query.jsonl" <<'JSON'
+{"type":"RULE","rule":{"name":"//packages/p:p_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/tools:with-tools.sh"]},{"name":"data","stringListValue":["//packages/p:p_test_inner","//bazel/tools:go"]},{"name":"args","stringListValue":["-test.run","^TestRace$"]}]}}
+{"type":"RULE","rule":{"name":"//packages/p:p_test_inner","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/p:p_test.go"]},{"name":"race","stringValue":"on"},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//packages/p:plain_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/p:p_test.go"]},{"name":"race","stringValue":"off"}]}}
+{"type":"RULE","rule":{"name":"//packages/p:shell_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//packages/p:shell.sh"]},{"name":"data","stringListValue":["//packages/p:p_test_inner"]}]}}
+{"type":"RULE","rule":{"name":"//packages/p:vet_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/tools:with-tools.sh"]},{"name":"data","stringListValue":["//packages/p:vet_inner"]},{"name":"args","stringListValue":["--in","packages/p","--","go","vet","./..."]}]}}
+{"type":"RULE","rule":{"name":"//packages/p:vet_inner","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","packages/p","--","go","vet","./..."]},{"name":"tags","stringListValue":["manual"]}]}}
+JSON
+cat > "$work/wrapper-units.json" <<'JSON'
+{"text-checks":{"wrapped":{"patterns":["//packages/p:p_test"],"runs":[]},"plain":{"patterns":["//packages/p:plain_test"],"runs":[{"steps":[{"flags":["--config=race"]}]}]},"shell":{"patterns":["//packages/p:shell_test","//packages/p:vet_test"],"runs":[]}}}
+JSON
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$work/wrapper-query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$work/wrapper-units.json" 2> "$work/err") || status=$?
+check "wrapped graph exits 0" "$(is "$status" 0)"
+check "intrinsic race on overrides a plain invocation under the public label" \
+  "$(has "$list" "go${tab}packages/p tags=- race=on${tab}text-checks/wrapped${tab}//packages/p:p_test")"
+check "intrinsic race off overrides a race invocation" \
+  "$(has "$list" "go${tab}packages/p tags=- race=off${tab}text-checks/plain${tab}//packages/p:plain_test")"
+check "only the two Go executions are listed, not either shell target or the manual inner" \
+  "$(is "$(count "$list" "^go${tab}")" 2)"
+check "the manual Go inner is not an unheld target" "$(lacks "$list" "p_test_inner")"
+check "an ordinary shell target keeps its harness identity" \
+  "$(has "$list" "harness${tab}packages/p/shell.sh${tab}text-checks/shell${tab}//packages/p:shell_test")"
+check "the tool launcher is not mistaken for a test harness" "$(lacks "$list" "bazel/tools/with-tools.sh")"
+check "the manual shell inner is not counted separately" "$(lacks "$list" "vet_inner")"
+mkdir -p "$work/wrapper-bep/bazel-bep-text-checks-wrapped-1"
+printf '%s\n' '{"id":{"testResult":{"label":"//packages/p:p_test","configuration":{"id":"race"},"run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}' \
+  > "$work/wrapper-bep/bazel-bep-text-checks-wrapped-1/bep.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$work/wrapper-query.jsonl" \
+  python3 "$tool" --from-bep "$work/wrapper-bep" --root "$root" --units "$work/wrapper-units.json" 2> "$work/err") || status=$?
+check "wrapped BEP exits 0" "$(is "$status" 0)"
+check "the BEP execution keeps its public label and intrinsic race mode" \
+  "$(has "$list" "go${tab}packages/p tags=- race=on${tab}text-checks/wrapped${tab}//packages/p:p_test (leg 1)")"
+printf '%s\n' "$list" > "$work/wrapper-head.list"
+printf 'go\tpackages/p tags=- race=on\ttext-checks\tnative go test -race\n' > "$work/wrapper-run.list"
+status=0
+python3 "$tool" --compare "$work/wrapper-run.list" "$work/wrapper-head.list" --root "$root" > /dev/null || status=$?
+check "wrapped execution holds native race coverage" "$(is "$status" 0)"
+printf 'go\tpackages/p tags=- race=off\ttext-checks\tnative plain Go test\n' > "$work/wrapper-plain-run.list"
+mkdir -p "$root/packages/p"
+printf 'package p\nfunc TestPlain(t *testing.T) {}\n' > "$root/packages/p/p_test.go"
+status=0
+out=$(python3 "$tool" --compare "$work/wrapper-plain-run.list" "$work/wrapper-head.list" --root "$root") || status=$?
+check "control: the raced wrapper cannot hold plain coverage" "$(is "$status" 1)"
+check "the control identifies the missing plain execution" \
+  "$(contains "$out" "^MISSING${tab}go${tab}packages/p tags=- race=off${tab}")"
+
 # --------------------------------------------------------------------------------- --compare
 
 # The head the comparison reads: a Go package of each kind of holder, test files held, one not

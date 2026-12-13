@@ -204,6 +204,155 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+bazel_wrappers() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$reader" "$work" "$script_dir/../actions/bazel-test/action.yml" <<'PY'
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import yaml
+
+spec = importlib.util.spec_from_file_location("go_cpu_record", sys.argv[1])
+reader = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = reader
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+spec.loader.exec_module(reader)
+root = Path(sys.argv[2]) / "wrappers"
+root.mkdir()
+workspace = root / "workspace"
+(workspace / "packages/p").mkdir(parents=True)
+(workspace / "packages/go.mod").write_text("module example.com/tests\n")
+bin_dir = root / "bin"
+bin_dir.mkdir()
+bazel = bin_dir / "bazel"
+bazel.write_text('#!/usr/bin/env bash\n[ "$1" = query ] || exit 2\ncat "$WRAPPER_RULES"\n')
+bazel.chmod(0o755)
+action = yaml.safe_load(Path(sys.argv[3]).read_text())
+script = next(step["run"] for step in action["runs"]["steps"]
+              if step.get("name") == "Keep each Go test target's test2json events")
+prefix = "//packages/p:"
+wrapped = ["p_test", "local_test", "remote_test"]
+rules = root / "wrapper-rules.jsonl"
+
+def rule(name, kind, **attributes):
+    return {"type": "RULE", "rule": {"name": prefix + name, "ruleClass": kind,
+            "attribute": [{"name": key, "stringListValue": value} for key, value in attributes.items()]}}
+
+queried = []
+for name in wrapped:
+    queried.extend([
+        rule(name, "sh_test", srcs=["//bazel/tools:with-tools.sh"],
+             data=[prefix + name + "_inner", "//bazel/tools:go"]),
+        rule(name + "_inner", "go_test", tags=["manual"]),
+    ])
+queried.extend([
+    rule("shell_test", "sh_test", srcs=["//packages/p:shell.sh"], data=[prefix + "p_test_inner"]),
+    rule("vet_test", "sh_test", srcs=["//bazel/tools:with-tools.sh"], data=[prefix + "vet_inner"]),
+])
+rules.write_text("".join(json.dumps(row) + "\n" for row in queried))
+artifact = root / "runner/go-test-events"
+directory = artifact / "bazel/job-unit-1"
+directory.mkdir(parents=True)
+(artifact / "bazel/invocations.jsonl").write_text('{"name":"job-unit-1"}\n')
+out = root / "runner/bazel-test/job-unit-1"
+out.mkdir(parents=True)
+ids = []
+records = []
+
+def add(identity, field, payload):
+    records.append({"id": identity, field: payload})
+
+for name in [*wrapped, "shell_test", "vet_test", "p_test_inner"]:
+    add({"targetConfigured": {"label": prefix + name}}, "configured",
+        {"targetKind": "go_test rule" if name.endswith("_inner") else "sh_test rule"})
+for name, shard, cache in [("p_test", 1, None), ("p_test", 2, None),
+                          ("local_test", 1, "local"), ("remote_test", 1, "remote"),
+                          ("shell_test", 1, None), ("vet_test", 1, None)]:
+    identity = {"label": prefix + name, "configuration": {"id": "race-on"},
+                "run": 1, "shard": shard, "attempt": 1}
+    log = root / f"testlogs/packages/p/{name}/shard_{shard}/test.log"
+    log.parent.mkdir(parents=True)
+    test = f"TestWrapped{shard}"
+    text = (f"\x16=== RUN   {test}\n\x16--- PASS: {test} (0.01s)\n\x16PASS\n"
+            if name in wrapped else "ordinary shell output\n")
+    log.write_text('exec ${PAGER:-/usr/bin/less} "$0" || exit 1\n' +
+                   f"Executing tests from {prefix + name}\n" + "-" * 77 + "\n" + text)
+    result = {"status": "PASSED", "testAttemptDurationMillis": "1250",
+              "testActionOutput": [{"name": "test.log", "uri": log.as_uri()}]}
+    if cache == "local":
+        result["cachedLocally"] = True
+    elif cache == "remote":
+        result["executionInfo"] = {"cachedRemotely": True}
+    add({"testResult": identity}, "testResult", result)
+    if name == "p_test":
+        ids.append(identity)
+for name in [*wrapped, "shell_test", "vet_test"]:
+    add({"testSummary": {"label": prefix + name, "configuration": {"id": "race-on"}}},
+        "testSummary", {"overallStatus": "PASSED", "totalRunCount": 2 if name == "p_test" else 1})
+records.insert(0, {"id": {"started": {}}, "started": {},
+                   "children": [row["id"] for row in records] + [{"buildFinished": {}}]})
+records.append({"id": {"buildFinished": {}}, "finished": {"overallSuccess": True}, "lastMessage": True})
+selected = "".join(prefix + name + "\n" for name in [*wrapped, "shell_test", "vet_test"])
+for path in [out / "targets.txt", directory / "targets.txt"]:
+    path.write_text(selected)
+for path in [out / "bep.json", directory / "bep.json"]:
+    path.write_text("".join(json.dumps(row) + "\n" for row in records))
+(directory / "executed.jsonl").write_text("")
+env = dict(os.environ, OUT=str(out), UNIT="unit", LEG="1", RUNNER_TEMP=str(root / "runner"),
+           GITHUB_WORKSPACE=str(workspace), WRAPPER_RULES=str(rules),
+           GOTOOLCHAIN="local", GOWORK="off", PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+ran = subprocess.run(["bash", "-c", script], cwd=workspace, env=env, capture_output=True, text=True)
+assert ran.returncode == 0, (ran.returncode, ran.stdout, ran.stderr)
+mapping = [json.loads(line) for line in (directory / "executed.jsonl").read_text().splitlines()]
+assert [row["id"] for row in mapping] == ids, mapping
+for row in mapping:
+    events = list(reader.json_events(artifact / row["events"]))
+    test = f"TestWrapped{row['id']['shard']}"
+    assert {event.get("Test") for event in events if event["Action"] == "pass" and event.get("Test")} == {test}, events
+    assert all("Time" not in event and event.get("Package") == "example.com/tests/p" for event in events), events
+    assert [event["Elapsed"] for event in events if not event.get("Test") and event["Action"] == "pass"] == [1.25], events
+assert reader.bazel_cache_evidence(artifact) == {"reused": 2, "executed": 2, "all_reused": False}
+print("two public wrapper shards produce bound Go events; local/remote reuse and shell tests do not")
+(directory / "executed.jsonl").write_text(json.dumps(mapping[0]) + "\n")
+failure = reader.bazel_cache_evidence(artifact)
+assert "no execution events for //packages/p:p_test" in failure.get("why", ""), failure
+print("control: a missing shard binding is unreadable, not an empty Go run")
+(directory / "executed.jsonl").write_text("")
+cached = [row for row in records
+          if row["id"].get("testResult", {}).get("label") != prefix + "p_test"
+          and row["id"].get("testSummary", {}).get("label") != prefix + "p_test"
+          and row["id"].get("targetConfigured", {}).get("label") not in (prefix + "p_test", prefix + "p_test_inner")]
+cached[0]["children"] = [row["id"] for row in cached[1:]]
+(directory / "targets.txt").write_text(selected.replace(prefix + "p_test\n", ""))
+(directory / "go-wrappers.txt").write_text("".join(prefix + name + "\n" for name in wrapped[1:]))
+(directory / "bep.json").write_text("".join(json.dumps(row) + "\n" for row in cached))
+for row in mapping:
+    (artifact / row["events"]).unlink()
+assert reader.bazel_cache_evidence(artifact) == {"reused": 2, "executed": 0, "all_reused": True}
+print("all-reused wrapped Go results need no current-run events")
+(directory / "go-wrappers.txt").unlink()
+failure = reader.bazel_cache_evidence(artifact)
+assert "why" in failure, failure
+print("control: missing wrapper classification cannot prove all-reused")
+PY
+}
+
+run_bazel_wrappers() {
+  local status=0
+  echo "case BazelWrappers: public Go wrapper execution and reuse evidence"
+  bazel_wrappers || status=$?
+  check "Bazel wrapper event production and CPU evidence" "$(is "$status" 0)"
+}
+
+if [ "${1:-}" = bazel-wrappers ]; then
+  run_bazel_wrappers
+  summary "Bazel wrapper event production and CPU evidence"
+  exit 0
+fi
+run_bazel_wrappers
+
 six=(46040397906 46040403701 46040410283 46040421210 46040426159 46040431439)
 sha=09bf0bc6aa0aaa1a1d208260d5d6447196db1d38
 leg1="envoy-go / envoy-go (leg 1)"

@@ -110,6 +110,9 @@ A target holds, by its rule:
   go_test              its package, under each tag set and race flag a step of its unit gives it
                        (the configurations of .bazelrc its --config flags name, --config=ci among
                        them);
+  with_tools_test      the tests its wrapped data target holds, with the wrapper's args and public
+                       label, not its manual inner; a Go target's intrinsic race attribute
+                       overrides the invocation's race mode;
   bun_test             (bazel/bun/runner.sh with --junit) the test files of its data its `bun test`
                        picks, as bun does: the words after `bun test`, through the package.json
                        script `bun run <script>` runs, are path filters from its directory;
@@ -883,7 +886,7 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
+    """{public label: {kind, srcs, data, args, race}} of the rules a query names, from bazel query
     --output=streamed_jsonproto read a line at a time (a line is a rule with all its
     attributes; the whole graph's output is tens of megabytes)."""
     rules = {}
@@ -896,8 +899,22 @@ def query_rules(text):
             attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
                           if a["name"] in ("srcs", "data", "args")}
             rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+            rules[rule["name"]]["race"] = next(
+                (a.get("stringValue", "auto") for a in rule.get("attribute", []) if a["name"] == "race"), "auto")
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
+    wrappers = {label: rule["data"][0] for label, rule in rules.items()
+                if rule["kind"] == "sh_test" and rule["srcs"] == ["//bazel/tools:with-tools.sh"] and rule["data"]}
+    missing = set(wrappers.values()) - set(rules)
+    if missing:
+        rules.update(query_rules("set(" + " ".join(sorted(missing)) + ")"))
+    inners = set()
+    for label, inner in wrappers.items():
+        if inner in rules:
+            rules[label] = {**rules[inner], "args": rules[label]["args"], "source_label": inner}
+            inners.add(inner)
+    for inner in inners:
+        rules.pop(inner, None)
     return rules
 
 
@@ -945,8 +962,10 @@ def holds(label, rule, modes, checkout):
     files = [path for path in (path_of(item) for item in srcs + data) if path]
     held = set()
     if kind == "go_test":
-        package = label[2:].partition(":")[0] or "."
-        held |= {("go", go_test(package, tags, race)) for tags, race in modes}
+        package = rule.get("source_label", label)[2:].partition(":")[0] or "."
+        intrinsic = rule.get("race", "auto")
+        held |= {("go", go_test(package, tags, intrinsic == "on" if intrinsic != "auto" else race))
+                 for tags, race in modes}
     elif srcs == [BUN_RUNNER]:
         split = args.index("--") if "--" in args else len(args)
         directory = os.path.normpath(args[2]) if len(args) > 2 else "."

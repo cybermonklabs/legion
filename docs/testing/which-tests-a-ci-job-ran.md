@@ -8,6 +8,9 @@ Missing groups, labels, terminal results or run/head identity refuse the proof; 
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
 Only Go results executed in this invocation become test2json `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, beside `cpu/` in the CPU record jobs.
+The producer recognizes a Go `with_tools_test` by its `with-tools.sh` source and its one immediate `go_test` data dependency, and records its public label in the invocation's `go-wrappers.txt`.
+The wrapper's own result ID and log supply its events; a manual inner target supplies no second execution.
+The CPU reader requires that classification when selected shell targets are present, so missing wrapper evidence is unknown rather than a claim that every Go result was reused.
 Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 The CPU wrapper does not run on a cache hit, so a reused pass contributes no execution events and no CPU seconds to this run.

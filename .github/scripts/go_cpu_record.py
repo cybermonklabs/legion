@@ -1404,7 +1404,9 @@ def bazel_cache_evidence(artifact: Path) -> dict:
     The pre-execution ledger names every invocation, and each invocation's executed.jsonl names
     the events file of each executed result by its BEP id. Require a complete BEP event graph,
     every selected target, every Go summary/result, and the events of every executed result, so
-    missing evidence cannot look like reuse."""
+    missing evidence cannot look like reuse. The producer's go-wrappers.txt identifies only
+    with-tools targets whose data wraps a go_test; their public labels, not the manual inner
+    rules, own the result IDs and execution events."""
     root = artifact / "bazel"
     if not root.exists():
         return {}
@@ -1433,8 +1435,17 @@ def bazel_cache_evidence(artifact: Path) -> dict:
                           for event in events if "targetConfigured" in event["id"]}
             if not selected.issubset({label.removeprefix("@@") for label in configured}):
                 raise ValueError(f"{name}: selected target missing from BEP")
+            shell_tests = {label.removeprefix("@@") for label, target in configured.items()
+                           if label.removeprefix("@@") in selected and target.get("targetKind") == "sh_test rule"}
+            wrappers = {line.strip().removeprefix("@@")
+                        for line in (directory / "go-wrappers.txt").read_text().splitlines() if line.strip()} \
+                if shell_tests else set()
+            if not wrappers.issubset(shell_tests):
+                raise ValueError(f"{name}: Go wrapper missing from selected sh_test targets")
             for label, configured_target in configured.items():
-                if configured_target.get("targetKind") != "go_test rule":
+                if label.removeprefix("@@") not in selected or (
+                        configured_target.get("targetKind") != "go_test rule"
+                        and label.removeprefix("@@") not in wrappers):
                     continue
                 results = [event for event in events if event["id"].get("testResult", {}).get("label") == label]
                 summaries = [event["testSummary"] for event in events

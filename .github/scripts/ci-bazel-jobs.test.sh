@@ -80,6 +80,8 @@
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
 #                              package a race unit runs is run by a plain unit, the populations read
 #                              from .github/ci/configurations.json.
+#   go-name-list-wrappers      public wrapped Go targets keep their selectors and intrinsic race
+#                              mode; removing the plain target exposes its plain-only test.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
 # bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
@@ -966,6 +968,86 @@ tree_aggregates_complete() {
   return "$status"
 }
 
+go_name_list_wrappers() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path[:0] = [".github/scripts", "bazel"]
+import go_name_lists as reader
+
+prefix = "//packages/p:"
+
+def rule(name, kind, **attrs):
+    return json.dumps({"type": "RULE", "rule": {
+        "name": prefix + name, "ruleClass": kind,
+        "attribute": [{"name": key, "stringValue": value} if isinstance(value, str)
+                      else {"name": key, "stringListValue": value} for key, value in attrs.items()],
+    }})
+
+records = [
+    rule("p_test", "sh_test", srcs=["//bazel/tools:with-tools.sh"],
+         data=[prefix + "p_test_inner"], args=[], tags=[]),
+    rule("p_test_inner", "go_test", srcs=[prefix + "p_test.go"],
+         args=[], tags=["manual"], race="on"),
+    rule("plain_test", "sh_test", srcs=["//bazel/tools:with-tools.sh"],
+         data=[prefix + "plain_test_inner"], args=["-test.run", "^(TestPlainOnly)$$"], tags=[]),
+    rule("plain_test_inner", "go_test", srcs=[prefix + "p_test.go"],
+         args=["-test.run", "^(TestPlainOnly)$$"], tags=["manual"], race="off"),
+    rule("shell_test", "sh_test", srcs=["//packages/p:shell.sh"],
+         data=[prefix + "p_test_inner"], args=["-test.run", "^TestDoesNotExist$"]),
+    rule("shell_wrapped", "sh_test", srcs=["//bazel/tools:with-tools.sh"],
+         data=[prefix + "shell_inner"], args=[]),
+    rule("shell_inner", "sh_test", srcs=["//packages/p:shell.sh"], tags=["manual"]),
+]
+reader.bazel_patterns.query = lambda *args, **kwargs: records
+reader.compiled_files = lambda module, goos, goarch, dirs, **kwargs: {
+    str(path.resolve()) for directory in dirs for path in directory.glob("*_test.go")}
+
+with tempfile.TemporaryDirectory() as scratch:
+    before = Path.cwd()
+    try:
+        os.chdir(scratch)
+        package = Path("packages/p")
+        package.mkdir(parents=True)
+        (package / "go.mod").write_text("module example.com/p\n")
+        (package / "p_test.go").write_text(
+            "//go:build !race\n\npackage p\n\nfunc TestPlainOnly(t *testing.T) {}\n")
+        reader.PLUGIN_PACK_FILE = package / "plugin_test.go"
+        reader.PLUGIN_PACK_FILE.write_text("package p\n")
+        rules = reader.go_tests()
+        assert set(rules) == {prefix + "p_test", prefix + "plain_test"}, rules
+        reader.bazel_patterns.pattern_sets = lambda root: [
+            ("job", "raced", [prefix + "p_test"], {},
+             {"flags": [], "execution": "bazel", "command": "test"}),
+            ("job", "plain", [prefix + "plain_test"], {},
+             {"flags": ["--config=race"], "execution": "bazel", "command": "test"}),
+        ]
+        reader.problems.clear()
+        reader.main()
+        assert not reader.problems, reader.problems
+        reader.bazel_patterns.pattern_sets = lambda root: [
+            ("job", "raced", [prefix + "p_test"], {},
+             {"flags": [], "execution": "bazel", "command": "test"}),
+        ]
+        reader.problems.clear()
+        reader.main()
+        assert len(reader.problems) == 1 and "TestPlainOnly runs only in a plain build" in reader.problems[0], reader.problems
+        print("public wrapper selectors and intrinsic on/off modes preserve plain coverage")
+        print("control: removing the plain target reports TestPlainOnly")
+    finally:
+        os.chdir(before)
+PY
+}
+
+go_name_lists() {
+  go_name_list_wrappers &&
+    env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py
+}
+
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
   local name=$1 out status started
@@ -993,7 +1075,7 @@ fi
 py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
-    every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
+    every-test-file-in-a-target | tree-aggregates-complete | go-name-lists | go-name-list-wrappers) ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
@@ -1065,7 +1147,8 @@ for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
-    go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
+    go-name-lists) run_case "$name" go_name_lists ;;
+    go-name-list-wrappers) run_case "$name" go_name_list_wrappers ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then

@@ -658,6 +658,7 @@ go_test_part(
 # keep
 go_srcs(
     name = "docs_vet_srcs",
+    testonly = True,
     deps = [":docs_test_inner"],
 )
 

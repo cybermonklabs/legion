@@ -22,8 +22,8 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
    package whose names match it. The populations are read from .github/ci/configurations.json
-   through bazel_patterns.pattern_sets (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel);
-   a race configuration has --config=race in its flags.
+   through bazel_patterns.pattern_sets (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+   A target's intrinsic race attribute overrides its unit's --config=race flag.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
    skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
@@ -198,14 +198,35 @@ def bazel_query(text: str, output: str = "label") -> list:
 
 
 def go_tests() -> dict:
-    """Each go_test rule of the tree: label -> (package, name, args)."""
-    rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    """Public Go test label -> (package, name, args, intrinsic race mode)."""
+    targets = {}
+    query = (r'let tests = tests(//packages/... + //tools/...) in '
+             r'$tests + tests(labels(data, attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $tests)))')
+    for line in bazel_query(query, "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
-        label = rule.get("name", "")
-        args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
+        if rule:
+            targets[rule["name"]] = rule
+    attributes = {label: {a["name"]: a for a in rule.get("attribute", [])}
+                  for label, rule in targets.items()}
+    wrapped = {}
+    for label, rule in targets.items():
+        attrs = attributes[label]
+        if (rule.get("ruleClass") == "sh_test"
+                and attrs.get("srcs", {}).get("stringListValue") == ["//bazel/tools:with-tools.sh"]):
+            inner = [item for item in attrs.get("data", {}).get("stringListValue", [])
+                     if targets.get(item, {}).get("ruleClass") == "go_test"]
+            if len(inner) == 1:
+                wrapped[label] = inner[0]
+    rules = {}
+    for label, rule in targets.items():
+        if label in wrapped.values() or (label not in wrapped and rule.get("ruleClass") != "go_test"):
+            continue
+        attrs = attributes[label]
+        source = attributes[wrapped.get(label, label)]
+        args = attrs.get("args", {}).get("stringListValue", [])
+        race = source.get("race", {}).get("stringValue", "auto")
         package, _, name = label[2:].partition(":")
-        rules[label] = (package, name, args)
+        rules[label] = (package, name, args, race)
     return rules
 
 
@@ -245,17 +266,14 @@ def units():
 
 
 def reached(patterns: list, graph: Graph) -> set:
-    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+    """Public Go test labels reached by the patterns, with a leading - subtracting.
+    A pattern Graph cannot read is resolved through Bazel, including tool wrappers."""
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)
     if found is not None:
         return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    return set(bazel_query(f'tests({expression(patterns)})')) & graph.labels
 
 
 def main():
@@ -265,13 +283,13 @@ def main():
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     needed = {
         package
-        for package, _, args in rules.values()
+        for package, _, args, _ in rules.values()
         if flag_value(args, "-test.run") is not None or flag_value(args, "-test.skip") is not None
     } | {groups.parent.as_posix() for groups in group_files}
     declared = declared_by_package(needed)
     names_of = {}
     # Rule 1.
-    for label, (package, name, args) in sorted(rules.items()):
+    for label, (package, name, args, _) in sorted(rules.items()):
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
@@ -299,7 +317,7 @@ def main():
     else:
         problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
     # Rule 4.
-    for label, (package, name, args) in sorted(rules.items()):
+    for label, (package, name, args, _) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
         if pattern is None:
             continue
@@ -318,14 +336,19 @@ def main():
     every = units()
     if every is None:
         return
-    race = [u for u in every if "--config=race" in u[1]]
-    if not race:
-        problems.append("no configuration in .github/ci/configurations.json runs with --config=race, so the "
-                        "rule of the tests only a plain run covers reads no race unit")
-    plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
     graph = Graph(rules)
-    race_reached = set().union(*(reached(u[0], graph) for u in race)) if race else set()
-    plain_reached = set().union(*(reached(u[0], graph) for u in plain)) if plain else set()
+    race_reached, plain_reached = set(), set()
+    for patterns, flags in every:
+        for label in reached(patterns, graph):
+            intrinsic = rules[label][3]
+            race = intrinsic == "on" or (intrinsic == "auto" and "--config=race" in flags)
+            if race:
+                race_reached.add(label)
+            elif not any(flag.startswith("--test_filter") for flag in flags):
+                plain_reached.add(label)
+    if not race_reached:
+        problems.append("no configured Go test target runs with the race detector, so the "
+                        "rule of the tests only a plain run covers reads no race target")
     for package in sorted({rules[label][0] for label in race_reached if label in rules}):
         try:
             only_plain = set()
@@ -354,7 +377,8 @@ def main():
                             "a plain part of the package (its _norace_test) that a plain unit runs")
 
 
-main()
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
+if __name__ == "__main__":
+    main()
+    for problem in problems:
+        print(problem)
+    sys.exit(1 if problems else 0)

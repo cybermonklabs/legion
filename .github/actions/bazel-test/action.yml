@@ -164,12 +164,41 @@ runs:
       run: |
         set -euo pipefail
         [ -f "$OUT/bep.json" ] || exit 0
-        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
         events="$RUNNER_TEMP/go-test-events"
         mkdir -p "$events"
-        jq -rs '
-          [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
-            .id.targetConfigured.label ] as $go |
+        evidence="$events/bazel/$(basename "$OUT")"
+        [ -f "$evidence/targets.txt" ] || exit 0
+        mapfile -t shell_tests < <(jq -r '
+          select(.id.targetConfigured and .configured.targetKind == "sh_test rule") |
+          .id.targetConfigured.label' "$OUT/bep.json")
+        : > "$evidence/go-wrappers.txt"
+        if [ "${#shell_tests[@]}" -gt 0 ]; then
+          {
+            printf 'let candidates = set('
+            printf '"%s" ' "${shell_tests[@]}"
+            printf ') in $candidates + kind("go_test rule", labels(data, $candidates))\n'
+          } > "$OUT/go-wrappers.query"
+          bazel query --output=streamed_jsonproto --query_file="$OUT/go-wrappers.query" |
+            jq -rs '
+              def listed($name): [.attribute[]? | select(.name == $name) | .stringListValue[]?];
+              [.[] | select(.type == "RULE") | .rule] as $rules |
+              [$rules[] | select(.ruleClass == "go_test") | .name] as $go |
+              $rules[] | select(.ruleClass == "sh_test" and
+                                listed("srcs") == ["//bazel/tools:with-tools.sh"]) |
+              select([listed("data")[] | select(. as $label | $go | index($label))] | length == 1) |
+              .name
+            ' > "$evidence/go-wrappers.txt"
+        fi
+        jq --rawfile wrappers "$evidence/go-wrappers.txt" --rawfile targets "$evidence/targets.txt" -rs '
+          ($targets | split("\n")) as $selected |
+          ($wrappers | split("\n")) as $wrapped |
+          [ .[] | select(.id.targetConfigured) |
+            select(.configured.targetKind == "go_test rule" or
+                   (.configured.targetKind == "sh_test rule" and
+                    (.id.targetConfigured.label | sub("^@@//"; "//") |
+                     . as $label | $wrapped | index($label)))) |
+            .id.targetConfigured.label |
+            select((sub("^@@//"; "//")) as $label | $selected | index($label)) ] as $go |
           .[] | select(.id.testResult) |
           select(.id.testResult.label as $label | $go | index($label)) |
           select((.testResult.cachedLocally // false) == false and
