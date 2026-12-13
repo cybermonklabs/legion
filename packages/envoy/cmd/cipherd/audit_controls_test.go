@@ -69,6 +69,7 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"writer-variant-extra-key.patch":                   {check: "c-one-writer", fail: []string{"writer-compatibility"}},
 	"writer-unlisted-shape.patch":                      {check: "c-one-writer", fail: []string{"writer-catalog"}},
 	"writer-missing-held-case.seed":                    {check: "c-one-writer", fail: []string{"writer-compatibility"}, pass: []string{"seed-fault-observed"}, seed: "writer-missing-held-case"},
+	"refusals-ignore-release-commit.patch":             {check: "c-refusal-transactions", fail: []string{"tokenrequest-release-audit-atomicity"}},
 	"judged-applied-key.patch":                         {check: "c-judged-type", fail: []string{"judged-consumers"}},
 	"judged-false-string.patch":                        {check: "c-judged-type", fail: []string{"judged-applied-types"}},
 	"redaction-request-reason.patch":                   {check: "c-caller-text", fail: []string{"redaction-request-reason", "redaction-log-lines"}, pass: []string{"redaction-release-values"}},

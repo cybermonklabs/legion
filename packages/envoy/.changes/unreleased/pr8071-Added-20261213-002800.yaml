@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The existing audit runtime runner now has a `contract-refusals` mode with separate Azure
+  TokenRequest/use-COMMIT, configured-secret approval-guard and human-approved projected-file
+  cases. A focused ignored-COMMIT-error control targets the TokenRequest property without
+  changing the original writer control. Full refusal coverage remains UNKNOWN while required
+  inventory cases and canonical route/code/503 proof are unproved. The cases assert no value
+  leakage after audit failure; they claim neither upstream-token revocation nor client receipt.
+time: 2026-12-13T00:28:00Z
+custom:
+  Issue: pr8071

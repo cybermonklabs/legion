@@ -1,0 +1,9 @@
+# check: c-refusal-transactions
+# must fail: tokenrequest-release-audit-atomicity
+--- a/packages/envoy/internal/cipher/requests/release.go
++++ b/packages/envoy/internal/cipher/requests/release.go
+@@ -542,3 +542,3 @@
+ 	if err := store.CommitAudit(ctx, tx); err != nil {
+-		return nil, err
++		_ = err
+ 	}

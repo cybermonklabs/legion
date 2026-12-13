@@ -128,6 +128,8 @@ go_test(
         "audit_runtime_backfill_corpus_test.go",
         "audit_runtime_backfill_process_test.go",
         "audit_runtime_backfill_test.go",
+        "audit_runtime_contract_azure_test.go",
+        "audit_runtime_contract_refusals_test.go",
         "audit_runtime_export_checkpoint_test.go",
         "audit_runtime_export_cpu_test.go",
         "audit_runtime_export_errors_test.go",

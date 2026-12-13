@@ -4,7 +4,7 @@
 
 Builds the audit, maintenance and advisory-registry runtime inputs once.
 The shared runner uses the same real-process driver for the head and its causal controls.
-Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`, `architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`.
+Its modes are `build`, `writer`, `contract-refusals`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`, `architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`.
 
 Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
 Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server for every mode but `build` and `architecture`, which need no database.
@@ -21,6 +21,9 @@ bash packages/envoy/scripts/audit-check.sh build \
 bash packages/envoy/scripts/audit-check.sh writer \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/writer"
+bash packages/envoy/scripts/audit-check.sh contract-refusals \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/contract-refusals"
 bash packages/envoy/scripts/audit-check.sh judged \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/judged"
@@ -83,7 +86,7 @@ bash packages/envoy/scripts/audit-check.sh reader-resources --part fixtures-a \
   --out "$TMPDIR/audit-evidence/reader-resources-fixtures-a"
 ```
 
-A list of `c-export-fence`, `c-export-large` and `c-reader-resources` alone also skips what only the other modes read: the source-invariant test, the architecture checker, its helper and inventory, the previous serving broker's extraction and the release captures.
+A list of `c-refusal-transactions`, `c-export-fence`, `c-export-large` and `c-reader-resources` alone also skips what only the other modes read: the source-invariant test, the architecture checker, its helper and inventory, the previous serving broker's extraction and the release captures.
 A scenario other than `schema` whose check has no control in the manifest is UNKNOWN.
 An unrelated mode does not build a baseline merely because `BASELINE_SHA` is set.
 The build extracts both previous-release binaries from `testdata/audit-previous-broker-image`.
@@ -148,6 +151,35 @@ Each other control changes one thing and must fail for its own cause: the catalo
 A missing input, another status, UNKNOWN or another cause fails `writer-comparison-controls`.
 No writer patch or seed declares that property, so such a failure leaves each writer control UNKNOWN rather than caught, and never stands in for a declared `writer-compatibility` failure.
 These controls test the comparator; their passes are not a pass of the head's own comparison.
+
+`contract-refusals` (check `c-refusal-transactions`) uses the same child, manifest, evidence and causal-control runner.
+Its concrete Azure cases are separate properties:
+
+- `tokenrequest-release-audit-atomicity` obtains an automatic grant of a non-configured, agent-tier Azure secret through HTTP.
+  Its Kubernetes-valid dotted name maps to a memory-store slug, but the actual GET, ServiceAccount create and TokenRequest use the dotted name.
+  The shared Kubernetes stand-in uses the real clock and the configured Azure issuer, with the local stack's address, token-file and CA-file settings and no `KUBERNETES_SERVICE_HOST`.
+  The case compares the requested audience and 3600-second lifetime, the privately held issued token and the broker's successful-mint hash.
+  A grant-specific deferred `grant.used` trigger raises SQLSTATE 23514 at COMMIT; a sequence records that it fired despite rollback.
+  The failed release must return no values, airlock credentials or token, write no success line, leave domain state and audit unchanged, and fabricate no `grant.release_refused`.
+  After the fault is removed, another explicit release of the same grant must return an identity document containing the latest issued token and commit one use.
+
+- `configured-secret-approval-refusal` keeps the configured secret's automatic-grant guard separate.
+  It requires the actual approval refusal before any mint or upstream TokenRequest, without bypassing the guard.
+
+- `configured-secret-file-audit-atomicity` approves a human-tier request through the real approval page, releases the configured projected-file identity, then exercises the later use/COMMIT failure and same-grant recovery.
+  This path must make no Kubernetes API call.
+
+`required-refusal-coverage` reads the required source inventory from the tested source and reports every whole runtime member still unproved, with the partial Azure observations identified separately.
+It excludes `oauth-replay-context` from runtime coverage; that member belongs to the existing package CI proof.
+The Azure subset does not prove a whole inventory member's required failure/race matrix or its shared-airlock paths.
+Canonical code/route/stage reconciliation and audit-failure HTTP 503 proof are also still unproved.
+This required property therefore remains UNKNOWN, so the full mode exits 3 when the concrete cases pass, and its controls remain UNKNOWN under the unchanged head-coverage gate.
+An observed concrete failure still exits 1.
+A focused child selected with `AUDIT_PROPERTIES=tokenrequest-release-audit-atomicity` can judge that property independently, but cannot pass `c-refusal-transactions`.
+The separately declared `refusals-ignore-release-commit` control applies the same ignored-`CommitAudit`-error mutation as `writer-ignore-release-commit`; its focused child must fail the TokenRequest property and finish its scenario, not fail setup.
+The original writer control and all its obligations remain unchanged.
+Neither Azure path has a registered give-back: SQL failure cannot undo upstream issuance, and these cases claim neither revocation nor client receipt.
+Evidence keeps statuses, counts and comparison booleans, never response bodies or tokens.
 
 Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
 Each capture is held to its release's producer inventory.

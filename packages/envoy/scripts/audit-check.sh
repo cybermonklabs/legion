@@ -9,7 +9,7 @@ usage() {
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
                            [--integration-base SHA] [--checks CHECK[,CHECK...]]
                            [--part PART, with --checks c-reader-resources alone]
-       audit-check.sh maintenance|locks|schema|judged|writer|redaction|facts|backfill|generation-lock|partitions|export|export-large|reader-resources
+       audit-check.sh maintenance|locks|schema|judged|writer|contract-refusals|redaction|facts|backfill|generation-lock|partitions|export|export-large|reader-resources
                       --binaries DIR --driver FILE --out DIR
                       [--control-manifest FILE] [--previous-broker FILE]
                       [--writer-catalog FILE] [--compat-base FILE] [--compat-previous FILE]
@@ -37,8 +37,8 @@ writer's alone: capture-only writer runs the real producers without head-only
 assertions or controls, held to the inventory its binary manifest records.
 build --checks builds and declares only the controls whose `# check:` header the list
 names, and every control without it; a scenario but schema whose check has no control in
-the manifest is UNKNOWN. A --checks list of export, export-large and reader-resources checks
-alone also skips what only other modes read: the source-invariant test, the architecture
+the manifest is UNKNOWN. A --checks list of refusal, export, export-large and reader-resources
+checks alone also skips what only other modes read: the source-invariant test, the architecture
 inputs, the previous serving broker's extraction and the release captures.
 backfill runs psql, pg_dump and pg_restore of the server's PostgreSQL major version: in a
 container of the image of the container AUDIT_PG_SERVICE_CONTAINER names, or else from PATH.
@@ -536,7 +536,7 @@ build_mode() (
 	# test (writer), the architecture checker, its helper and inventory (architecture), the pinned
 	# previous serving broker (maintenance, redaction, facts, writer, backfill) and the release
 	# captures (writer, backfill). A build whose --checks names only them builds none of those.
-	local own_inputs_checks=",c-export-fence,c-export-large,c-reader-resources," check shared_inputs=true
+	local own_inputs_checks=",c-refusal-transactions,c-export-fence,c-export-large,c-reader-resources," check shared_inputs=true
 	if [[ -n "$checks" ]]; then
 		shared_inputs=false
 		for check in ${checks//,/ }; do [[ "$own_inputs_checks" == *",$check,"* ]] || shared_inputs=true; done
@@ -860,6 +860,7 @@ scenario_mode() {
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
 	judged) check=c-judged-type; test=TestAuditRuntimeJudged; properties=judged-consumers,judged-applied-types ;;
 	writer) check=c-one-writer; test=TestAuditRuntimeWriter; properties=writer-catalog,writer-compatibility,writer-comparison-controls,source-one-writer,decision-atomic,release-no-value-session,release-no-value-airlock,airlock-call-line,airlock-call-no-row ;;
+	contract-refusals) check=c-refusal-transactions; test=TestAuditRuntimeContractRefusals; properties=tokenrequest-release-audit-atomicity,configured-secret-approval-refusal,configured-secret-file-audit-atomicity,required-refusal-coverage ;;
 	redaction) check=c-caller-text; test=TestAuditRuntimeRedaction; properties=redaction-request-reason,redaction-legacy-raw,authority-unchanged,redaction-new-rows,redaction-release-values,redaction-caller-fields,redaction-log-lines,redaction-export,sentinel-across-cuts ;;
 	facts) check=c-frozen-facts; test=TestAuditRuntimeFacts; properties=facts-at-append,facts-unchanged,facts-legacy-null,facts-factless-empty,facts-atomic,facts-expansion-identity,facts-previous-writer,xid-before-clock,facts-reader-contract ;;
 	# The head's 2,000,000-row copied corpus is built, logically copied, expanded and backfilled
@@ -1070,6 +1071,6 @@ scenario_mode() {
 main() {
 	[[ $# -gt 0 ]] || { usage >&2; return 2; }
 	local mode="$1"; shift
-	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer|redaction|facts|backfill|generation-lock|partitions|architecture|export|export-large|reader-resources) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
+	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer|contract-refusals|redaction|facts|backfill|generation-lock|partitions|architecture|export|export-large|reader-resources) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
 }
 main "$@"
