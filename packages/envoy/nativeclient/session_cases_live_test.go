@@ -285,6 +285,8 @@ func shown(calls []hostCall) []string {
 			lines = append(lines, fmt.Sprintf("gap %s %s", c.gap.Kind, c.gap.MailboxStreamID))
 		case c.copy != nil:
 			lines = append(lines, fmt.Sprintf("copy %d %s", c.copy.MailboxSeq, c.copy.Envelope.EventID))
+		case c.newer != nil:
+			lines = append(lines, fmt.Sprintf("newer format %g copy %d", c.newer.Format, c.newer.MailboxSeq))
 		default:
 			lines = append(lines, "control")
 		}

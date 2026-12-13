@@ -21,6 +21,13 @@
 // Registration markers activate only when their source sequence and native.RegistrationStream of
 // their source identity match the registration pair returned by the service.
 //
+// An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
+// malformed one is a permanent refusal. A higher format blocks later work for that context with
+// no receipt, position advance or dead letter. CountNewerFormat counts it and Host.WaitsForNewerReader
+// reports its verified origin and identity, once per Machine for each mailbox stream, subject and
+// sequence. Reconnecting reads it again without repeating the notice; a new Session reports it
+// again if its reader is still too old. No timer retries the copy.
+//
 // Start runs a Session, the machine on a real NATS connection for each of the session's contexts,
 // dialled through natsdial with the context's reply prefix as its inbox prefix. Each connection
 // subscribes only the context's live subject, the session's agent-stream control subject and the

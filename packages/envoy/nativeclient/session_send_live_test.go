@@ -443,6 +443,7 @@ func TestLibsVSendDialAOneLineSendIsStoredOnceAndShownToTheHostWithItsSummaryAsI
 	if len(calls) != 1 {
 		t.Fatalf("the host was shown %q, want the one-line send alone", shown(calls))
 	}
+	env.Format = 1
 	if got := calls[0].copy.Envelope; got.PayloadSummary != text || got.Payload != "" || got.PayloadRef != "" || !reflect.DeepEqual(got, env) {
 		t.Fatalf("the host was shown the envelope %+v, want the one sent, %+v, with %q as its payload_summary and no payload", got, env, text)
 	}

@@ -143,6 +143,10 @@ type Host interface {
 	// receiving session and, for a role mailbox's gap, g.RoleGap.Digest. HostApplied once its
 	// record holds the gap, HostAlreadyApplied for a gap it already recorded.
 	ReportGap(ctx context.Context, g Gap) (HostOutcome, error)
+	// WaitsForNewerReader reports a copy that blocks later work until a newer reader reads it.
+	// It is called once per Session for each mailbox stream identity, subject and sequence,
+	// including across reconnects. An error changes no position and is not retried.
+	WaitsForNewerReader(ctx context.Context, c NewerFormatCopy) error
 	// AgentStream takes one control of the session's live agent stream, and for a request
 	// (ControlReplay, ControlHistory, ControlInterrupt) returns the answer the session sends to
 	// the request's reply subject. An error sends no answer.
@@ -788,6 +792,10 @@ func (s *Session) apply(e Effect) {
 		s.deliver(e)
 	case ReportGap:
 		s.reportGap(e)
+	case WaitsForNewerReader:
+		s.tasks.Go(func() {
+			_ = s.host.WaitsForNewerReader(s.ctx, e.Copy)
+		})
 	case WritePosition:
 		s.writePosition(e)
 	case Arm:

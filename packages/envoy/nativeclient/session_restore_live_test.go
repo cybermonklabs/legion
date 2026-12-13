@@ -270,6 +270,11 @@ func (s *standIn) ReportGap(_ context.Context, g nativeclient.Gap) (nativeclient
 	return outcome, nil
 }
 
+func (s *standIn) WaitsForNewerReader(_ context.Context, c nativeclient.NewerFormatCopy) error {
+	s.host.calls.add(hostCall{newer: &c})
+	return nil
+}
+
 func (s *standIn) AgentStream(_ context.Context, c nativeclient.AgentStreamControl) ([]byte, error) {
 	s.host.calls.add(hostCall{control: &c})
 	return nil, nil
