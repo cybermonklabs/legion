@@ -48,9 +48,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotModesWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_MODES", err)
-	// A refused modes setting yields no print repositories to require a size for; explicit
-	// sizes are still checked independently.
 	if mergeWindowReposValid {
+		// A refused modes setting yields no print repositories to require a size for; explicit
+		// sizes are still checked against the valid repository list.
 		boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes)
 	} else {
 		err = mergeBotGroupSizesWithoutRepos(env)

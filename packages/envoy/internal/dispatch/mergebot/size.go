@@ -23,7 +23,7 @@ func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error
 }
 
 // CheckGroupSizes checks explicit sizes' entry syntax, values, ranges, GitHub owner/name shapes
-// and duplicate names when the repository list or modes are refused. It judges neither repository
+// and duplicate names while the repository list is refused. It judges neither repository
 // membership nor which print-mode repositories require a size.
 func CheckGroupSizes(raw string) error {
 	_, err := parseGroupSizes(raw, nil, nil, false)

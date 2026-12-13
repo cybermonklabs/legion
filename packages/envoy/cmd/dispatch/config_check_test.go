@@ -697,7 +697,7 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
-	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"} {
+	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_BOT_GROUP_SIZES"} {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{
 				"DATABASE_URL":                          "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
@@ -706,6 +706,8 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "acme/widgets=3",
 				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "dispatch-approval",
 				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
+				"DISPATCH_MERGE_BOT_MODES":              "acme/widgets=print",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":        "acme/widgets=4",
 			}
 			env[name] = configCheckCases[name].value
 			requireReleaseCommandRefusal(t, env, name+": invalid\n")
@@ -717,11 +719,13 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 }
 
 // While DISPATCH_MERGE_WINDOW_REPOS is refused, config check and migrate still judge the queue
-// caps and the approval pair by the rules that need no repository list: an entry's shape, its
-// cap, a repository that is no GitHub owner/name and a repository named twice, wherever the entry
-// stands in the list, and a pair with one half set or an App id that is no number. Each command
-// names the repository list and each setting so refused, by its name alone, names no valid
-// setting beside them, and connects to nothing.
+// caps, the approval pair and the merge bot's modes and group sizes by the rules that need no
+// repository list: an entry's shape, its cap, mode or size, a repository that is no GitHub
+// owner/name and a repository named twice, wherever the entry stands in the list, and a pair with
+// one half set or an App id that is no number. A print mode with no size names only the list,
+// since which repositories need a size is judged against it. Each command names the repository
+// list and each setting so refused, by its name alone, names no valid setting beside them, and
+// connects to nothing.
 func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -731,6 +735,8 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		caps  = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
 		check = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
 		appID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
+		modes = "DISPATCH_MERGE_BOT_MODES"
+		sizes = "DISPATCH_MERGE_BOT_GROUP_SIZES"
 	)
 	for _, row := range []struct {
 		name string
@@ -746,6 +752,9 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
 		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
 		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
+		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
+		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
+		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{

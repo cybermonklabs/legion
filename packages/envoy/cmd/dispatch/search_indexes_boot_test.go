@@ -203,9 +203,11 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 	process.waitForLog(t, 60*time.Second, `msg="dispatch: built the search indexes in the background`)
 	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
 	answer = process.send(t, http.MethodGet, presentSearch, "", asUser(dispatchTestLogin))
-	degraded.Degraded = ""
-	_ = json.Unmarshal(answer.body, &degraded)
-	if answer.status != http.StatusOK || degraded.Degraded != "" {
+	var unmarked struct{ Degraded string }
+	if err := json.Unmarshal(answer.body, &unmarked); err != nil {
+		t.Fatalf("decode GET %s after the background build: %v; body %s", presentSearch, err, answer.body)
+	}
+	if answer.status != http.StatusOK || unmarked.Degraded != "" {
 		t.Fatalf("GET %s after the background build answered %d %s; want 200 unmarked", presentSearch, answer.status, answer.body)
 	}
 }
