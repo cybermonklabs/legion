@@ -1,0 +1,17 @@
+import { createContext } from "react";
+
+/**
+ * What a thread drawn by the reading column's document owner (`DocumentPane`) tells that owner,
+ * which holds the column's one scroll: the thread scrolls nothing itself.
+ */
+export interface DocumentThreadPlacement {
+  /** The thread's turns have drawn. `firstUnread` is the turn the thread's own unread-selection
+   *  and reading-order rule opens it at, or null where it opens at its start. */
+  readonly opened: (threadId: string, firstUnread: HTMLElement | null) => void;
+  /** The thread's own read gave up with nothing to draw. */
+  readonly failed: (threadId: string) => void;
+}
+
+export const DocumentThreadPlacementContext = createContext<DocumentThreadPlacement | undefined>(
+  undefined
+);

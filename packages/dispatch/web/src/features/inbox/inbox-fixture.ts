@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
 
 /** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
@@ -12,6 +12,7 @@ export interface InboxApiMocks {
   getArtifactSubscribers: Mock<typeof api.getArtifactSubscribers>;
   getReferences: Mock<typeof api.getReferences>;
   getCredentialPending: Mock<typeof api.getCredentialPending>;
+  blockReadiness: Mock<typeof api.blockReadiness>;
 }
 
 /** Installs the shared fixtures `Inbox.test.tsx`, `Inbox.reading-view.test.tsx` and
@@ -37,6 +38,11 @@ export function installInboxApiMocks(): InboxApiMocks {
       edges: [],
       node: graphNode({ id: "", kind: "ask" }),
     });
+    // A decision's readiness read refused, which ends its early form: a suite that does not test
+    // that form keeps the column's path with no early stage. Its own rows answer it.
+    mocks.blockReadiness = spyOn(api, "blockReadiness").mockRejectedValue(
+      new ApiError(404, { code: "NOT_FOUND", error: "no readiness seeded" })
+    );
   });
   afterEach(() => {
     mocks.whoAmI.mockRestore();
@@ -44,6 +50,7 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getIssueSubscribers.mockRestore();
     mocks.getArtifactSubscribers.mockRestore();
     mocks.getReferences.mockRestore();
+    mocks.blockReadiness.mockRestore();
   });
   return mocks;
 }

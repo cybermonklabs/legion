@@ -16,6 +16,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
@@ -43,6 +44,7 @@ import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./in
 import { type InboxListRow, rowId } from "./list-row";
 import {
   artifactQueryOptions,
+  DocumentOwner,
   DocumentPane,
   PaneFrame,
   useSettledOnDocument,
@@ -95,13 +97,15 @@ interface PaneFlowProps {
  *  by ask, so the card drawn for the question again shows any of them still out or refused. */
 function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
   return (
-    <AskCard
-      ask={ask}
-      initialThread={{ ask, ...ask.thread }}
-      key={ask.id}
-      onAnswered={onAnswered}
-      variant="full"
-    />
+    <InboxOpenPaintScope threadId={ask.id}>
+      <AskCard
+        ask={ask}
+        initialThread={{ ask, ...ask.thread }}
+        key={ask.id}
+        onAnswered={onAnswered}
+        variant="full"
+      />
+    </InboxOpenPaintScope>
   );
 }
 
@@ -488,8 +492,10 @@ function ApprovalBody({
     // for that while the reader is on the request.
     return (
       <>
-        {question}
-        <ApprovalExchange ask={ask} key={ask.id} />
+        <InboxOpenPaintScope threadId={ask.id}>
+          {question}
+          <ApprovalExchange ask={ask} key={ask.id} />
+        </InboxOpenPaintScope>
         <FloorHeld per={ask.id}>
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
@@ -555,21 +561,31 @@ function ApprovalBody({
   );
 }
 
-/** A question written as a decision block: the live document, drawn by the document page's own
- *  component in its pane surface, scrolled so that the heading of the question's section sits
- *  at the top of the column, with a bar marking the section down to the block. */
+/** A question written as a decision block: drawn at once from its block's readiness, then the
+ *  live document, drawn by the document page's own component in its pane surface, with the
+ *  question's footer moved under its block and a bar marking the section down to it. */
 function DecisionBody({
   artifactId,
   ask,
   blockId,
   onAnswered,
+  open,
   viewer,
-}: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+}: PaneFlowProps & {
+  artifactId: string;
+  blockId: string;
+  open: InboxOpenTiming | undefined;
+}): ReactNode {
   return (
     <DocumentPane
-      anchoredThread={undefined}
       artifactId={artifactId}
       blockId={blockId}
+      decision={{
+        ask,
+        initialThread: { ask, ...ask.thread },
+        open,
+        owner: ask.issue_key === null ? ask.document : undefined,
+      }}
       fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
       head={(document) => (
         <ReadingPaneHead
@@ -606,13 +622,30 @@ function DecisionBody({
  * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
 export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
-  useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
+  const subject = row.kind === "ask" ? subjectOf(row.ask) : undefined;
+  // A decision's result is its early form, whose readiness only its document's owner knows, so
+  // the owner watches for it (`DocumentPane`'s `decision.open`).
+  useInboxOpenResult(
+    openTiming,
+    row.kind === "ask" && subject?.kind !== "decision" ? row.ask : undefined,
+    rowId(row),
+    "ask"
+  );
+  // One tree for every row, so the document's owner stays where it is as the reader moves from
+  // a thread to a question of the same document. A question's open is timed here, so its flow
+  // reads no open of its own, as it read none before.
+  return (
+    <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
+      <DocumentOwner>
+        <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
+      </DocumentOwner>
+    </InboxOpenContext>
+  );
+}
+
+function ReadingFlow({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
   if (row.kind === "thread") {
-    return (
-      <InboxOpenContext value={openTiming}>
-        <ThreadPane thread={row.thread} />
-      </InboxOpenContext>
-    );
+    return <ThreadPane thread={row.thread} />;
   }
   const ask = row.ask;
   const subject = subjectOf(ask);
@@ -621,7 +654,14 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     return <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />;
   }
   if (subject.kind === "decision") {
-    return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
+    return (
+      <DecisionBody
+        {...flow}
+        artifactId={subject.artifactId}
+        blockId={subject.blockId}
+        open={openTiming}
+      />
+    );
   }
   return <CardBody {...flow} />;
 }

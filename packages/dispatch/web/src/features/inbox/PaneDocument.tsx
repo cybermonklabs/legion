@@ -5,21 +5,43 @@
  * - draws under `PaneFrame` with only its own reads and its own effects, and the two that show
  * a document beside the list are one `DocumentPane` over `useDocumentAtBlock`: a question
  * written as a decision block and a comment thread anchored to text of a document are the same
- * placement problem, and the same pane.
+ * placement problem, and the same pane. The column's `DocumentOwner` draws that pane for every
+ * flow in one place, so the document stays built while the reader moves between them.
  */
 
+import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
+import type { Artifact, Ask, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
-import { focusVisibleRing } from "../../theme/shell-classes";
+import { borderDefault, focusVisibleRing, surfaceBg } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import {
+  type PlacedAskBlock,
+  askBlockFooterChoice,
+  askBlockHeaderChoice,
+} from "../doc/ask-block-footer";
+import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
@@ -27,8 +49,18 @@ import {
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
-import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
+import { moveTheBox, placeInView, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
+import { MarkdownBody } from "../refs/MarkdownBody";
+import type { DocumentOwner } from "../refs/routes";
+import { textSourceOf } from "../refs/text-references";
+import { decisionReadinessQuery, readinessNode } from "./decision-readiness";
+import {
+  type DocumentThreadPlacement,
+  DocumentThreadPlacementContext,
+} from "./document-thread-placement";
+import { type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { holdSection, type SectionHold } from "./pane-placement";
 
 /**
@@ -226,6 +258,7 @@ interface DocumentAtBlock {
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onUnavailable: () => void;
+  readonly ownerRead: boolean;
   /** Every read the document needs has landed, so it can be drawn. */
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
@@ -236,6 +269,34 @@ interface DocumentAtBlock {
   /** Puts the column back at the block it was opened for. */
   readonly skipToBlock: () => void;
   readonly user: AuthenticatedUser | undefined;
+  /** Whether the column may still be written for the open item: no press, scroll, touch or key
+   *  of the reader's in it yet, and its drawing not yet settled (`pane-placement.ts`). */
+  readonly writes: () => boolean;
+}
+
+/** The turn of an early thread the reader was reading when the document placed it, and where it
+ *  stood under the column's top then. */
+interface TheirTurn {
+  readonly element: HTMLElement;
+  readonly top: number;
+}
+
+/** A thread drawn alone before its document places it (`DocumentPane`). */
+interface EarlyThread {
+  /** The thread stands alone above the document with its turns drawn, so the reader reads it
+   *  there: no section or mark is placed over it. */
+  readonly holds: () => boolean;
+  /** The turn the placement holds in place once the thread stands under its block. */
+  readonly theirTurn: RefObject<TheirTurn | undefined>;
+}
+
+/** Puts the reader's turn back where it stood under the column's top. */
+function keepTheirTurn(turn: TheirTurn, column: HTMLElement): void {
+  if (!turn.element.isConnected) return;
+  moveTheBox(
+    column,
+    turn.element.getBoundingClientRect().top - column.getBoundingClientRect().top - turn.top
+  );
 }
 
 /**
@@ -251,16 +312,24 @@ interface DocumentAtBlock {
  * block it was opened at: a question written as a decision block, and a comment thread anchored
  * to text of a document, are the same placement problem, and this is the one answer to it. A
  * comment's own mark is brought into view after the section is placed, never in its place.
+ *
+ * A thread with an early stage (`early`) holds the column from the press, since the reader reads
+ * that stage before the document is placed: once they act in the column, nothing here scrolls
+ * it. While the stage stands alone above the document nothing is placed over it, and once the
+ * thread stands under its block, the turn the reader was reading is held in place instead of the
+ * section and the mark.
  */
 function useDocumentAtBlock({
   artifactId,
   blockId,
+  early,
   issueKey,
   item,
   markId,
 }: {
   artifactId: string;
   blockId: string;
+  early: EarlyThread | undefined;
   issueKey: string | null;
   item: string;
   /** The comment's own mark, for a thread anchored to text; null for a decision block. */
@@ -273,13 +342,35 @@ function useDocumentAtBlock({
   // Whether the editor has drawn the block the column is opened at; undefined until the whole
   // document is drawn. A document that holds no such block is an anchor the column cannot
   // place, which is what its host falls back from.
-  const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
+  const [found, setFound] = useState<{ readonly item: string; readonly found: boolean }>();
+  const blockFound = found?.item === item ? found.found : undefined;
   // This column's placement, while one is on: the hold on the column, and the item it was armed
-  // for. The reading effect below arms one for each item the reader opens, the effect after it
-  // lets it go, and "Skip to the answer" - a placement of the reader's own, pressed in the head
-  // rather than in the column - lets it go early.
+  // for. An early thread arms one at its press, since the reader reads its early stage before the
+  // document is placed; a question with no early stage arms one once its document shows. The
+  // effect below lets it go with its item, and "Skip to the answer" - a placement of the reader's
+  // own, pressed in the head rather than in the column - lets it go early.
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
+  const earlyRef = useRef(early);
+  earlyRef.current = early;
+  const hasEarly = early !== undefined;
+  // A layout effect, so the hold is armed before the thread's own effects tell the early stage's
+  // turn, and let go in the same phase. The placement is let go with the item it was armed for,
+  // and not with the document the column happens to be showing, so a read of the document that
+  // fails and recovers arms no second placement for the item the reader is still on.
+  useLayoutEffect(() => {
+    const column = scroller.current;
+    if (hasEarly && column !== null) {
+      placement.current = { hold: holdSection(column), item };
+    }
+    return () => {
+      placement.current?.hold.release();
+      placement.current = undefined;
+      // "Skip to the answer" leaves a re-run that watches the column's drawn document until the
+      // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
+      cancelBlockScroll();
+    };
+  }, [hasEarly, item]);
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({
@@ -310,7 +401,7 @@ function useDocumentAtBlock({
   useEffect(() => {
     setSectionBar(undefined);
     setSectionBlockId(undefined);
-    setBlockFound(undefined);
+    setFound(undefined);
     const column = scroller.current;
     const drawn = content.current;
     if (column === null || drawn === null || !showsDocument) {
@@ -342,11 +433,17 @@ function useDocumentAtBlock({
         // The document stands drawn in the column, which is what the clocks are of, even where
         // the block the column was opened at is not one of its blocks.
         hold?.drawing();
-        setBlockFound(false);
+        setFound((current) =>
+          current?.item === item && !current.found ? current : { found: false, item }
+        );
         return;
       }
-      hold?.drawing();
-      setBlockFound(true);
+      // The clocks are of the placement's own drawing, which starts once nothing stands over it.
+      const early = earlyRef.current?.holds() === true;
+      if (!early) hold?.drawing();
+      setFound((current) =>
+        current?.item === item && current.found ? current : { found: true, item }
+      );
       const headingId = sectionHeadingId(drawn, blockId);
       // One lookup of the heading for the pass, since `place()` runs on every drawing batch:
       // the scroll below and the bar under it are about the same element.
@@ -355,62 +452,62 @@ function useDocumentAtBlock({
       // or not the scroll has got there yet: it is what the head's "Open page" opens at. The
       // bar below it is drawn for as long as the document is, placement or none.
       setSectionBlockId(headingId);
-      if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
-        // A block before any heading has no section, so the column opens at the document's
-        // start. That write stays for a document the column already shows: the scroller is one
-        // element that outlives the row, so a second question of it would otherwise open at the
-        // offset the question before it left. A section whose own heading is not drawn is
-        // written not at all, as it is not today: the start of the document is not where it is.
-        if (heading === null) {
-          putTheBoxAt(column, 0);
-        } else {
-          scrollElementToTop(heading, column);
-        }
-        // Then the comment's own mark, which a long section can leave below the column's foot,
-        // is brought into view, so the reader sees the range the comment is about. It is placed
-        // after the section on every pass, never instead of it.
-        if (markId !== null) {
-          bringMarkIntoView(drawn, markId, column);
+      if (hold?.writes() === true && !early) {
+        const turn = earlyRef.current?.theirTurn.current;
+        if (turn !== undefined) {
+          // The reader was reading the thread's early stage: the turn they read stays where it
+          // stood, and neither the section nor the mark is scrolled to over it.
+          keepTheirTurn(turn, column);
+        } else if (headingId === undefined || heading !== null) {
+          // A block before any heading has no section, so the column opens at the document's
+          // start. That write stays for a document the column already shows: the scroller is
+          // one element that outlives the row, so a second question of it would otherwise open
+          // at the offset the question before it left. A section whose own heading is not drawn
+          // is written not at all, as it is not today: the start of the document is not where
+          // it is.
+          if (heading === null) {
+            putTheBoxAt(column, 0);
+          } else {
+            scrollElementToTop(heading, column);
+          }
+          // Then the comment's own mark, which a long section can leave below the column's
+          // foot, is brought into view, so the reader sees the range the comment is about. It is
+          // placed after the section on every pass, never instead of it.
+          if (markId !== null) {
+            bringMarkIntoView(drawn, markId, column);
+          }
         }
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
     };
+    // The mutations and resizes of one frame are one pass, at the frame.
+    let frame: number | undefined;
+    const nextFrame = () => {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        place();
+      });
+    };
     place();
     // The editor moves its blocks by more than it adds them: a picture or a diagram that draws
     // where a node view already stood changes no child of `drawn`, so attributes and text are
     // watched beside them.
-    const drawing = new MutationObserver(place);
+    const drawing = new MutationObserver(nextFrame);
     drawing.observe(drawn, {
       attributes: true,
       characterData: true,
       childList: true,
       subtree: true,
     });
-    const resizing = new ResizeObserver(place);
+    const resizing = new ResizeObserver(nextFrame);
     resizing.observe(drawn);
     return () => {
       drawing.disconnect();
       resizing.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, [blockId, item, markId, showsDocument]);
-
-  // The placement is let go with the item it was armed for, and not with the document the
-  // column happens to be showing. React runs every cleanup of a commit before every effect of
-  // it, in declaration order, so another item runs the reading cleanup, then this one, then the
-  // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
-  // or `blockId` alone runs neither half of this effect, so a read of the document that fails
-  // and recovers arms no second placement for the item the reader is still on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
-  useEffect(() => {
-    return () => {
-      placement.current?.hold.release();
-      placement.current = undefined;
-      // "Skip to the answer" leaves a re-run that watches the column's drawn document until the
-      // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
-      cancelBlockScroll();
-    };
-  }, [item]);
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -424,6 +521,8 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
+  const writes = useCallback(() => placement.current?.hold.writes() === true, []);
+
   return {
     artifact,
     blockFound,
@@ -431,6 +530,7 @@ function useDocumentAtBlock({
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
+    ownerRead: issueKey === null || issue.isSuccess || issue.isError,
     ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
     sectionBar,
@@ -438,6 +538,7 @@ function useDocumentAtBlock({
     showsDocument,
     skipToBlock,
     user,
+    writes,
   };
 }
 
@@ -445,12 +546,14 @@ function useDocumentAtBlock({
 function PaneDocument({
   anchoredThread,
   artifact,
+  decisionFooter,
   document,
   onAskAnswered,
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
+  decisionFooter: ProofDocumentProps["decisionFooter"];
   document: DocumentAtBlock;
   onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
@@ -459,6 +562,7 @@ function PaneDocument({
     <ProofDocument
       anchoredThread={anchoredThread}
       artifact={artifact}
+      decisionFooter={decisionFooter}
       highlight={undefined}
       isClosed={document.isClosed}
       key={artifact.id}
@@ -486,39 +590,42 @@ function PaneDocument({
  *  reader's. */
 function noVersionChange(): void {}
 
-/**
- * The body the column draws in a document: the live document opened at one block, under the
- * host's own head, with what it falls back to where the document cannot be opened or the block
- * cannot be placed.
- *
- * The two hosts draw the same pane - a question written as a decision block
- * (`ReadingPane.tsx`) and a thread in its own document (`ThreadPane.tsx`) - and differ only in
- * what they put in it: the head, what the frame is of, what it falls back to, the name the
- * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
- */
-export function DocumentPane({
-  anchoredThread,
-  artifactId,
-  blockId,
-  fallback,
-  head,
-  issueKey,
-  item,
-  label,
-  loadingName,
-  onAskAnswered,
-  paneBody,
-}: {
-  /** The thread drawn under its own block, for a comment thread anchored in the document; a
-   *  decision block's ask needs none, because the block draws its own question and thread. A
-   *  host that passes one falls back where the document holds no such block: an anchor the
-   *  column cannot place leaves the thread nowhere to be drawn. */
-  anchoredThread: ProofDocumentProps["anchoredThread"];
+/** A comment thread anchored in the document: drawn once, standing alone until the document
+ *  places it under its block, and moved there whole, so what the reader holds in it - a draft,
+ *  its caret, a fold, a reply still out - goes with it. */
+export interface PaneThread {
+  /** The thread alone around `host`, the element its body is drawn in: before the document
+   *  places it, and, with `fallback`, where the document cannot be opened or holds no such
+   *  block. */
+  readonly alone: (host: ReactNode, fallback: boolean) => ReactNode;
+  readonly blockId: string;
+  /** The thread itself; `placed` says whether it stands under its block. */
+  readonly body: (placed: boolean) => ReactNode;
+  readonly markId: string | null;
+}
+
+/** A question written as a decision block: drawn at its press from the block's readiness
+ *  (`decisionReadinessQuery`), and its footer moved into the block once the editor draws it. */
+export interface PaneDecision {
+  readonly ask: Ask;
+  /** The Inbox's own read of the ask's thread, which the card under the block is seeded from;
+   *  undefined where the column's own read of it already holds it. */
+  readonly initialThread: AskRead | undefined;
+  /** The open this question's press timed, whose result the early form is once its readiness is
+   *  in; undefined where the row's own flow watches for the result. */
+  readonly open: InboxOpenTiming | undefined;
+  /** The project document holding the block, for an ask on no issue. */
+  readonly owner: DocumentOwner | undefined;
+}
+
+export interface DocumentPaneProps {
   artifactId: string;
   blockId: string;
-  /** What the column draws in this frame instead of the document: the question's own card, or
-   *  the thread alone with the text it is anchored to, marked as the host marks it. */
-  fallback: ReactNode;
+  /** The decision block's ask; a comment thread has none. */
+  decision?: PaneDecision;
+  /** What the column draws in this frame instead of the document, for a question: its own card,
+   *  or the ask's thread alone with the text it is anchored to. */
+  fallback?: ReactNode;
   /** The head above the document, given what the column found in it. */
   head: (document: DocumentAtBlock) => ReactNode;
   issueKey: string | null;
@@ -536,34 +643,432 @@ export function DocumentPane({
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";
-}): ReactNode {
+  /** The comment thread anchored in the document; a decision block's ask has none, because the
+   *  block draws its own question and thread. */
+  thread?: PaneThread;
+}
+
+/** Where a reading column's flows hand their document to the column's one owner of it. */
+const DocumentOwnerContext = createContext<((pane: DocumentPaneProps) => () => void) | undefined>(
+  undefined
+);
+
+/**
+ * The reading column's one owner of the document it shows. A comment thread is drawn by
+ * `ThreadPane`, a decision block's question by `ReadingPane` and its Reply row by
+ * `AskThreadPane`, so moving between them changes the components above the document; each hands
+ * its `DocumentPane` here instead, and this draws it in one place, so moving between threads and
+ * questions of one document keeps that document's room, its Y.Doc and its one built editor.
+ */
+export function DocumentOwner({ children }: { children: ReactNode }): ReactNode {
+  const [pane, setPane] = useState<DocumentPaneProps | undefined>(undefined);
+  const hand = useCallback((next: DocumentPaneProps) => {
+    setPane(next);
+    return () => setPane((current) => (current === next ? undefined : current));
+  }, []);
+  return (
+    <DocumentOwnerContext value={hand}>
+      {children}
+      {pane === undefined ? null : <DocumentPaneBody {...pane} />}
+    </DocumentOwnerContext>
+  );
+}
+
+/**
+ * The body the column draws in a document: the live document opened at one block, under the
+ * host's own head, with what it falls back to where the document cannot be opened or the block
+ * cannot be placed. Under a `DocumentOwner` it is drawn by that owner; a flow hands its own
+ * changes up in the commit it makes them.
+ */
+export function DocumentPane(pane: DocumentPaneProps): ReactNode {
+  const hand = useContext(DocumentOwnerContext);
+  useLayoutEffect(() => hand?.(pane), [hand, pane]);
+  return hand === undefined ? <DocumentPaneBody {...pane} /> : null;
+}
+
+/** What the early form of a decision draws from, once every fact it needs has answered; `ended`
+ *  where one never will, which leaves the question to the column's path with no early form. */
+type EarlyDecision =
+  | { readonly kind: "ended" }
+  | { readonly kind: "waiting" }
+  | ({ readonly kind: "ready" } & PlacedAskBlock);
+
+function earlyDecisionOf(
+  readiness: BlockReadiness | undefined,
+  failed: boolean,
+  ownerRead: boolean,
+  isClosed: boolean,
+  { ask, artifactId, blockId }: { ask: Ask; artifactId: string; blockId: string }
+): EarlyDecision {
+  if (readiness === undefined) return { kind: failed ? "ended" : "waiting" };
+  // Retirement's outcome waits on a ruling; until then it takes the path with no early form.
+  if (readiness.admission.state === "refused") return { kind: "ended" };
+  const node = readinessNode(readiness);
+  if (node === undefined) return { kind: "ended" };
+  if (!ownerRead) return { kind: "waiting" };
+  const served = servedAskOfBlock(
+    [ask],
+    { asks: readiness.ask === null ? [] : [readiness.ask], markdown: "" },
+    artifactId,
+    blockId
+  );
+  return {
+    facts: askBlockFacts(node, served),
+    kind: "ready",
+    readOnly: isClosed || readiness.admission.state === "read_only",
+    rowResolution: isClosed,
+  };
+}
+
+/**
+ * The two hosts draw the same pane - a question written as a decision block
+ * (`ReadingPane.tsx`) and a thread in its own document (`ThreadPane.tsx`) - and differ only in
+ * what they put in it: the head, what the frame is of, what it falls back to, the name the
+ * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
+ *
+ * A comment thread is drawn at its press, before and whatever its document's reads do: alone,
+ * as its fall-back draws it, in place of the skeleton (the early stage). A decision is drawn
+ * early once its block's readiness, its ask and its owner's closed state have all answered: the
+ * block's header, its question and the footer the placed card would choose for the same facts,
+ * all at once; until then it draws the skeleton, and a readiness read that fails leaves it to
+ * the path with no early form. Its document is built once the selection has settled on it and
+ * that first content has drawn - or its read gave up, or the open's bound passed - so the build
+ * never delays it; a document already built for another item of it stays. Once the editor draws
+ * the block, the thread, or the decision's footer, moves into it with no further press: it is
+ * drawn once, through a portal into an element this pane owns, and that element is moved into
+ * the block's slot, so React keeps every instance in it.
+ */
+function DocumentPaneBody({
+  artifactId,
+  blockId,
+  decision,
+  fallback,
+  head,
+  issueKey,
+  item,
+  label,
+  loadingName,
+  onAskAnswered,
+  paneBody,
+  thread,
+}: DocumentPaneProps): ReactNode {
+  const [host] = useState(() => window.document.createElement("div"));
+  // Whether the element stands in the document's slot under its block.
+  const [placed, setPlaced] = useState(false);
+  const placedRef = useRef(false);
+  // The item whose first content has drawn, given up its read, or outlived the open's bound.
+  const [drawnItem, setDrawnItem] = useState<string | undefined>(undefined);
+  // The document whose editor this pane has built.
+  const [builtFor, setBuiltFor] = useState<string | undefined>(undefined);
+  // The decision whose early form drew before its block did, and the one whose block the
+  // document drew first: only the first moves its footer, so a placed card never swaps its own.
+  const [earlyItem, setEarlyItem] = useState<string | undefined>(undefined);
+  const [lateItem, setLateItem] = useState<string | undefined>(undefined);
+  const [placedBlock, setPlacedBlock] = useState<
+    { readonly block: PlacedAskBlock; readonly item: string } | undefined
+  >(undefined);
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  const theirTurn = useRef<TheirTurn | undefined>(undefined);
+  const hasThread = thread !== undefined;
+  const hasEarly = hasThread || decision !== undefined;
+  // What stands in the element once the item's first content has drawn there.
+  const drawnSelector = hasThread
+    ? `[data-inbox-thread="${CSS.escape(item)}"]`
+    : `[data-inbox-decision-footer="${CSS.escape(item)}"]`;
+  const drawnSelectorRef = useRef(drawnSelector);
+  drawnSelectorRef.current = drawnSelector;
+  const early = useMemo<EarlyThread | undefined>(
+    () =>
+      hasEarly
+        ? {
+            holds: () =>
+              !placedRef.current && host.querySelector(drawnSelectorRef.current) !== null,
+            theirTurn,
+          }
+        : undefined,
+    [hasEarly, host]
+  );
   const document = useDocumentAtBlock({
     artifactId,
     blockId,
+    early,
     issueKey,
     item,
-    markId: anchoredThread?.markId ?? null,
+    markId: thread?.markId ?? null,
   });
   const { artifact, blockFound, failed, user } = document;
+  const readiness = useQuery({
+    ...decisionReadinessQuery(artifactId, blockId),
+    enabled: decision !== undefined,
+  });
+  // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
+  // writes update, over the row it was opened from: older data never replaces an early answer.
+  const askThread = useQuery({
+    ...askThreadQuery(decision?.ask.id ?? item),
+    queryFn: skipToken,
+    initialData: decision?.initialThread,
+  });
+  const decisionAsk =
+    decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
+  const earlyForm =
+    decisionAsk === undefined
+      ? undefined
+      : earlyDecisionOf(readiness.data, readiness.isError, document.ownerRead, document.isClosed, {
+          artifactId,
+          ask: decisionAsk,
+          blockId,
+        });
+  if (decision !== undefined && blockFound === true && earlyItem !== item && lateItem !== item) {
+    setLateItem(item);
+  }
+  if (earlyForm?.kind === "ready" && earlyItem !== item && lateItem !== item) {
+    setEarlyItem(item);
+  }
+  if ((earlyForm?.kind === "ended" || lateItem === item) && drawnItem !== item) {
+    setDrawnItem(item);
+  }
+  const movesFooter = decision !== undefined && earlyItem === item && earlyForm?.kind === "ready";
+  const fallsBack = failed || (hasThread && blockFound === false);
+  // The question's result is drawn once its early form is, or once the column is on the base's
+  // path: the form ended, the block placed with its readiness still out, or the card fallen back.
+  useInboxOpenResult(
+    decision?.open,
+    decision !== undefined && (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
+      ? decision.ask
+      : undefined,
+    item,
+    "ask"
+  );
+  const builds =
+    !fallsBack &&
+    document.ready &&
+    artifact !== undefined &&
+    user !== undefined &&
+    (!hasEarly || drawnItem === item || builtFor === artifactId);
+  if (builds && builtFor !== artifactId) setBuiltFor(artifactId);
 
-  const body = (): ReactNode => {
-    if (failed || (anchoredThread !== undefined && blockFound === false)) {
-      return fallback;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what the turn is of: the next item's placement holds no turn the reader read in this one.
+  useLayoutEffect(() => {
+    theirTurn.current = undefined;
+  }, [item]);
+
+  // The item's first content has drawn once it stands in the element with no Markdown still
+  // parsing, and two frames have passed; the open's bound is the most the build waits.
+  useLayoutEffect(() => {
+    if (!hasEarly) return;
+    let frame: number | undefined;
+    let drawn = false;
+    const complete = () =>
+      host.querySelector(drawnSelector) !== null &&
+      host.querySelector("[data-markdown-pending]") === null;
+    const check = () => {
+      if (drawn || frame !== undefined || !complete()) return;
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          if (!complete()) return;
+          drawn = true;
+          setDrawnItem(item);
+        });
+      });
+    };
+    const watch = new MutationObserver(check);
+    watch.observe(host, { attributes: true, childList: true, subtree: true });
+    check();
+    const bound = window.setTimeout(() => setDrawnItem(item), PRESS_LIMIT_MS);
+    return () => {
+      watch.disconnect();
+      window.clearTimeout(bound);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [drawnSelector, hasEarly, host, item]);
+
+  const writes = document.writes;
+  const placement = useMemo<DocumentThreadPlacement>(
+    () => ({
+      failed: (threadId) => {
+        if (threadId === itemRef.current) setDrawnItem(threadId);
+      },
+      opened: (threadId, firstUnread) => {
+        // The thread's own rule picks the turn it opens at; the scroll is this column's, and
+        // only while the reader has not taken the column over. A thread opened under its block
+        // is placed with its section instead, as it always was.
+        if (threadId !== itemRef.current || placedRef.current || firstUnread === null) return;
+        if (writes()) placeInView(firstUnread, { block: "start" });
+      },
+    }),
+    [writes]
+  );
+
+  const holdAlone = useCallback(
+    (target: HTMLElement) => {
+      moveThreadHost(host, target);
+      return undefined;
+    },
+    [host]
+  );
+  const scroller = document.scroller;
+  const holdUnderBlock = useCallback(
+    (target: HTMLElement) => {
+      const column = scroller.current;
+      if (column !== null && early?.holds() === true) {
+        theirTurn.current = turnInView(host, column);
+      }
+      moveThreadHost(host, target);
+      placedRef.current = true;
+      setPlaced(true);
+      return () => {
+        placedRef.current = false;
+        setPlaced(false);
+      };
+    },
+    [early, host, scroller]
+  );
+  // The element left the early stage, which goes once this commit draws: the turn the reader was
+  // reading is put back where it stood, whether or not they have taken the column over since,
+  // since neither the stage's going nor the document's coming above it is a move of theirs.
+  useLayoutEffect(() => {
+    const column = scroller.current;
+    const turn = theirTurn.current;
+    if (placed && column !== null && turn !== undefined) keepTheirTurn(turn, column);
+  }, [placed, scroller]);
+  // The placed result is named for the open's profile timeline (`io-recorder`).
+  useLayoutEffect(() => {
+    if (placed && !fallsBack) {
+      host.dataset.inboxPlaced = item;
+    } else {
+      delete host.dataset.inboxPlaced;
     }
-    const drawn =
-      !document.ready || artifact === undefined || user === undefined ? (
-        <LoadingSkeleton label={`Opening ${loadingName}`} />
-      ) : (
-        <PaneDocument
-          anchoredThread={anchoredThread}
-          artifact={artifact}
-          document={document}
-          onAskAnswered={onAskAnswered}
-          user={user}
-        />
-      );
-    return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
+  }, [fallsBack, host, item, placed]);
+  const onPlaced = useCallback((block: PlacedAskBlock) => {
+    setPlacedBlock((current) =>
+      current?.item === itemRef.current && JSON.stringify(current.block) === JSON.stringify(block)
+        ? current
+        : { block, item: itemRef.current }
+    );
+  }, []);
+
+  const underBlock = placed && !fallsBack;
+  // Under its block the decision's footer is chosen from what the placed block reads then, over
+  // the ask the Inbox read, so a block whose facts changed since its readiness shows the footer
+  // the base chooses for them.
+  const decisionBlock =
+    !movesFooter || earlyForm?.kind !== "ready"
+      ? undefined
+      : underBlock && placedBlock?.item === item
+        ? placedBlock.block
+        : earlyForm;
+  const decisionFooter =
+    decisionAsk === undefined || decisionBlock === undefined
+      ? undefined
+      : askBlockFooterChoice({ ask: decisionAsk, ...decisionBlock });
+  const alone = (): ReactNode => {
+    if (thread !== undefined) {
+      return underBlock ? null : thread.alone(<ThreadHost hold={holdAlone} />, fallsBack);
+    }
+    if (failed) return fallback;
+    if (
+      decision === undefined ||
+      decisionAsk === undefined ||
+      decisionFooter === undefined ||
+      earlyForm?.kind !== "ready"
+    ) {
+      return null;
+    }
+    if (underBlock) return null;
+    return (
+      <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
+        <section
+          aria-label="Decision"
+          className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
+        >
+          <AskBlockHeaderContent
+            ask={decisionAsk}
+            choice={askBlockHeaderChoice(decisionFooter, earlyForm.facts, decisionAsk)}
+            facts={earlyForm.facts}
+            owner={decision.owner}
+          />
+          <InboxOpenPaintScope threadId={item}>
+            <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
+              <MarkdownBody
+                markdown={earlyForm.facts.question}
+                source={textSourceOf("ask", decisionAsk.id, decisionAsk.issue_key)}
+                surface="ask-card-question"
+                wholeText
+              />
+            </div>
+          </InboxOpenPaintScope>
+          <ThreadHost hold={holdAlone} />
+        </section>
+      </div>
+    );
   };
+  // The editor stands at one place in this tree for a thread and for a question alike, so a move
+  // between them in one document keeps it. The skeleton stands only where no early form does.
+  const drawsDocument =
+    thread === undefined ? !failed && (builds || decisionFooter === undefined) : builds;
+  const body = (
+    <>
+      {alone()}
+      {drawsDocument ? (
+        <div data-inbox-pane-body={paneBody}>
+          {builds ? (
+            <PaneDocument
+              anchoredThread={
+                thread === undefined
+                  ? undefined
+                  : {
+                      blockId: thread.blockId,
+                      children: <ThreadHost hold={holdUnderBlock} />,
+                      markId: thread.markId,
+                    }
+              }
+              artifact={artifact}
+              decisionFooter={
+                decisionFooter === undefined
+                  ? undefined
+                  : { blockId, host: <ThreadHost hold={holdUnderBlock} />, onPlaced }
+              }
+              document={document}
+              onAskAnswered={onAskAnswered}
+              user={user}
+            />
+          ) : (
+            <LoadingSkeleton label={`Opening ${loadingName}`} />
+          )}
+        </div>
+      ) : null}
+      {thread !== undefined
+        ? createPortal(
+            <DocumentThreadPlacementContext value={placement}>
+              <InboxOpenPaintScope threadId={item}>{thread.body(underBlock)}</InboxOpenPaintScope>
+            </DocumentThreadPlacementContext>,
+            host
+          )
+        : decision !== undefined &&
+            decisionAsk !== undefined &&
+            decisionFooter !== undefined &&
+            decisionBlock !== undefined
+          ? createPortal(
+              <InboxOpenPaintScope threadId={item}>
+                <div data-inbox-decision-footer={item}>
+                  <AskBlockFooter
+                    ask={decisionAsk}
+                    choice={decisionFooter}
+                    detached={false}
+                    facts={decisionBlock.facts}
+                    inBody={false}
+                    onAnswered={onAskAnswered}
+                    owner={decision.owner}
+                  />
+                </div>
+              </InboxOpenPaintScope>,
+              host
+            )
+          : null}
+    </>
+  );
 
   return (
     <PaneFrame
@@ -573,7 +1078,74 @@ export function DocumentPane({
       scroller={document.scroller}
       sectionBar={document.sectionBar}
     >
-      {body()}
+      {body}
     </PaneFrame>
   );
+}
+
+/** Where a thread's element is held: an empty element of its own, which takes the thread's
+ *  element into it as it mounts. */
+function ThreadHost({
+  hold,
+}: {
+  hold: (target: HTMLElement) => (() => void) | undefined;
+}): ReactNode {
+  const target = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (target.current !== null) return hold(target.current);
+  }, [hold]);
+  return <div ref={target} />;
+}
+
+/** The first turn of the thread in `host` that reaches into the column's box, which is the turn
+ *  the reader is reading, or the thread itself where none does. */
+function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefined {
+  const top = column.getBoundingClientRect().top;
+  const turns = host.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]");
+  const element =
+    [...turns].find((turn) => turn.getBoundingClientRect().bottom > top) ??
+    host.querySelector<HTMLElement>("[data-inbox-thread]");
+  return element === null ? undefined : { element, top: element.getBoundingClientRect().top - top };
+}
+
+/** Moves the thread's element into `target`. The browser's own move keeps the focus, the caret
+ *  and the selection in it; where it has none, a removal drops them, so they are put back. */
+function moveThreadHost(host: HTMLElement, target: HTMLElement): void {
+  if (host.parentElement === target) return;
+  const into = target as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
+  if (typeof into.moveBefore === "function" && host.isConnected && target.isConnected) {
+    into.moveBefore(host, null);
+    return;
+  }
+  const page = host.ownerDocument;
+  const active = page.activeElement;
+  const focused = active instanceof HTMLElement && host.contains(active) ? active : undefined;
+  const field =
+    focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement
+      ? {
+          direction: focused.selectionDirection ?? undefined,
+          element: focused,
+          end: focused.selectionEnd,
+          start: focused.selectionStart,
+        }
+      : undefined;
+  const selection = page.getSelection();
+  const range =
+    selection?.anchorNode && selection.focusNode && host.contains(selection.anchorNode)
+      ? {
+          anchor: selection.anchorNode,
+          anchorOffset: selection.anchorOffset,
+          focus: selection.focusNode,
+          focusOffset: selection.focusOffset,
+        }
+      : undefined;
+  target.append(host);
+  if (focused !== undefined && page.activeElement !== focused) {
+    focused.focus({ preventScroll: true });
+  }
+  if (field !== undefined && field.start !== null && field.end !== null) {
+    field.element.setSelectionRange(field.start, field.end, field.direction);
+  } else if (range !== undefined) {
+    selection?.setBaseAndExtent(range.anchor, range.anchorOffset, range.focus, range.focusOffset);
+  }
 }

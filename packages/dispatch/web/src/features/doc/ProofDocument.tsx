@@ -98,6 +98,7 @@ import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import type { AskBlockFooterHost } from "./ask-block-footer";
 import { VersionView } from "./VersionView";
 
 /** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
@@ -241,6 +242,10 @@ export interface ProofDocumentProps {
   };
   artifact: Artifact;
   highlight: Highlight | undefined;
+  /** The footer of the decision block `blockId`, drawn by the Inbox's reading pane and moved
+   *  into that block's footer slot once the editor draws it, in place of the footer its card
+   *  would draw (`AskBlockCard`'s `footer`); every other block draws its own. */
+  decisionFooter?: AskBlockFooterHost & { readonly blockId: string };
   highlightTerm?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
   insertMenus?: boolean;
@@ -360,6 +365,7 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 
 export function ProofDocument({
   anchoredThread,
+  decisionFooter,
   artifact,
   highlight,
   highlightTerm = "",
@@ -1573,6 +1579,7 @@ export function ProofDocument({
           return (
             <AskBlockCard
               ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+              footer={decisionFooter?.blockId === blockId ? decisionFooter : undefined}
               host={host}
               inBody={false}
               key={host.key}
