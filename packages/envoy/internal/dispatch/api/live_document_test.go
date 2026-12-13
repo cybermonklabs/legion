@@ -1012,8 +1012,8 @@ func TestADocumentViewReadsAgainAfterItsListenerReconnects(t *testing.T) {
 	requireDocumentState(t, "the frame of the reconnect's read", frame.Token, frame.Unsettled, frame.Version, edited)
 }
 
-// State table row 14: the document's removal ends the subscription with an error frame
-// ARTIFACT_NOT_FOUND and nothing after it, first with the removal's notice heard, then with no
+// State table row 14: the document's delete ends the subscription with an error frame
+// ARTIFACT_DELETED and nothing after it, first with the delete's notice heard, then with no
 // room resident and every notice of the document dropped, where the next reread ends it at its
 // deadline. The control subscription's frame of a later change comes with no frame of the ended
 // sub before it.
@@ -1029,8 +1029,12 @@ func TestADocumentViewEndsWhenItsDocumentIsRemoved(t *testing.T) {
 	removed := emptyDocument(t, rig.handler, issue.Key, "Removed.md")
 	subscribeDocument(t, client, "removed", removed.ID)
 	removedDocument(t, rig.handler, removed.ID)
-	if refusal := awaitDocumentRefusal(t, client, "removed"); refusal.Code != apicode.ArtifactNotFound.V1Name() {
-		t.Fatalf("the removal ended removed with %+v, want ARTIFACT_NOT_FOUND", refusal)
+	if refusal := awaitDocumentRefusal(t, client, "removed"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
+		t.Fatalf("the delete ended removed with %+v, want ARTIFACT_DELETED", refusal)
+	}
+	client.send(t, liveSubscribe("already-deleted", documentView(removed.ID), ""))
+	if refusal := awaitDocumentRefusal(t, client, "already-deleted"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
+		t.Fatalf("a new view of the deleted document answered %+v, want ARTIFACT_DELETED", refusal)
 	}
 	rig.edit(t, control, "A change after the removal.\n")
 	if frame, changed := awaitDocumentFrame(t, client, "control"), readDocumentText(t, rig.handler, control); frame.Token != changed.Token {
@@ -1048,8 +1052,8 @@ func TestADocumentViewEndsWhenItsDocumentIsRemoved(t *testing.T) {
 	removedDocument(t, rig.handler, unheard.ID)
 	requireNoFrameUnread(t, client, "a removal whose every notice was dropped, before the reread")
 	rereads.Set(reread)
-	if refusal := awaitDocumentRefusal(t, client, "unheard"); refusal.Code != apicode.ArtifactNotFound.V1Name() {
-		t.Fatalf("the reread ended unheard with %+v, want ARTIFACT_NOT_FOUND", refusal)
+	if refusal := awaitDocumentRefusal(t, client, "unheard"); refusal.Code != apicode.ArtifactDeleted.V1Name() {
+		t.Fatalf("the reread ended unheard with %+v, want ARTIFACT_DELETED", refusal)
 	}
 	rig.edit(t, control, "A change after the unheard removal.\n")
 	if frame, changed := awaitDocumentFrame(t, client, "control"), readDocumentText(t, rig.handler, control); frame.Token != changed.Token {

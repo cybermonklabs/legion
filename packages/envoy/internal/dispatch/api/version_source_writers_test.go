@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -16,6 +17,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// settleDocumentVersion versions a live document as settlement does: inside a transaction joined
+// with Docs.Join, the only way a document write runs (replaceDocumentText). Over a document
+// nobody typed in it writes nothing, and says so in the result it answers.
+func settleDocumentVersion(database *store.Store, documents docs.API, artifactID string, actor model.Actor) (docs.VersionResult, error) {
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return docs.VersionResult{}, err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documents.Join(ctx, tx)
+	defer ledger.Discard()
+	version, err := documents.SnapshotVersion(joined, artifactID, actor)
+	if err != nil {
+		return version, err
+	}
+	return version, ledger.Commit(ctx)
+}
 
 type sourceWriterFixture struct {
 	handler   http.Handler
