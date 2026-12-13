@@ -2596,6 +2596,16 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 // grant permits only that project's role publishes and whose broker stand-in resolves it to the
 // workload's repository.
 func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
+	testEdgeListenerServesProject(t, RunProgram{
+		Program: "listener", MachineID: "machine-edge", Edge: true,
+		Generations: []RunGeneration{{
+			InstanceID: "edge-0", InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
+		}},
+	})
+}
+
+func testEdgeListenerServesProject(t *testing.T, edgeProgram RunProgram) {
+	t.Helper()
 	// Not parallel: t.Setenv applies the edge process's environment to the real config loader.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -2606,13 +2616,8 @@ func TestTheEdgeListenerServesTheWorkloadProject(t *testing.T) {
 	}
 	run.effective.Run.Programs[0].Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
 	shared := run.effective.Run.Programs[0]
-	edgeProgram := RunProgram{
-		Program: "listener", MachineID: "machine-edge", Edge: true,
-		Generations: []RunGeneration{{
-			InstanceID: "edge-0", Address: net.JoinHostPort(host, strconv.Itoa(ports[1])),
-			InboxPrefix: natsgrant.EdgeInboxPrefix("machine-edge-g0"), NATSUser: "listener-edge-0",
-		}},
-	}
+	edgeProgram.Generations = slices.Clone(edgeProgram.Generations)
+	edgeProgram.Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[1]))
 	run.effective.Run.Programs = append(run.effective.Run.Programs, edgeProgram)
 	w := newLoadWorkload(&ObserverContext{
 		Run: run.effective, WorkDir: t.TempDir(),
@@ -4968,4 +4973,154 @@ func workloadTestServerReady(t testing.TB, server *natsserver.Server) bool {
 		}
 	}
 	return true
+}
+
+func TestSessionIdentitySourcesProvisionBeforeNATSStarts(t *testing.T) {
+	var authDir string
+	sourceCalls := 0
+	RegisterSessionIdentitySource("test-prestart-sessions", func(*EffectiveRun) (map[string]int, error) {
+		sourceCalls++
+		if _, err := os.Stat(authDir); !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("session identity source ran after authorization was written: %v", err)
+		}
+		return map[string]int{"reserved": 2}, nil
+	})
+	defer func() {
+		sessionIdentitySources.Lock()
+		delete(sessionIdentitySources.sources, "test-prestart-sessions")
+		sessionIdentitySources.Unlock()
+	}()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	w := newLoadWorkload(&ObserverContext{
+		Run: run.effective, WorkDir: t.TempDir(),
+		Recorder: startedRecorder(t, run.store, "prestart-sessions", "pod-1", time.Now().UTC(), ExecutorLoad),
+	}, run.options)
+	w.secret = authTestPassword
+	w.opts.HTTP = http.DefaultClient
+	authDir = filepath.Join(w.oc.WorkDir, "nats", "auth")
+	start := w.opts.StartCluster
+	w.opts.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
+		for _, id := range []string{"reserved-00000001", "reserved-00000002", "load-session-00000000"} {
+			if _, ok := auth.User("session-" + id); !ok {
+				return fmt.Errorf("NATS started without the user of %s", id)
+			}
+		}
+		return start(ctx, auth, configs)
+	}
+	if _, err := w.prepareCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.conn.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: w.connectSession,
+		Listeners: map[string]*listenerclient.Client{
+			"listener-0": {URL: "http://" + run.effective.Run.Programs[0].Generations[0].Address},
+		},
+		Seed: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	for _, expected := range []string{"reserved-00000001", "reserved-00000002"} {
+		id, err := w.sessionIdentities.next("reserved")
+		if err != nil || id != expected {
+			t.Fatalf("allocated %q (%v), want %s", id, err, expected)
+		}
+		if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "listener-0"}); err != nil {
+			t.Fatalf("register predeclared session %s: %v", id, err)
+		}
+	}
+	if err := driver.ReconnectSession(ctx, "reserved-00000001"); err != nil {
+		t.Fatalf("reconnect the same logical session under its existing user: %v", err)
+	}
+	if sourceCalls != 1 {
+		t.Errorf("the identity source ran %d times, want once before authorization", sourceCalls)
+	}
+	if _, err := w.sessionIdentities.next("reserved"); err == nil {
+		t.Error("an exhausted reservation allocated another session")
+	}
+	if _, err := w.sessionIdentities.next("undeclared"); err == nil {
+		t.Error("an undeclared prefix allocated a session")
+	}
+	if err := driver.StartSession(ctx, SessionSpec{ID: "reserved-00000003", Listener: "listener-0"}); err == nil {
+		t.Error("an undeclared session registered")
+	}
+	conn, err := nats.Connect(w.natsURLs("session-reserved-00000003"), nats.NoReconnect())
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, nats.ErrAuthorization) {
+		t.Errorf("NATS admitted an undeclared user: %v", err)
+	}
+	if len(run.rig.subscribeTimes("reserved-00000001")) != 2 || len(run.rig.subscribeTimes("reserved-00000002")) != 1 ||
+		len(run.rig.subscribeTimes("reserved-00000003")) != 0 {
+		t.Fatal("the listener did not register exactly the predeclared sessions")
+	}
+}
+
+func TestSessionIdentitySourcesRefuseConflictsBeforeWritingAuthorization(t *testing.T) {
+	var first, second map[string]int
+	var sourceErr error
+	RegisterSessionIdentitySource("test-session-first", func(*EffectiveRun) (map[string]int, error) { return first, sourceErr })
+	RegisterSessionIdentitySource("test-session-second", func(*EffectiveRun) (map[string]int, error) { return second, nil })
+	defer func() {
+		sessionIdentitySources.Lock()
+		delete(sessionIdentitySources.sources, "test-session-first")
+		delete(sessionIdentitySources.sources, "test-session-second")
+		sessionIdentitySources.Unlock()
+	}()
+	for _, row := range []struct {
+		name, prefix, want string
+		count              int
+		duplicate          bool
+		probe              bool
+		register           bool
+		sourceError        bool
+	}{
+		{name: "bad prefix", prefix: "not.a.token", count: 1, want: "invalid prefix"},
+		{name: "negative count", prefix: "reserved", count: -1, want: "count -1"},
+		{name: "duplicate reservation", prefix: "reserved", count: 1, duplicate: true, want: "already reserved"},
+		{name: "schedule collision", prefix: "load-session", count: 1, want: "reserved more than once"},
+		{name: "register collision", prefix: "load-event", count: 1, register: true, want: "reserved more than once"},
+		{name: "probe collision", prefix: "probe", count: 1, probe: true, want: "reserved more than once"},
+		{name: "source failure", sourceError: true, want: "identity source failed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			first, second, sourceErr = map[string]int{row.prefix: row.count}, nil, nil
+			if row.duplicate {
+				second = map[string]int{row.prefix: 1}
+			}
+			if row.sourceError {
+				sourceErr = errors.New("identity source failed")
+			}
+			ctx := testwait.Context(t)
+			run := newWorkloadTestRun(ctx, t, nil)
+			if row.register {
+				run.effective.Phases[0].Events = []ScheduledEvent{{Name: "register", Params: map[string]any{"sessions": 1}}}
+			}
+			if row.probe {
+				run.effective.Run.Programs = append(run.effective.Run.Programs, RunProgram{
+					Program: programProbe, Generations: []RunGeneration{{InstanceID: "00000001", NATSUser: "probe-user"}},
+				})
+			}
+			started := false
+			run.options.StartCluster = func(context.Context, AuthClusterSpec, []string) error {
+				started = true
+				return errors.New("NATS must not start for a refused identity")
+			}
+			dir := t.TempDir()
+			w := newLoadWorkload(&ObserverContext{Run: run.effective, WorkDir: dir}, run.options)
+			w.secret = authTestPassword
+			_, err := w.prepareCluster(ctx)
+			if err == nil || !strings.Contains(err.Error(), row.want) || started {
+				t.Fatalf("preflight error=%v started=%t, want %q before NATS starts", err, started, row.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "nats", "auth")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a refused identity wrote authorization: %v", err)
+			}
+		})
+	}
 }

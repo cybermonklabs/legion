@@ -2281,6 +2281,7 @@ func TestJetStreamRequestObservationsKeepTheirSourcesAndCuts(t *testing.T) {
 	t.Run("J8/late_raw_refusal", func(t *testing.T) { r.lateRefusal(t) })
 	parentT := t
 	t.Run("J9/cuts_and_lifetimes", func(t *testing.T) {
+		apiProofOf(t).sEvidence("recorder_requests", "J9 first lifetime: recorder at case entry", r.recorded(t))
 		apiProofOf(t).entered()
 		apiProofOf(t).settled()
 		t.Run("coherent_cuts", func(t *testing.T) {

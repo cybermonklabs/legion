@@ -128,6 +128,7 @@ type loadWorkload struct {
 	apiToken      string
 	webhookSecret string
 	auth          AuthClusterSpec
+	sessionIdentities *sessionIdentityPool
 	conn          *nats.Conn
 	js            jetstream.JetStream
 	legacy        nats.JetStreamContext
@@ -483,6 +484,11 @@ func workloadRaw(value any) json.RawMessage {
 }
 
 func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, error) {
+	identities, err := sessionIdentitiesOf(w.oc.Run)
+	if err != nil {
+		return nil, err
+	}
+	w.sessionIdentities = identities
 	includeNOJS := w.oc.Run.Run.Audit != nil && w.oc.Run.Run.Audit.NoJS
 	w.auth = AuthClusterSpec{Users: NewHarnessUsers(w.secret, includeNOJS), IncludeNOJS: includeNOJS}
 	for _, program := range w.oc.Run.Run.Programs {
@@ -519,8 +525,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 		}
 	}
-	// The scheduler names sessions deterministically. Provision the maximum
-	// population before any server starts, including sessions introduced by events.
+	// Provision identities before the servers start; a measured phase must not reload authorization.
 	maxSessions, eventSessions := 0, 0
 	for _, phase := range w.oc.Run.Phases {
 		for _, profile := range phase.Profiles {
@@ -536,15 +541,35 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 		}
 	}
+	prefixes := slices.Sorted(maps.Keys(identities.prefixes))
+	capacity := maxSessions + eventSessions
+	for _, prefix := range prefixes {
+		capacity += identities.prefixes[prefix].count
+	}
 	// The schedule's sessions number from 0 (scheduleSessionID), and the events' from 1.
-	sessionIDs := make([]string, 0, maxSessions+eventSessions)
+	sessionIDs := make([]string, 0, capacity)
 	for i := range maxSessions {
 		sessionIDs = append(sessionIDs, scheduleSessionID(i))
 	}
 	for i := range eventSessions {
 		sessionIDs = append(sessionIDs, fmt.Sprintf("load-event-%08d", i+1))
 	}
+	for _, prefix := range prefixes {
+		for i := range identities.prefixes[prefix].count {
+			sessionIDs = append(sessionIDs, sessionIdentityID(prefix, i+1))
+		}
+	}
+	declared := make(map[string]bool, len(sessionIDs))
+	for _, user := range w.auth.Users {
+		if user.Program == ProgramSession {
+			declared[user.InstanceID] = true
+		}
+	}
 	for _, id := range sessionIDs {
+		if declared[id] {
+			return nil, fmt.Errorf("load workload: session identity %q is reserved more than once", id)
+		}
+		declared[id] = true
 		user, err := NewSessionUser(id, w.secret)
 		if err != nil {
 			return nil, err
@@ -666,7 +691,6 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	if w.conn == nil {
 		return cluster, errors.New("load cluster: observer_server is not a configured server")
 	}
-	var err error
 	w.js, err = jetstream.New(w.conn)
 	if err != nil {
 		return cluster, err
@@ -726,6 +750,14 @@ func (w *loadWorkload) natsURLs(user string) string {
 		urls = append(urls, w.natsURL(server, user))
 	}
 	return strings.Join(urls, ",")
+}
+
+func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
+	user, ok := w.auth.User("session-" + id)
+	if !ok {
+		return nil, fmt.Errorf("load workload: no authorization for session %s", id)
+	}
+	return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
 }
 
 // applyAuth makes next the cluster's authorization: it writes next's files and waits for every
@@ -3406,13 +3438,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			listeners[replica.InstanceID] = w.clients[replica.InstanceID]
 		}
 		driver, err := NewListenerSessions(ListenerSessionsConfig{
-			Connect: func(id string) (*nats.Conn, error) {
-				user, ok := w.auth.User("session-" + id)
-				if !ok {
-					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
-				}
-				return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
-			}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
+			Connect: w.connectSession, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
 		})
 		if err != nil {
 			return err

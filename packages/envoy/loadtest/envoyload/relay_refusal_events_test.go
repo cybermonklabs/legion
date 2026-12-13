@@ -41,6 +41,7 @@ type relayRefusalDriver struct {
 	js       jetstream.JetStream
 	tracker  *OfferedTracker
 	reported int64
+	identities sessionIdentityPool
 }
 
 var _ RelayRefusalStream = (*relayRefusalDriver)(nil)
@@ -67,6 +68,12 @@ func (d *relayRefusalDriver) SessionConsumer(ctx context.Context, sessionID stri
 	}
 	info := consumer.CachedInfo()
 	return ConsumerRead{Consumer: name, Delivered: info.Delivered.Stream, AckFloor: info.AckFloor.Stream, At: time.Now().UTC()}, nil
+}
+
+func (d *relayRefusalDriver) sessionIdentityPool() *sessionIdentityPool { return &d.identities }
+
+func (d *relayRefusalDriver) NextSessionID(prefix string) (string, error) {
+	return d.identities.next(prefix)
 }
 
 // relayRefusalRig is an event context on real processes: a NATS server of the test's own, the
@@ -115,7 +122,9 @@ func relayRefusalRig(t *testing.T, reported int64) (*EventContext, *listenertest
 // runRelayRefusal runs relay_refusal with params on e.
 func runRelayRefusal(t *testing.T, e *EventContext, params map[string]any) (EventRecord, error) {
 	t.Helper()
-	return RunEvent(testwait.Context(t), e, ScheduledEvent{Name: relayRefusalEvent, Phase: "one", Params: params})
+	event := ScheduledEvent{Name: relayRefusalEvent, Phase: "one", Params: params}
+	reserveMakerEvent(e, event)
+	return RunEvent(testwait.Context(t), e, event)
 }
 
 // relay_refusal on the head's listener: each message it stores for its fresh session lies 64 bytes

@@ -25,11 +25,13 @@ package envoyload
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -236,6 +238,77 @@ func NewSessionUser(sessionID, password string) (AuthUserSpec, error) {
 		Program:     ProgramSession,
 		InstanceID:  sessionID,
 	}, nil
+}
+
+// SessionIdentitySource declares the session counts a load run needs beyond its schedule and
+// register events, by ID prefix. prepareCluster calls each source before starting any server,
+// so the sessions hold their own grants without an authorization reload during measured load.
+type SessionIdentitySource func(*EffectiveRun) (map[string]int, error)
+
+var sessionIdentitySources = struct {
+	sync.RWMutex
+	sources map[string]SessionIdentitySource
+}{sources: map[string]SessionIdentitySource{}}
+
+func RegisterSessionIdentitySource(name string, source SessionIdentitySource) {
+	sessionIdentitySources.Lock()
+	defer sessionIdentitySources.Unlock()
+	if name == "" || source == nil || sessionIdentitySources.sources[name] != nil {
+		panic("session identity source: empty or duplicate registration: " + name)
+	}
+	sessionIdentitySources.sources[name] = source
+}
+
+type sessionIdentityReservation struct {
+	count int
+	taken int
+}
+
+type sessionIdentityPool struct {
+	mu       sync.Mutex
+	prefixes map[string]sessionIdentityReservation
+}
+
+func sessionIdentitiesOf(run *EffectiveRun) (*sessionIdentityPool, error) {
+	sessionIdentitySources.RLock()
+	sources := maps.Clone(sessionIdentitySources.sources)
+	sessionIdentitySources.RUnlock()
+	pool := &sessionIdentityPool{prefixes: map[string]sessionIdentityReservation{}}
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		counts, err := sources[name](run)
+		if err != nil {
+			return nil, fmt.Errorf("session identity source %s: %w", name, err)
+		}
+		for prefix, count := range counts {
+			if !natsgrant.SessionToken(prefix) || count < 0 {
+				return nil, fmt.Errorf("session identity source %s: invalid prefix %q or count %d", name, prefix, count)
+			}
+			if _, exists := pool.prefixes[prefix]; exists {
+				return nil, fmt.Errorf("session identity source %s: prefix %q is already reserved by another source", name, prefix)
+			}
+			pool.prefixes[prefix] = sessionIdentityReservation{count: count}
+		}
+	}
+	return pool, nil
+}
+
+func sessionIdentityID(prefix string, number int) string {
+	return fmt.Sprintf("%s-%08d", prefix, number)
+}
+
+func (p *sessionIdentityPool) next(prefix string) (string, error) {
+	if p == nil {
+		return "", errors.New("session identities were not prepared before the run started")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reservation, ok := p.prefixes[prefix]
+	if !ok || reservation.taken == reservation.count {
+		return "", fmt.Errorf("session identity prefix %q has no unused predeclared session (%d reserved)", prefix, reservation.count)
+	}
+	reservation.taken++
+	p.prefixes[prefix] = reservation
+	return sessionIdentityID(prefix, reservation.taken), nil
 }
 
 // NewHarnessUsers are the harness's own users, each with password: HarnessUser and

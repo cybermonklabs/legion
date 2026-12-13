@@ -182,6 +182,7 @@ func TestACallStaysItsOperationsAfterACallItRanAsideReturns(t *testing.T) {
 }
 
 func TestACutPromisesEveryEarlierCountReportWithoutWaitingForItsPublication(t *testing.T) {
+	// Not parallel: SetAPIObservation replaces the hook used by every bank in the process.
 	bank := NewJetStreamAPIBank(metrics.NewProcessIdentity())
 	attemptEntered, releaseAttempt := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseAttempt) })

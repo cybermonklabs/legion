@@ -454,14 +454,16 @@ func liveReplicaOf(e *EventContext, event, machine string) (ReplicaProcess, erro
 	return ReplicaProcess{}, fmt.Errorf("%s: no live listener replica of machine %q", event, machine)
 }
 
-// freshSessionID is a session id of prefix that no session of e has.
-func freshSessionID(e *EventContext, prefix string) string {
-	for {
-		id := prefix + "-" + uuid.NewString()[:8]
-		if e.specIndex(id) < 0 {
-			return id
-		}
+func freshSessionID(e *EventContext, event, prefix string) (string, error) {
+	sessions, err := makerExtension[MakerSessionIdentities](e, event, "MakerSessionIdentities")
+	if err != nil {
+		return "", err
 	}
+	id, err := sessions.NextSessionID(prefix)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", event, err)
+	}
+	return id, nil
 }
 
 // firstRegistration is the session's first registration answer at listener among those the
@@ -621,7 +623,11 @@ func startRestartTarget(ctx context.Context, e *EventContext, stream MakerStream
 	if kept == nil && e.StoreMessages == nil {
 		return SessionSpec{}, 0, sessionDebt{}, fmt.Errorf("%s: no stream observer stores a restart target's message", event)
 	}
-	spec := SessionSpec{ID: freshSessionID(e, "restart-target"), Listener: replicas[n%len(replicas)].InstanceID, Policy: AnswerPolicy{DoneShare: 1}}
+	id, err := freshSessionID(e, event, "restart-target")
+	if err != nil {
+		return SessionSpec{}, 0, sessionDebt{}, err
+	}
+	spec := SessionSpec{ID: id, Listener: replicas[n%len(replicas)].InstanceID, Policy: AnswerPolicy{DoneShare: 1}}
 	var stored []StoredMessage
 	if kept != nil {
 		if err := kept.StartKept(ctx, spec); err != nil {
@@ -1542,7 +1548,11 @@ func makePlantGap(ctx context.Context, e *EventContext, event ScheduledEvent) (r
 	if len(replicas) == 0 {
 		return record, errors.New("plant_gap: no live listener replica")
 	}
-	spec := SessionSpec{ID: freshSessionID(e, "plant-gap"), Listener: replicas[0].InstanceID, Policy: AnswerPolicy{DoneShare: 1}}
+	id, err := freshSessionID(e, event.Name, "plant-gap")
+	if err != nil {
+		return record, err
+	}
+	spec := SessionSpec{ID: id, Listener: replicas[0].InstanceID, Policy: AnswerPolicy{DoneShare: 1}}
 	resume := ResumePoint{StreamID: setup.streamID, Seq: sequences[plantGapResume-1]}
 	own[spec.ID] = true
 	record.Fields["session_id"], record.Fields["resume"] = spec.ID, &resume
@@ -1643,7 +1653,11 @@ func makeForgetThenComplete(ctx context.Context, e *EventContext, event Schedule
 	if i := slices.IndexFunc(e.SessionSpecs, func(s SessionSpec) bool { return s.Listener == replica.InstanceID }); i >= 0 {
 		return record, fmt.Errorf("forget_then_complete: %s relays %s, and the forget case's replica relays its session alone", replica.InstanceID, e.SessionSpecs[i].ID)
 	}
-	spec := SessionSpec{ID: freshSessionID(e, "forget-then-complete"), Listener: replica.InstanceID, Policy: AnswerPolicy{ReceivedShare: 1}}
+	id, err := freshSessionID(e, event.Name, "forget-then-complete")
+	if err != nil {
+		return record, err
+	}
+	spec := SessionSpec{ID: id, Listener: replica.InstanceID, Policy: AnswerPolicy{ReceivedShare: 1}}
 	own[spec.ID] = true
 	record.Fields["session_id"] = spec.ID
 	began := e.now()
@@ -2022,7 +2036,10 @@ func makePlantUnrelayedAtBind(ctx context.Context, e *EventContext, event Schedu
 	}
 	ids := make([]string, planted)
 	for i := range ids {
-		ids[i] = freshSessionID(e, "unrelayed")
+		ids[i], err = freshSessionID(e, event.Name, "unrelayed")
+		if err != nil {
+			return record, err
+		}
 	}
 	slices.Sort(ids)
 	record.Fields["planted"] = ids
