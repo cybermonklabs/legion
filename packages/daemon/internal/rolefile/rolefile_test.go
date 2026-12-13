@@ -476,19 +476,21 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 
 // A directory of more names than a batch, and than one read of its entries holds, is removed
 // across passes, each of which opens it afresh once it removed a batch: each batch is whole reads
-// into the walk's one buffer (walk.names). Every tenth entry is a directory holding a file, whose
-// own walk reads its names into that buffer between two batches of its parent's. A directory none
-// of whose entries can go is read once to its end, past each full batch: every entry is visited
-// once, each directory among them emptied, and the walk answers its first entry's refusal, as
-// os.RemoveAll answers it, with every entry left in place. A walk that kept the rest of a read in
-// the buffer for its directory's next batch would lose it to the walk of a directory below, and
-// pass those entries over. The opens are counted through the seam the walk opens each directory,
-// and each entry it may not unlink, by (directoryOpen).
+// into the walk's one buffer (walk.names). Every tenth entry is a directory, whose own walk reads
+// its names into that buffer between two batches of its parent's: every hundredth holds 60 files
+// whose first read fills the buffer, the others one file. A directory none of whose entries can go
+// is read once to its end, past each full batch: every entry is visited once, each directory among
+// them emptied, and the walk answers its first entry's refusal, as os.RemoveAll answers it, with
+// every entry left in place. A walk that kept the rest of a read for its directory's next batch,
+// moved to the buffer's start or in place at an offset as an os.File keeps it, would lose it to the
+// full read of a directory below, and pass those entries over. The opens are counted through the
+// seam the walk opens each directory, and each entry it may not unlink, by (directoryOpen).
 func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
 	const wide = 3000
 	// 116 bytes of each name make each entry 136 bytes of a read, so 60 fill one walk buffer and a
 	// batch of 1,024 names ends inside a read.
 	prefix := strings.Repeat("n", 111)
+	child := strings.Repeat("c", 111)
 	tree := func(t *testing.T) (dir string, names, subdirectories []string, opened map[string]int) {
 		t.Helper()
 		dir = filepath.Join(t.TempDir(), "tree")
@@ -506,7 +508,13 @@ func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
 			if err := os.Mkdir(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			write(t, filepath.Join(path, "file"), nil)
+			files := 1
+			if i%100 == 0 {
+				files = 60
+			}
+			for j := range files {
+				write(t, filepath.Join(path, child+strconv.Itoa(10000+j)), nil)
+			}
 			subdirectories = append(subdirectories, path)
 		}
 		opened = map[string]int{}
