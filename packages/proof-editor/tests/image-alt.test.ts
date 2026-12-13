@@ -1,68 +1,87 @@
+/**
+ * An image's alt text takes the spelling the server before the one engine wrote: only `]`, a
+ * carriage return, a table cell's `|` and `~` escaped, where the complete writing reads back as
+ * today's escaped writing reads. Elsewhere it keeps the escaped spelling.
+ */
 import { expect, test } from "bun:test";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { defaultHandlers } from "mdast-util-to-markdown";
 import { createHeadlessProof } from "../src/lib-headless.js";
 
 const engine = await createHeadlessProof({ blockId: null });
-const stock = await createHeadlessProof({
+// The writer with upstream's image handler in place of the alt check, the failing control.
+const escaping = await createHeadlessProof({
   blockId: null,
   wrapHandlers: (handlers) => ({ ...handlers, image: defaultHandlers.image }),
 });
 
-function documentWithAlt(alt: string, after = " after") {
-  return engine.schema.node("doc", null, [
-    engine.schema.node("paragraph", null, [
-      engine.schema.node("image", { src: "https://example.com/shot.png", alt, title: "caption" }),
-      engine.schema.text(after),
-    ]),
-  ]);
+function image(
+  alt: string,
+  src = "https://example.com/shot.png",
+  title: string | null = "caption"
+): ProseMirrorNode {
+  return engine.schema.node("image", { src, alt, title });
 }
 
-test("an image keeps the predecessor's plain alt spelling when the complete writing reads back", () => {
+function paragraph(...content: ProseMirrorNode[]): ProseMirrorNode {
+  return engine.schema.node("doc", null, [engine.schema.node("paragraph", null, content)]);
+}
+
+test("an image keeps the predecessor's plain alt spelling where the writing reads back", () => {
   const markdown = "![x<y>&z_1.png](https://example.com/shot.png)\n";
   const doc = engine.parseMarkdown(markdown);
   expect(engine.serializeMarkdown(doc)).toBe(markdown);
-  expect(engine.parseMarkdown(engine.serializeMarkdown(doc)).toJSON()).toEqual(doc.toJSON());
-  expect(stock.serializeMarkdown(doc)).not.toBe(markdown);
+  expect(escaping.serializeMarkdown(doc)).toBe(
+    "![x\\<y>\\&z\\_1.png](https://example.com/shot.png)\n"
+  );
 });
 
-test("a proposed alt keeps its title, destination, neighbouring marks and holders", () => {
+test("a plain alt keeps its title, destination, neighbouring marks and holders", () => {
+  const plain = '![x<y>&z_1.png](https://example.com/shot.png "caption")';
   for (const markdown of [
-    '**before** ![x<y>&z_1.png](https://example.com/shot.png "caption") *after*\n',
-    '> **before** ![x<y>&z_1.png](https://example.com/shot.png "caption") *after*\n',
-    '# **before** ![x<y>&z_1.png](https://example.com/shot.png "caption") *after*\n',
-    '| picture |\n| - |\n| **before** ![x<y>&z_1.png](https://example.com/shot.png "caption") *after* |\n',
-    '[![x<y>&z_1.png](https://example.com/shot.png "caption")](https://example.com/holder)\n',
+    `**before** ${plain} *after*\n`,
+    `> **before** ${plain} *after*\n`,
+    `# **before** ${plain} *after*\n`,
+    `| picture |\n| - |\n| **before** ${plain} *after* |\n`,
+    `[${plain}](https://example.com/holder)\n`,
   ]) {
     const doc = engine.parseMarkdown(markdown);
     const written = engine.serializeMarkdown(doc);
-    expect(written).toContain('![x<y>&z_1.png](https://example.com/shot.png "caption")');
+    expect(written).toContain(plain);
     expect(engine.parseMarkdown(written).toJSON()).toEqual(doc.toJSON());
   }
 });
 
-test("an alt that changes its reading falls back without changing other images", () => {
-  for (const alt of ["a[b", "[a]", "a\\", "*a*", "`a`", "a&amp;b", "a[b](u)", "~b~~"]) {
-    const doc = documentWithAlt(alt);
-    expect(engine.serializeMarkdown(doc)).toBe(stock.serializeMarkdown(doc));
-    expect(engine.parseMarkdown(engine.serializeMarkdown(doc)).toJSON()).toEqual(doc.toJSON());
+test("an alt whose plain spelling reads otherwise keeps the escaped spelling", () => {
+  for (const alt of ["a[b", "[a]", "*a*", "`a`", "a&amp;b", "a[b](u)", "~b~~", "a\n- b"]) {
+    const doc = paragraph(image(alt), engine.schema.text(" after"));
+    const written = engine.serializeMarkdown(doc);
+    expect(written).toBe(escaping.serializeMarkdown(doc));
+    expect(engine.parseMarkdown(written).toJSON()).toEqual(doc.toJSON());
   }
-  const doc = documentWithAlt("*a*");
-  const mixed = engine.schema.node("doc", null, [
-    engine.schema.node("paragraph", null, [
-      ...Array.from({ length: doc.firstChild?.childCount ?? 0 }, (_, i) => doc.firstChild!.child(i)),
-      engine.schema.node("image", { src: "u", alt: "x<y>&z_1.png", title: null }),
-    ]),
-  ]);
-  const written = engine.serializeMarkdown(mixed);
-  expect(written).toContain("![\\*a\\*]");
-  expect(written).toContain("![x<y>&z_1.png](u)");
-  expect(engine.parseMarkdown(written).toJSON()).toEqual(mixed.toJSON());
 });
 
-test("a later completed HTML tag forces the stock image spelling", () => {
-  const doc = documentWithAlt('<span a="', '"> after');
+test("an escaped alt leaves the image before it in its paragraph plain", () => {
+  const doc = paragraph(
+    image("x<y>&z_1.png"),
+    engine.schema.text(" and "),
+    image("*a*"),
+    engine.schema.text(" after")
+  );
   const written = engine.serializeMarkdown(doc);
-  expect(written).toBe(stock.serializeMarkdown(doc));
-  expect(written).toContain("![\\<span");
+  expect(written).toBe(
+    '![x<y>&z_1.png](https://example.com/shot.png "caption") and ' +
+      '![\\*a\\*](https://example.com/shot.png "caption") after\n'
+  );
   expect(engine.parseMarkdown(written).toJSON()).toEqual(doc.toJSON());
+});
+
+test("an alt whose tag the text after the image completes keeps its escape", () => {
+  const doc = paragraph(image('<span a="', "u", null), engine.schema.text('"> after'));
+  const written = engine.serializeMarkdown(doc);
+  expect(written).toBe('![\\<span a="](u)"> after\n');
+  expect(engine.parseMarkdown(written).toJSON()).toEqual(doc.toJSON());
+  // Read alone, the plain image holds the same alt: only the completed writing refuses it.
+  const alone = engine.parseSyntax('![<span a="](u)\n');
+  expect(JSON.stringify(alone)).toContain('"alt":"<span a=\\""');
 });

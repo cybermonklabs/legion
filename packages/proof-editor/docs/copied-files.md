@@ -381,9 +381,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The private compressed container record follows the native node's data through drawing, so those facts need not expand into one array entry per line and ancestor.
 
 95. Plain text holding a web address or an email stays plain, through legion's own `./plain-addresses`.
-    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkWholeCharacterReferences` (84), with a comment naming the module, and the live editor writes through that writer (85).
+    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkImageAlts` (96), with a comment naming the module, and the live editor writes through that writer (85).
     Where a paragraph, heading or table cell holds plain text a GFM literal autolink could read, it reads the whole writing back through the engine's own syntax reader, and writes an empty link (`./empty-links`, which kind 83's mark handlers write too) inside each literal the textblock does not hold as a link, which the document drops.
     `./without-empty-texts` exports `textblocksOf` and `withReplaced` for it.
+
+96. An image's alt text, through legion's own `./image-alt`.
+    `src/lib-headless.ts` imports `imageAltWriter` from `./image-alt`, builds it for the engine's own syntax reader, spreads its `handlers` in `serializeProcessor`'s remark-stringify `handlers` right after `autolinkHandlers` (87), as its `image` handler, and uses its `remarkImageAlts` right after `remarkWholeCharacterReferences` (84), each with a comment naming the module; the live editor writes through that writer (85).
+    Upstream's image handler writes each image; the label of an alt takes only the escapes of `]`, a carriage return, a table cell's `|` and `~`, the spelling the server builds before the one engine wrote, where the whole writing, read back, holds what the writing with upstream's escapes holds, node for node.
+    Elsewhere the image is written as upstream writes it: where the plain writing reads otherwise, each image whose reading and holders read the same in both keeps its plain alt, once that writing reads the same too.
+    A write reads its writing at most three times and compiles it at most four, whatever the number of images.
 
 ## The two micromark copies
 
