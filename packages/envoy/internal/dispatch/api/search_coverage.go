@@ -7,12 +7,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// searchCoverageReaderSQL is whether the viewer bound at $1 may read every project there is: the
-// one reader the coverage report, which counts the items of every project, can answer.
-var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
+// completeReaderSQL is whether the viewer bound at $1 may read every project there is: the one
+// reader a report that counts the items of every project can answer.
+var completeReaderSQL = `select ` + access.EveryProjectClause("$1")
+
+// completeReader answers the request's viewer, or the caller's (callerViewer) where the context
+// holds none, when that viewer may read every project there is (completeReaderSQL), and false
+// after answering the request otherwise. The test runs on the system store, so row security on
+// projects cannot hide from it a project the viewer cannot read. Any other caller is answered 404
+// NOT_FOUND in notReadable's words, as a read nobody holds. The search coverage report and the
+// merge bot's reports admit their reader through it before they read anything else.
+func (s *server) completeReader(w http.ResponseWriter, r *http.Request, notReadable string) (model.Viewer, bool) {
+	viewer, present := store.ViewerFrom(r.Context())
+	if !present {
+		var err error
+		viewer, err = s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Viewer{}, false
+		}
+	}
+	var everyProject bool
+	if err := s.deps.System.Pool.QueryRow(r.Context(), completeReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Viewer{}, false
+	}
+	if !everyProject {
+		writeError(w, r, apicode.NotFound, notReadable)
+		return model.Viewer{}, false
+	}
+	return viewer, true
+}
 
 // searchCoverage answers GET /api/v1/search/coverage and GET /api/v2/search-coverage: how much of
 // what meaning search ranks has a current vector from the embedder search embeds its queries with,
@@ -35,31 +64,17 @@ var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 // do.
 //
 // The report counts the items of every project, and a count holds what a private project holds,
-// so it is answered only to a caller that may read every project now (callerViewer,
-// searchCoverageReaderSQL). Any other caller is answered 404 NOT_FOUND, as a read nobody holds,
-// before any count is read. While no project is private, a caller such as a restricted member or
-// a login with no people row is refused if it cannot see every public project.
+// so it is answered only to a caller that may read every project now (completeReader). Any other
+// caller is answered 404 NOT_FOUND, as a read nobody holds, before any count is read. While no
+// project is private, a caller such as a restricted member or a login with no people row is
+// refused if it cannot see every public project.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	viewer, present := store.ViewerFrom(r.Context())
-	if !present {
-		var err error
-		viewer, err = s.callerViewer(r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	var everyProject bool
-	if err := s.deps.System.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !everyProject {
-		writeError(w, r, apicode.NotFound,
-			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
+	viewer, admitted := s.completeReader(w, r,
+		"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
+	if !admitted {
 		return
 	}
 	identity := ""

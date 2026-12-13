@@ -476,10 +476,8 @@ type legionBoardPopulation struct {
 	// admission is the daemon's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, and for a daemon that sends none.
 	admission *legion.Admission
-	// visibility is shared by every projection; activeListed keeps the daemon's fallback choice
-	// even when filtering removes its last active issue.
-	visibility   legionPopulation
-	activeListed bool
+	// visibility is shared by every projection.
+	visibility legionPopulation
 	// settings is the daemon's own settings block as the newest read recorded it, nil while no
 	// read has recorded one.
 	settings map[string]json.RawMessage
@@ -689,10 +687,8 @@ func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) e
 		return nil
 	}
 	var keys []string
-	var waits []json.RawMessage
-	for key, issue := range p.issues {
+	for key := range p.issues {
 		keys = append(keys, key)
-		waits = append(waits, issue.state.WaitingOn)
 	}
 	for key, tree := range p.reported {
 		keys = append(keys, key, tree)
@@ -712,7 +708,7 @@ func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) e
 		return err
 	}
 	references.issues = append(keys, references.issues...)
-	visibility, err := readLegionPopulation(ctx, q, p.admission, references, waits...)
+	visibility, err := readLegionPopulation(ctx, q, p.admission, references)
 	if err != nil {
 		return err
 	}
@@ -726,7 +722,6 @@ func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) e
 		return err
 	}
 	p.settings = settings
-	p.activeListed = p.admission != nil && len(p.admission.Active) > 0
 	p.admission = visibility.admission(p.admission)
 	for key := range p.issues {
 		if visibility.sight.hidesIssue(key) {
@@ -738,8 +733,8 @@ func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) e
 			delete(p.facts, key)
 		}
 	}
-	// Card waits expose only ParseWait's three non-reference facts. Keep that narrower decoder
-	// unchanged; the batch above still judges all targets of the original waits.
+	// Card waits expose only ParseWait's three non-reference facts, so the batch above judges no
+	// wait's ask or document: no card or fact of the board reads one.
 	line := legion.NewWaitingLine(legion.WaitingLineInput{
 		Admission: p.admission, Issue: p.lineIssue, Tree: p.treeNode,
 	})
@@ -1212,7 +1207,7 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 	// authority; before that release the daemon lists roots there and only a root carries a slot,
 	// so the two agree. A read that recorded no admission block falls back to the issues whose own
 	// slot Dispatch observed.
-	if p.admission != nil && (len(p.admission.Active) > 0 || p.visibility.restricted && p.activeListed) {
+	if p.admission != nil && len(p.admission.Active) > 0 {
 		header.SlotsInUse = len(p.admission.Active)
 	} else {
 		for _, issue := range p.issues {

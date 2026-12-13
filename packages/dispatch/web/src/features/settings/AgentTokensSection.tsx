@@ -359,7 +359,8 @@ export function AgentTokensSection(): ReactNode {
   // leaves them hidden without preventing the existing token controls from working.
   const caller = useQuery(whoAmIDetailsQuery());
   const offersP0 = caller.isSuccess && caller.data.scopes?.includes("p0") === true;
-  const offersIssueCreate = caller.isSuccess && caller.data.scopes?.includes("issue-create") === true;
+  const offersIssueCreate =
+    caller.isSuccess && caller.data.scopes?.includes("issue-create") === true;
   const mintScopes = offeredScopes(MINT_SCOPES, offersP0, offersIssueCreate);
   const writingScopes = offeredScopes(WRITING_SCOPES, offersP0, offersIssueCreate);
   // The form shows a refused mint beside the name it was refused over.

@@ -13,6 +13,11 @@ func TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy(t *testing.T) {
 	w.project("NEEDS", "alice", made)
 	issue := newIssue("NEEDS-1", "NEEDS", 1, "A waiting issue", made)
 	w.insertIssue(issue)
+	// A write refuses a blocker that is no issue, and the issue_links shadow reads each target's
+	// row as the table's policy does, so the blockers the events name exist.
+	for number, key := range []string{"NEEDS-2", "NEEDS-3"} {
+		w.insertIssue(newIssue(key, "NEEDS", number+2, "A blocker", made))
+	}
 	for _, row := range []struct {
 		at, kind string
 		fields   map[string]any

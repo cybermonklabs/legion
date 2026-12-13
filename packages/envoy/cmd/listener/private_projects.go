@@ -869,11 +869,11 @@ func (v *privateProjects) lastSeenLocked(project string, tokenProjects []string,
 // private form is owed that message's followed-topic wake (reportFollowedWakes, followedWakeSees),
 // read under mu. recorded says whether the follower has a session record; a record lists projects
 // for person ("" for one that names none). A follower with no record is owed the wake: a released
-// session has none, and the report is stored on the project's private wake lane
-// (followedWakeLane), which only the project's readers read. A follower whose record exists is owed
-// it where the record sees the project as the view answers it (projectAnswer.seenBy), and, while the
-// view answers the project unknown, where the record lists the project and sees it by the view's
-// last record of it (lastSeenLocked).
+// session has none, and the report is stored only in the project's private form
+// (reportFollowedWakes), which only the project's readers read. A follower whose record exists is
+// owed it where the record sees the project as the view answers it (projectAnswer.seenBy), and,
+// while the view answers the project unknown, where the record lists the project and sees it by the
+// view's last record of it (lastSeenLocked).
 func (v *privateProjects) owesFollowedWake(project string, recorded bool, projects []string, person string) bool {
 	if !recorded {
 		return true
