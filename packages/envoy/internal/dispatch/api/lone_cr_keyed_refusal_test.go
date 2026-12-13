@@ -91,6 +91,9 @@ type identifierInventoryEntry struct {
 	// Unreachable is whether no credential of the entry's branch reaches its field's read on the
 	// mounted route; NoControl names the evidence.
 	Unreachable bool `json:"unreachable"`
+	// Via is, for an entry of row 1 or 2, the shared boundary functions its request passes through
+	// on its branch, in call order; nil where the inventory names none.
+	Via []string `json:"via"`
 }
 
 // named is how a failure names the entry: its route, field and branch.

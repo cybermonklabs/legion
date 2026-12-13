@@ -238,32 +238,24 @@ var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 }
 
 // keyedRefusalOwner makes the object request writes the session's own: the author of the post or
-// the ask it corrects, the session of the delivery it answers or the result it retracts, the
-// holder of the claim it releases, a follower or subscriber it removes. A session that names
-// itself in a request of row 1 or row 3 writes only its own, so its value, lone CR and all, is
-// stored as a warning-build process stored it, before the request is sent.
+// the ask it corrects, the session of the result it retracts, the holder of the claim it releases,
+// a follower or subscriber it removes. A session that names itself in a request of row 1 or row 3
+// writes only its own, so its value, lone CR and all, is stored as a warning-build process stored
+// it, before the request is sent.
 type keyedRefusalOwner func(t *testing.T, rig *keyedRefusalRig, request tourRequest, session string)
 
 // keyedRefusalOwners are the routes whose object a session must own to write it, by method and
 // pattern.
 var keyedRefusalOwners = map[string]keyedRefusalOwner{
-	"PATCH /api/v1/comments/{id}":    storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"PATCH /api/v2/comments/{id}":    storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"DELETE /api/v2/comments/{id}":   storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"PUT /api/v2/comments/{id}/body": storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"PATCH /api/v1/messages/{id}":    storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"PATCH /api/v2/messages/{id}":    storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"DELETE /api/v2/messages/{id}":   storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"PATCH /api/v1/asks/{id}":        storedAs(`update asks set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"PATCH /api/v2/asks/{id}":        storedAs(`update asks set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
-	"POST /api/v1/comments/{id}/reply": storedAs(
-		`update comment_deliveries set session_id = $2 where comment_id = $1::uuid`, "id"),
-	"POST /api/v2/comments/{id}/replies": storedAs(
-		`update comment_deliveries set session_id = $2 where comment_id = $1::uuid`, "id"),
-	"POST /api/v1/messages/{id}/reply": storedAs(
-		`update message_deliveries set session_id = $2 where message_id = $1::uuid`, "id"),
-	"POST /api/v2/messages/{id}/replies": storedAs(
-		`update message_deliveries set session_id = $2 where message_id = $1::uuid`, "id"),
+	"PATCH /api/v1/comments/{id}":       storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v2/comments/{id}":       storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"DELETE /api/v2/comments/{id}":      storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PUT /api/v2/comments/{id}/body":    storedAs(`update comments set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v1/messages/{id}":       storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v2/messages/{id}":       storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"DELETE /api/v2/messages/{id}":      storedAs(`update messages set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v1/asks/{id}":           storedAs(`update asks set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
+	"PATCH /api/v2/asks/{id}":           storedAs(`update asks set author = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, "id"),
 	"POST /api/v1/results/{id}/retract": storedAs(`update check_results set session = $2 where id = $1::uuid`, "id"),
 	"PUT /api/v2/results/{id}/state":    storedAs(`update check_results set session = $2 where id = $1::uuid`, "id"),
 	"DELETE /api/v2/issues/{key}/claim": storedAs(
