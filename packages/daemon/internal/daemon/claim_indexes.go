@@ -19,7 +19,6 @@ const (
 	claimIndexRetryMax   = time.Hour
 )
 
-// The lines buildClaimIndexes logs.
 const (
 	claimIndexBuildStarted = "legion daemon building the indexes of claims it does not hold valid, beside the serving API"
 	claimIndexBuildEnded   = "legion daemon holds every index of claims valid"

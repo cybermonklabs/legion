@@ -28,14 +28,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The measured seed has a 3.3 GB heap: the build must scan it, while the boot's
-// whole-table reads must still fit its 30 s budget. The measured run checks both
-// bounds rather than crediting time spent waiting for a transaction to a scan.
-const claimBuildBulk = 2_000_000
+// The extra retired claims make a scan last long enough to observe real work.
+// Serving must still begin within 30 s and an unheld build must take at least one
+// second, so waiting behind a transaction cannot satisfy the size bound.
+const claimBuildBulk = 1_000_000
 
-// claimBuildMeasured keeps the measured rigs' full lifetimes apart. Each has a
-// 3.3 GB heap on the same 4 GiB PostgreSQL server, so two cannot both stay resident
-// while their boot reads compete with the other's seed writes and index scans.
+// Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
+// another rig's bulk writes and heap scans cannot evict the boot's working set.
 // Small-seed CI rigs need no such restriction.
 var claimBuildMeasured sync.Mutex
 

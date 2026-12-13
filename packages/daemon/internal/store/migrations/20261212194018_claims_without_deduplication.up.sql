@@ -1,14 +1,9 @@
 -- claims_live and claims_issue keep one entry for each row version, so an index scan can mark each
 -- dead entry it passes.
 --
--- A btree with deduplication packs the entries of one key into one posting list, and an index scan
--- marks a posting list dead only when every row it points to is dead, so the dead versions of a
--- tree's or an issue's claims, packed with its live ones, are never marked. On INFRA's daemon,
--- claims_live returned about 44,800 entries a scan for 3,150 heap rows fetched
--- (pg_stat_user_indexes, 2026-12-12T11:11Z to 11:16Z). On a seed of INFRA's shape whose dead rows
--- any scan could mark, an index scan of claims_live for the idle tick's read read 38,377 entries
--- for 3,415 live claims on every scan after its first with deduplication on, and 3,985 once the
--- alter had turned it off before the dead rows grew back (2026-12-12, PostgreSQL 18.6).
+-- A deduplicating btree packs entries of one key into a posting list. An index scan
+-- can mark the list dead only when every referenced row is dead, so a live row can
+-- keep dead row versions in the same list from being skipped on later scans.
 --
 -- alter index ... set (deduplicate_items = off) takes a share update exclusive lock on the index
 -- alone, which no read or write of claims waits on, and rewrites nothing: claims and its indexes
