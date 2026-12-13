@@ -651,7 +651,8 @@ The link is `--link-base`, such as `dispatch://LINUX-3300/artifact/`, followed b
 The row also names each word, mark and box state of the class's fixture that the record lost, and each text it duplicated, as its judgement names them, with the surfaces that lost or duplicated it, or `every surface`; a schema result gives its explanation, and an error its errors.
 After those it names what the record observed beside its verdict, which counts no block.
 Each block of the fixture that a surface lacks is named by its type, the words it held and its place, with the surfaces that lack it, the merged tree before any cleanup among them (`e2e/witness/blocks.ts`).
-A block whose words a step deleted on purpose says so, and a block whose kept words the surface holds in a block of another type names that block, such as a body row a repair promoted into the header.
+A block is labelled as deleted on purpose only where steps deleted every word it held and every block inside it, so an item whose paragraphs went on purpose but which also held a rule carries no such label.
+A block whose kept words the surface holds in a block of another type names that block, such as a body row a repair promoted into the header.
 An agent's inserted paragraph names where each of its words landed in the stored tree, and a step that left a table with no header row names the promotion table repair made on its writer's view.
 Then `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's records on each process count, and `witness-cross-build.md` holds the runs whose two processes served two commits or two dashboard builds.
 Every document opens with the source, harness and serving commits, the Job, the command and the `--whole-records` text, which names where the whole records are kept: the Jobs' `results.tgz`.
@@ -763,7 +764,7 @@ The helpers are `e2e/task-drawing/`:
 
 - `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the caret placement and the comparison after each step.
 
-- `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' source-output reads and graph-excerpt reads.
+- `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads and graph-excerpt reads.
 
 - `fleets.ts`, `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the keyed rows' isolated fleets, the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard, input-method and selection steps.
 
