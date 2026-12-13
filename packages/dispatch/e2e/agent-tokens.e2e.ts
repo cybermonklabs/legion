@@ -500,7 +500,7 @@ async function aliceTokens(): Promise<AgentToken[]> {
 /** How many lines of text `element` draws: the heights at which the middles of its runs of text
  *  stand, two middles within 4 px of each other being one line. A run cut with an ellipsis is
  *  one line; a run that wraps is a line for each of its lines. */
-function linesOf(element: Locator): Promise<number> {
+function drawnLinesOf(element: Locator): Promise<number> {
   return element.evaluate((root) => {
     const middles: number[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -604,7 +604,7 @@ async function nameDrawn(within: Locator, token: AgentToken) {
       words: range.getBoundingClientRect().width,
     };
   });
-  return { ...drawn, lines: await linesOf(name) };
+  return { ...drawn, lines: await drawnLinesOf(name) };
 }
 
 /** The tokens of the two expiry rows below, minted for alice: one that expires in 6 days and one
@@ -750,10 +750,10 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
    *  border; the head is one line too, so no column wraps; and the table fits its box, which
    *  does not scroll sideways. */
   const expectOneLineEach = async (names: readonly string[]) => {
-    expect(await linesOf(table.getByRole("row").first()), "the head's lines").toBe(1);
+    expect(await drawnLinesOf(table.getByRole("row").first()), "the head's lines").toBe(1);
     for (const name of names) {
       const row = tokenRow(page, name);
-      expect(await linesOf(row), `the lines of ${name}'s row`).toBe(1);
+      expect(await drawnLinesOf(row), `the lines of ${name}'s row`).toBe(1);
       const box = await row.boundingBox();
       expect(box?.height, `the height of ${name}'s row`).toBeLessThanOrEqual(45);
     }
@@ -939,7 +939,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   for (const name of live) {
     const card = tokenCard(page, name);
     await expect(card).toHaveCount(1);
-    expect(await linesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
+    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
   // The every-scope card's second line, its prefix and all its labels, is the widest: it stands
   // inside the card's padding, cut nowhere. The widths are kept beside the run's other output.
@@ -993,7 +993,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   for (const name of ["Short-lived token", "Revoked before the read"]) {
     const card = tokenCard(page, name);
     await expect(card).toHaveCount(1);
-    expect(await linesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
+    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
   await assertPageFits(page);
   await page
@@ -1092,7 +1092,7 @@ test("c-c-token-layout (1): at 1440 px in main's 896 px column each token is a c
   for (const token of minted) {
     const card = tokenCard(page, token.name);
     await expect(card).toHaveCount(1);
-    expect(await linesOf(card), `the lines of ${token.name}'s card`).toBeLessThanOrEqual(3);
+    expect(await drawnLinesOf(card), `the lines of ${token.name}'s card`).toBeLessThanOrEqual(3);
     const name = await nameDrawn(card, token);
     expect(name.lines, `the lines of ${token.name}'s name`).toBe(1);
     expect(name.whole || name.ellipsis, `${token.name} cut only with an ellipsis`).toBe(true);
@@ -1142,7 +1142,9 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(table).toBeVisible();
   for (const token of minted) {
-    expect(await linesOf(tokenRow(page, token.name)), `the lines of ${token.name}'s row`).toBe(1);
+    expect(await drawnLinesOf(tokenRow(page, token.name)), `the lines of ${token.name}'s row`).toBe(
+      1
+    );
   }
   const wholeName = await nameDrawn(tokenRow(page, NAME_40), forty);
   expect(
