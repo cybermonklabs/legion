@@ -173,8 +173,9 @@ body: |-
   box's newline key does, and the check stays on the words it was on.
   In a document, Enter on an empty task at the end of a sublist now moves it out one level as an
   unchecked task, as a writing box's newline key does, where it became a plain item.
-  Markdown preserves an empty list item immediately after indented code, and reads an ordered
-  list starting above one after that code, rather than treating either as a paragraph.
+  A writing box's newline key leaves the text and caret unchanged where the item it would leave
+  empty after indented code would instead read as a literal marker. It still splits after fenced
+  code and where the empty item reads as an item.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

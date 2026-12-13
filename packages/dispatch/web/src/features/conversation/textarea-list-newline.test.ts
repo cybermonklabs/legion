@@ -108,6 +108,94 @@ for (const [id, before, caret, after, placed] of [
   });
 }
 
+for (const [id, before, caret] of [
+  ["J-begin-in-item", "- a\n\n      code\n  1) b", 21],
+  ["J-begin-top", "    code\n1) b", 12],
+  ["K-code-bullet", "- a\n\n      code\n  - b", 20],
+  ["K-code-top-blank", "    code\n\n1) b", 13],
+  ["K-code-quote", "> - a\n>\n>       code\n>   - b", 27],
+  ["code-bullet-top", "    code\n- b", 11],
+  ["code-bullet-top-blank", "    code\n\n- b", 12],
+  ["K-code-bullet-blank", "- a\n\n      code\n\n  - b", 21],
+  ["code-ordered-blank", "- a\n\n      code\n\n  1) b", 22],
+  ["code-quote-ordered", "> - a\n>\n>       code\n>   1) b", 28],
+  ["code-quote-blank", "> - a\n>\n>       code\n>\n>   - b", 29],
+  ["K-code-deeper", "- x\n  - a\n\n        code\n    - b", 30],
+  ["code-deeper-ordered-blank", "- a\n  - c\n\n        code\n\n    1) b", 32],
+] as const) {
+  test(`${id}: the newline key refuses an empty item that indented code keeps as words`, () => {
+    expect(pressNewline(before, caret)).toEqual({ caret, text: before });
+  });
+}
+
+for (const [id, before, caret, after, placed] of [
+  [
+    "K-fence-bullet",
+    "- a\n\n  ```\n  code\n  ```\n  - b",
+    28,
+    "- a\n\n  ```\n  code\n  ```\n  - \n  - b",
+    33,
+  ],
+  ["E-list-end", "    code\n1) a", 13, "    code\n1) a\n2) ", 17],
+  ["E-list-start", "    code\n1) a\n2) b", 17, "    code\n1) a\n2) \n3) b", 21],
+  ["E-quote-earlier", "    code\n>\n> - b", 15, "    code\n>\n> - \n> - b", 20],
+  ["E-heading-quote", "    code\n> # x\n> - b", 19, "    code\n> # x\n> - \n> - b", 24],
+  ["code-after-list", "1.\n\n    code\n2. b", 16, "1.\n\n    code\n2. \n3. b", 20],
+  ["code-after-heading-quote", "> # x\n    code\n- b", 17, "> # x\n    code\n- \n- b", 20],
+  [
+    "code-task-box-boundary",
+    "- a\n\n      code\n  - [x] b",
+    24,
+    "- a\n\n      code\n  - [ ] \n  - [x] b",
+    33,
+  ],
+] as const) {
+  test(`${id}: the newline key acts where earlier code does not hide the empty item`, () => {
+    expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+  });
+}
+
+for (const [id, before, caret, after, placed, first, items] of [
+  [
+    "E-code-after-list",
+    "-    a\n\n    code\n\n1) b",
+    21,
+    "-    a\n\n    code\n\n1) \n2) b",
+    25,
+    "list",
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+  ],
+  [
+    "E-heading-quote-code",
+    "> # x\n    code\n\n1) b",
+    19,
+    "> # x\n    code\n\n1) \n2) b",
+    23,
+    "blockquote",
+    [
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${id}: the newline key keeps top-level code and writes the intended ordered items`, () => {
+    const made = pressNewline(before, caret);
+    expect(made).toEqual({ caret: placed, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(fromMarkdown(made.text, TABLES).children).toMatchObject([
+      { type: first },
+      { type: "code", value: "code" },
+      { ordered: true, start: 1, type: "list" },
+    ]);
+    expect(gfmItems(made.text)).toEqual(items);
+    expect(codeValues(made.text)).toEqual(["code"]);
+  });
+}
+
 // Words typed after the key join only the paragraph its text left at the caret in the new item:
 // `b`, which the key made the new item's first paragraph, or the split's own ` b`, after which
 // `more` stays the new item's later paragraph.

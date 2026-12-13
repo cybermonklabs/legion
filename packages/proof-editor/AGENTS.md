@@ -21,19 +21,17 @@ Dispatch's document editor.
 
 - `bun run lint`, run in `packages/proof-editor`, checks the package with Biome (`bunx biome check .`, the package script).
 
-- `bun run parity-fuzz`, run in `packages/proof-editor`, compares the four dependencies' performance changes against an unoptimized reference.
-  The reference carries only micromark's upstream PR 273 correctness fix, because the unpatched parser loses an empty list item after indented code.
-  Its resolved dependency graph matches the workspace's, because newer GFM transforms can change trees without changing HTML.
-  HTML and mdast trees, including positions, must match exactly on every document; source markers check the reference's correctness fix and reject any of the four optimizations there.
+- `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
+  The four patched dependencies must give the same HTML and mdast tree as the unpatched packages.
   Go's `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse each document whose reading the block-nesting bound changes.
   `--documents <n>` is how many documents the mixed family generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
   `--lazy <n>` is how many documents the lazy family generates (default 12,000).
   `--seed <n>` is the first seed (default 1).
-  `--oracle <dir>` is where the reference packages live (default `proof-editor-parity-oracle` under `$TMPDIR`).
+  `--oracle <dir>` is where the unpatched packages live (default `proof-editor-parity-oracle` under `$TMPDIR`).
   `--phase patches|all` picks how far the run goes (default `all`).
   `--phase patches` stops after the patch comparison and leaves the bound uninstalled, for a run against a mutated dependency tree.
   `--keep` leaves the Go inputs on disk.
   It needs `go` on the `PATH`, because it builds pmdoc's test binary to put to Go each document whose reading the bound changes.
-  It needs a network to install the reference packages under the oracle directory, unless a tree at the same versions is already there.
+  It needs a network to install the unpatched packages under the oracle directory, unless a tree at the same versions is already there.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.

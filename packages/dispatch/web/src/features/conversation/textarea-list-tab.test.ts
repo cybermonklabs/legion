@@ -192,6 +192,41 @@ for (const [id, before, caret] of [
   });
 }
 
+for (const [id, before, caret, after, placed, items] of [
+  [
+    "K-tab-code",
+    "- a\n\n      code\n- ",
+    18,
+    "- a\n\n      code\n- ",
+    18,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+    ],
+  ],
+  [
+    "K-tab-fence",
+    "- a\n\n  ```\n  code\n  ```\n- ",
+    26,
+    "- a\n\n  ```\n  code\n  ```\n  - ",
+    28,
+    [
+      ["a", null, 1, null],
+      ["", "a", 2, null],
+    ],
+  ],
+] as const) {
+  test(`${id}: Tab reads an empty item through Dispatch's indented-code rule`, () => {
+    const edit = listTabEdit(before, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const written = applyEdit(before, edit);
+    expect(written).toBe(after);
+    expect(edit.map(caret)).toBe(placed);
+    expect(gfmItems(written)).toEqual(items);
+    expect(codeValues(written)).toEqual(["code"]);
+  });
+}
+
 for (const [key, before, after, items, quoteWords] of [
   [
     "Tab",

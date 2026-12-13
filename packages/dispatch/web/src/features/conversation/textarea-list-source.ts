@@ -235,6 +235,7 @@ export interface SourceLine {
 
 interface Reading {
   readonly blocks: readonly Block[];
+  readonly indentedCode: ReadonlySet<number> | undefined;
   readonly lines: ReadonlyMap<number, SourceLine>;
 }
 
@@ -342,7 +343,7 @@ function readLines(
   source = text,
   original: (offset: number) => number = (offset) => offset,
   inserted: (offset: number) => boolean = () => false
-): ReadonlyMap<number, SourceLine> {
+): Pick<Reading, "lines" | "indentedCode"> {
   const { events, widths } = readEvents(source, BOX_READING.extensions);
   const starts = [0];
   for (let at = source.indexOf("\n"); at !== -1; at = source.indexOf("\n", at + 1)) {
@@ -367,11 +368,16 @@ function readLines(
     return made;
   };
   let prefix: Token | undefined;
+  let indentedCode: Set<number> | undefined;
   for (let index = 0; index < events.length; index++) {
     const [kind, token, context] = events[index];
     if (kind !== "enter") continue;
     const { type } = token;
     if (type === "listItemPrefix") prefix = token;
+    if (type === "codeIndented") {
+      indentedCode ??= new Set();
+      indentedCode.add(original(token.start.offset));
+    }
     if (type === "codeTextData") {
       const found = lineFacts(token.start.line);
       const contentStart = found?.pieces.at(-1)?.end ?? original(starts[token.start.line - 1]);
@@ -470,7 +476,7 @@ function readLines(
     if (next === -1) break;
     start = next + 1;
   }
-  return lines;
+  return { indentedCode, lines };
 }
 
 /** `text` as the box reads it (`boxBlocks`, `sourceLine`). A line right under an item's words
@@ -487,7 +493,7 @@ function sourceReading(text: string): Reading {
   const kept = readings.get(text);
   if (kept !== undefined) return kept;
   const tree = fromMarkdown(text, BOX_READING).children;
-  let lines = readLines(text);
+  let { indentedCode, lines } = readLines(text);
   const candidates: { readonly at: number; readonly probe: Probe }[] = [];
   let number = 0;
   for (const line of lines.values()) {
@@ -511,10 +517,10 @@ function sourceReading(text: string): Reading {
     if (accepted.length > 0) {
       blocks = accepted.length === candidates.length ? probed : probedBlocks(text, accepted);
       const { inserted, original, source } = withProbes(text, accepted);
-      lines = readLines(text, source, original, inserted);
+      ({ indentedCode, lines } = readLines(text, source, original, inserted));
     }
   }
-  const reading = { blocks, lines };
+  const reading = { blocks, indentedCode, lines };
   for (const old of readings.keys()) {
     if (readings.size < KEPT_READINGS) break;
     readings.delete(old);
@@ -529,6 +535,14 @@ export function sourceLine(text: string, offset: number): SourceLine {
   const line = sourceReading(text).lines.get(lineStart(text, offset));
   if (line === undefined) throw new Error("The box's reading holds no line at the offset");
   return line;
+}
+
+/** A language-less fence and indented code share mdast's `code` kind, but only the parser's
+ *  `codeIndented` token identifies code that can hide a following empty item. */
+export function isIndentedCode(text: string, block: Block): boolean {
+  if (block.type !== "code") return false;
+  const at = block.position?.start.offset;
+  return at !== undefined && sourceReading(text).indentedCode?.has(at) === true;
 }
 
 /** The first `quotes` quotes of `line`, each with the blank it takes: where they end in the line

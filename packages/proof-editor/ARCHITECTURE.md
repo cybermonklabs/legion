@@ -17,9 +17,6 @@
 
 - There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
 
-- `scripts/parity-fuzz.ts`: compares the four parser dependencies' performance changes with an unoptimized reference carrying only micromark's upstream correctness backport.
-  Every HTML and mdast difference fails; source markers separate that reference from the optimized packages.
-
 ## Consumers
 
 - `packages/dispatch`, the web app, which writes no class into the editor's DOM and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).

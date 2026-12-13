@@ -31,6 +31,7 @@ import {
   type Inline,
   type Item,
   interruptsParagraph,
+  isIndentedCode,
   itemPlace,
   type List,
   type ListMarker,
@@ -906,12 +907,6 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
   const emptyBox =
     box === undefined ? "" : atEnd || place <= boxEnd ? "[ ] " : `[ ]${box.slice(3) || " "}`;
-  // A new marker line with no words has a one-space content column, even when its paragraph
-  // continues below. Its inside blocks can move; later outside blocks must keep their readings.
-  const finish = (edit: NewlineEdit | undefined): NewlineEdit | undefined => {
-    if (edit === undefined || !atEnd || keepsLaterBlocks(text, [edit], head.at)) return edit;
-    return { caret, end: caret, start: caret, text: "" };
-  };
   // Whether the words the key splits, a paragraph's or a heading's, go on past the split's line:
   // a backslash right before the line's end is a hard break only there, as in a heading underlined
   // on a later line, and a word at the end of their last line (`closingPlace`).
@@ -941,6 +936,26 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
     emptied && followsParagraph(text, head, lineParagraph(found))
       ? quotedBlankLine(text, start, head)
       : "";
+  const lineFirst = found.lineFirst ?? found;
+  const afterCode =
+    emptied &&
+    lineFirst.previous === undefined &&
+    lineFirst.before !== undefined &&
+    isIndentedCode(text, lineFirst.before);
+  const finish = (edit: NewlineEdit | undefined): NewlineEdit | undefined => {
+    if (edit === undefined) return edit;
+    // Indented code can keep the first empty marker as words although it read the nonempty item.
+    if (afterCode) {
+      const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;
+      const at = head.at + blank.length;
+      const left = caretLineItem(written, lineStart(written, at), at + head.token.length);
+      if (left?.head.at !== at) return { caret, end: caret, start: caret, text: "" };
+    }
+    if (atEnd && !keepsLaterBlocks(text, [edit], head.at)) {
+      return { caret, end: caret, start: caret, text: "" };
+    }
+    return edit;
+  };
   const newMarker = `\n${lead}${token}${padding}`;
   const oldWidth = head.width;
   const newHead = newMarkerReading(text, head, lead, token, padding);

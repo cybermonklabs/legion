@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { micromark, parse, postprocess, preprocess } from "micromark";
+import { parse, postprocess, preprocess } from "micromark";
 import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
@@ -12,23 +12,6 @@ import {
   readsBack,
 } from "./textarea-list-readback";
 import { readEvents, type SourceEdit } from "./textarea-list-source";
-
-for (const [name, text, html] of [
-  [
-    "ordered list starting at two",
-    "    code\n\n2. word",
-    '<pre><code>code\n</code></pre>\n<ol start="2">\n<li>word</li>\n</ol>',
-  ],
-  [
-    "blank first item line",
-    "    code\n-\n  word",
-    "<pre><code>code\n</code></pre>\n<ul>\n<li>word</li>\n</ul>",
-  ],
-] as const) {
-  test(`indented code does not impose paragraph interruption rules on a following ${name}`, () => {
-    expect(micromark(text)).toBe(html);
-  });
-}
 
 type Events = ReturnType<typeof readEvents>["events"];
 
