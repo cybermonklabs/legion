@@ -882,7 +882,9 @@ test("a decision whose readiness read fails draws no early form and opens as the
       await expect(pane.getByRole("radio")).toHaveCount(0);
 
       releaseDocument();
-      const card = pane.locator(`[data-dispatch-ask-block="${seeded.blockId}"] [data-ask-card]`);
+      const card = pane.locator(
+        `[data-dispatch-ask-block="${seeded.blockId}"] :is([data-ask-card], [data-ask-record])`
+      );
       await expect(
         answered
           ? card.getByRole("button", { name: "Change answer" })
@@ -966,6 +968,14 @@ function retiredContent(blockId: string): string {
     "- **Early warning:** the selected question never completes.",
     "- **Prevention:** resolve the question from authoritative document facts.",
     "",
+    "## What a world-class implementation looks like",
+    "",
+    "The current question and its eligible actions remain available.",
+    "",
+    "## The smallest first slice that proves the model",
+    "",
+    "Open the question after the server retires its document.",
+    "",
     "## Questions retained after retirement",
     "",
     ...decisionLines(blockId, DECISION_QUESTION),
@@ -976,7 +986,7 @@ function retiredContent(blockId: string): string {
  *  from alice's `page`, the one route that retires a document. An `answered` decision leaves
  *  her questions and is a Reply row, as `seedDecision`'s is. */
 async function seedRetiredDecision(page: Page, blockId: string, answered = false) {
-  const project = answered ? "RETIREDREPLY" : "RETIRED";
+  const project = answered ? "RETREPLY" : "RETIRED";
   await createProject({ key: project, name: "Retired decisions" });
   const issue = await createIssue({ project, title: "Retained questions" });
   const created = await createIssueArtifact(issue.key, {
@@ -990,7 +1000,7 @@ async function seedRetiredDecision(page: Page, blockId: string, answered = false
   }
   await page.goto("/");
   const path = `/api/v1/issues/${issue.key}/artifacts/${created.artifact.slug}/premortem-convert`;
-  const status = await page.evaluate(async (route) => {
+  const converted = await page.evaluate(async (route) => {
     const response = await fetch(route, {
       body: JSON.stringify({
         prevented_by: [{ checks: [], reason: "The row opens the retained question.", risk: 0 }],
@@ -998,9 +1008,12 @@ async function seedRetiredDecision(page: Page, blockId: string, answered = false
       headers: { "Content-Type": "application/json" },
       method: "POST",
     });
-    return response.status;
+    return { body: await response.text(), status: response.status };
   }, path);
-  expect(status, "SETUP: the conversion retires the document").toBeLessThan(300);
+  expect(
+    converted.status,
+    `SETUP: the conversion retires the document, answered ${converted.body}`
+  ).toBeLessThan(300);
   return {
     artifactId,
     askId,
