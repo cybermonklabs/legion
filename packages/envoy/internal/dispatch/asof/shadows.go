@@ -37,6 +37,7 @@ var shadows = [...]shadow{
 	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
+	{Table: "artifact_deletions", Definition: artifactDeletionsShadow},
 	// A row of artifact_version_counts holds the artifact's present count of versions, and no
 	// record gives the count it held at the cut. An artifact with no row has a count not stored
 	// yet, which every reader counts with count(*) of its versions (model.KeptVersionCount), and at

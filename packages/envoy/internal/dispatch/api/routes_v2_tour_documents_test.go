@@ -88,6 +88,25 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Tour deleted notes")
+				awaitSettled(t, tour.database, document.ID)
+				removedDocument(t, tour.handler, document.ID)
+				return tourRequest{Path: map[string]string{"id": document.ID}, As: alice}
+			},
+			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Name: "a live document", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Tour live notes")
+				awaitSettled(t, tour.database, document.ID)
+				return tourRequest{Path: map[string]string{"id": document.ID}, As: alice}
+			},
+			Missing: documentMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}", Status: http.StatusOK,
 			Setup: onSpec(nil, nil), Missing: documentMissing,
 		},

@@ -164,6 +164,7 @@ type familyQueryMember struct {
 // here, and its route notes it where it changes the read.
 var familyQueryMembers = map[string]familyQueryMember{
 	"include":             {changesTheRead: true},
+	"include_deleted":     {changesTheRead: true, send: "true"},
 	"exclude":             {changesTheRead: true},
 	"blocks":              {changesTheRead: true, send: "true"},
 	"download":            {changesTheRead: true, send: "true"},
