@@ -14,7 +14,7 @@
     "completed_at": null,
     "output": {
       "title": "Pending",
-      "summary": "<!-- ||  {\"approved\":[\"MarshallOfSound\",\"nornagon\"],\"declined\":[],\"requestedChanges\":[]}  || -->\n#### Approved\n\n* @MarshallOfSound \n ,* @nornagon \n \n",
+      "summary": "<!-- ||  {\"approved\":[\"scrubbed-login-3\",\"scrubbed-login-4\"],\"declined\":[],\"requestedChanges\":[]}  || -->\n#### Approved\n\n* @scrubbed-login-3 \n ,* @scrubbed-login-4 \n \n",
       "text": null,
       "annotations_count": 0,
       "annotations_url": "https://example.invalid/repos/scrubbed-login-1/scrubbed-login-1/check-runs/1000001/annotations"

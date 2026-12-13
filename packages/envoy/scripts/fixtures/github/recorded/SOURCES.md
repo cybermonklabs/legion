@@ -40,8 +40,12 @@ Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashe
 
 - Each `login` and `username` becomes `scrubbed-login-<n>`, with a `[bot]` suffix kept.
   Occurrences of that login as a word in another string, in any letter case, take the same replacement, including before a clone URL's `.git`, but not in a URL's scheme or authority, as the `git@` user of a git address or in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`.
+- Each mention, `@<login>` as the corpus generator's scan reads one, maps its login the same way, numbered after the `login` and `username` values and the emails' local parts: one login, in any letter case, takes one replacement in a login field, in a mention and in every other word of it.
+  An email, a URL's userinfo, a git address's `git@`, an `@` glued to the word before it and an `@` before a dotted name are no mentions and keep their own rules; a mention whose login is made only of digits is refused.
 - Each URL's and git address's host becomes `example.invalid`, with its scheme and port kept.
   Ids in the user, path and query follow the id rules below.
+- A file name that the corpus generator's scan reads as a host stays only when it equals, whole and as written, a token of the scan's exemption list (`hostExemptions` in `packages/envoy/loadtest/cmd/webhook-corpus/scan.go`), which names the committed payloads and fields that hold it.
+  No pattern or suffix is exempt; any other such name refuses the body.
 - Each email becomes `<scrubbed login>@example.invalid`.
   Its local part reuses the login's number, ignoring a numeric noreply prefix and a `[bot]` suffix.
 - Each distinct numeric `id` or `*_id` becomes `1000000 + <n>`; each distinct nonempty `node_id` or `*_node_id` becomes `SCRUBBED_NODE_ID_<n>`.
