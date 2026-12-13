@@ -80,6 +80,9 @@ type liveRun struct {
 	births     map[int32][]time.Time
 	refusals   []time.Time
 	roundLines []string
+	// setupCheck is the minute's setup check's finding, the missing PIDs and why, or "" when
+	// every setup backend showed its record.
+	setupCheck string
 }
 
 type liveLogEntry struct {
@@ -218,7 +221,7 @@ func (r liveRun) phase(born time.Time, ok bool) string {
 		return "no-record"
 	case born.Before(r.setupStart):
 		return "before-setup"
-	case !born.After(r.setupEnd):
+	case !born.After(r.setupEnd.Add(liveSkew)):
 		return "setup"
 	case born.Before(r.at(liveWindows[0].from)):
 		return "before-window-1"
@@ -304,6 +307,9 @@ func (r liveRun) verdict() []string {
 	switch r.mode {
 	case "preflight":
 		answered()
+		if r.setupCheck != "" {
+			fail("the setup check in minute %d: %s", int(r.schedule.setupCheck/time.Minute), r.setupCheck)
+		}
 		if unrecorded := r.unrecorded(r.births); len(unrecorded) > 0 {
 			fail("backends with no connection authorized record: %v", unrecorded)
 		}
@@ -348,7 +354,7 @@ func (r liveRun) bornAfterWindows(fail func(string, ...any)) {
 			case s.err != "" || s.began.Before(r.at(liveWindows[0].to)):
 				continue
 			case s.began.Before(r.at(liveWindows[1].to)):
-				floor, name = r.setupEnd, "the end of setup"
+				floor, name = r.setupEnd.Add(liveSkew), "the end of setup"
 			default:
 				floor, name = r.at(liveWindows[0].to), "the end of the first window"
 			}
@@ -359,14 +365,12 @@ func (r liveRun) bornAfterWindows(fail func(string, ...any)) {
 	}
 }
 
-// roundsLogged checks R1 in the round log lines: the first round and two at later tokens, each
-// with 32 completed sign-ins, at least 50 minutes of token life at its start, and an end before
-// the token it replaces expires.
+// roundsLogged checks R1 in the round log lines: the first round and at least two at later
+// tokens, each with 32 completed sign-ins, at least 50 minutes of token life at its start, and an
+// end before the token it replaces expires.
 func (r liveRun) roundsLogged(fail func(string, ...any)) {
-	if len(r.roundLines) < 3 {
-		fail("%d sign-in round lines, want at least 3", len(r.roundLines))
-	}
-	var lastExpiry time.Time
+	var first, lastExpiry time.Time
+	later := 0
 	for _, line := range r.roundLines {
 		fields := make(map[string]string)
 		for _, field := range strings.Fields(line) {
@@ -388,9 +392,23 @@ func (r liveRun) roundsLogged(fail func(string, ...any)) {
 			fail("round ended after the token it replaced expired: %s", line)
 		}
 		if expiryErr == nil {
+			if first.IsZero() {
+				first = expires
+			} else if expires.After(first) {
+				later++
+			}
 			lastExpiry = expires
 		}
 	}
+	if first.IsZero() || later < 2 {
+		fail("%d sign-in rounds with %d at a token later than the first round's, want the first and at least 2 later", len(r.roundLines), later)
+	}
+}
+
+// setupErred tells whether a client erred at its opening or in its first transaction: that error
+// is the run's outcome, so the run does not stop in setup.
+func (r liveRun) setupErred() bool {
+	return slices.ContainsFunc(r.clients, func(c liveClient) bool { return c.samples[0].err != "" })
 }
 
 func TestLiveEvidenceDatesEachLineByItsOwnTimeForTheLoginAlone(t *testing.T) {
@@ -565,6 +583,13 @@ func TestLiveVerdictHoldsEachConditionOfTheRunWithRounds(t *testing.T) {
 		"a round that ends after the token it replaces": func(r *liveRun) {
 			r.roundLines[1] = strings.Replace(r.roundLines[1], "duration=1s", "duration=11m", 1)
 		},
+		"three rounds at one token": func(r *liveRun) {
+			r.roundLines = r.roundLines[:0]
+			for i := range 3 {
+				began := r.start.Add(time.Duration(i) * time.Second)
+				r.roundLines = append(r.roundLines, fmt.Sprintf("sessionproxy: sign-in round instance=p:r:i started=%s token_expiry=%s token_life=1h0m0s completed=32 failed=0 duration=1s result=complete first_error=\"\"", began.Format(time.RFC3339Nano), r.start.Add(time.Hour).Format(time.RFC3339Nano)))
+			}
+		},
 	} {
 		r := liveTestRun(t, "rounds")
 		mutate(&r)
@@ -620,6 +645,18 @@ func TestLiveSetupCheckNamesEachBackendNotBornInSetup(t *testing.T) {
 	if missing := r.setupMissing(); !slices.Equal(missing, []int32{1003, 1004}) {
 		t.Errorf("missing = %v, want [1003 1004]; an erring first sample is an outcome, not a missing backend", missing)
 	}
+
+	// The instance's clock may run ahead of the pod's: a setup backend recorded a second after
+	// setup's end was born in setup, so it is not born after setup either.
+	r = liveTestRun(t, "rounds")
+	r.births[1063] = []time.Time{r.setupEnd.Add(time.Second)}
+	if missing := r.setupMissing(); len(missing) != 0 {
+		t.Errorf("a setup backend recorded a second after setup's end reported missing: %v", missing)
+	}
+	r.clients[63].samples[66].pid = 1063
+	if failures := r.verdict(); len(failures) == 0 {
+		t.Error("accepted a sample after window 1 on a backend recorded a second after setup's end")
+	}
 }
 
 func TestLivePreflightGatesOnTheLogReadsThatDateItsBackends(t *testing.T) {
@@ -630,6 +667,7 @@ func TestLivePreflightGatesOnTheLogReadsThatDateItsBackends(t *testing.T) {
 		"a backend with no record":          func(r *liveRun) { delete(r.births, 1001) },
 		"a setup backend born before setup": func(r *liveRun) { r.births[1000] = []time.Time{r.setupStart.Add(-time.Minute)} },
 		"a client that erred":               func(r *liveRun) { r.clients[0].samples[2].err = "conn closed" },
+		"a setup check that found a gap":    func(r *liveRun) { r.setupCheck = "backends [1000]: no connection authorized record inside setup" },
 	} {
 		r := liveTestRun(t, "preflight")
 		mutate(&r)

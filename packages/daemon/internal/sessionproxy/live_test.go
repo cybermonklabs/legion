@@ -194,10 +194,15 @@ func TestSessionProxyLive(t *testing.T) {
 				}
 			}
 			fmt.Printf("setup_check missing_pids=%v reason=%q\n", missing, reason)
-			if len(missing) > 0 && mode != "preflight" {
+			if len(missing) > 0 {
+				run.setupCheck = fmt.Sprintf("backends %v: %s", missing, reason)
+			}
+			// A client's error at opening or in its first transaction is the run's outcome, which
+			// no restart may replace, so then a missing record fails the run at its end instead.
+			if run.setupCheck != "" && mode != "preflight" && !run.setupErred() {
 				closeAll()
 				fmt.Println("outcome=setup-stop")
-				t.Fatalf("setup stop: backends %v: %s", missing, reason)
+				t.Fatalf("setup stop: %s", run.setupCheck)
 			}
 		}
 	}
@@ -471,14 +476,17 @@ func (l liveLogReader) lastSignIn(ctx context.Context, now time.Time) (time.Time
 }
 
 // checkSetup reads setup's records until every setup backend has one or until is reached, and
-// names the backends still without one, with why. A log that cannot be read, or a line of it this
-// cannot read, shows no setup backend's record, so it names them all.
+// names the backends still without one, with why. A log that cannot be read by then, or a line of
+// it this cannot read, shows no setup backend's record, so it names them all. A record up to
+// liveSkew after the end of setup is inside it, as the instance's clock may run ahead of the pod's.
 func (l liveLogReader) checkSetup(ctx context.Context, run *liveRun, until time.Time) ([]int32, string) {
 	var failure error
 	for {
-		entries, err := l.list(ctx, l.filter(run.setupStart, run.setupEnd.Add(liveIngestion), ""), "timestamp asc")
+		read, stop := context.WithDeadline(ctx, until)
+		entries, err := l.list(read, l.filter(run.setupStart, run.setupEnd.Add(liveIngestion), ""), "timestamp asc")
+		stop()
 		if err == nil {
-			births, _, err := liveEvidence(entries, l.login, l.database, run.setupStart, run.setupEnd)
+			births, _, err := liveEvidence(entries, l.login, l.database, run.setupStart, run.setupEnd.Add(liveSkew))
 			if err != nil {
 				failure = err
 				break

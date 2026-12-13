@@ -82,9 +82,11 @@ The `start=` line gives that moment and the token's expiry, and each later `logi
   A client whose connection closed is asked again on it each minute.
 
 - In minute 15 the run reads the instance's log for setup and prints each setup backend's record.
-  Each backend the clients run on at the end of setup needs a `connection authorized` record of the login, with its PID, inside setup; a record up to 2 seconds after the transaction that it served ended counts, since the instance's clock is not the pod's.
+  Each backend the clients run on at the end of setup needs a `connection authorized` record of the login, with its PID, inside setup.
+  A record up to 2 seconds after a transaction that it served ended, or after setup's end, counts as before it, since the instance's clock may run ahead of the pod's; a backend so recorded is also not born after setup.
   Otherwise the run prints `outcome=setup-stop` with the missing PIDs and why, and exits.
-  A log that the run cannot read in minute 15 shows no record, so it stops the run the same way.
+  A log that the run cannot read before the end of minute 15 shows no record, so it stops the run the same way.
+  A client's error at its opening or in its first transaction is the run's outcome, which no restart replaces: then the run does not stop, and a missing record fails it at its end.
 
 - The boundary windows are minutes 70 to 80 and 130 to 140 after `Start`.
   The control's last transaction is at minute 82 and the run with rounds' at minute 142.
@@ -108,15 +110,16 @@ LEGION_SESSIONPROXY_MODE=rounds LEGION_SESSIONPROXY_QUIET_SINCE='<time>' \
 
 1. The preflight opens 2 clients at minute 1, checks setup in minute 2 and ends at minute 3.
    It proves the harness, its log reads and its report, and is not a run of the check.
-   It passes when its clients answer every transaction, open on schedule, and each backend they ran on has its record, those at the end of setup inside setup.
+   It passes when its clients answer every transaction and open on schedule, its minute-2 check finds each setup backend's record, and each backend they ran on has its record.
+   A backend left over from the login's earlier use fails it, so start it after 10 idle minutes.
    Record its `closed` line: it starts the control's quiet interval.
 
 2. The control runs with the rounds turned off.
-   It is valid when every setup backend has its record inside setup, no round runs, a client is refused with SQLSTATE 28000 from minute 70 to minute 80, and the instance's log holds a `Credentials authentication failed` for the login from minute 70 to minute 80.
+   It is valid when its clients open on schedule with every setup backend's record inside setup, no round runs, a client is refused with SQLSTATE 28000 from minute 70 to minute 80, and the instance's log holds a `Credentials authentication failed` for the login from minute 70 to minute 80.
    A control that refuses no client fails the check.
 
 3. At least 15 minutes after the control's `closed` line, the run with rounds runs.
-   It passes when all 64 clients open on schedule with every setup backend's record inside setup and answer every transaction as the login to minute 142; after minute 80 each client runs on a backend born after setup, and after minute 140 on one born after minute 80; at least three rounds each log 32 completed sign-ins with at least 50 minutes of token life at their start and end before the token they replace expires; and the log holds no `Credentials authentication failed` for the login.
+   It passes when all 64 clients open on schedule with every setup backend's record inside setup and answer every transaction as the login to minute 142; after minute 80 each client runs on a backend born after setup, and after minute 140 on one born after minute 80; the first round and at least two at later tokens each log 32 completed sign-ins with at least 50 minutes of token life at their start and end before the token they replace expires; and the log holds no `Credentials authentication failed` for the login.
 
 Each run runs once, whatever its outcome.
 A setup stop may start that run again once, after another 15 quiet minutes; a second stop ends the attempt, which goes to the check's owner.
@@ -143,7 +146,7 @@ gcloud logging read \
 ```
 
 Keep the query, its whole result and the count of lines that hold `Credentials authentication failed` for the login.
-Where its count and the binary's differ, the higher count stands.
+Where it holds a `Credentials authentication failed` line of the login that the binary's read does not, each run's log conditions are decided from it by the same rules.
 An unavailable or truncated read is not a pass.
 
 Keep every attempt's whole output, the revision, the binary's checksum, the pod and its Kubernetes service account, and `gcloud sql operations list` for each run's interval.
