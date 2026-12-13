@@ -245,6 +245,15 @@ With no `--nats-claim-dir`, native developer runs keep the shared `/tmp/legion-l
 The option does not relocate the stack's `WORK_DIR`, whose Unix sockets still use its existing short-path temporary directory.
 Stage 1 receives its password-authenticated TCP URL through `{"LEGION_E2E_PG_DSN": "postgres"}` and still builds and checks the actual checkout.
 
+`//docs/site:build` owns PostgreSQL as `DATABASE_URL` before the screenshot harness imports its e2e helpers.
+Uploads stay in PostgreSQL; this target starts no file-store service.
+Its `bun`, `bun_checkout`, `go_workspace` and `postgresql` declarations activate the shared tool executor through `step_test` for both the configured `docs/site` unit and the docs-pages direct invocation.
+Neither caller needs a `--run_under` tool flag or a job-supplied database URL.
+The dashboard build, every screenshot, native reference-generator builds, site validation and license-notice generation retain their existing commands.
+The workflow retains `bun install --frozen-lockfile --ignore-scripts` and `bunx playwright install chromium`, with the browser install in `docs/site` under the runner's unchanged `HOME`.
+The shared checkout publisher verifies existing dependency trees against the declared archive; it does not repair or overwrite a differing native install.
+The `browser_runtime` API's fixture checks do not establish that this native install matches the archive, that every native read is declared, or that screenshots render identically.
+
 Owned PostgreSQL defaults to `pg_textsearch.compress_segments=off`.
 PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, `pg_textsearch.compress_segments`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
 A mismatch fails readiness on every check, even after the first healthy result.

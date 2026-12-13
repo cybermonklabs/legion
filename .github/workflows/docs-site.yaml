@@ -12,9 +12,8 @@ name: Docs site
 # report its own jobs end with. Only ci.yaml's call passes the three cache secrets, so
 # docs-pages.yaml's build uses no remote cache. Every other step is the same for both.
 #
-# A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
-# not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
-# which a composite action also cannot carry.
+# A reusable workflow owns the runner and job deadline for both callers; a composite action
+# can share steps but cannot declare those job-level settings.
 #
 # No outputs. docs-pages.yaml's deploy job reads the Pages artifact, not an output: actions/
 # deploy-pages looks the artifact up by its name, `github-pages`, in the workflow run. A called
@@ -79,34 +78,12 @@ jobs:
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The database the screenshots' Dispatch boots on (the postgres service below), which the
-      # site's target reads through --test_env.
-      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # ci.yaml's docs job: the typecheck with the job's step files, and the site's build and
       # screenshots, a unit of their own so the uploads of what the build writes, and the
       # private-name check of the built site, run where it ran. docs-pages.yaml's call passes no
       # ci-ok-changes, lists no unit, and builds both targets whole (the last Bazel step below).
       CONFIGURED_GROUP: docs/docs
       CONFIGURED_GROUP_2: docs/site
-    # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
-    # truncate. The service starts with crash safety off, and the step before it reads that back.
-    services:
-      postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,19 +143,6 @@ jobs:
         # intermittently failed `apt-get update` and took `--with-deps` down with it.
         run: bunx playwright install chromium
         working-directory: docs/site
-      # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
-      # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
-      # waits for the runner's disk. With it on, a write a closed page left in flight can hold a
-      # table past the reset each shot set starts with (docs/site/media/shot-runner.ts), which
-      # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
-      # holding user_document_reads while the disk was slow. This reads the settings back.
-      - name: Read the service's settings back
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -186,8 +150,7 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          # The generator's builds of six Go commands are the host go's, outside the sandbox: they
-          # read the go-docs entry restored above (only needed when the site unit runs).
+          # Keep the restored derived Go cache for the declared SDK's native generator builds.
           export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
       - name: Typecheck the docs site with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
@@ -217,7 +180,7 @@ jobs:
       # runs both targets whole.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
         if: inputs.ci-ok-changes == ''
-        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+        run: bazel test --config=ci --test_env=HOME //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the

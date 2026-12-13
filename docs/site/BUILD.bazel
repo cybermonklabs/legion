@@ -23,18 +23,12 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job
-# build, unit docs/site): the build of the Dispatch dashboard the screenshots show (`bun run
-# build:web` in packages/dispatch), the screenshots (`bun run docs:media`, which boots Dispatch on
-# the e2e harness against the job's Postgres, DATABASE_URL) and the site's build (`bun run
-# docs:build`, whose generator builds six Go commands with the host go, then the listing of the
-# notices it writes), in that order, from the checkout, outside the sandbox. The job's uploads
-# read what it writes there. Its data are what those commands read, each as a label: this
-# directory (its own outputs left out: dist, .astro, media/.work), the install, the web app's build
-# inputs (not its target, whose data would fetch Bazel's Bun and install: this target builds it
-# with the job's own), the six commands' go_srcs (each command's whole Go closure, with no binary
-# compiled, since Bazel runs none), and the files of other packages the generator and the
-# screenshot harness read.
+# The build runs in the checkout because the workflow uploads its screenshots and site outputs.
+# Its screenshot harness receives this target's PostgreSQL as DATABASE_URL before Bun imports;
+# uploads stay in PostgreSQL. Chromium stays under the workflow's original HOME rather than
+# moving into the declared dependency install or a browser container.
+# The reference generators still build their six commands natively from commands_go_srcs,
+# using the declared SDK and offline workspace modules rather than Bazel-built executables.
 step_test(
     name = "build",
     timeout = "eternal",
@@ -53,10 +47,8 @@ step_test(
         ],
     ) + [
         ":commands_go_srcs",
-        "//:bun_install_inputs",
         "//:deploy_kubernetes",
         "//.github/scripts:repo-paths.sh",
-        "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
@@ -72,10 +64,18 @@ step_test(
         "//scripts/e2e/lib:held-port.py",
         "//skills:tree",
     ],
+    service_aliases = {"DATABASE_URL": "postgres"},
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go_workspace",
+        "postgresql",
     ],
 )
 

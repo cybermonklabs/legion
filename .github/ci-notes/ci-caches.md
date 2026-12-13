@@ -992,6 +992,11 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Native accesses, observer accesses and static library inspection remain distinct evidence; fixture checks do not establish native or pixel equivalence.
   No workflow or target selects this requirement yet, and this declaration grants no cache eligibility.
 
+  `//docs/site:build` owns PostgreSQL as `DATABASE_URL` and declares `bun`, `bun_checkout`, `go_workspace` and `postgresql`.
+  The shared shell macro activates those tools for the configured docs unit and the docs-pages direct invocation; neither needs a separate tool `--run_under`.
+  Checkout verification refuses a native install that differs from the declared archive instead of normalizing it.
+  Ownership and tool declarations do not establish native browser or pixel equivalence, and the target retains its `no-sandbox`, `requires-network`, `x86_64` and automatic `external` tags.
+
 - The Go `services --services-json` command reads explicitly supplied service metadata and exports `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
   Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
