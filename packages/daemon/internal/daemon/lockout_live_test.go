@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -305,9 +306,16 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 	if !registered || current.Session != controller || err != nil || holder != controller || state != notify.StateLive {
 		r.fails("controller-role", "controller session %s no longer holds its role live: claim %q, holder %q, state %q, error %v", controller, current.Session, holder, state, err)
 	}
-	ticks := 0
+	ticks, sessions := 0, 0
 	for _, stored := range r.storedFor(controller) {
 		if stored.at.Before(b2Hello) || stored.at.After(until) {
+			continue
+		}
+		// The rig's agents run on a model and may message the controller themselves, naming their
+		// claim in the sender's roles. Such a message names its source session; the daemon's
+		// publishes name none (rig_launch_test.go), and only those are its notices.
+		if storedSourceSession(stored.data) != "" {
+			sessions++
 			continue
 		}
 		notice, ok := noticeIn(stored.data)
@@ -351,8 +359,19 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 	if !generationIs(alert.Attrs["generation"], b2.spec.Generation) || !generationIs(alert.Attrs["boundGeneration"], a2.spec.Generation) {
 		r.fails("r6-line-generations", "%s", describe(alert))
 	}
-	r.note("ten-minute window complete: %d refusals, %d held deadlines, %d stored controller ticks, no message naming the claim; alert: %s", len(refusals), len(held), ticks, describe(alert))
+	r.note("ten-minute window complete: %d refusals, %d held deadlines, %d stored controller ticks, no notice naming the claim, %d messages of sessions left out; alert: %s", len(refusals), len(held), ticks, sessions, describe(alert))
 	r.a2, r.b2 = a2, b2
+}
+
+// storedSourceSession is the source session a stored envelope names (listenerwire.Envelope's
+// source_session): the session that sent it, and "" for a publish that names none, as the
+// daemon's do.
+func storedSourceSession(data []byte) string {
+	var envelope struct {
+		SourceSession string `json:"source_session"`
+	}
+	_ = json.Unmarshal(data, &envelope)
+	return envelope.SourceSession
 }
 
 // deathChargedBefore reads the one launch failure that the rig's report of A2's end charges under
