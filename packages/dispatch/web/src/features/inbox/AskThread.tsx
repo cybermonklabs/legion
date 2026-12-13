@@ -102,6 +102,7 @@ function AskReply({
           source={textSourceOf("comment", comment.id, comment.issue_key)}
           surface="ask-thread-reply"
           tree={comment.body_tree}
+          wholeText
         />
       </div>
       <p
