@@ -751,24 +751,43 @@ function compareWrites(written: JSONNode | undefined, reference?: Write, candida
   ]);
   for (const name of [...names].sort()) {
     let left = reference.facts?.[name];
+    let right = candidate.facts?.[name];
     if (
       stage === 1 &&
       name === "offsets" &&
       left?.value !== null &&
       typeof left?.value === "object" &&
       "offsets" in left.value &&
-      Array.isArray(left.value.offsets)
+      (Array.isArray(left.value.offsets) || left.value.offsets === null)
     ) {
+      // Offsets index each side's own writing, so where the bytes differ (a difference
+      // write:markdown counts) they are not comparable.
+      if (markdownLeft !== markdownRight) {
+        outcomes.push([
+          `write:${name}`,
+          { uncompared: "the writings differ, so their offsets index different bytes" },
+        ]);
+        continue;
+      }
       // The engine answers each identified block's id, type and span, and not the attributes its
-      // opening line wrote, so those alone are compared at stage 1.
-      left = {
-        value: left.value.offsets.map((offset) => {
-          const { ID, Type, From, To } = offset;
-          return { ID, Type, From, To };
-        }),
-      };
+      // opening line wrote; it also identifies block types pmdoc's writer never identifies (list
+      // items), which the stage-2 run compares through pmdoc's own offsets. So stage 1 compares
+      // the id, type and span of the block types the base identifies; pmdoc's null is none.
+      const offsets = (left.value.offsets ?? []) as {
+        ID: unknown;
+        Type: string;
+        From: number;
+        To: number;
+      }[];
+      const types = new Set(offsets.map((offset) => offset.Type));
+      left = { value: offsets.map(({ ID, Type, From, To }) => ({ ID, Type, From, To })) };
+      if (Array.isArray(right?.value)) {
+        right = {
+          value: (right.value as { Type: string }[]).filter((offset) => types.has(offset.Type)),
+        };
+      }
     }
-    outcomes.push([`write:${name}`, compareFacts(left, candidate.facts?.[name])]);
+    outcomes.push([`write:${name}`, compareFacts(left, right)]);
   }
   return outcomes;
 }

@@ -16,6 +16,7 @@ For a text, the run compares:
 - the writing of the tree `parse` reads, where both sides read the text as one tree: the Markdown bytes (`Render`), each identified block's offsets and written attributes (`RenderWithBlockOffsets`), the layout (`RenderWithLayout`) and the tree the bytes read back as.
 
 For a tree, it compares the writing alone: the bytes, the offsets, the layout and the read-back.
+At stage 1 each side's offsets index its own writing, so offsets are compared only where the two writings are the same bytes (otherwise they are uncompared, and the byte difference is `write:markdown`'s); there the id, type and span of each block type `pmdoc`'s writer identifies are compared, and a list item the engine also identifies is left to the stage-2 comparison of `pmdoc`'s own offsets (`write-offsets.test.ts`).
 
 A refusal is compared by its sentinel errors (`errors.Is` on each exported `Err…` of the revision) at stage 2, and as a refusal against a reading at stage 1, where the engine has no sentinels.
 Trees are compared in one canonical form (`canonical.ts`): every attribute the editor's schema declares filled from its default, marks sorted, adjacent text under equal marks joined, and every block id that the text a tree was read from does not hold dropped, since no two readers mint ids alike.
