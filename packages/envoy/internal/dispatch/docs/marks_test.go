@@ -1849,14 +1849,17 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 		name string
 		act  func(*testing.T, *Service, string) error
 		want func(before string) string
+		// read compares the stored text by the tree it reads as and the ids its typed blocks
+		// write, not by its spelling: the writer spells the attributes a typed block takes.
+		read bool
 	}{
 		{name: "an inline accept", act: accept("brown", "red"),
 			want: func(before string) string { return strings.Replace(before, "quick brown", "quick red", 1) }},
 		{name: "an accept writing a typed block with an id of its own",
 			act: accept("The quick brown fox", ":::callout{#fresh}\nA note.\n:::\n"),
 			want: func(before string) string {
-				return strings.Replace(before, "The quick brown fox\n", ":::callout{#fresh kind=\"note\" title}\nA note.\n:::\n", 1)
-			}},
+				return strings.Replace(before, "The quick brown fox\n", ":::callout{#fresh kind=\"note\" title=\"\"}\nA note.\n:::\n", 1)
+			}, read: true},
 		{name: "the reject of a browser insert", act: func(t *testing.T, service *Service, artifactID string) error {
 			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))
 			return joinedRejectSuggestion(service, artifactID, "ins", alice)
@@ -1890,9 +1893,54 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 			if err := test.act(t, service, artifactID); err != nil {
 				t.Fatalf("%s beside a live repeated id: %v", test.name, err)
 			}
-			waitForDocumentText(t, service, artifactID, test.want(before))
+			want := test.want(before)
+			if !test.read {
+				waitForDocumentText(t, service, artifactID, want)
+				return
+			}
+			wantTree, err := pmdoc.Parse(want)
+			if err != nil {
+				t.Fatalf("parse %q: %v", want, err)
+			}
+			wantIDs, err := writtenTypedIDs(want)
+			if err != nil {
+				t.Fatalf("read the typed block ids of %q: %v", want, err)
+			}
+			testwait.Until(t, fmt.Sprintf("the document to read as %q", want), func() (string, bool) {
+				stored, err := service.Text(context.Background(), artifactID)
+				if err != nil {
+					return fmt.Sprintf("%q (%v)", stored, err), false
+				}
+				read, err := pmdoc.Parse(stored)
+				if err != nil {
+					return fmt.Sprintf("%q (%v)", stored, err), false
+				}
+				ids, err := writtenTypedIDs(stored)
+				return fmt.Sprintf("%q (%v)", stored, err), err == nil && read.Equal(wantTree) && slices.Equal(ids, wantIDs)
+			})
 		})
 	}
+}
+
+// writtenTypedIDs are the ids the typed block openers of markdown write, in document order, a
+// repeated one included: a document read mints a repeated id afresh, so its tree does not hold it.
+func writtenTypedIDs(markdown string) ([]string, error) {
+	syntax, err := pmdoc.ReadSyntax(markdown)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	pmdoc.WalkSyntax(syntax, func(node *pmdoc.SyntaxNode) bool {
+		if node.Type == "containerDirective" {
+			id := ""
+			if written := node.Attributes["id"]; written != nil {
+				id = *written
+			}
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return ids, nil
 }
 
 // installCounterIDs mints prefix-1, prefix-2, ... for the rest of the test.

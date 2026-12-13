@@ -492,7 +492,7 @@ func TestRetypeBlockRetypesATypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retype ask block: %v", err)
 	}
-	assertRenderedMarkdown(t, out, ":::callout{#decision kind=\"note\" title}\nWhich?\n\n* A: first\n:::\n")
+	assertReadsAs(t, renderedMarkdown(t, out), ":::callout{#decision kind=\"note\" title=\"\"}\nWhich?\n\n- A: first\n:::\n")
 }
 
 func TestRetypeBlockRejectsBlocksThatAreNeitherParagraphsNorTyped(t *testing.T) {

@@ -996,7 +996,7 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n":                                          "* a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  ```\n  :::\n",
 		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n":                              "1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   ```\n   :::\n2. b\n",
 		"> - a\n>   - b\n>\n>   - c\n> - z\n":                                                                                    "> * a\n>   * b\n>\n>   * c\n> * z\n",
-		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n": "ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title}\n    * a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
+		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n": "ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    * a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
 		"Write to [a@b.test](mailto:a@b.test).\n":                                                                                "Write to <a@b.test>.\n",
 	}
 	for _, markdown := range []string{

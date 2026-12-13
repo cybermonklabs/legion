@@ -83,9 +83,11 @@ const containerDirective: Handle = (node, parent, state, info) => {
       if (quoted.length > 0 && quoted.join(" ") !== "")
         parts.push(`class="${quotedValue(quoted.join(" "))}"`);
     }
+    // An empty value is written `name=""`, as stored texts spell it: a client that holds the
+    // writing of its upload to the upload byte for byte refuses the bare `name`.
     for (const [name, value] of Object.entries(attributes)) {
       if (name === "id" || name === "class" || typeof value !== "string") continue;
-      parts.push(value === "" ? name : `${name}="${quotedValue(value)}"`);
+      parts.push(`${name}="${quotedValue(value)}"`);
     }
   }
   // The extension still writes all fences, nesting and content. It sees no attributes, so no

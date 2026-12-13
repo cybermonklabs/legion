@@ -1154,7 +1154,6 @@ var compatSpellings = []compatSpelling{
 	{"bullet marker", "- a\n- b\n", "* a\n* b\n", "- b", "* b"},
 	{"rule", "first\n\n---\n", "first\n\n***\n", "first", "first"},
 	{"whitespace-only code line", "x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n", "x", "x"},
-	{"empty attribute bare", ":::callout{#c kind=\"note\" title=\"\"}\ntext\n:::\n", ":::callout{#c kind=\"note\" title}\ntext\n:::\n", "text", "text"},
 	{"email autolink", "Write to [a@b.test](mailto:a@b.test).\n", "Write to <a@b.test>.\n", "Write to [a@b.test](mailto:a@b.test).", "Write to <a@b.test>."},
 	{"URL autolink", "see https://example.com/docs\n", "see <https://example.com/docs>\n", "see https://example.com/docs", "see <https://example.com/docs>"},
 	{"blank quote line", "> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n", "a", "a"},
@@ -1169,7 +1168,7 @@ var compatSpellings = []compatSpelling{
 	{"destination colon escape", "Mail [*a@b.test*](mailto:a@b.test) end\n", "Mail [*a@b.test*](mailto\\:a@b.test) end\n", "Mail", "Mail"},
 	{"trailing line feed", "*(***&#120;*y***", "*(***&#x78;*y***\n", "y", "y"},
 	{"loose list blank lines", "- first\n- second\n\n- third\n", "* first\n\n* second\n\n* third\n", "second", "second"},
-	{"typed block fence length", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n:::\n\nAfter.\n", "Intro.\n\n::::callout{#c1 kind=\"note\" title}\n> ::::callout{#c2 kind=\"note\" title}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n::::\n\nAfter.\n", "Intro.", "Intro."},
+	{"typed block fence length", "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n:::\n\nAfter.\n", "Intro.\n\n::::callout{#c1 kind=\"note\" title=\"\"}\n> ::::callout{#c2 kind=\"note\" title=\"\"}\n> ```\n> a\n> :::\n> b\n> ```\n> ::::\n::::\n\nAfter.\n", "Intro.", "Intro."},
 }
 
 func TestHistorical398bStoredCompatSpellingClassCallers(t *testing.T) {

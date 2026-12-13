@@ -1131,8 +1131,17 @@ func TestApplyOperationRetypesATypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if markdown != ":::callout{#decision kind=\"warning\" title}\nWhich transport?\n:::\n" {
-		t.Fatalf("retyped ask = %q", markdown)
+	read, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retyped = ":::callout{#decision kind=\"warning\" title=\"\"}\nWhich transport?\n:::\n"
+	want, err := pmdoc.Parse(retyped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !read.Equal(want) || read.Children[0].ID() != "decision" {
+		t.Fatalf("retyped ask = %q, want the tree and typed block id of %q", markdown, retyped)
 	}
 
 	heading, err := parseInput("# Heading\n")

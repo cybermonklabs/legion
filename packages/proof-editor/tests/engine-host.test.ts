@@ -281,6 +281,20 @@ test("an attributes write uses the directive handler without adding defaults or 
       "attributes"
     ).attributes
   ).toBe("#q1");
+  expect(
+    answered(
+      host.call({
+        op: "writeAttributes",
+        name: "callout",
+        attributes: [
+          { name: "id", value: "note" },
+          { name: "kind", value: "note" },
+          { name: "title", value: "" },
+        ],
+      }),
+      "attributes"
+    ).attributes
+  ).toBe('#note kind="note" title=""');
 });
 
 test("a typed block's write span carries the attributes the directive handler wrote", async () => {
