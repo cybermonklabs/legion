@@ -38,10 +38,11 @@
 # shard-<n>.txt and the row lists e2e/shard-reporter.ts writes), the record under
 # $RUNNER_TEMP/dispatch-e2e-record, the stacks' run directory, this step's status and log. A target
 # RUNNER_TEMP does not reach, as a test job of ci.yaml runs it beside other targets on one machine,
-# writes everything under its own $TEST_TMPDIR instead and its report (the blob report, the row
-# count and the row lists) under $TEST_UNDECLARED_OUTPUTS_DIR, which the leg keeps with the
-# target's log; there every name carries the lane as well (report-<lane>-shard-<n>.zip,
-# <lane>-shard-<n>.txt, <lane>-shard-<n>.*.jsonl), the file store's bucket is the target's own
+# writes everything under a short directory of its own under /tmp instead and its report (the
+# blob report, the row count and the row lists) under $TEST_UNDECLARED_OUTPUTS_DIR, which the
+# leg keeps with the target's log; there every name carries the lane as well
+# (report-<lane>-shard-<n>.zip, <lane>-shard-<n>.txt, <lane>-shard-<n>.*.jsonl), the file store's
+# bucket is the target's own
 # (dispatch-e2e-files-<lane>-shard-<n>, which each stack suffixes with its worker), the references
 # lane clears nothing, and the record is collected at the end
 # (.github/scripts/dispatch-browser-shard-record.sh <dir>) and kept beside the report. Either way
@@ -82,7 +83,13 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   report=$RUNNER_TEMP/leg-report
   leg="shard-$shard"
 else
-  work=${TEST_TMPDIR:?the suite writes under TEST_TMPDIR, which Bazel sets, unless RUNNER_TEMP reaches it}
+  # A short directory of the target's own under /tmp, not $TEST_TMPDIR: each stack's Postgres serves
+  # on a unix socket in the run directory, whose path holds at most 107 bytes
+  # (e2e/harness-postgres.ts's socketPathLimit), and $TEST_TMPDIR's path alone can pass that, as
+  # in a test job's container (172 bytes for the template's socket at e9e95219). A directory, not
+  # a link, since the harness resolves its paths; it goes when this script exits, after the record
+  # below is kept.
+  work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
   report=${TEST_UNDECLARED_OUTPUTS_DIR:?the suite writes its report under TEST_UNDECLARED_OUTPUTS_DIR, which Bazel sets, unless RUNNER_TEMP reaches it}
   leg="$lane-shard-$shard"
   export DISPATCH_E2E_FILE_STORE_BUCKET="dispatch-e2e-files-$leg"
@@ -116,7 +123,7 @@ mkdir -p "$report/rows" "$record"
 # the reading at the end of this step takes them from there.
 "$root/.github/scripts/dispatch-browser-samples.sh" sample "$record" &
 sampler=$!
-trap 'kill "$sampler" 2>/dev/null || true' EXIT
+trap 'kill "$sampler" 2>/dev/null || true; [ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
 # This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.

@@ -27,8 +27,9 @@
 # (dispatch-browser-shard-suite.sh's header). dispatch-browser.yaml's alone job passes it
 # (--test_env=RUNNER_TEMP), and its later steps read the report under $RUNNER_TEMP/leg-report, the
 # record under $RUNNER_TEMP/dispatch-e2e-record and the stack's run directory. A target RUNNER_TEMP
-# does not reach writes everything under its own $TEST_TMPDIR instead, its report (the blob report
-# and the row count, whose names already carry the project) under $TEST_UNDECLARED_OUTPUTS_DIR,
+# does not reach writes everything under a short directory of its own under /tmp instead (the
+# shard suite says why), its report (the blob report and the row count, whose names already
+# carry the project) under $TEST_UNDECLARED_OUTPUTS_DIR,
 # and collects its record at the end (.github/scripts/dispatch-browser-alone-record.sh <dir>),
 # keeping it beside the report. Either way Playwright writes under e2e/test-results/<target>
 # (--output), and the sampler and the stack's binaries are read from the checkout this script is
@@ -57,7 +58,13 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   work=$RUNNER_TEMP
   report=$RUNNER_TEMP/leg-report
 else
-  work=${TEST_TMPDIR:?the suite writes under TEST_TMPDIR, which Bazel sets, unless RUNNER_TEMP reaches it}
+  # A short directory of the target's own under /tmp, not $TEST_TMPDIR: each stack's Postgres serves
+  # on a unix socket in the run directory, whose path holds at most 107 bytes
+  # (e2e/harness-postgres.ts's socketPathLimit), and $TEST_TMPDIR's path alone can pass that, as
+  # in a test job's container (172 bytes for the template's socket at e9e95219). A directory, not
+  # a link, since the harness resolves its paths; it goes when this script exits, after the record
+  # below is kept.
+  work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
   report=${TEST_UNDECLARED_OUTPUTS_DIR:?the suite writes its report under TEST_UNDECLARED_OUTPUTS_DIR, which Bazel sets, unless RUNNER_TEMP reaches it}
 fi
 record=$work/dispatch-e2e-record
@@ -77,7 +84,7 @@ mkdir -p "$report/rows" "$record"
 # the reading at the end of this step takes them from there.
 "$root/.github/scripts/dispatch-browser-samples.sh" sample "$record" &
 sampler=$!
-trap 'kill "$sampler" 2>/dev/null || true' EXIT
+trap 'kill "$sampler" 2>/dev/null || true; [ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
 # This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.
