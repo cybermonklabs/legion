@@ -3,14 +3,12 @@ package pmdoc
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
-	"github.com/yuin/goldmark/util"
 )
 
 // compactRun is a backtick run of a writing that holds at least one generated fence byte and is
@@ -158,22 +156,7 @@ func isSpaceOrNewlineByte(c byte) bool { return c == ' ' || c == '\n' }
 
 // compactRunReader is inlineParserOptions with goldmark's code-span parser replaced by type.
 func compactRunReader(rules delimiterRules) parser.Parser {
-	codeSpanType := reflect.TypeOf(parser.NewCodeSpanParser())
-	inline := inlineParsers(rules)
-	for index, prioritized := range inline {
-		if reflect.TypeOf(prioritized.Value) == codeSpanType {
-			inline[index].Value = compactCodeSpanParser{}
-		}
-	}
-	return parser.NewParser(
-		parser.WithBlockParsers(
-			util.Prioritized(elementBlockCounter{}, -1),
-			util.Prioritized(lineRecordingParagraph{parser.NewParagraphParser()}, 1000),
-		),
-		parser.WithInlineParsers(inline...),
-		parser.WithInlineParsers(util.Prioritized(elementInlineCounter{}, -1)),
-		parser.WithInlineParsers(linkifyParsers()...),
-	)
+	return compactInlineReader(rules).run
 }
 
 // sameTree compares a compact parse, its offsets mapped, with the native parse of the writing, node
@@ -308,10 +291,8 @@ func TestCompactRunsReadTheFailingTreesAsTheFullWriting(t *testing.T) {
 }
 
 // With nothing compressed, the replaced code-span parser gives every recorded sample writing the
-// same tree as goldmark's own (copy drift). Over the located writings, compressing the runs that
-// touch a fence gives the same tree as the full writing, no segment stops at a compressed run's
-// third byte, and every reader variant agrees.
-func TestCompactRunsReadTheRecordedWritingsAsTheFullWriting(t *testing.T) {
+// same tree as goldmark's own (copy drift).
+func TestCompactCodeSpanCopyReadsAsGoldmark(t *testing.T) {
 	counts := map[string]int{}
 	for _, sample := range renderSamples(t) {
 		encoded, err := sample.doc.JSON()
@@ -334,26 +315,6 @@ func TestCompactRunsReadTheRecordedWritingsAsTheFullWriting(t *testing.T) {
 					if difference := sameTree(nativeParse(t, rules, writing.written), compactParse(t, rules, writing.written, nil), nil, writing.written, writing.written); difference != "" {
 						counts["copy_drift"]++
 						t.Errorf("%s copy drift, rules %d: %s", sample.name, rules, difference)
-					}
-				}
-				fences, located := oracleSpans(block.Children, writing.spelling, writing.written)
-				if !located {
-					counts["unlocated"]++
-					continue
-				}
-				compact, table := compactWriting(writing.written, fences)
-				if len(table.runs) == 0 {
-					counts["nothing_compressed"]++
-					continue
-				}
-				counts["compressed_writings"]++
-				counts["compressed_runs"] += len(table.runs)
-				counts["full_bytes"] += len(writing.written)
-				counts["compact_bytes"] += len(compact)
-				for _, rules := range []delimiterRules{editorRules, storedRules, flankingRules} {
-					if difference := sameTree(nativeParse(t, rules, writing.written), compactParse(t, rules, compact, table), table, writing.written, compact); difference != "" {
-						counts["tree_differences"]++
-						t.Errorf("%s rules %d: %s; writing %.700q; compact %.700q; runs %v", sample.name, rules, difference, writing.written, compact, table.runs)
 					}
 				}
 			}

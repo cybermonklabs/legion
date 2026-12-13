@@ -18,37 +18,56 @@ import (
 )
 
 // logicalValue is segment's value in the full writing that compact stands for: the padding the
-// native segment holds, then its bytes with each recorded run at its true length.
-func (t *compactRuns) logicalValue(compact []byte, segment gmtext.Segment) []byte {
-	value := bytes.Repeat([]byte(" "), segment.Padding)
+// native segment holds, then its bytes with each recorded run it covers at its true length. A
+// segment covers a run whole, its first byte alone (a backtick a backslash escapes) or its last two
+// bytes (the run read on after that escape); a segment bounded at a run's third byte stands for no
+// single value, and ok is false.
+func (t *compactRuns) logicalValue(compact []byte, segment gmtext.Segment) (value []byte, ok bool) {
+	value = bytes.Repeat([]byte(" "), segment.Padding)
 	at := segment.Start
 	if t != nil {
 		for _, run := range t.runs {
-			if run.at < segment.Start || run.at >= segment.Stop {
+			from, to := max(segment.Start, run.at), min(segment.Stop, run.at+3)
+			if from >= to {
 				continue
 			}
-			value = append(value, compact[at:run.at]...)
-			value = append(value, bytes.Repeat([]byte("`"), run.length)...)
-			at = run.at + 3
+			value = append(value, compact[at:from]...)
+			switch {
+			case from == run.at && to == run.at+3:
+				value = append(value, bytes.Repeat([]byte("`"), run.length)...)
+			case from == run.at && to == run.at+1:
+				value = append(value, '`')
+			case from == run.at+1 && to == run.at+3:
+				value = append(value, bytes.Repeat([]byte("`"), run.length-1)...)
+			default:
+				return nil, false
+			}
+			at = to
 		}
 	}
 	value = append(value, compact[at:segment.Stop]...)
 	if segment.ForceNewline && len(value) != 0 && value[len(value)-1] != '\n' {
 		value = append(value, '\n')
 	}
-	return value
+	return value, true
 }
 
-func (t *compactRuns) logicalSources(compact []byte, sources linkValueSources) (destination, title []byte) {
+func (t *compactRuns) logicalSources(compact []byte, sources linkValueSources) (destination, title []byte, ok bool) {
 	if sources.HasDestination {
-		destination = t.logicalValue(compact, sources.Destination)
+		if destination, ok = t.logicalValue(compact, sources.Destination); !ok {
+			return nil, nil, false
+		}
 	}
 	if sources.Title != nil {
 		for index := range sources.Title.Len() {
-			title = append(title, t.logicalValue(compact, sources.Title.At(index))...)
+			value, ok := t.logicalValue(compact, sources.Title.At(index))
+			if !ok {
+				return nil, nil, false
+			}
+			title = append(title, value...)
 		}
 	}
-	return destination, title
+	return destination, title, true
 }
 
 // parseWithLinkSources parses source in context and gives each Link's and Image's Destination and
@@ -90,7 +109,12 @@ func parseWithLinkSources(t *testing.T, reader parser.Parser, context parser.Con
 				}
 			}
 		}
-		destination, title := table.logicalSources(source, sources)
+		destination, title, ok := table.logicalSources(source, sources)
+		if !ok {
+			counts["third_byte_values"]++
+			t.Errorf("a link value is bounded at a compact run's third byte: %+v", sources)
+			return ast.WalkContinue, nil
+		}
 		switch link := node.(type) {
 		case *ast.Link:
 			link.Destination, link.Title = destination, title
@@ -512,11 +536,39 @@ func TestLinkValueSourceKeepsSegmentPadding(t *testing.T) {
 		Destination:    lineValueSegment(padded, 0, 2+len(compact)),
 		HasDestination: true,
 	}
-	destination, _ := table.logicalSources(compact, sources)
+	destination, _, ok := table.logicalSources(compact, sources)
+	if !ok {
+		t.Fatalf("padded destination %+v is refused", sources.Destination)
+	}
 	if want := "  `````x`````"; string(destination) != want {
 		t.Errorf("padded destination = %q, want %q", destination, want)
 	}
 	if slice := lineValueSegment(padded, 1, 2+len(compact)); slice.Padding != 1 || slice.Start != 0 || slice.Stop != len(compact) {
 		t.Errorf("slice inside padding = %+v, want padding 1 start 0 stop %d", slice, len(compact))
+	}
+}
+
+// A segment holds a compact run whole, its escaped first backtick alone, or the two backticks read
+// on after that escape; a segment bounded at the run's third byte, which stands for every byte past
+// the second, has no single value.
+func TestLogicalValueCoversRunPortions(t *testing.T) {
+	compact := []byte("a```b")
+	table := &compactRuns{runs: []compactRun{{1, 6}}, byStart: map[int]int{1: 0}}
+	for _, test := range []struct {
+		start, stop int
+		want        string
+		ok          bool
+	}{
+		{0, 5, "a``````b", true},
+		{1, 4, "``````", true},
+		{0, 2, "a`", true},
+		{2, 5, "`````b", true},
+		{1, 3, "", false},
+		{3, 5, "", false},
+	} {
+		value, ok := table.logicalValue(compact, gmtext.NewSegment(test.start, test.stop))
+		if ok != test.ok || ok && string(value) != test.want {
+			t.Errorf("segment %d-%d = %q, %t; want %q, %t", test.start, test.stop, value, ok, test.want, test.ok)
+		}
 	}
 }

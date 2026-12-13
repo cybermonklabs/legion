@@ -227,6 +227,7 @@ go_test(
         "render_built_tree_test.go",
         "render_code_fence_test.go",
         "render_compact_links_test.go",
+        "render_compact_readback_test.go",
         "render_compact_runs_test.go",
         "render_lone_cr_test.go",
         "render_native_facts_test.go",
@@ -308,6 +309,7 @@ go_test(
         "@com_github_yuin_goldmark//extension/ast",
         "@com_github_yuin_goldmark//parser",
         "@com_github_yuin_goldmark//text",
+        "@com_github_yuin_goldmark//util",
     ],
 )
 
