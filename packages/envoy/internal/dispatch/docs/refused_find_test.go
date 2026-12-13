@@ -182,27 +182,27 @@ func refusedFindCases() []refusedFindCase {
 		{
 			shape: "a bare link", name: "alone", markdown: bare, op: "delete", find: "[https://a.example/1](https://b.example/2)",
 			refusal: `find "[https://a.example/1](https://b.example/2)" spells the link "https://a.example/1" with another URL or title than the one it has; ` +
-				`write the link as it is in find ("https://a.example/1")`,
+				`write the link as it is in find ("<https://a.example/1>")`,
 			leaves: "Read  today.\n",
 		},
 		{
 			shape: "a bare link", name: "alone", markdown: bare, op: "replace", find: "[https://a.example/1](https://b.example/2)",
 			refusal: `find "[https://a.example/1](https://b.example/2)" spells the link "https://a.example/1" with another URL or title than the one it has; ` +
-				`write the link as it is in find ("https://a.example/1")` + replaces,
+				`write the link as it is in find ("<https://a.example/1>")` + replaces,
 			leaves: "Read NEW today.\n",
 		},
 		{
 			shape: "a bare link", name: "in a longer find", markdown: bare, op: "delete", find: "Read [https://a.example/1](https://b.example/2) today",
 			refusal: `find "Read [https://a.example/1](https://b.example/2) today" crosses the edge of the link "https://a.example/1": ` +
 				`it covers text inside the link and text outside it, and it spells the link with another URL or title than the one it has; ` +
-				`write the whole link as it is in find ("Read https://a.example/1 today")`,
+				`write the whole link as it is in find ("Read <https://a.example/1> today")`,
 			leaves: ".\n",
 		},
 		{
 			shape: "a bare link", name: "in a longer find", markdown: bare, op: "replace", find: "Read [https://a.example/1](https://b.example/2) today",
 			refusal: `find "Read [https://a.example/1](https://b.example/2) today" crosses the edge of the link "https://a.example/1": ` +
 				`it covers text inside the link and text outside it, and it spells the link with another URL or title than the one it has; ` +
-				`write the whole link as it is in find ("Read https://a.example/1 today")` + replaces,
+				`write the whole link as it is in find ("Read <https://a.example/1> today")` + replaces,
 			leaves: "NEW.\n",
 		},
 		{
@@ -234,7 +234,7 @@ func refusedFindCases() []refusedFindCase {
 			markdown: "- [one two](https://a.example/1) and more\n- [one two](https://a.example/1) and less\n",
 			op:       "delete", find: "- [one two](https://b.example/2)", occurrence: occurrence(1),
 			refusal: `find "- [one two](https://b.example/2)" ` + another + `write the link as it is in find ("- [one two](https://a.example/1)") with occurrence 1`,
-			leaves:  "- [one two](https://a.example/1) and more\n",
+			leaves:  "* [one two](https://a.example/1) and more\n",
 		},
 		{
 			// A replace writes over what its find matched alone, whatever selected it, so part of
@@ -773,10 +773,11 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 			t.Fatalf("refusal =\n%s\nnaming %q, want\n%s\nnaming none", crossed, crossed.Own.Quote, want)
 		}
 		const moved = "**a** ***it* b** now.\n"
-		if named := refused(t, moved, "**it b**").Own; named.Quote != "***it* b**" || named.Occurrence != nil {
-			t.Fatalf("with the space moved out of the bold span, the refusal of %q names %+v, want %q", "**it b**", named, "***it* b**")
+		const spelled = "***i&#x74;*****&#x20;b**"
+		if named := refused(t, moved, "**it b**").Own; named.Quote != spelled || named.Occurrence != nil {
+			t.Fatalf("with the space moved out of the bold span, the refusal of %q names %+v, want %q", "**it b**", named, spelled)
 		}
-		taken(t, moved, []model.EditOp{{Op: "replace", Find: "***it* b**", With: "NEW"}}, "**a** NEW now.\n")
+		taken(t, moved, []model.EditOp{{Op: "replace", Find: spelled, With: "NEW"}}, "**a** NEW now.\n")
 	})
 }
 
@@ -817,7 +818,7 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 		},
 		{
 			name: "inside an autolink", markdown: autolink, op: "replace", find: "a.example", with: "b.example", link: "https://a.example/docs/1",
-			named: "https://a.example/docs/1", whole: "https://b.example/docs/1", leaves: "See https://b.example/docs/1 for it.\n",
+			named: "https://a.example/docs/1", whole: "https://b.example/docs/1", leaves: "See <https://b.example/docs/1> for it.\n",
 		},
 		{
 			name: "inside an autolink", markdown: autolink, op: "delete", find: "a.example", link: "https://a.example/docs/1",

@@ -87,7 +87,7 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	}
 	markdown := liveMarkdownOf(t, service, artifactID)
 	if !strings.Contains(markdown, "The release notes say so.\n\n:::reading{#r2}\nThe agent reads it as Friday for every service.\n:::\n::::\n") ||
-		!strings.Contains(markdown, "- Hold: Wait for review\n\n:::reading{#r1}\nThe agent reads the answer as shipping this week.\n:::\n::::\n") {
+		!strings.Contains(markdown, "* Hold: Wait for review\n\n:::reading{#r1}\nThe agent reads the answer as shipping this week.\n:::\n::::\n") {
 		t.Fatalf("the document renders as\n%s\nwant each reading closing its block", markdown)
 	}
 

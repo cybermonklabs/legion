@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -128,7 +129,7 @@ func TestShutdownStoresEveryHeldVersionTreeBeforeItReturns(t *testing.T) {
 	hold := service.HoldVersionTreesForTest()
 	var shut chan error
 	shutDone := false
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		hold.Release()
 		switch {
 		case shutDone:

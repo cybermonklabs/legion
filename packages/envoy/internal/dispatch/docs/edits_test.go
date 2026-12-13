@@ -1042,17 +1042,17 @@ func TestApplyOperationMovesABlockToAnAnchor(t *testing.T) {
 		{
 			name: "after a quote",
 			op:   model.EditOp{Op: "move", Block: "decision", After: "no drift."},
-			want: "# Context\n\nThe context ends with no drift.\n\n" + askFixture + "\n## 4\\. Design\n\nDesign body.\n",
+			want: "# Context\n\nThe context ends with no drift.\n\n" + askFixture + "\n## 4. Design\n\nDesign body.\n",
 		},
 		{
 			name: "before a heading",
 			op:   model.EditOp{Op: "move", Block: "decision", Before: "heading:4. Design"},
-			want: "# Context\n\nThe context ends with no drift.\n\n" + askFixture + "\n## 4\\. Design\n\nDesign body.\n",
+			want: "# Context\n\nThe context ends with no drift.\n\n" + askFixture + "\n## 4. Design\n\nDesign body.\n",
 		},
 		{
 			name: "after a block id",
 			op:   model.EditOp{Op: "move", Block: "decision", After: "block:" + designID},
-			want: "# Context\n\nThe context ends with no drift.\n\n## 4\\. Design\n\n" + askFixture + "\nDesign body.\n",
+			want: "# Context\n\nThe context ends with no drift.\n\n## 4. Design\n\n" + askFixture + "\nDesign body.\n",
 		},
 		{
 			name: "to the end",
@@ -4570,7 +4570,7 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 			t.Fatalf("the document after the batch = %q, want %q gone", afterMarkdown, gone)
 		}
 	}
-	if !strings.HasPrefix(afterMarkdown, "# Plan\n\nMove me.\n\nIntro paragraph.\n") || !strings.Contains(afterMarkdown, "- **2026-11-18, 16:00Z** kept hour.\n") || !strings.Contains(afterMarkdown, "Replaced here.") {
+	if !strings.HasPrefix(afterMarkdown, "# Plan\n\nMove me.\n\nIntro paragraph.\n") || !strings.Contains(afterMarkdown, "* **2026-11-18, 16:00Z** kept hour.\n") || !strings.Contains(afterMarkdown, "Replaced here.") {
 		t.Fatalf("the document after the batch = %q, want the move, the kept hour and the replace written", afterMarkdown)
 	}
 }
