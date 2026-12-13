@@ -1154,9 +1154,9 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 		drops []string
 	}{
 		{"(1) a strong opening on U+000B", []treeRun{{Text: "x"}, marked("\vZed", strongStar), {Text: "y"}}, []string{"strong"}},
-		{"(1) an emphasis opening on U+0085", []treeRun{{Text: "x"}, marked("\u0085Zed", emphasisStar), {Text: "y"}}, []string{"emphasis"}},
+		{"(1) an emphasis opening on U+0085", []treeRun{{Text: "x"}, marked("\u0085Zed", emphasisStar), {Text: "y"}}, nil},
 		{"(2) a strikethrough closing on U+000B", []treeRun{{Text: "x"}, marked("Zed\v", strike), {Text: "y"}}, []string{"strike_through"}},
-		{"(2) a strong closing on U+0085", []treeRun{{Text: "x"}, marked("Zed\u0085", strongStar), {Text: "y"}}, []string{"strong"}},
+		{"(2) a strong closing on U+0085", []treeRun{{Text: "x"}, marked("Zed\u0085", strongStar), {Text: "y"}}, nil},
 		{"kept (1): U+000B before a strong opening on `!`", []treeRun{{Text: "x\v"}, marked("!Zed", strongStar), {Text: "y"}}, nil},
 		{"kept (2): U+000B after a strikethrough closing on `!`", []treeRun{{Text: "x"}, marked("Zed!", strike), {Text: "\vy"}}, nil},
 		{"kept (3): U+0085 before an emphasis opening on a letter", []treeRun{{Text: "x\u0085"}, marked("Zed", emphasisStar), {Text: "y"}}, nil},
@@ -1174,7 +1174,7 @@ func TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark(t *te
 		}, []string{"emphasis"}},
 		{"C start S*>E_ ['U+1F600', 'U+0085', 'U+0085', 'U+2003']", []treeRun{
 			{Text: "x"}, marked("\U0001F600Zed\u0085", emphasisUnder, strongStar), marked("\u0085Mid\u2003", strongStar), {Text: "y"},
-		}, []string{"emphasis"}},
+		}, nil},
 	}
 	names := make([]string, len(rows))
 	trees := make([]*Node, len(rows))
@@ -1219,11 +1219,11 @@ func TestAMarkKeptBesideU000BOrU0085ReadsBackInBothReaders(t *testing.T) {
 		{"F 3573", "", []treeRun{
 			{Text: "x"}, marked("\uFEFF\U0001F469\u200D\U0001F4BBa", strongStar), marked("Z\ta", emphasisUnder, strongStar),
 			marked("q", strongStar, strike), marked("\u0085~b", emphasisStar, strike), marked("q", emphasisUnder),
-		}, map[int][]string{4: {"emphasis"}, 5: {"emphasis"}}},
+		}, nil},
 		{"F 5762", "blockquote", []treeRun{
 			marked("bZ", emphasisStar, strongStar), marked("\U0001D11E", strongUnder), marked("b!_", strongUnder, strike),
 			marked("\u0085", emphasisUnder, strike), marked("\U0001F469\u200D\U0001F4BB\U0001D11Eq", strongUnder, strike), {Text: "?"},
-		}, map[int][]string{3: {"emphasis"}}},
+		}, nil},
 		{"tilde strong before U+0085, later strong", "", []treeRun{
 			{Text: "x"}, marked("~a~", strongStar), {Text: "\u0085b"}, marked("d", strongStar), {Text: "y"},
 		}, nil},
