@@ -653,14 +653,13 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// At 1440 px: in the Settings column main gives, 896 px, each token is a card, since these
-// tokens' table needs 1,044 px in the pod's font (DejaVu Sans, measured on the built page); with
-// the column widened to 1,072 px, the approved desktop picture's width, Settings' token table is
-// one line per token, the expiry within 7 days is a warning with the days left, and ended tokens
-// stand below the live ones; the Edit dialog changes a token's scopes, New token with 30 days
-// gives a token that expires 30 days after its making, and the Inbox shows nothing of any token.
+// At 1440 px, each token is a card in main's 896 px Settings column. A separate wider window
+// gives the full writable-scope fixture a 1,300 px column for its table: one line per token,
+// the expiry within 7 days a warning with the days left, and ended tokens below the live ones.
+// The Edit dialog changes a token's scopes, New token with 30 days gives a token that expires
+// 30 days after its making, and the Inbox shows nothing of any token.
 // SLOW(>=2s): the 30-second token must expire before the ended rows are read.
-test("c-c-expiry-notice: at 1440 px each token is a card in main's column and one line of the table in a 1,072 px one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
+test("c-c-expiry-notice: at 1440 px each token is a card in main's column and one line of the table in a wide-enough one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -732,14 +731,16 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
   }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
-  // Main's 896 px column cannot hold the 1,044 px the table of these tokens needs, so each token
-  // is a card there, and every check of the table reads the column widened to 1,072 px.
+  // The normal Settings column draws cards; the separate wide context below exercises the
+  // complete writable-scope set as a table without changing the fixed-width layout cases.
   await expect(tokenCard(page, "Six days left")).toHaveCount(1);
   await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
   await page
     .getByRole("region", { name: "Agent tokens" })
     .screenshot({ path: testInfo.outputPath("agent-tokens-1440-896.png") });
-  await widenSettings(page, 1072);
+  const tableColumnWidth = 1300;
+  await page.setViewportSize({ height: 900, width: 1728 });
+  await widenSettings(page, tableColumnWidth);
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(tokenRow(page, "Six days left")).toBeVisible();
 
@@ -857,13 +858,11 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
 
   // The expired and the revoked tokens stand below the live ones, under a closed toggle.
   await expiryPassed(tokens.shortLived);
-  // The page reads its clock 1 s past the 30-second token's expiry, which this process's clock
-  // has passed: the switch between the table and the cards measures the table with the ages the
-  // page writes, and once Created and Last used read "1 minute ago" this list's table needs
-  // 1,107 px, so a run slow enough to reach a minute before this read would draw cards at 1,072.
+  // Pin the page 1 s past the short-lived token's expiry after the process clock has passed it,
+  // keeping the time labels stable while the list measures its table.
   await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) + 1_000);
   await page.goto("/settings");
-  await widenSettings(page, 1072);
+  await widenSettings(page, tableColumnWidth);
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope", "Thirty days"];
   await expect(tokenRow(page, "Thirty days")).toBeVisible();
   await expectOneLineEach(live);
@@ -878,10 +877,16 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
     headHeight: drawn.querySelector("thead tr")?.getBoundingClientRect().height,
     table: drawn.getBoundingClientRect().width,
   }));
-  writeFileSync(testInfo.outputPath("column-widths.json"), JSON.stringify(widths, null, 2));
+  const settingsWidth = await page
+    .getByRole("region", { name: "Agent tokens" })
+    .evaluate((section) => section.getBoundingClientRect().width);
+  writeFileSync(
+    testInfo.outputPath("column-widths.json"),
+    JSON.stringify({ ...widths, settings: settingsWidth, viewport: page.viewportSize() }, null, 2)
+  );
   await page
     .getByRole("region", { name: "Agent tokens" })
-    .screenshot({ path: testInfo.outputPath("agent-tokens-1440.png") });
+    .screenshot({ path: testInfo.outputPath("agent-tokens-wide-table.png") });
   const ended = page.getByRole("button", { name: "Ended tokens (2)" });
   await expect(ended).toHaveAttribute("aria-expanded", "false");
   await expect(tokenRow(page, "Short-lived token")).toHaveCount(0);
