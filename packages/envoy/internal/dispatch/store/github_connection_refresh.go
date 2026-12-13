@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
@@ -37,7 +38,8 @@ const (
 //
 //   - a new pair is sealed and written under the next token generation, its lifetimes counted from
 //     the database's time of the claim (the claimed connection's Now); where the connection moved
-//     meanwhile, the new access token is revoked at GitHub instead, and nothing is written;
+//     meanwhile, the new access token is revoked at GitHub instead, and nothing is written; a write
+//     whose COMMIT answered an error is read back first (commitRefresh);
 //   - GitHub's refusal of the refresh token (githuboauth.ErrRefused), and an outcome Dispatch
 //     cannot know (an answer cut off or not given, which may have spent the token), make the
 //     connection reconnect_required with no token, so no proof is made with it and the person
@@ -129,29 +131,42 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 	}
 }
 
+// errRefreshCommit marks a COMMIT of a refresh's write that answered an error: the write may stand.
+var errRefreshCommit = errors.New("commit the refreshed GitHub token")
+
 // commitRefresh writes tokens, the pair GitHub rotated for claimed under claimant's claim, under
 // the next token generation, each lifetime counted from claimed.Now, the database's time of the
 // claim, where the claim still stands on a connected row (Refresh says why that row is still at
 // claimed's generations); where it does not, it revokes the new access token, which nothing will
 // hold.
+//
+// A write whose COMMIT answered an error may have committed, and its connection then holds the new
+// access token, which a revocation would break. So the token is revoked, and the connection made
+// reconnect_required, only once refreshStands reads that the write does not stand. Where that read
+// fails too, the token is kept and the error answered: if the write did not commit, the token stays
+// live at GitHub, held by no row, until its access expiry.
 func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubConnection, claimant string, tokens githuboauth.Tokens, provider GitHubProvider) (GitHubConnection, error) {
 	access, refresh := s.sealTokens(githubConnectionOwner(claimed.ReaderKey), tokens)
 	principal := auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject}
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
 	defer cancel()
-	written, err := s.pool.Exec(record, `update github_connections set access_token = $4, refresh_token = $5,
-		access_expires_at = $6, refresh_expires_at = $7, token_generation = token_generation + 1,
-		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
-		claimed.Issuer, claimed.Subject, claimant,
-		access, refresh, expiresAfter(claimed.Now, tokens.AccessExpiresIn), expiresAfter(claimed.Now, tokens.RefreshExpiresIn))
+	wrote, err := s.writeRefresh(record, claimed, claimant, access, refresh, tokens)
+	if errors.Is(err, errRefreshCommit) {
+		stands, readErr := s.refreshStands(record, principal, access)
+		if readErr != nil {
+			return claimed, fmt.Errorf("%w; read its outcome: %w", err, readErr)
+		}
+		if stands {
+			return s.Get(record, principal)
+		}
+	}
 	if err != nil {
-		// GitHub spent the old refresh token and Dispatch could not keep the new one: the pair is
-		// lost to it either way.
+		// GitHub spent the old refresh token and Dispatch did not keep the new one: the pair is lost
+		// to it either way.
 		s.revokeToken(ctx, provider, claimed.GitHubUserID, tokens.AccessToken, "a refreshed GitHub token Dispatch could not record")
 		return s.endRefresh(ctx, claimed, claimant, fmt.Errorf("record the refreshed GitHub token: %w", err))
 	}
-	if written.RowsAffected() == 0 {
+	if !wrote {
 		// The read goes first: the revocation may take up to githuboauth.Timeout, which would
 		// leave the read none of record's deadline.
 		next, err := s.Get(record, principal)
@@ -159,6 +174,52 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 		return next, err
 	}
 	return s.Get(record, principal)
+}
+
+// writeRefresh writes commitRefresh's pair where claimant's claim still stands on a connected row,
+// and answers whether it did. The write is a transaction of its own, so only its COMMIT can leave
+// its outcome unknown, an error marked errRefreshCommit; with any other error nothing was written.
+// The transaction ends before writeRefresh returns, so no connection is held while GitHub is asked
+// to revoke. The pair is no part of the request that found the token expired, so the request's
+// BeforeCommit step stays out of it.
+func (s *GitHubConnections) writeRefresh(ctx context.Context, claimed GitHubConnection, claimant, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
+	tx, err := s.pool.Begin(WithoutBeforeCommit(ctx))
+	if err != nil {
+		return false, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	written, err := tx.Exec(ctx, `update github_connections set access_token = $4, refresh_token = $5,
+		access_expires_at = $6, refresh_expires_at = $7, token_generation = token_generation + 1,
+		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
+		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
+		claimed.Issuer, claimed.Subject, claimant,
+		access, refresh, expiresAfter(claimed.Now, tokens.AccessExpiresIn), expiresAfter(claimed.Now, tokens.RefreshExpiresIn))
+	if err != nil || written.RowsAffected() == 0 {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("%w: %w", errRefreshCommit, err)
+	}
+	return true, nil
+}
+
+// refreshStands reads, after the COMMIT of a refresh's write answered an error, whether that write
+// stands: principal's row is connected and holds access, the very sealed access token the write
+// stored, which no other write holds (each seal draws a nonce of its own). A COMMIT whose answer was
+// lost can still be committing, and its transaction holds the row's lock until it ends, so the read
+// locks the row by principal alone and waits: a predicate on the token or the state would pass over
+// the row as it stood before the write instead of waiting for it. An unlink, a relink or a
+// revocation after the commit leaves a row that is not this write's. The error is the database's
+// where the row could not be read within ctx.
+func (s *GitHubConnections) refreshStands(ctx context.Context, principal auth.Principal, access string) (bool, error) {
+	var stands bool
+	err := s.pool.QueryRow(ctx, `select state = 'connected' and access_token is not distinct from $3
+		from github_connections where issuer = $1 and subject = $2 for update`,
+		principal.Issuer, principal.Subject, access).Scan(&stands)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return stands, err
 }
 
 // endRefresh makes claimed reconnect_required with no token, where claimant's claim still stands on
