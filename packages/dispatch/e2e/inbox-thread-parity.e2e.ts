@@ -45,6 +45,7 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
+import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser, signIn } from "./users";
 
@@ -565,7 +566,9 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     await (await inboxRead).finished();
     const opened = listed && access[readerKind === "issue-comment" ? 0 : 1].status === 200;
     if (opened) await openParityThread(page, seed, thread);
-    const threadDrawn = await inboxPane(page).locator(threadSelector(thread)).first().isVisible();
+    const threadDrawn = await settledValue("the thread after the owner-access refresh", () =>
+      inboxPane(page).locator(threadSelector(thread)).first().isVisible()
+    );
     const inboxPath = info.outputPath("owner-access-inbox.json");
     await writeFile(inboxPath, JSON.stringify({ listed, threadDrawn }));
     await info.attach("owner-access-inbox", { path: inboxPath, contentType: "application/json" });
@@ -578,6 +581,16 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         .map(([, alias]) => alias)
         .sort();
     };
+    const excerpts = (value: unknown): Json[] => {
+      if (value === null || typeof value !== "object") return [];
+      if (Array.isArray(value)) return value.flatMap(excerpts);
+      const row = value as Record<string, unknown>;
+      const own =
+        typeof row.id === "string" && "reply_block" in row
+          ? [normalizedJson({ id: row.id, reply_block: row.reply_block }, seed.aliases)]
+          : [];
+      return [...own, ...Object.values(row).flatMap(excerpts)];
+    };
     records.push({
       key: `reader/${readerKind}/bob/access`,
       evidence: {
@@ -588,6 +601,7 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           seeded: seeded(body),
         })),
         listed,
+        focusedExcerpts: excerpts(access[2].body),
         threadDrawn,
       },
       surface: opened && threadDrawn ? await readThreadSurface(page) : undefined,

@@ -307,6 +307,7 @@ export async function updateDelay(page: Page, answeredAt: number): Promise<numbe
   await page.waitForFunction(
     () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at != null
   );
+  // The observer stops after storing this timestamp, so the awaited value cannot change.
   const drawnAt = await page.evaluate(
     () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at
   );

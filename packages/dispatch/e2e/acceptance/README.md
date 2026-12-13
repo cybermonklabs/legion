@@ -484,8 +484,11 @@ The old-window row opens an unread agent root outside the newest fifty conversat
 It records the response window and selected surface after the real read mark, an edit
 refusal, withdrawal-driven refresh and a registry update. An empty surface is recorded as
 empty, not called a complete thread.
-The reader rows attach redacted owner-list and focused-read responses, and fresh Inbox
-admission results, before asserting that a reader without project access sees no thread.
+The reader rows attach redacted owner-list and focused-read responses. They compare the
+same reader's status, seeded objects, focused reply-block fields and rendered Inbox outcome
+after project visibility changes. A base refusal must remain a refusal; candidate-only
+exposure or loss fails.
+They do not define private-project policy from a successful base response.
 SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for Verification v4's readiness, failed
 document/facts reads, missing blocks/anchors, placement and interaction continuity.
