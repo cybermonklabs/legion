@@ -82,6 +82,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// Reading the ask's owed tuples and thread members must follow HoldProjectDefault: the
 	// preceding batch supplies the project that lock needs, and the next write batch consumes
 	// those reads. It therefore takes a separate round trip.
+	// Pins and their full SQL comparison: dispatch://INFRA-1152/comment/608e3de6-7c16-4a88-8e97-a6aa30a5a06d,
+	// dispatch://INFRA-1152/artifact/expert-press-full-sql-comparison-json@v3.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
