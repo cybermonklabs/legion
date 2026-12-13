@@ -575,6 +575,15 @@ export const WRITE_ROWS = {
       advice,
     })
   ),
+  /** `artifactRestoreCommand` prints the restored document by its name and slug, and names its
+   *  owner from the call's own arguments. */
+  restoreArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.restoreArtifact", () =>
+    z.looseObject({
+      id: artifactFields.id,
+      slug: artifactFields.slug,
+      name: artifactFields.name,
+    })
+  ),
   invokeLens: /* @__PURE__ */ lazySchema("WRITE_ROWS.invokeLens", () =>
     z.looseObject({
       address: z.string(),
