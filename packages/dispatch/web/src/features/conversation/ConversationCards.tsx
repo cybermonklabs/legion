@@ -241,6 +241,7 @@ function ConversationReply({
             source={textSourceOf("message", reply.id, issueKey)}
             surface="conversation-reply"
             tree={reply.body_tree}
+            wholeText
           />
         </QuotableText>
       }
@@ -423,6 +424,7 @@ function MessageTurnText({
           source={source}
           surface="conversation-message"
           tree={item.root.body_tree}
+          wholeText
         />
       ) : (
         <PostBody
@@ -431,6 +433,7 @@ function MessageTurnText({
           source={source}
           surface="conversation-targeted-message"
           tree={item.root.body_tree}
+          wholeText
         />
       )}
     </QuotableText>

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `packages/envoy/scripts/build-dispatch-build.sh --receipt <file>` writes its final receipt
+  (that it built the commit into `<dir>`, or that `<dir>` already held that build), including its
+  newline, to exactly `<file>` before printing the same line to standard error. It fails if it
+  cannot write the file and creates no parent directory. The `dispatch_previous_build` and
+  `dispatch_first_rollout_build` Bazel targets pass a receipt path among their test's undeclared
+  outputs. When an invocation passes both `--nozip_undeclared_test_outputs` and
+  `--execution_log_compact_file`, as CI's `bazel-shards` does for each test group it runs, Bazel's
+  compact execution log records that file with its digest; it does not record the test's log. A
+  plain `bazel test` of the same targets writes the file too, but records no digest. Without
+  `--receipt`, no receipt file is written, even when
+  `TEST_UNDECLARED_OUTPUTS_DIR` is set, so parallel browser callers do not share a receipt.
+  `--resolve` builds nothing and rejects `--receipt`. Usual standard error is unchanged.
+time: 2026-12-12T06:16:56Z
+custom:
+    Issue: pr9182

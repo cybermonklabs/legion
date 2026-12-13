@@ -72,7 +72,8 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 }
 
 // The Go reader's half of the shared code range table: in each body, whose inline raw HTML or
-// autolinks decide where a code span opens, codeRanges reads the code its row lists, which is what
+// autolinks decide where a code span opens, or which starts with a byte order mark this reader
+// drops before the first line, codeRanges reads the code its row lists, which is what
 // pmdoc.ReadForDisplay and the browser editor's parse draw as code there. The table is generated
 // from `DISPATCH_CODE_RANGES` in `@legion/contracts`, which
 // `packages/contracts/src/dispatch-code-ranges.test.ts` holds this file to, and the dashboard's
