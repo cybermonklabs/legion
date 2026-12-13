@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // TestLoneCRCompatibility reads every text of this package's fixtures and corpora, the CR LF rows,
@@ -28,9 +30,10 @@ import (
 //	the text as the file's revision did.
 //
 // Either, both or neither may be set. With neither, it holds what one revision can show: each text
-// reads alike in the readers that share a parse - Parse and ParseWithSourceStarts, ParseRendering
-// and ParseRenderingWithBlockIDs, and RenderingOutline's refusal and ParseRendering's - and each
-// CR LF row's blocks start where its stored bytes place them.
+// reads alike in the readers that share a parse - Parse and ParseWithSourceStarts, but for the
+// U+FEFF a text may start with (loneCRReadersDisagree), ParseRendering and
+// ParseRenderingWithBlockIDs, and RenderingOutline's refusal and ParseRendering's - and each CR LF
+// row's blocks start where its stored bytes place them.
 func TestLoneCRCompatibility(t *testing.T) {
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	inputs := loneCRCompatibilityInputs(t)
@@ -78,7 +81,7 @@ func TestLoneCRCompatibility(t *testing.T) {
 		case strings.Contains(input.markdown, "\r\n"):
 			withCRLF++
 		}
-		if why := loneCRReadersDisagree(readings); why != "" {
+		if why := loneCRReadersDisagree(input.markdown, readings); why != "" {
 			failures.add("readers that share a parse read a text otherwise", input.id+": "+why)
 		}
 		if out != nil {
@@ -229,13 +232,23 @@ func loneCRDigest(markdown string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// loneCRReadersDisagree is how readings, by reader name, part where two readers share one parse:
-// Parse and ParseWithSourceStarts read one tree, ParseRendering and ParseRenderingWithBlockIDs read
-// one tree, and RenderingOutline refuses what ParseRendering refuses, as it refuses it. It is ""
-// where they agree.
-func loneCRReadersDisagree(readings map[string]loneCRReading) string {
+// loneCRReadersDisagree is how readings of markdown, by reader name, part where two readers share
+// one parse: Parse and ParseWithSourceStarts read one tree, ParseRendering and
+// ParseRenderingWithBlockIDs read one tree, and RenderingOutline refuses what ParseRendering
+// refuses, as it refuses it. ParseWithSourceStarts reads a U+FEFF markdown starts with as text,
+// where Parse drops it as a byte order mark, so the tree of such a text is held to Parse's own
+// parse of it with the mark kept (keepLeadingMark). It is "" where they agree.
+func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) string {
+	parse := readings["Parse"]
+	if strings.HasPrefix(markdown, text.ByteOrderMark) {
+		parse = loneCRReader{name: "Parse, the mark kept", read: func(markdown string) loneCRReading {
+			SetBlockIDGenerator(counterBlockIDs())
+			tree, err := parseStamped(markdown, keepLeadingMark, NewWriteBudget())
+			return loneCRReading{tree: tree, err: err}
+		}}.of(markdown)
+	}
 	switch {
-	case !loneCRSameTree(readings["Parse"], readings["ParseWithSourceStarts"]):
+	case !loneCRSameTree(parse, readings["ParseWithSourceStarts"]):
 		return "Parse and ParseWithSourceStarts read it otherwise"
 	case !loneCRSameTree(readings["ParseRendering"], readings["ParseRenderingWithBlockIDs"]):
 		return "ParseRendering and ParseRenderingWithBlockIDs read it otherwise"

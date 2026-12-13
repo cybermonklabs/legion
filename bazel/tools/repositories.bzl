@@ -119,6 +119,7 @@ def _postgresql_server_impl(rctx):
         root = rctx.path(directory)
         rctx.watch_tree(root)
         rctx.symlink(root, "host/" + name)
+
     # A distro pg_config launcher can select a newly installed server major.
     for directory in manifest["selection_roots"]:
         rctx.watch_tree(rctx.path(directory))
