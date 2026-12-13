@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 	"golang.org/x/sys/unix"
 )
 
@@ -84,10 +85,10 @@ const (
 )
 
 // Visibility is what GitHub reports the repository slug ("owner/name") as. Public answers stay
-// for the role's pod life under $XDG_STATE_HOME. Private and internal answers stay for
-// privateVisibilityBound in the role's own state volume (RoleStateBase), where only that role can
-// write, and are read again once the bound passes; outside a pod with no writable role volume
-// they are not kept. A failed read is never kept.
+// for the role's pod life under its state home (xdgstate.StateHome). Private and internal
+// answers stay for privateVisibilityBound in the role's own state volume (RoleStateBase), where
+// only that role can write, and are read again once the bound passes; outside a pod with no
+// writable role volume they are not kept. A failed read is never kept.
 //
 // The REST read comes first (readVisibility). A read GitHub refuses for a rate limit, read with
 // internal/githubrest's model (rateLimitFrom), is read once more after the wait GitHub asks for,
@@ -377,7 +378,7 @@ func privateToUser(info os.FileInfo) bool {
 func (g *Guard) keepVisibility(slug string, visibility Visibility) {
 	switch visibility {
 	case Public:
-		state := value(g.base(), "XDG_STATE_HOME")
+		state := g.stateHome()
 		if state == "" {
 			return
 		}
@@ -406,7 +407,7 @@ func (g *Guard) keepVisibility(slug string, visibility Visibility) {
 }
 
 // keptVisibilityDirs are the directories, under a keep's base, that hold one file for each kept
-// answer (keptVisibilityPath): $XDG_STATE_HOME for a public answer, the role's own state volume
+// answer (keptVisibilityPath): the state home for a public answer, the role's own state volume
 // for a private or internal one.
 var keptVisibilityDirs = []string{"legion-gh", "visibility"}
 
@@ -484,8 +485,18 @@ func visibilityCacheFile(slug string) string {
 	return fmt.Sprintf("%x.json", sum)
 }
 
+// stateHome is the state home of the environment the guard runs in (xdgstate.StateHome), which
+// keeps GitHub's public answers; "" where that environment names none, and the guard then keeps no
+// public answer and reads none kept.
+func (g *Guard) stateHome() string {
+	base := g.base()
+	return xdgstate.StateHome(func(name string) string { return value(base, name) })
+}
+
+// visibilityCachePath is the file the guard keeps GitHub's public answer for slug in, under its
+// state home (stateHome); "" where it has none.
 func (g *Guard) visibilityCachePath(slug string) string {
-	state := value(g.base(), "XDG_STATE_HOME")
+	state := g.stateHome()
 	if state == "" {
 		return ""
 	}

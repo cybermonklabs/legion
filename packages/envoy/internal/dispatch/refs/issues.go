@@ -98,31 +98,27 @@ func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key
 }
 
 // IssueDescendant is an issue below another one on `child_of`, as IssueDescendantRows reads it:
-// its key, its parent, its status, its depth, 1 for a child of the issue the walk starts at, and
-// its project, which may differ from its parent's.
+// its key, its parent, its status and its depth, 1 for a child of the issue the walk starts at.
 type IssueDescendant struct {
-	Key     string
-	Parent  string
-	Status  string
-	Depth   int
-	Project string
+	Key    string
+	Parent string
+	Status string
+	Depth  int
 }
 
 // IssueDescendantRows is every issue below the issue key on `child_of`, at any status, read
 // through q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor
 // walk above, so the query terminates even if a raced reparent ever commits a cycle. Each row
-// holds the issue's parent, its status, its depth and its project. The rows come nearest first,
+// holds the issue's parent, its status and its depth. The rows come nearest first,
 // and at one depth in the order of their projects and numbers. The key itself is not in the
 // answer. An issue with no child, an issue no row has, and the empty key answer []. The read of a
-// status change's plan (api's readStatusChange) and the check of a move's subtree (api's
-// refuseSpecWriterOfMovedSubtree, spec_writer.go) are this query.
+// status change's plan (api's readStatusChange) is this query.
 //
 // It binds no visibility predicate and takes no acting person, for the reason IssueAncestors
-// gives. Every caller is a rule of a write: the plan of a status change, which moves or unlinks
+// gives. Its caller is a rule of a write: the plan of a status change, which moves or unlinks
 // every open issue under the parent so that the parent status rule (R24) holds, and a plan that
-// skipped an issue it may not see would leave that issue open under a done parent; and the check
-// of a move, which must see every issue of the moved subtree that Legion runs. The plan names the
-// issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
+// skipped an issue it may not see would leave that issue open under a done parent. The plan names
+// the issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
 // its answer list them. It leaves out an issue in a private project that the caller's credential
 // does not name (access.CredentialCovers), and each issue below it, which the plan reaches only
 // through it: it does not move or unlink those issues and names them nowhere, and the parent
@@ -146,8 +142,8 @@ func IssueDescendantRows(ctx context.Context, q store.Queryer, key string) ([]Is
 // priority with its key, else the priority and the source it resolves to itself
 // (IssuePriorityTerms), and a write that moves what it passes down moves the resolved priority or
 // its source of every one of them and of no other issue below it. It is IssueInheritingDescent
-// from the key's issue, in IssueDescendantRows' rows and order: each issue's parent, its status,
-// its depth and its project, nearest first, so each issue's parent comes before it and its
+// from the key's issue, in IssueDescendantRows' rows and order: each issue's parent, its status
+// and its depth, nearest first, so each issue's parent comes before it and its
 // ancestors follow from the rows before it and the key's own. It is bounded by IssueDepthCap, as
 // that walk is, so the query terminates even if a raced reparent ever commits a cycle; an issue
 // deeper than that is one IssuePriorityTerms' climb never reaches the key's issue from, so the
@@ -212,7 +208,7 @@ func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 const (
 	issueDescendantColumns    = `c.parent_key, c.status, c.project_key, c.number`
 	issueDescendantRowsAnswer = `
-		select key, parent_key, status, depth, project_key from descendants
+		select key, parent_key, status, depth from descendants
 		where depth > 0
 		order by depth, project_key, number
 	`
