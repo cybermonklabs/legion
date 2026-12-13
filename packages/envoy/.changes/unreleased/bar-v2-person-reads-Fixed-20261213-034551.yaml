@@ -2,8 +2,12 @@ kind: Fixed
 body: |-
   The command bar reads the merge bot's existing v2 shadow and groups reports as the
   run's caller, preserving their wire answers, project visibility and grant checks.
-  Route coverage follows equivalent version mounts and refuses an uncovered v2-only
-  person route instead of excluding every v2 route.
+  It also reads each other v2-only person route through a bound tool: artifact versions,
+  a comment's body, every role-holder session, an issue's step runs, Legion admission
+  blocks, lens kinds, a project's issues, a forward-merge proof and a dashboard source map.
+  A comment-body PUT is reached through the existing comment edit, and the daemon-only
+  role-holder publication stays left out. Route coverage follows equivalent version mounts
+  and refuses an uncovered v2-only person route instead of excluding every v2 route.
 time: 2026-12-13T03:45:51Z
 custom:
   Issue: bar-v2-person-reads

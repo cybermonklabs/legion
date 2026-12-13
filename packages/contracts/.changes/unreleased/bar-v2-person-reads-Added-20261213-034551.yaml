@@ -1,9 +1,12 @@
 kind: Added
 body: |-
-  dispatch_read_merge_bot_groups reads the merge bot's recorded groups through its
-  existing v2 route. dispatch_read_openapi reads the mounted v2 OpenAPI document.
-  Both use the generic route-backed command without changing the shadow command's
-  text and JSON output.
+  Bound read tools for the v2-only person routes: dispatch_read_merge_bot_groups,
+  dispatch_read_openapi, dispatch_list_document_versions, dispatch_read_comment_body,
+  dispatch_read_role_holder_sessions, dispatch_list_issue_steps,
+  dispatch_read_legion_admission_blocks, dispatch_list_lens_kinds,
+  dispatch_list_project_issues, dispatch_read_forward_merge and dispatch_read_source_map.
+  Each uses the generic route-backed command; the shadow command's text and JSON output
+  do not change.
 time: 2026-12-13T03:45:51Z
 custom:
   Issue: bar-v2-person-reads

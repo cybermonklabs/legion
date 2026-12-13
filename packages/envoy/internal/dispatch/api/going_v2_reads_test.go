@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -31,21 +33,27 @@ import (
 
 // TestTheBarReadsV2MergeBotReportsAsItsCaller calls both v2-only reads through the agent's
 // authenticated call path. The answer stays the direct route's wire answer, including the
-// caller's private-project redaction. The shadow command's json flag changes neither the query
-// nor that answer, and neither read requires a scope its direct route does not require.
+// caller's project-visibility redaction: a personal token is an agent credential, which sees the
+// public projects its person sees and no private project its empty list does not name
+// (access.Resolve), so alice, a full member, sees PUB's issue and bob, a restricted member no
+// project names, does not, and neither token sees PRIV's issue, though alice owns PRIV. The shadow
+// command's json flag changes neither the query nor that answer, and neither read requires a
+// scope its direct route does not require.
 func TestTheBarReadsV2MergeBotReportsAsItsCaller(t *testing.T) {
 	t.Parallel()
 	priority := 2
-	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
+	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-7", Project: "PUB", Priority: &priority, BoardRank: "a0"}
 	records := &shadowRecords{groups: []mergebot.Group{{
 		Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
-		Members: []mergebot.Member{{Number: 7, Head: "h7", Rank: private}},
-		LeftOut: []mergebot.LeftOut{{Number: 8, Rank: private, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-8"}},
+		Members: []mergebot.Member{{Number: 7, Head: "h7", Rank: public}, {Number: 9, Head: "h9", Rank: mergewindow.DeliveryRank{
+			Known: true, HasIssue: true, IssueKey: "PRIV-9", Project: "PRIV", Priority: &priority, BoardRank: "a1"}}},
+		LeftOut: []mergebot.LeftOut{{Number: 8, Rank: public, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PUB-8"}},
 	}}}
 	handler, database, served := shadowRegisteredServer(t, records, nil, nil)
-	createTestProject(t, handler, "PRIV")
 	seedPeople(t, database, "alice", "bob")
+	createTestProject(t, handler, "PUB", "PRIV")
 	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedExec(t, database, "bob made a restricted member", `update people set member_kind = 'restricted' where email = 'bob'`)
 	record := &goingServedRecord{mux: handler.(*http.ServeMux)}
 	served.wrapInProcess(record.wrap)
 	rig := newGoingAgentRigOver(t, goingWritesRig{mux: handler, served: served, database: database, sessions: store.NewPgSessionStore(database.Pool)}, nil)
@@ -70,8 +78,11 @@ func TestTheBarReadsV2MergeBotReportsAsItsCaller(t *testing.T) {
 					if direct.Code != http.StatusOK {
 						t.Fatalf("the direct read: %d %s", direct.Code, direct.Body.String())
 					}
-					if holdsPrivate := strings.Contains(direct.Body.String(), "PRIV-7"); holdsPrivate != (login == "alice") {
-						t.Fatalf("%s's direct answer has private issue details=%v: %s", login, holdsPrivate, direct.Body.String())
+					if holdsIssue := strings.Contains(direct.Body.String(), "PUB-7"); holdsIssue != (login == "alice") {
+						t.Fatalf("%s's direct answer has PUB's issue details=%v: %s", login, holdsIssue, direct.Body.String())
+					}
+					if strings.Contains(direct.Body.String(), "PRIV-9") {
+						t.Fatalf("%s's personal token read PRIV's issue, which its empty project list does not name: %s", login, direct.Body.String())
 					}
 					run, lease := rig.working(t, login, "read the merge bot's day")
 					grants.granted(t, served, run, goingStarting(goingBearer(token)))
@@ -164,7 +175,7 @@ func TestTheBarReadsV2MergeBotReportsAsItsCaller(t *testing.T) {
 				}
 				continue
 			}
-			if githubReads.Load() != before || !strings.Contains(string(answer.Body), "PRIV-7") {
+			if githubReads.Load() != before || !strings.Contains(string(answer.Body), "PUB-7") {
 				t.Fatalf("the stored-groups read made a GitHub request or lost the caller's group: %s", answer.Body)
 			}
 			var got, want any
@@ -176,6 +187,75 @@ func TestTheBarReadsV2MergeBotReportsAsItsCaller(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestTheBarsCommentEditMeetsTheCommentBodyPutsNeed holds the inventory's reason for PUT
+// /api/v2/comments/{id}/body (goingExcludedThrough dispatch_edit_comment) to what the two writes do:
+// both run editCommentAs after correctionActor, so the bar's edit and the direct PUT are refused to
+// a caller who is not the author (403 NOT_AUTHOR) and on a deleted comment (409 POST_DELETED),
+// and each writes the author's new body, which the body read then answers.
+func TestTheBarsCommentEditMeetsTheCommentBodyPutsNeed(t *testing.T) {
+	t.Parallel()
+	rig := newGoingWritesRig(t)
+	issue := createInteractionIssue(t, rig.mux, "DEMO", "A comment edited two ways", "Context\n")
+	comment := createThreadComment(t, rig.mux, issue.Key, map[string]any{"body": "Alice's first words."}, "alice")
+	bar := func(login string) GoingCaller {
+		return GoingCaller{Catalogue: rig.served.going, BaseURL: testServerURL, Doer: rig.served.goingDoer(goingBarPerson(login, goingTestRun), testServerURL)}
+	}
+	edit := func(t *testing.T, login, body string) (int, string) {
+		t.Helper()
+		response, err := bar(login).Do(context.Background(), "dispatch_edit_comment", map[string]any{"comment": comment.ID, "body": body})
+		if err != nil {
+			t.Fatalf("the bar's edit as %s: %v", login, err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read the bar's edit as %s: %v", login, err)
+		}
+		return response.StatusCode, string(answer)
+	}
+	put := func(t *testing.T, login, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		_, etag := commentBodyRead(t, rig.mux, comment.ID)
+		response := httptest.NewRecorder()
+		rig.mux.ServeHTTP(response, commentBodyPutRequest(t, comment.ID, login, []string{etag}, map[string]any{"body": body}))
+		return response
+	}
+	stored := func(t *testing.T) string {
+		t.Helper()
+		read, _ := commentBodyRead(t, rig.mux, comment.ID)
+		return read.Body
+	}
+
+	if status, answer := edit(t, "bob", "Bob's words through the bar."); status != http.StatusForbidden || !strings.Contains(answer, "NOT_AUTHOR") {
+		t.Fatalf("bob's bar edit answered %d %s, want 403 NOT_AUTHOR", status, answer)
+	}
+	requireBodyRefusal(t, "bob's PUT", put(t, "bob", "Bob's words through PUT."), apicode.NotAuthor)
+	if body := stored(t); body != "Alice's first words." {
+		t.Fatalf("the refused edits left the body %q, want it as it was", body)
+	}
+
+	if status, answer := edit(t, "alice", "Alice's words through the bar."); status != http.StatusOK {
+		t.Fatalf("alice's bar edit answered %d %s, want 200", status, answer)
+	}
+	if body := stored(t); body != "Alice's words through the bar." {
+		t.Fatalf("after alice's bar edit the body reads %q", body)
+	}
+	if response := put(t, "alice", "Alice's words through PUT."); response.Code != http.StatusOK {
+		t.Fatalf("alice's PUT answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	if body := stored(t); body != "Alice's words through PUT." {
+		t.Fatalf("after alice's PUT the body reads %q", body)
+	}
+
+	if deleted := dispatchRequest(t, rig.mux, http.MethodDelete, "/api/v2/comments/"+comment.ID, nil, "alice"); deleted.Code != http.StatusOK {
+		t.Fatalf("delete the comment: %d %s", deleted.Code, deleted.Body.String())
+	}
+	if status, answer := edit(t, "alice", "Words after the delete."); status != http.StatusConflict || !strings.Contains(answer, "POST_DELETED") {
+		t.Fatalf("alice's bar edit of the deleted comment answered %d %s, want 409 POST_DELETED", status, answer)
+	}
+	requireBodyRefusal(t, "alice's PUT of the deleted comment", put(t, "alice", "Words after the delete."), apicode.PostDeleted)
 }
 
 // TestTheBarRefusesV2ReadsWhenItsGrantEnds proves the actual call, not just grant lookup, stops

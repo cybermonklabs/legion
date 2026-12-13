@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -65,14 +66,14 @@ func goingCalledRoutes(t *testing.T) map[string][]string {
 // predecessor must have its own tool or exclusion; API version alone never leaves a route out.
 func goingRouteInventory(t *testing.T) {
 	t.Helper()
-	for _, problem := range goingRouteInventoryProblems((&server{deps: Deps{TestHooksEnabled: true}}).routes(), goingCalledRoutes(t)) {
+	for _, problem := range goingRouteInventoryProblems((&server{deps: Deps{TestHooksEnabled: true}}).routes(), goingCalledRoutes(t), goingExcludedRoutes) {
 		t.Error(problem)
 	}
 }
 
 // goingRouteInventoryProblems lists the inventory failures separately from reporting them, so a
-// control can remove a tool and prove the same guard refuses the uncovered route.
-func goingRouteInventoryProblems(routes []apiRoute, called map[string][]string) []string {
+// control can remove a tool or an exclusion and prove the same guard refuses the uncovered route.
+func goingRouteInventoryProblems(routes []apiRoute, called map[string][]string, exclusions map[string]goingExclusion) []string {
 	var problems []string
 	report := func(format string, arguments ...any) {
 		problems = append(problems, fmt.Sprintf(format, arguments...))
@@ -88,7 +89,7 @@ func goingRouteInventoryProblems(routes []apiRoute, called map[string][]string) 
 		name := route.Method + " " + route.Pattern
 		served[name] = true
 		if route.Version == apiV2 && predecessors[name] && len(called[name]) == 0 {
-			if _, excluded := goingExcludedRoutes[name]; !excluded {
+			if _, excluded := exclusions[name]; !excluded {
 				// Its predecessor is checked separately, including whether any tool or
 				// permitted exclusion covers it.
 				continue
@@ -103,7 +104,7 @@ func goingRouteInventoryProblems(routes []apiRoute, called map[string][]string) 
 			continue
 		}
 		tools := called[name]
-		exclusion, excluded := goingExcludedRoutes[name]
+		exclusion, excluded := exclusions[name]
 		switch {
 		case len(tools) == 0 && !excluded:
 			report("%s: a person may call it, and no tool calls it and goingExcludedRoutes does not name it", name)
@@ -119,13 +120,13 @@ func goingRouteInventoryProblems(routes []apiRoute, called map[string][]string) 
 			report("%s: its declaration states DaemonWrites, whose gate refuses every session but the Legion daemon's, and goingExcludedRoutes does not leave it out as a route only the daemon writes (%q): give it goingExcludedDaemon or goingExcludedDaemonRefusing", name, exclusion)
 		}
 	}
-	for name := range goingExcludedRoutes {
+	for name := range exclusions {
 		if !served[name] {
 			report("goingExcludedRoutes names %s, which is no route of the table", name)
 		}
 	}
 	for _, name := range goingDaemonUngatedRoutes {
-		if exclusion := goingExcludedRoutes[name]; exclusion.kind != goingExcludedDaemonUngated {
+		if exclusion := exclusions[name]; exclusion.kind != goingExcludedDaemonUngated {
 			report("%s: goingDaemonUngatedRoutes names it, and goingExcludedRoutes gives it %q rather than goingExcludedDaemonUngated", name, exclusion)
 		}
 	}
@@ -227,6 +228,15 @@ func TestThePersonRouteInventoryRefusesAnUncoveredV2Read(t *testing.T) {
 		"GET /api/v2/merge-bot/shadow",
 		"GET /api/v2/merge-bot/groups",
 		"GET /api/v2/openapi",
+		"GET /api/v2/artifacts/{id}/versions",
+		"GET /api/v2/comments/{id}/body",
+		"GET /api/v2/issues/{key}/role-holder-session-set",
+		"GET /api/v2/issues/{key}/steps",
+		"GET /api/v2/legion/admission-blocks",
+		"GET /api/v2/lens-kinds",
+		"GET /api/v2/projects/{key}/issues",
+		"GET /api/v2/repositories/{owner}/{repo}/forward-merge",
+		"GET /api/v2/source-maps/{file}",
 	} {
 		t.Run(route, func(t *testing.T) {
 			called := goingCalledRoutes(t)
@@ -234,12 +244,52 @@ func TestThePersonRouteInventoryRefusesAnUncoveredV2Read(t *testing.T) {
 				t.Fatalf("%s has no tool before the control removes it", route)
 			}
 			delete(called, route)
-			problems := goingRouteInventoryProblems(routes, called)
+			problems := goingRouteInventoryProblems(routes, called, goingExcludedRoutes)
 			if !slices.Contains(problems, route+": a person may call it, and no tool calls it and goingExcludedRoutes does not name it") {
 				t.Fatalf("removing %s's coverage did not fail its inventory: %v", route, problems)
 			}
 		})
 	}
+}
+
+// TestThePersonRouteInventoryRefusesAMissingV2Exclusion removes each /api/v2-only write's
+// exclusion: the comment body's PUT, reached through dispatch_edit_comment, and the daemon-only
+// role-holder publication. The inventory must name each uncovered route, and the daemon route's
+// DaemonWrites gate again; a through-tool reason in place of the daemon's fails that gate too.
+func TestThePersonRouteInventoryRefusesAMissingV2Exclusion(t *testing.T) {
+	t.Parallel()
+	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	called := goingCalledRoutes(t)
+	const daemonRoute = "PUT /api/v2/issues/{key}/role-holder-session-set"
+	daemonProblem := func(exclusion goingExclusion) string {
+		return fmt.Sprintf("%s: its declaration states DaemonWrites, whose gate refuses every session but the Legion daemon's, and goingExcludedRoutes does not leave it out as a route only the daemon writes (%q): give it goingExcludedDaemon or goingExcludedDaemonRefusing", daemonRoute, exclusion)
+	}
+	for _, route := range []string{"PUT /api/v2/comments/{id}/body", daemonRoute} {
+		t.Run(route, func(t *testing.T) {
+			exclusions := maps.Clone(goingExcludedRoutes)
+			if _, held := exclusions[route]; !held {
+				t.Fatalf("goingExcludedRoutes does not name %s before the control removes it", route)
+			}
+			delete(exclusions, route)
+			problems := goingRouteInventoryProblems(routes, called, exclusions)
+			want := []string{route + ": a person may call it, and no tool calls it and goingExcludedRoutes does not name it"}
+			if route == daemonRoute {
+				want = append(want, daemonProblem(goingExclusion{}))
+			}
+			for _, problem := range want {
+				if !slices.Contains(problems, problem) {
+					t.Errorf("removing %s's exclusion did not report %q: %v", route, problem, problems)
+				}
+			}
+		})
+	}
+	t.Run("a through-tool reason for the daemon route", func(t *testing.T) {
+		exclusions := maps.Clone(goingExcludedRoutes)
+		exclusions[daemonRoute] = goingExcludedThrough("dispatch_read_role_holder_sessions", "reads the published set")
+		if problems := goingRouteInventoryProblems(routes, called, exclusions); !slices.Contains(problems, daemonProblem(exclusions[daemonRoute])) {
+			t.Fatalf("a through-tool reason for the daemon-only publication did not fail its gate: %v", problems)
+		}
+	})
 }
 
 // goingEventType is the shape of an event type (model.Event.Type): a noun and a verb, each lower

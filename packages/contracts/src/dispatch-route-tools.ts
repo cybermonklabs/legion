@@ -4,6 +4,7 @@ import {
   ISSUE_TITLE_MAX,
   KNOWN_SESSIONS_MAX,
   MAX_BROADCAST_RECIPIENTS,
+  MAX_ISSUE_PAGE_LIMIT,
   REFERENCE_TARGETS_MAX,
 } from "./dispatch-api-constants";
 import {
@@ -484,6 +485,274 @@ export const dispatchRouteToolSpecs = [
     arguments: () => ({}),
     strict: true,
     routes: get("/api/v2/openapi"),
+  },
+  {
+    name: "dispatch_list_document_versions",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the versions of {document}",
+      past: "Listed the versions of {document}",
+      count: "version",
+    },
+    example: { document: "0190c7d2-1111-7222-8333-444444444444" },
+    description:
+      "Page an artifact's stored versions without their Markdown. File and picture versions include the version token a replacement upload uses. The answer is {items, total, limit, offset}.",
+    arguments: (z) => ({
+      document: z.string().describe(DOCUMENT_ID),
+      sort: z
+        .enum(["number", "-number"])
+        .describe("Version number ascending (the default) or descending.")
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Versions per page; 50 when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Versions to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v2/artifacts/{id}/versions", {
+      params: { id: "document" },
+      query: ["sort", "limit", "offset"],
+    }),
+  },
+  {
+    name: "dispatch_read_comment_body",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the body of the comment {comment}",
+      past: "Read the body of the comment {comment}",
+    },
+    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
+    description: `Read a comment's body and its block index in one snapshot: id, body, indexed and blocks with ids, UTF-16 offsets and text. Deleted comments answer an empty body. ${AS_DATA}`,
+    arguments: (z) => ({ comment: z.string().describe(COMMENT_ID) }),
+    strict: true,
+    routes: get("/api/v2/comments/{id}/body", { params: { id: "comment" } }),
+  },
+  {
+    name: "dispatch_read_role_holder_sessions",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading every Legion role-holder session of {issue}",
+      past: "Read every Legion role-holder session of {issue}",
+    },
+    example: { issue: "DSP-1" },
+    description:
+      "Read every session the Legion daemon published as holding a role of an issue, including multiple sessions of one role. Each entry includes role, session, claim, works_step and recorded_at, ordered by role then session. Unlike the one-session-per-role fold, no holder is folded away.",
+    arguments: (z) => ({ issue: z.string().describe(ISSUE_KEY) }),
+    strict: true,
+    routes: get("/api/v2/issues/{key}/role-holder-session-set", { params: { key: "issue" } }),
+  },
+  {
+    name: "dispatch_list_issue_steps",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the workflow step runs of {issue}",
+      past: "Listed the workflow step runs of {issue}",
+      count: "run",
+    },
+    example: { issue: "DSP-1" },
+    description:
+      "Page the workflow step runs the Legion daemon recorded for an issue, task by task: the newest plan's tasks first, then other tasks with runs, each task's runs in execution order. Closed issues are readable too. The answer is {items, total, limit, offset}.",
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_KEY),
+      limit: z
+        .number({ int: true, min: 1, max: 200 })
+        .describe("Runs per page; 50 when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Runs to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v2/issues/{key}/steps", {
+      params: { key: "issue" },
+      query: ["limit", "offset"],
+    }),
+  },
+  {
+    name: "dispatch_read_legion_admission_blocks",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading Legion's recorded admission blocks",
+      past: "Read Legion's recorded admission blocks",
+    },
+    example: {},
+    description: `Read every project with a Legion daemon setting, by project key, with its newest stored admission block and observation time, both null where none is stored. A project-scoped credential is refused 403 PROJECT_SCOPE. This reads Dispatch's records and calls no daemon. ${AS_DATA}`,
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v2/legion/admission-blocks"),
+  },
+  {
+    name: "dispatch_list_lens_kinds",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the kinds of reasoning lens",
+      past: "Listed the kinds of reasoning lens",
+      count: "kind",
+    },
+    example: {},
+    description: `Read the lens catalogue from the store: each kind's id, ref, words and sources. With no limit it reads the whole catalogue; limit and offset select a page. The answer is {items, total, limit, offset}. ${AS_DATA}`,
+    arguments: (z) => ({
+      limit: z
+        .number({ int: true, min: 1 })
+        .describe("Kinds per page; all kinds when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Kinds to skip.").optional(),
+    }),
+    narrows: { limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v2/lens-kinds", { query: ["limit", "offset"] }),
+  },
+  {
+    name: "dispatch_list_project_issues",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing the issues of {project}",
+      past: "Listed the issues of {project}",
+      count: "issue",
+    },
+    example: { project: "DSP" },
+    description: `Page one project's issues through its own collection, in lifecycle and board order, with their progress, open-ask counts and route state. A missing project is 404 PROJECT_NOT_FOUND. pinned needs the person scope. The answer is {items, total, limit, offset}. ${AS_DATA}`,
+    arguments: (z) => ({
+      project: z.string().describe(PROJECT_KEY),
+      status: z.array(z.string()).describe("Keep any of these lifecycle statuses.").optional(),
+      parent: z.string().describe("Keep the direct children of this issue key.").optional(),
+      label: z.array(z.string()).describe("Keep issues with any of these labels.").optional(),
+      priority: z
+        .array(z.enum(["0", "1", "2", "3", "none"]))
+        .describe("Keep any of these resolved priorities; none keeps no resolved priority.")
+        .optional(),
+      advances: z
+        .array(z.string())
+        .describe("Keep issues advancing any of these priorities.")
+        .optional(),
+      own: z
+        .boolean()
+        .describe("With advances, keep only priorities the issue itself carries.")
+        .optional(),
+      route_status: z
+        .enum(["live", "holder_unresponsive", "no_holder", "unknown"])
+        .describe("Keep open issues whose route has this state.")
+        .optional(),
+      open: z.boolean().describe("Keep open issues.").optional(),
+      moved: z
+        .boolean()
+        .describe("Include moved_at and moved_by for backlog and icebox issues.")
+        .optional(),
+      pinned: z
+        .boolean()
+        .describe("Keep issues the caller pinned; needs the person scope.")
+        .optional(),
+      updated_from: z.string().describe(`Include updates from this instant. ${RFC3339}`).optional(),
+      updated_to: z
+        .string()
+        .describe(`Exclude updates at or after this instant. ${RFC3339}`)
+        .optional(),
+      closed_from: z.string().describe(`Include closes from this instant. ${RFC3339}`).optional(),
+      closed_to: z
+        .string()
+        .describe(`Exclude closes at or after this instant. ${RFC3339}`)
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: MAX_ISSUE_PAGE_LIMIT })
+        .describe("Issues per page; 50 when omitted.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Issues to skip.").optional(),
+    }),
+    narrows: {
+      status: "filter",
+      parent: "filter",
+      label: "filter",
+      priority: "filter",
+      advances: "filter",
+      route_status: "filter",
+      updated_from: "filter",
+      updated_to: "filter",
+      closed_from: "filter",
+      closed_to: "filter",
+      limit: "page",
+      offset: "page",
+    },
+    strict: true,
+    routes: get("/api/v2/projects/{key}/issues", {
+      params: { key: "project" },
+      query: [
+        "status",
+        "parent",
+        "label",
+        "priority",
+        "advances",
+        "own",
+        "route_status",
+        "open",
+        "moved",
+        "pinned",
+        "updated_from",
+        "updated_to",
+        "closed_from",
+        "closed_to",
+        "limit",
+        "offset",
+      ],
+    }),
+  },
+  {
+    name: "dispatch_read_forward_merge",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the forward-merge proof of {owner}/{repo}",
+      past: "Read the forward-merge proof of {owner}/{repo}",
+    },
+    example: {
+      owner: "acme",
+      repo: "infra",
+      base: "main",
+      from: "1111111111111111111111111111111111111111",
+      to: "2222222222222222222222222222222222222222",
+    },
+    description:
+      "Read whether the change from one commit to another consists only of forward merges against a base branch, including the complete conflicting-merge inventory. Dispatch resolves the base through its GitHub App and asks the conflict worker once. read=false with reason means the read failed, not a negative proof. This changes no approval or workflow state.",
+    arguments: (z) => ({
+      owner: z.string().describe(REPOSITORY_OWNER),
+      repo: z.string().describe(REPOSITORY_NAME),
+      base: z.string().describe("The base branch, resolved once for this read."),
+      from: z.string().describe("The approved starting commit, a full lowercase 40-hex SHA."),
+      to: z.string().describe("The new ending commit, a full lowercase 40-hex SHA."),
+    }),
+    strict: true,
+    routes: get("/api/v2/repositories/{owner}/{repo}/forward-merge", {
+      params: { owner: "owner", repo: "repo" },
+      query: ["base", "from", "to"],
+    }),
+  },
+  {
+    name: "dispatch_read_source_map",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the dashboard source map {chunk}",
+      past: "Read the dashboard source map {chunk}",
+    },
+    example: { chunk: "index-example.js.map" },
+    description:
+      "Read the stored JSON source map of a published dashboard chunk, including its repository-relative source paths but no source text. The chunk is its .js file name with .map added. A missing map is 404 SOURCE_MAP_NOT_FOUND and a busy reader is 503 SOURCE_MAPS_BUSY. This reads the published build record, not a local file.",
+    arguments: (z) => ({
+      chunk: z
+        .string()
+        .describe(
+          "The chunk's map file name, such as index-example.js.map; letters, digits, dots, underscores and hyphens, ending .js.map."
+        ),
+    }),
+    strict: true,
+    routes: get("/api/v2/source-maps/{file}", { params: { file: "chunk" } }),
   },
   {
     name: "dispatch_read_delivery_rank",
