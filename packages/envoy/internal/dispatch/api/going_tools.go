@@ -10,12 +10,10 @@ package api
 // TestEveryPersonRouteHasATool holds the three to the route table: every route a person's
 // credential passes is a row of a tool or an excluded route.
 //
-// The bar's reach is the /api/v1 table: every row a tool names here or binds in its spec is a
-// /api/v1 route, and the catalogue a run performs is built at /api/v1 (server.going). Every
-// /api/v2 route - a row's /api/v2 mount, a test hook's /api/v2/_test path, GET /api/v2 - is
-// outside it by that one rule, and goingExcludedRoutes names none: GET /api/v2/going-actions
-// serves the /api/v2 catalogue (goingToolRoutesV2) to clients, which move to /api/v2, and the bar
-// calls none of its rows.
+// The write catalogue a run performs stays at /api/v1 (server.going). Reads use the version
+// their tool names, including /api/v2-only reads. The route inventory follows the route table's
+// successors for equivalent mounts, so an existing /api/v1 tool covers its /api/v2 successor,
+// while a distinct /api/v2 route needs its own tool or an explicit exclusion.
 //
 // A tool whose spec binds its routes (contracts.DispatchTool.Routes) names no rows here: its rows
 // are its bindings, each translated by goingTranslateBound, so the binding is written once, in the
@@ -1142,6 +1140,11 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_deploys": {Routes: []goingToolRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/deploys", Path: map[string]string{}},
 	}},
+	// The CLI's json flag selects its renderer, not the route's query. The bar always reads the
+	// unchanged wire answer (goingTranslateMergeBotShadow).
+	"dispatch_merge_bot_shadow": {Routes: []goingToolRoute{
+		{Method: http.MethodGet, Pattern: "/api/v2/merge-bot/shadow", Path: map[string]string{}, Translate: goingTranslateMergeBotShadow},
+	}},
 	// A search's words are the route's q (goingTranslateSearch).
 	"dispatch_search": {Routes: []goingToolRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/search", Path: map[string]string{}, Translate: goingTranslateSearch},
@@ -1199,6 +1202,8 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_check_result":                      {},
 	"dispatch_check_app_installation":            {},
 	"dispatch_read_merge_window_tail":            {},
+	"dispatch_read_merge_bot_groups":             {},
+	"dispatch_read_openapi":                      {},
 	"dispatch_read_delivery_rank":                {},
 	"dispatch_list_architecture_sources":         {},
 	"dispatch_list_project_architecture_sources": {},

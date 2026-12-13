@@ -16,5 +16,4 @@ var UnofferedTools = map[string]string{
 	"dispatch_architecture_source": "names, lists or removes a project's architecture sources by an action; the command bar uses the tool for each route instead",
 	"dispatch_delivery_rank":       "reads a project's delivery rank with the route's whole body as one argument; the command bar uses dispatch_read_delivery_rank, the tool for that route, instead",
 	"dispatch_followers":           "prints a comment thread's followers or an issue's subscribers in lines the dispatch command writes from its own reads; the command bar uses dispatch_list_comment_followers and dispatch_list_issue_subscribers, the tools for those routes, instead",
-	"dispatch_merge_bot_shadow":    "reads GET /api/v2/merge-bot/shadow. The command bar calls only /api/v1 routes",
 }

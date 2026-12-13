@@ -533,6 +533,62 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  test("an explicitly empty issue query filter stays distinct from an omitted filter", () => {
+    const from = "2026-12-01T00:00:00Z";
+    const to = "2026-12-02T00:00:00Z";
+    const argv = ["read-legion-observations", "--project", "DSP", "--from", from, "--to", to];
+    const emptyFile = {
+      readText: (path: string): string => {
+        if (path === "empty.txt") return "";
+        throw new Error(`unexpected read ${path}`);
+      },
+    };
+    for (const [flags, filters] of [
+      [[], {}],
+      [["--issue", ""], { issue: "" }],
+      [["--issue="], { issue: "" }],
+      [["--issue-file", "empty.txt"], { issue: "" }],
+      [["--field", ""], { field: "" }],
+      [["--field="], { field: "" }],
+      [["--field-file", "empty.txt"], { field: "" }],
+      [["--issue", "", "--field", ""], { issue: "", field: "" }],
+    ] as const) {
+      expect(parseCommand([...argv, ...flags], emptyFile)).toEqual({
+        kind: "call",
+        tool: "dispatch_read_legion_observations",
+        args: { project: "DSP", from, to, ...filters },
+        dryRun: false,
+      });
+    }
+  });
+
+  test("an empty issue query filter does not relax path or other identifier refusals", () => {
+    const unset = (flag: string, noun: string) =>
+      `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
+    for (const [argv, problem] of [
+      [["read-issue-legion", "--issue", ""], unset("--issue", "issue")],
+      [["read-legion-observations", "--project", "", "--issue", ""], unset("--project", "project")],
+      [["count-related-checks", "--project", ""], unset("--project", "project")],
+      [
+        ["read-message-blocks", "--message", "message-one", "--session", ""],
+        unset("--session", "session"),
+      ],
+      [
+        ["read-legion-observations", "--project", "DSP", "--issue", " "],
+        "--issue is only white space, so the call names no issue",
+      ],
+      [
+        ["read-legion-observations", "--project", "DSP", "--issue", ".."],
+        '--issue is "..", only dots and slashes, so the call names no issue',
+      ],
+    ] as const) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+        kind: "refused",
+        problems: [problem],
+      });
+    }
+  });
+
   // The same holds for every other value that names what a call is about or narrows what a read
   // answers: an empty commit records a result at no commit, an empty `--at` pins the read to no
   // commit and an issue list's empty `--parent` lists every issue of the project, each with no

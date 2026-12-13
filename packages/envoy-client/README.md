@@ -1687,7 +1687,10 @@ about or narrows a read, before any request, and of each item of such a flag's l
 (`dispatch priorities --project`). These flags are `--issue`, `--project`, `--artifact`, `--check`,
 `--commit`, `--at`, `--retract`, `--comment`, `--session` of `dispatch send-to-agent`, and
 `--parent` of `dispatch issues` and `dispatch issue` (`IDENTIFIER_FIELDS` in
-`dispatch-command.ts`). An empty variable gives such a value. The command reads the value trimmed
+`dispatch-command.ts`), except an explicitly empty `--issue` that a bound route marks as a query
+filter: `dispatch read-legion-observations --issue ''` keeps only the project's own fields.
+Leaving `--issue` out keeps every issue; an explicitly empty `--field ''` matches only the empty
+field. An empty variable gives such a value. The command reads the value trimmed
 by Go's white space, the set Dispatch trims a value by (`goBlankPattern`,
 `@legion/contracts/go-blank`), so a value of only white space is refused too, U+0085 among it.
 For a flag whose value goes into a URL path in some command,

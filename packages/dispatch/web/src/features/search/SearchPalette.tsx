@@ -1,4 +1,7 @@
-import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
+import {
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
+} from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -470,6 +473,7 @@ function ResultOption({
             surface="search-result"
             trail={snippet.cut.end ? "…" : undefined}
             tree={snippet.tree}
+            wholeText
           />
         ) : (
           <DeletedBody className="min-w-0 flex-1 text-sm" deleted={deleted} />
@@ -554,6 +558,7 @@ function BestOption({
         source={record}
         surface="search-result"
         tree={titleTree}
+        wholeText
       />
     );
   }
@@ -592,6 +597,7 @@ function BestOption({
                   surface="search-result"
                   trail={snippet.cut.end ? "…" : undefined}
                   tree={snippet.tree}
+                  wholeText
                 />
               ) : (
                 <DeletedBody className="min-w-0 flex-1 text-xs" deleted={deleted} />
@@ -2147,18 +2153,24 @@ function PaletteDialog({
                   />
                 </div>
               ) : null}
-              {/* A meaning search that timed out is a fact of these hits, not of how the
-                  deployment is set up (design v3, rule 8): a hit that uses other words may be
-                  missing, so the bar says so under them. A search that ran on words alone because
-                  meaning search is not running says nothing. */}
-              {search.data?.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? (
+              {/* A meaning timeout or an index still being built can leave a hit missing, so
+                  the bar says so under the hits. A search that ran on words alone because
+                  meaning search is not running says nothing (design v3, rule 8). */}
+              {search.data?.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ||
+              search.data?.degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
                 <p
                   className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
                   data-testid="search-degraded"
                   role="status"
                 >
-                  Searching words only: meaning search timed out, so a hit that uses other words may
-                  be missing.
+                  {search.data.degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+                    "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+                  ) : (
+                    <>
+                      Searching words only: meaning search timed out, so a hit that uses other words
+                      may be missing.
+                    </>
+                  )}
                 </p>
               ) : null}
               {/* The foot: the keys of the highlighted row alone (design v3, state 1), quieter

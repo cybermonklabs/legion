@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { boundRoute } from "../dispatch-commands/route-tools";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 
@@ -104,6 +105,43 @@ test("a bound read sends its query arguments, a list as one parameter per item, 
   expect(sent[0]?.search.has("project")).toBe(false);
   expect(sent[0]?.body).toBeUndefined();
   expect(result.text).toBe(JSON.stringify(answer));
+});
+
+test("a bound read preserves omitted and explicitly empty issue and field query filters", async () => {
+  const from = "2026-12-01T00:00:00Z";
+  const to = "2026-12-02T00:00:00Z";
+  for (const filters of [
+    {},
+    { issue: "" },
+    { field: "" },
+    { issue: "", field: "" },
+    { issue: "DSP-1", field: "phase" },
+  ]) {
+    const { sent, fetchImpl } = recording({ items: [], total: 0, limit: 1000, offset: 0 });
+    await run(
+      "dispatch_read_legion_observations",
+      { project: "DSP", from, to, ...filters },
+      fetchImpl
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.method).toBe("GET");
+    expect(sent[0]?.pathname).toBe("/api/v1/projects/DSP/legion/observations");
+    expect(sent[0]?.search.get("from")).toBe(from);
+    expect(sent[0]?.search.get("to")).toBe(to);
+    expect(sent[0]?.search.get("issue")).toBe(filters.issue ?? null);
+    expect(sent[0]?.search.get("field")).toBe(filters.field ?? null);
+    expect(sent[0]?.search.has("project")).toBe(false);
+    expect(sent[0]?.body).toBeUndefined();
+  }
+});
+
+test("a bound route never fills a path placeholder with an explicitly empty identifier", () => {
+  const routes = [
+    { method: "GET", path: "/api/v1/issues/{key}/legion", params: { key: "issue" } },
+  ] as const;
+  expect(boundRoute(routes, {})).toBeUndefined();
+  expect(boundRoute(routes, { issue: "" })).toBeUndefined();
+  expect(boundRoute(routes, { issue: "DSP-1" })).toBe(routes[0]);
 });
 
 test("a bound spec with several routes takes the first its arguments fill", async () => {

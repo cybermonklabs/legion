@@ -1912,6 +1912,15 @@ func goingTranslateDeploy(_ context.Context, _ goingReader, call goingCallInput)
 	return goingCall{path: call.path, body: goingPick(call.arguments, "repo", "program", "commit", "deployed_at", "url")}, nil
 }
 
+// goingTranslateMergeBotShadow sends the repository and day the report reads. json selects the
+// hand-written CLI's text or JSON renderer; neither value changes the bar's raw wire answer.
+func goingTranslateMergeBotShadow(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
+	return goingCall{path: call.path, query: url.Values{
+		"repo": {goingText(call.arguments, "repo")},
+		"day":  {goingText(call.arguments, "day")},
+	}}, nil
+}
+
 // goingTranslateUpload uploads the call's own content as a document of the issue or the project,
 // as the JSON form of the route takes it (goingUnsendable refused a call naming a file to read it
 // from, or no content, before the translation). `force` is no field of the route's: every upload

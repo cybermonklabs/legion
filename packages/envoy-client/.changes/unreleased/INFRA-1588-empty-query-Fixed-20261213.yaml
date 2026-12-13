@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Preserve explicitly empty query filters on route-backed Dispatch reads while still refusing empty path identifiers.
+time: 2026-12-13T01:08:38Z
+custom:
+    Issue: INFRA-1588

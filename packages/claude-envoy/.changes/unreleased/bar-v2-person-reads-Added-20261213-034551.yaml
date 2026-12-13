@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Codex's Dispatch tool allows read-merge-bot-groups and read-openapi as ordinary
+  session commands, using their shared route-backed implementations.
+time: 2026-12-13T03:45:51Z
+custom:
+  Issue: bar-v2-person-reads

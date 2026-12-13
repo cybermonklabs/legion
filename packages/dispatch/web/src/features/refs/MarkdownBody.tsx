@@ -340,6 +340,12 @@ interface MarkdownBodyProps {
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
   variant?: "block" | "inline";
+  /** Whether the text this body's references are read from (`referenceText`) is a whole stored
+   *  text read from its start (`TextExtent.wholeText`) - a record's own body or field, a draft, a
+   *  live turn - read past the one byte order mark it may start with, as the server reads it and
+   *  as the parse that draws it drops it. Left out for a piece of a text - an excerpt, a quoted
+   *  block, a heading cut from a decision - in which a leading U+FEFF is its first character. */
+  wholeText?: boolean;
 }
 
 /**
@@ -380,7 +386,7 @@ interface MarkdownBodyProps {
  * record this text is in `source`, and the server says which document its `#id`s resolve
  * against; text that is no record's passes nothing and gets no `#id` links, which is right.
  * The text those references are read from is `markdown`, unless the caller names another in
- * `referenceText`.
+ * `referenceText`; a caller whose text is a whole stored text says so (`wholeText`).
  *
  * With `chips`, as the command bar draws an answer (design v3, state 4), each link to an issue
  * draws as the issue's chip (`ItemChip`): its key, a dot in its status's colour and its title. An
@@ -435,6 +441,7 @@ function PaintedBody({
   source,
   tree,
   variant = "block",
+  wholeText = false,
 }: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
   // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
@@ -453,7 +460,7 @@ function PaintedBody({
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
   const drawChips = chips && hostLinksReferences(host);
-  const references = useTextReferences(referenceText, source, knownIssueKeys);
+  const references = useTextReferences(referenceText, source, { wholeText }, knownIssueKeys);
   // A body drawn with `chips` takes the links to issues from the link pass's anchors, and from the
   // time links whose words are an issue's key (`timeLinkAnchors`), and draws the first one of each
   // issue as its chip itself, the time on its hover where it sits in a time link; a later link to

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The command bar reads the merge bot's existing v2 shadow and groups reports as the
+  run's caller, preserving their wire answers, project visibility and grant checks.
+  Route coverage follows equivalent version mounts and refuses an uncovered v2-only
+  person route instead of excluding every v2 route.
+time: 2026-12-13T03:45:51Z
+custom:
+  Issue: bar-v2-person-reads

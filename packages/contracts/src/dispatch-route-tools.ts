@@ -453,6 +453,39 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
+    name: "dispatch_read_merge_bot_groups",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the merge bot's groups for {repo} on {day}",
+      past: "Read the merge bot's groups for {repo} on {day}",
+    },
+    example: { repo: "acme/infra", day: "2026-12-07" },
+    description:
+      "Read the groups the merge bot recorded for a repository on a UTC day, oldest first, with their ordered members, delivery ranks, fixed maximum size and omitted pull requests. Private issue details are shown only where the caller may see the issue's project. This reads stored records and makes no GitHub request.",
+    arguments: (z) => ({
+      repo: z.string().describe("The repository, owner/name, such as acme/infra."),
+      day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
+    }),
+    strict: true,
+    routes: get("/api/v2/merge-bot/groups", { query: ["repo", "day"] }),
+  },
+  {
+    name: "dispatch_read_openapi",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading Dispatch's OpenAPI document",
+      past: "Read Dispatch's OpenAPI document",
+    },
+    example: {},
+    description:
+      "Read the OpenAPI 3.1 document of the server's mounted /api/v2 routes, including each route's arguments, response shape and refusals. This public read changes nothing.",
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v2/openapi"),
+  },
+  {
     name: "dispatch_read_delivery_rank",
     label: {
       kind: "read",
