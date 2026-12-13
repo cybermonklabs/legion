@@ -1,0 +1,12 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t15-2-b989b68ed317
+Idempotency-Replayed: ?1
+Link: </api/v2/issues/CAPA-1/results>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:00 GMT
+Content-Length: 132
+

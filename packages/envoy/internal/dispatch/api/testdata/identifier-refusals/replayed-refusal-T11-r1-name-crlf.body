@@ -1,0 +1,1 @@
+{"code":"ARTIFACT_ROLE_NAME","error":"\"Plan\\r\\n.md\" names the issue's plan document (plan-md), which holds Markdown: upload it as text/markdown (save it as plan.md and send it with dispatch artifact --name plan.md --path plan.md: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name"}
