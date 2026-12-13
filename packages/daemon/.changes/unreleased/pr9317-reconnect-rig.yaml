@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  Add a live reconnect proof for listener and NATS outages, stopped and hung
+  heartbeats, and an unanswered credential renewal, with idle and waiting
+  sessions. Reserve restart ports for the run and retain the fault, delivery,
+  liveness and clean-stop observations. Match controller smoke cards to their
+  authenticated outbox key while retaining the listener's original wire ID.
+time: 2026-12-13T00:52:14Z
+custom:
+    Issue: pr9317
