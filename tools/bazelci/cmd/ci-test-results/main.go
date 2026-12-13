@@ -97,7 +97,7 @@ func command(ctx context.Context, args []string) (int, error) {
 		if args[0] == "replay-call" {
 			return replay(args[1], args[2:]), nil
 		}
-		return record(args[1], args[2:]), nil
+		return record(ctx, args[1], args[2:]), nil
 	case "train-lines":
 		return trainLinesCommand(ctx, args[1:])
 	case "reading-report":

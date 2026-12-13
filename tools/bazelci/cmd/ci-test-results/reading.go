@@ -797,6 +797,44 @@ type readingRun struct {
 	status         int
 }
 
+// readingStopGrace is how long a stopped reading's process group has between its SIGTERM and its
+// SIGKILL. It outlasts legion gh's own stop, which gives each helper it runs in a group of its own
+// about a second of grace and a second of wait, so a gh call ends those helpers before it is killed.
+const readingStopGrace = 30 * time.Second
+
+// stopGroup stops the process group that leader leads: SIGTERM, readingStopGrace for the group to
+// be gone, then SIGKILL to what is left and the same wait again. exec's Wait returns only once
+// this returns, so a call of the reading does not outlive runScript into a deleted working
+// directory or, while recording, append to the session after the reading has returned. A SIGTERM
+// that finds no group answers os.ErrProcessDone, exec's answer for a process that had already
+// finished. Any other SIGTERM error is returned, and the SIGKILL still follows the grace.
+func stopGroup(leader int) error {
+	group := -leader
+	err := syscall.Kill(group, syscall.SIGTERM)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	if !groupGone(group, readingStopGrace) {
+		_ = syscall.Kill(group, syscall.SIGKILL)
+		groupGone(group, readingStopGrace)
+	}
+	return err
+}
+
+// groupGone asks, until wait is over, whether the process group has no member left: signal 0
+// sends nothing and answers ESRCH then. A member that has ended but that its parent has not
+// reaped still answers, and it runs no more code.
+func groupGone(group int, wait time.Duration) bool {
+	for deadline := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
+		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+	}
+}
+
 // runScript runs a reader's bytes once over the window in dir, with its own cache, the shims
 // first on its PATH, and the train lines seeded at the Dispatch path its source names. It returns
 // the environment the run had, which the window's merges read with too.
@@ -831,9 +869,11 @@ func runScript(ctx context.Context, dir, cache string, script []byte, arguments 
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &stdout, &stderr
-	// At the time limit the reading gets SIGTERM; the cache files it leaves half written are
-	// scrubbed before the cache is kept.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// The reading leads a process group of its own, so its stop reaches every gh call it started.
+	// Each reader writes a cache file under a temporary name and renames it into place, so a stop
+	// leaves no cache file half written, at most a stray temporary file.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return stopGroup(cmd.Process.Pid) }
 	cmd.WaitDelay = 30 * time.Second
 	run := readingRun{}
 	var exit *exec.ExitError
@@ -1003,8 +1043,9 @@ func nextOccurrence(dir, key string) (int, error) {
 }
 
 // record runs one call of a reading with the real tool and appends the call and its answer to
-// the recorded session, from which a diagnose replays it.
-func record(tool string, argv []string) int {
+// the recorded session, from which a diagnose replays it. ctx ends on the reading's stop, whose
+// SIGTERM main's signal handler takes.
+func record(ctx context.Context, tool string, argv []string) int {
 	session, state := os.Getenv("CI_READING_RECORDING"), os.Getenv("CI_READING_RECORD_STATE")
 	real := os.Getenv("CI_READING_REAL_" + strings.ToUpper(tool))
 	if session == "" || state == "" || real == "" {
@@ -1016,7 +1057,10 @@ func record(tool string, argv []string) int {
 		return 1
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(real, argv...)
+	cmd := exec.CommandContext(ctx, real, argv...)
+	// SIGTERM rather than exec's SIGKILL, so legion gh stops the helpers it runs in groups of
+	// their own before it ends.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &stdout, &stderr
 	cmd.Env = append(os.Environ(), "PATH="+os.Getenv("CI_READING_REAL_PATH"))
 	exit := 0
@@ -1027,6 +1071,12 @@ func record(tool string, argv []string) int {
 		exit = exitErr.ExitCode()
 	default:
 		fmt.Fprintln(os.Stderr, "record:", err)
+		return 1
+	}
+	// A call the reading's stop interrupted answers with the stop, not with GitHub: it is not
+	// recorded, so the resumed recording asks it again.
+	if ctx.Err() != nil {
+		fmt.Fprintln(os.Stderr, "record: the reading stopped; this call is not recorded")
 		return 1
 	}
 	// A call the pod's own hourly REST budget refused is the pod's, not GitHub's answer: it is not

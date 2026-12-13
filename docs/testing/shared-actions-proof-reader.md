@@ -104,7 +104,8 @@ In the issue pod:
   It first requires the recorded hash of that version, and that both parts of the transform, with this deployment's projects from the capture `projects` (`dispatch api --path /api/v1/projects`), give the embedded copy byte for byte.
   It reads no Dispatch itself: for version 23 without train lines, the capture `train-comments`, the train issue's full Dispatch read, is seeded where the Dispatch version keeps that read.
   It records every gh call under a frozen clock into `--session`, gzipped, and writes `keys.json`, each marker with the citation it stands for and each `ACME-<n>` with its key.
-  With `--cache-dir` it keeps the cache there: a recording that stops resumes into the same cache and session, with the clock it froze first; a call the pod's own hourly REST budget refused is not recorded.
+  With `--cache-dir` it keeps the cache there: a recording that stops resumes into the same cache and session, with the clock it froze first.
+  A call the pod's own hourly REST budget refused is not recorded, and neither is a call that a reading's stop interrupted: the stop ends the reader's whole process group before the command returns, so a resumed recording asks each such call again.
 
 - `diagnose` replays that session with the embedded copy.
   Given `original` and `keys` as captures too, it also replays the Dispatch version and requires the same exit and the same report once the copy's markers and keys are mapped back; `reading.json` names the result as `differential`.

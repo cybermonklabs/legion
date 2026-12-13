@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -666,5 +668,237 @@ func TestReadingOptionsRefuseWhatTheProfileDoesNotTake(t *testing.T) {
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s %s %+v: %v, want %q", c.mode, c.profile, c.o, err, c.want)
 		}
+	}
+}
+
+// processLive says whether pid names a process that has not exited; a zombie has.
+func processLive(t *testing.T, pid int) bool {
+	t.Helper()
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+}
+
+func TestStoppedReadingLeavesNoCallRunning(t *testing.T) {
+	// Not parallel: t.Setenv puts the reader stand-in first on PATH.
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const clock = "2026-12-13T07:00:00Z"
+	session := filepath.Join(root, "session.jsonl")
+	recorded := `{"tool":"clock","now":"` + clock + `","occurrence":0,"exit":0}` + "\n" + `{"tool":"gh","argv":["api","rate_limit"],"occurrence":0,"exit":0}` + "\n"
+	if err := os.WriteFile(session, []byte(recorded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready, release, hold, done := filepath.Join(root, "ready"), filepath.Join(root, "release"), filepath.Join(root, "hold"), filepath.Join(root, "done")
+	for _, fifo := range []string{ready, release, hold, done} {
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pidFile := filepath.Join(root, "call.pid")
+	// The stand-in reader starts one gh call, then waits on a FIFO nothing writes until it is
+	// stopped. The call holds its release FIFO open, says it is ready, and once released appends a
+	// line to the session, what a call of a stopped recording writes after the reading returned,
+	// and says it did.
+	call := `#!/bin/sh
+printf %s "$$" > "$CALL_PID"
+exec 3<>"$CALL_RELEASE"
+printf ready > "$CALL_READY"
+read line <&3
+printf 'late\n' >> "$CALL_SESSION"
+printf done > "$CALL_DONE"
+`
+	python := `#!/bin/sh
+"$CALL" </dev/null >/dev/null 2>&1 &
+exec cat "$READER_HOLD"
+`
+	callPath := filepath.Join(root, "call")
+	for name, source := range map[string]string{callPath: call, filepath.Join(bin, "python3"): python} {
+		if err := testexec.WriteFile(name, []byte(source), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	env := append(os.Environ(), "CALL="+callPath, "CALL_PID="+pidFile, "CALL_RELEASE="+release, "CALL_READY="+ready,
+		"CALL_SESSION="+session, "CALL_DONE="+done, "READER_HOLD="+hold)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	returned := make(chan error, 1)
+	go func() {
+		_, _, err := runScript(ctx, filepath.Join(root, "reading"), filepath.Join(root, "cache"), []byte("# stand-in\n"), nil, nil, env, nil)
+		returned <- err
+	}()
+	isReady := make(chan error, 1)
+	go func() {
+		_, err := os.ReadFile(ready)
+		isReady <- err
+	}()
+	select {
+	case err := <-isReady:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-returned:
+		t.Fatalf("the reading returned before its call was ready: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stand-in call never said it was ready")
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if processLive(t, pid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+
+	cancel() // the reading's stop, as its time limit or the command's signal ends it
+	select {
+	case <-returned:
+	// The stop's own bound: the grace before its SIGKILL and the wait after it.
+	case <-time.After(2*readingStopGrace + 10*time.Second):
+		t.Fatal("the stopped reading did not return")
+	}
+	if processLive(t, pid) {
+		t.Errorf("gh call %d still runs after the stopped reading returned", pid)
+	}
+	switch f, err := os.OpenFile(release, os.O_WRONLY|syscall.O_NONBLOCK, 0); {
+	case errors.Is(err, syscall.ENXIO):
+		// No process holds the call's release open: nothing of the reading is left to write.
+	case err != nil:
+		t.Fatal(err)
+	default:
+		_, err := f.WriteString("go\n")
+		f.Close()
+		if err == nil {
+			appended := make(chan error, 1)
+			go func() {
+				_, err := os.ReadFile(done)
+				appended <- err
+			}()
+			select {
+			case err = <-appended:
+			case <-time.After(10 * time.Second):
+				err = errors.New("the released call never said it appended")
+			}
+		}
+		t.Errorf("a call of the stopped reading was still waiting after it returned, and was released to write to its session (%v)", err)
+	}
+	if got, err := sessionClock(session); err != nil || got != clock {
+		t.Errorf("the stopped recording's clock is %q, %v; want %s", got, err, clock)
+	}
+	if _, _, err := indexSession(session, filepath.Join(root, "index")); err != nil {
+		t.Errorf("the stopped recording no longer resumes: %v", err)
+	}
+}
+
+func TestRecordLeavesOutACallTheStopInterrupted(t *testing.T) {
+	// Not parallel: t.Setenv names the recording the call writes to.
+	root := t.TempDir()
+	session, state := filepath.Join(root, "session.jsonl"), filepath.Join(root, "state")
+	const recorded = `{"tool":"clock","now":"2026-12-13T07:00:00Z","occurrence":0,"exit":0}` + "\n"
+	if err := os.WriteFile(session, []byte(recorded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready, hold := filepath.Join(root, "ready"), filepath.Join(root, "hold")
+	for _, fifo := range []string{ready, hold} {
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pidFile, gh := filepath.Join(root, "gh.pid"), filepath.Join(root, "gh")
+	// The real gh stand-in waits on a FIFO nothing writes until a SIGTERM, then ends with 143, as
+	// legion gh does once it has stopped what it started.
+	stand := `#!/bin/sh
+trap 'kill $!; exit 143' TERM
+printf %s "$$" > "$GH_PID"
+cat "$GH_HOLD" >/dev/null 2>&1 &
+printf ready > "$GH_READY"
+wait $!
+`
+	if err := testexec.WriteFile(gh, []byte(stand), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CI_READING_RECORDING", session)
+	t.Setenv("CI_READING_RECORD_STATE", state)
+	t.Setenv("CI_READING_REAL_GH", gh)
+	t.Setenv("CI_READING_REAL_PATH", os.Getenv("PATH"))
+	t.Setenv("GH_PID", pidFile)
+	t.Setenv("GH_HOLD", hold)
+	t.Setenv("GH_READY", ready)
+	argv := []string{"api", "rate_limit"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type answer struct {
+		status int
+		err    error
+	}
+	returned := make(chan answer, 1)
+	go func() {
+		status, err := command(ctx, append([]string{"record-call", "gh"}, argv...))
+		returned <- answer{status, err}
+	}()
+	isReady := make(chan error, 1)
+	go func() {
+		_, err := os.ReadFile(ready)
+		isReady <- err
+	}()
+	select {
+	case err := <-isReady:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case a := <-returned:
+		t.Fatalf("record-call returned %d, %v before its gh call was ready", a.status, a.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the gh stand-in never said it was ready")
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if processLive(t, pid) {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+	})
+
+	// The reading's stop: its group's SIGTERM ends record-call's context (main's signal handler)
+	// and reaches the gh call too.
+	cancel()
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		t.Fatal(err)
+	}
+	select {
+	case a := <-returned:
+		if a.status == 0 || a.err != nil {
+			t.Errorf("record-call answered %d, %v; want a nonzero status", a.status, a.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("record-call did not end after the stop")
+	}
+	if content, err := os.ReadFile(session); err != nil || string(content) != recorded {
+		t.Errorf("the session after the interrupted call is %q, %v; want it unchanged", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, callKey("gh", argv)+".next")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the interrupted call took an occurrence: %v", err)
 	}
 }
