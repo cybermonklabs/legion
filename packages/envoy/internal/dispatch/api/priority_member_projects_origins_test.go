@@ -24,9 +24,10 @@ func seedPriorityProjectsOrigins(t *testing.T, w priorityProjectsWorld) priority
 		if parent != "" {
 			body["parent"] = parent
 		}
-		key := createdIssue(t, "file a parked origin", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", body)).Key
+		created := createdIssue(t, "file a parked origin", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", body))
+		key := created.Key
 		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+key,
-			map[string]any{"status": status, "advances": advances}, http.StatusOK)
+			map[string]any{"status": status, "advances": advances, "advances_revision": created.AdvancesRevision}, http.StatusOK)
 		return key
 	}
 	visible := file(rlsList, "", "todo", w.priority, "origin-inherited")
