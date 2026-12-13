@@ -1,0 +1,61 @@
+bun test v1.4.4 (38afee6c8)
+
+scripts/dispatch/__tests__/display-read-census.test.ts:
+(pass) the display read census classes a text > the two agree: a-heading-and-a-paragraph [1.27ms]
+(pass) the display read census classes a text > the two agree: a-table-whose-body-row-is-short [1.36ms]
+(pass) the display read census classes a text > the two agree: an-answered-ask-read-as-a-version [0.21ms]
+(pass) the display read census classes a text > the browser lost text: a-table-row-wider-than-its-header [0.69ms]
+(pass) the display read census classes a text > the browser lost text: a-used-link-reference-definition [0.29ms]
+(pass) the display read census classes a text > the browser cannot read it: a-block-of-html
+(pass) the display read census classes a text > Go loses text: an-ask-attribute-holding-an-escaped-quote [0.05ms]
+(pass) the display read census classes a text > the text differs both ways: a-text-holding-a-nul [0.11ms]
+(pass) the display read census classes a text > format differs: one-text-drawn-as-two-blocks [0.15ms]
+(pass) the display read census classes a text > Go cannot read it: no-tree-from-the-display-read
+(pass) the display read census classes a text > every class the census can report has a case [0.23ms]
+(pass) the display read census classes a text > the readers themselves made every case but the two the fixture says are written [0.13ms]
+(pass) the display read census classes a text > a document version is held to the editing engine, every other text to the read-only one [0.10ms]
+(pass) the comparison the classes rest on > block ids, null attributes and mark order do not make two trees differ [4.62ms]
+(pass) the comparison the classes rest on > an attribute that is not the block id does make them differ [0.18ms]
+(pass) the comparison the classes rest on > a short table body row is padded to the header's width [0.84ms]
+(pass) the comparison the classes rest on > the visible text is every text node's text, run together [0.17ms]
+(pass) the comparison the classes rest on > a subsequence is the whole with characters deleted, equality included [0.11ms]
+(pass) the comparison the classes rest on > versions are read newest first, one document at a time round the documents [0.84ms]
+(pass) the report > every class is printed, a class with nothing in it as zero [0.18ms]
+(pass) the report > each class splits by group [0.27ms]
+(pass) the report > the groups count the same texts as the classes [0.13ms]
+(pass) the report > a class that must be empty is reported text by text [0.15ms]
+(pass) the report > the requests, the reading time and the refused units come from the units read [0.12ms]
+(pass) --check-no-stored-text > a paragraph shorter than the guard's length is not indexed [0.38ms]
+(pass) --check-no-stored-text > a file holding a stored paragraph is refused, and the stored text named [0.59ms]
+(pass) --check-no-stored-text > a file holding none is accepted [0.19ms]
+(pass) --check-no-stored-text > re-wrapping a stored paragraph does not hide it [0.33ms]
+(pass) reading production > display-read-census's read hands its credential the request's deadline [3.49ms]
+(pass) reading production > a read answered 408 is read again, as an outage [1007.79ms]
+(pass) reading production > a read answered 429 is read again, as an outage [1004.78ms]
+(pass) reading production > a read answered 503 is read again, as an outage [1005.66ms]
+(pass) reading production > a read answered 404 is this run's own answer, thrown at once [1.49ms]
+(pass) reading production > a 2xx attachment, JSON shaped like a document version, is a stored file refused at once [1.58ms]
+(pass) reading production > a 2xx attachment, bytes that are no JSON, is a stored file refused at once [0.22ms]
+(pass) reading production > a version answered with no attachment is read as its JSON, an empty one too [0.93ms]
+(pass) a corpus whose version units hold a text and no served > no run reads its texts, and the refusal names the versions to read again [689.35ms]
+(pass) a corpus whose version units hold a text and no served > a run that fetches reads those two versions again, and the file's bytes are no text [2997.29ms]
+
+scripts/dispatch/__tests__/reading-change-census.test.ts:
+(pass) reading the database's rows > a read without the snapshot row counts nothing, as a statement cancelled at its timeout prints none [3.37ms]
+(pass) reading the database's rows > a read that holds fewer rows of a source than its snapshot counted fails [5.13ms]
+(pass) reading the database's rows > a whole read gives each stored text once, an ask as its parts, and the snapshot [5.69ms]
+(pass) the classes of a stored text > a version whose readings agree is in no class, approved or earlier [1.72ms]
+(pass) the classes of a stored text > an approved earlier version whose list starts at 2 after the change is counted as both [1.01ms]
+(pass) the classes of a stored text > a body the change makes a write refuse, for the ask it now reads, is in both classes [0.41ms]
+(pass) the classes of a stored text > a reference the display moves into code is counted even where both trees keep their types [0.39ms]
+(pass) a block a reply answers > is changed where the change merges its text into another block [0.54ms]
+(pass) a block a reply answers > keeps its id where only its type changes, since the re-index matches a block by its text [0.18ms]
+(pass) a block a reply answers > is not the change's where the base's split does not hold it either [0.10ms]
+(pass) a live document > whose tree holds the base reading's block of a stored class text is counted [0.49ms]
+(pass) a live document > whose tree holds that shape with no stored version that explains it is only bounded [0.60ms]
+(pass) a live document > whose tree holds no such paragraph is outside the class [0.25ms]
+
+ 51 pass
+ 0 fail
+ 94 expect() calls
+Ran 51 tests across 2 files. [7.50s]

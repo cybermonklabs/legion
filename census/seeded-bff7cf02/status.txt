@@ -1,0 +1,9 @@
+2026-12-13T13:16:53Z head=bff7cf02bc540a6944f48f6c8e97ca61c5e93e4d
+2026-12-13T13:17:11Z fetch exit 0
+2026-12-13T13:17:11Z diff exit 0 d163798dfbde5f2fe371f83eab224f604633e5df1f96363a7dfd57ee75b94fd1
+2026-12-13T13:17:28Z install exit 0
+2026-12-13T13:17:35Z unit exit 0
+2026-12-13T13:17:59Z typecheck exit 0
+2026-12-13T13:18:40Z vet exit 0
+2026-12-13T13:19:29Z seeded exit 0
+2026-12-13T13:20:15Z one-reader control exit 1

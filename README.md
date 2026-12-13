@@ -171,3 +171,11 @@ No file on this branch came from a Bun run in this pod after 09:50:12Z: every Bu
 `clients/standins.sh <repo> <package>@<version>...` groups published client builds by the code that reads asks, carries text and marks, and encodes edits: each build's tag commit, the SHA-256 of its published `dist/dispatch.js`, the tree ids at that commit of `packages/contracts/src`, `packages/envoy-client/src` and `packages/pi-envoy/extensions` (AskGate's sources), and, with `STANDINS_MODULES=<dir>`, the SHA-256 of each contracts and envoy-client module inside the bundle.
 `clients/sample/` is its run on `pi-envoy@22.0.0` and `claude-envoy@7.0.0`, both tagged at `main` `49c6a355`: their bundles differ (each host bundles with its own build, which keeps other unused exports), while every ask-reading module (`dispatch-block-reader.ts`, `dispatch-block-ref.ts`, `askgate-new-asks.ts`, `typed-block-opener.ts`, `text-asks.ts`, `decision-blocks.ts`) has one hash in both.
 The builds to group come from the deployment's inventory (`daemon-release-gate.sh --clients`, `legacy-subjects-gate.sh`), which an INFRA agent reads.
+
+## The census's seeded run with every reader
+
+`census/seeded-bff7cf02/` is the run of `reading-change-census.ts --seeded` at `legion/LINUX-3830.census` `bff7cf02` in a build Job, with the Go readers, the browser engine and contracts' ask reader in both trees, and the correction patch made from `1df7a8a2..38030052` (SHA-256 `d163798d…`, in `status.txt`).
+Each tree installed its own micromark (`micromark.txt`): the base tree the baseline's build (`c9c750de…`, one `codeIndented`), the corrected tree the corrected build (`4b0eff59…`, three).
+`seeded.json` gives the seed file's counts in every class, the two live bounds and one unknown (rooms' unstored updates), complete, and each reader's changed texts: Go display 16, parse 16, write 4, the engine 16 editing and 16 read-only, contracts' ask reader 2.
+The one-reader control (`control.json`, no patch) reads nothing otherwise and fails on 46 counts (`control.err`).
+The Job's storage identity is in the Dispatch comment that names this commit.
