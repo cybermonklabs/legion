@@ -1,9 +1,11 @@
 package proxyreplay
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -30,10 +32,24 @@ func TestInvocationOwnsAnEphemeralLoopbackListenerAndStopsIt(t *testing.T) {
 	if err != nil || host != "127.0.0.1" || port == "" || port == "0" {
 		t.Fatalf("listener %q, %v", addr, err)
 	}
+	// A loopback stack can still complete a handshake on a listener it is closing and reset the
+	// connection afterwards (gVisor does), so a stopped listener is one that answers no request.
 	connection, err := net.DialTimeout("tcp", addr, time.Second)
-	if err == nil {
-		_ = connection.Close()
-		t.Fatal("listener outlived its command")
+	if err != nil {
+		return
+	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(time.Second))
+	if _, err := io.WriteString(connection, "GET /known HTTP/1.1\r\nHost: "+addr+"\r\n\r\n"); err == nil {
+		if response, err := http.ReadResponse(bufio.NewReader(connection), nil); err == nil {
+			_ = response.Body.Close()
+			t.Fatalf("listener outlived its command: it answered %s", response.Status)
+		}
+	}
+	select {
+	case host := <-address:
+		t.Fatalf("listener outlived its command: a request for %s reached the handler", host)
+	default:
 	}
 }
 
