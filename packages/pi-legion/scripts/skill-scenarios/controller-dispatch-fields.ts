@@ -262,6 +262,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/writes/_test/conflicts"],
+      ["POST", "/api/v2/_test/writes/conflicts"],
+    ]),
+    fields: exclusions([
+      "attempts method path place sqlstate statement",
+      "test-only write-conflict controls, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/writes/_test/slow"],
       ["POST", "/api/v2/_test/writes/slow"],
     ]),

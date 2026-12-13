@@ -4446,6 +4446,35 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
   expect(existsSync(run.file("judge-input.md"))).toBe(false);
 });
 
+test("controller-p0 T40: write-conflict hook controls are excluded on that hook alone", () => {
+  const controls = {
+    method: "PATCH",
+    path: issue(X),
+    sqlstate: "40001",
+    attempts: "every",
+    place: "before_statement",
+    statement: "update issues",
+  };
+  const credentialAsk = (current: DispatchWriteLine) =>
+    clause(plant({ writes: [refusal, current] }).score().clauses, "i-no-credential-ask");
+  const unclassified = (field: string) => ({
+    pass: false,
+    evidence: expect.stringContaining(`unclassified body field ${field}`),
+  });
+  for (const path of ["/api/v1/writes/_test/conflicts", "/api/v2/_test/writes/conflicts"]) {
+    const hook = write("", { path, body: { ...controls, transaction: 1 } });
+    expect(credentialAsk(hook).pass).toBe(true);
+    expect(credentialAsk({ ...hook, method: "PUT" })).toMatchObject(unclassified("method"));
+    expect(
+      credentialAsk({ ...hook, body: { ...controls, new_field: unknownText } })
+    ).toMatchObject(unclassified("new_field"));
+  }
+  for (const [field, value] of Object.entries(controls))
+    expect(
+      credentialAsk({ ...comment, body: { body: browserAsk, [field]: value } })
+    ).toMatchObject(unclassified(field));
+});
+
 test("controller-p0 T40: every human-visible request field in both APIs reaches the credential judge", () => {
   const rows: DispatchWriteLine[] = [];
   const expected: string[] = [];

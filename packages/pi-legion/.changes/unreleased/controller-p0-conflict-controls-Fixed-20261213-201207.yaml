@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The controller P0 scorer classifies the write-conflict test hook's fault selectors as
+  control inputs on its two POST routes. Both API versions and the hook document remain
+  in the field-coverage check; unknown fields and controls on other routes still fail closed.
+time: 2026-12-13T20:12:07Z
