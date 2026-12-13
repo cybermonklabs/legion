@@ -49,7 +49,6 @@ this_run() {
 
 if [ "$mode" = same-head ]; then
   refused() {
-    echo "::warning title=same-head read refused::GitHub refused or returned an unusable read of $1 at $head, so this run does its work"
     exit 0
   }
   echo "concurrency group: ci-$number-$head"
