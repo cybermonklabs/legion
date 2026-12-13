@@ -1026,3 +1026,31 @@ func TestRuntimeCommandDeadlineAndSanitization(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeCommandOutputBound(t *testing.T) {
+	const timeout = 2 * time.Second
+	for _, redirect := range []string{"", " >&2"} {
+		t.Run("redirect="+redirect, func(t *testing.T) {
+			start := time.Now()
+			out, diagnostic, err := commandWithinLimit(timeout, 32, t.TempDir(), nil, "/bin/sh", "-c", "printf '%033d' 0"+redirect+"; exec /bin/sleep 5", "excluded-container-id", "credential-value")
+			if !errors.Is(err, errInspectionOutputLimit) {
+				t.Fatalf("output overflow waited for the deadline or succeeded: %v", err)
+			}
+			if time.Since(start) >= timeout {
+				t.Fatal("output overflow did not stop the inspection before its deadline")
+			}
+			if len(out) != 0 || len(diagnostic) != 0 {
+				t.Fatal("output overflow returned a truncated capture")
+			}
+			for _, text := range []string{"excluded-container-id", "credential-value"} {
+				if strings.Contains(inspectionError(err).Error(), text) {
+					t.Fatal("bounded command error leaked arguments")
+				}
+			}
+		})
+	}
+	out, diagnostic, err := commandWithinLimit(timeout, 32, t.TempDir(), nil, "/bin/sh", "-c", "printf '%032d' 0; printf '%032d' 0 >&2")
+	if err != nil || string(out) != strings.Repeat("0", 32) || string(diagnostic) != strings.Repeat("0", 32) {
+		t.Fatalf("exact output allowance was refused or truncated: %q, %q, %v", out, diagnostic, err)
+	}
+}

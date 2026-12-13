@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -97,6 +98,7 @@ func TestCommandUsageErrors(t *testing.T) {
 		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
 		{"runner", "--require", "unknown"}, {"services", "--require", "python"}, {"runner", "--verify"},
 		{"checkout", "--images-json", "{}"}, {"browser"}, {"browser", "--lane", "unknown"},
+		{"services", "--require", "browser_runtime"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)
@@ -217,6 +219,7 @@ func TestRuntimeInputRequiredInputs(t *testing.T) {
 			assertCommandFailure(t, []string{"runner", "--require", name}, "missing required runner inputs: "+name)
 		})
 	}
+	assertCommandFailure(t, []string{"runner", "--require", "browser_runtime"}, "browser runtime inspection tool is missing: bun")
 	assertCommandFailure(t, []string{"runner", "--require", "omp", "--require", "libpq", "--require", "omp"}, "missing required runner inputs: libpq, omp")
 	write(t, root+"/docker", "#!/bin/sh\nexit 1\n", 0o755)
 	probe := `{"executable":"` + hex.EncodeToString([]byte(root+"/python3")) + `","version_info":{"major":3},"libpq":null,"modules":{},"stdlib_roots":[],"site_roots":[],"yaml_roots":[]}`
@@ -393,4 +396,91 @@ func assertOnlyEntries(t *testing.T, directory string, names ...string) {
 	if strings.Join(got, " ") != strings.Join(names, " ") {
 		t.Errorf("%s holds %q; want %q", directory, got, names)
 	}
+}
+
+func TestRunnerBrowserRuntimeCommand(t *testing.T) {
+	root := t.TempDir()
+	put := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, path, text, mode)
+	}
+	for name, text := range map[string]string{
+		"browser/chrome": "\x7fELF browser", "browser/data.pak": "resource",
+		"modules/registry.js": "registry", "styles/app.css": "body { font-family: Fixture; }",
+		"fonts/font.ttf": "font", "locale/locale-archive": "locale", "zones/UTC": "timezone",
+		"gconv/gconv-modules.cache": "conversion", "loader/cache": "loader cache", "lib/loaded.so": "library",
+		"dynamic/libpci.so.3": "pci", "dynamic/libwayland-client.so.0": "wayland",
+		"dynamic/libxcb-shm.so.0": "xcb", "dynamic/libva.so.2": "va",
+		"fontconfig/fonts.conf": "<fontconfig><dir>" + root + "/fonts</dir></fontconfig>",
+	} {
+		put(name, text, 0o755)
+	}
+	if err := os.MkdirAll(root+"/docs/site", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	selection := map[string]any{
+		"executable": root + "/browser/chrome", "directory": root + "/browser", "registry": root + "/cache",
+		"modules": []string{root + "/modules/registry.js"}, "stylesheets": []string{root + "/styles/app.css"},
+		"families": []string{"Fixture"}, "locale_directories": []string{root + "/locale"},
+		"locale_files": []string{root + "/locale/locale-archive"}, "locale_aliases": []string{},
+		"gconv_directories": []string{root + "/gconv"}, "timezone_files": []string{root + "/zones/UTC"},
+		"loader_files":       []string{root + "/loader/cache"},
+		"loader_directories": []string{root + "/dynamic"},
+	}
+	data, err := json.Marshal(selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("bin/bun", "#!/bin/sh\nprintf '%s\\n' '"+string(data)+"'\n", 0o755)
+	put("bin/ldd", "#!/bin/sh\nprintf 'libfixture.so => %s (0x1234)\\n' '"+root+"/lib/loaded.so'\n", 0o755)
+	put("bin/fc-conflist", "#!/bin/sh\nprintf '+ %s: fixture\\n' '"+root+"/fontconfig/fonts.conf'\n", 0o755)
+	for _, name := range []string{"fc-match", "fc-list"} {
+		put("bin/"+name, "#!/bin/sh\nprintf '%s\\n' '"+root+"/fonts/font.ttf'\n", 0o755)
+	}
+	put("bin/locale", "#!/bin/sh\nprintf 'LANG=C.UTF-8\\n'\n", 0o755)
+	put("bin/ldconfig", "#!/bin/sh\nprintf '%s (libc6) => %s/%s\\n' libpci.so.3 '"+root+"/dynamic' libpci.so.3 libwayland-client.so.0 '"+root+"/dynamic' libwayland-client.so.0 libxcb-shm.so.0 '"+root+"/dynamic' libxcb-shm.so.0 libva.so.2 '"+root+"/dynamic' libva.so.2\n", 0o755)
+	t.Setenv("PATH", root+"/bin")
+	t.Setenv("GIT_TEMPLATE_DIR", root+"/absent")
+	t.Setenv("LEGION_TEST_OMP", "")
+	t.Chdir(root)
+	compute := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("exit %d stdout %q stderr %q", code, &stdout, &stderr)
+		}
+		return stdout.String()
+	}
+	baseline := compute("runner")
+	selected := compute("runner", "--require", "browser_runtime")
+	if selected == baseline || !strings.HasSuffix(selected, emptyServicesOutput) {
+		t.Fatal("selection did not change the runner identity or changed the service identities")
+	}
+	if duplicate := compute("--require", "browser_runtime", "runner", "--require", "browser_runtime"); duplicate != selected {
+		t.Fatal("repeated requirement changed the declaration")
+	}
+	for _, name := range []string{"browser/chrome", "browser/data.pak", "lib/loaded.so", "fonts/font.ttf", "fontconfig/fonts.conf", "locale/locale-archive", "zones/UTC"} {
+		old, err := os.ReadFile(root + "/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(name, string(old)+"\n", 0o755)
+		next := compute("runner", "--require", "browser_runtime")
+		if next == selected {
+			t.Fatalf("changed %s did not change the CLI's identity", name)
+		}
+		selected = next
+	}
+	put("unrelated/file", "unrelated", 0o644)
+	if compute("runner", "--require", "browser_runtime") != selected || compute("runner") != baseline {
+		t.Fatal("unrelated bytes or unselected inputs changed identity")
+	}
+	if err := os.Remove(root + "/fonts/font.ttf"); err != nil {
+		t.Fatal(err)
+	}
+	assertCommandFailure(t, []string{"runner", "--require", "browser_runtime"}, "font.ttf")
 }

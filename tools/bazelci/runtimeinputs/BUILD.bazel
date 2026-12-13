@@ -4,6 +4,7 @@ go_library(
     name = "runtimeinputs",
     srcs = [
         "browser.go",
+        "browser_runtime.go",
         "checkout.go",
         "command.go",
         "compiler.go",
@@ -27,6 +28,7 @@ go_library(
 go_test(
     name = "runtimeinputs_test",
     srcs = [
+        "browser_runtime_test.go",
         "browser_test.go",
         "checkout_test.go",
         "runner_test.go",

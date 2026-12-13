@@ -1001,6 +1001,16 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
   This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
   These identities record actual content, not version banners or a weekly runner image name.
+  The opt-in `runner --require browser_runtime` adds the host screenshot browser declaration to that same computation; `setup-bazel` can select it through its existing `require-tools` input.
+  It omits the field entirely for unselected callers, even when `PLAYWRIGHT_BROWSERS_PATH` is set.
+  Installed Playwright chooses the original screenshot executable and bounded payload tree, using its unchanged default root when the native job sets no browser-path override.
+  The declaration also hashes executable/library bytes, capture-observed dynamic-library candidates, fontconfig configurations and resolved family/fallback fonts, locale/encoding inputs and timezone data, with the inspection tools, lookup environment and symlink provenance.
+  CSS imports supply the screenshot font families; version banners, browser paths and an `ldd` list alone do not declare these bytes.
+  Its 8,192-entry and 1,073,741,824-byte closure bounds round up 32 times the successful native capture's 226 consumed paths and twice its 312,660,242 hashed class bytes, excluding static-only libraries.
+  Discovery responses and individual configuration parses also refuse more than 1,048,576 bytes.
+  Missing required inputs, unsupported inputs, broad roots, cycles and exceeded bounds refuse before any assignment.
+  Native accesses, observer accesses and static library inspection remain distinct evidence; fixture checks do not establish native or pixel equivalence.
+  No workflow or target selects this requirement yet, and this declaration grants no cache eligibility.
 
 - The Go `services --services-json` command reads explicitly supplied service metadata and exports `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
   Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
