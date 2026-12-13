@@ -311,6 +311,17 @@
       "jj": true
     },
     {
+      "script": "assigned-merger-wake.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "ASSIGNED_MERGER_WAKE_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj, python3 and grep, as LEGION_TEST_PG_DSN=... bash scripts/e2e/assigned-merger-wake.sh; CI's service is the PostgreSQL it needs, the script installs nats-server v2.15.3 with go install and starts it on a client and a monitoring port of its own, the test builds the Envoy listener itself and runs its launchers in process, and it starts no container and reaches no outside service",
+      "jj": true
+    },
+    {
       "script": "phase-entry-converge.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

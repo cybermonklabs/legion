@@ -1,0 +1,31 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -6634,22 +6634,11 @@
+ // on Dispatch's approval (designGateStandsInDispatch). No other start reads the gate here.
+ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow,
+ 	machine *supervise.Machine, found bool) error {
+-	if payload.Role == claim.RoleMerger {
+-		var held *supervise.Claim
+-		if found {
+-			c := machine.Claim()
+-			held = &c
+-		}
+-		assigned, err := r.mergerAssigned(ctx, issue, held)
+-		switch {
+-		case err != nil:
+-			return err
+-		case assigned:
+-			return r.mergerWaitsForItsNews(ctx, issue)
+-		case payload.News:
+-			_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
+-			return err
+-		}
++	switch {
++	case payload.Role == claim.RoleMerger && payload.News:
++		_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
++		return err
++	case payload.Role == claim.RoleMerger:
+ 		return r.mergerWaitsForTheDesignGate(ctx, issue, payload.Role)
+ 	}
+ 	if !firstPhaseStart(payload, roleRow) {
