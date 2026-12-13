@@ -51,6 +51,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/sqlstate",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/internal/txrecord",
@@ -118,6 +119,7 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/sqlstate",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",

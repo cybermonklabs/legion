@@ -49,10 +49,10 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/sqlstate",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "@com_github_jackc_pgerrcode//:pgerrcode",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
