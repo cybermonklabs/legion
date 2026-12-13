@@ -84,7 +84,8 @@ The retained-turn checkpoint is independent of fresh-registration acceptance and
 A replacement or updated pane fails this checkpoint even if it can complete work afterward.
 The original held turn then calls the shipped H completion tool, which reads the real claimed record and obtains its grant before posting its completion.
 The proof captures the real record's `completionPhase`, the tool result and the server's own completion response, including the handoff identity, version and commit.
-It requires the resulting tester start to be queued, delivered and confirmed, and its actual turn to reach the model endpoint.
+It requires the resulting tester start to be queued, and confirmed by the turn it started, and its actual turn to reach the model endpoint.
+The pending task's `DeliveredAt` is the prompt's acknowledgement, not proof that the task arrived: the daemon leaves it unset when the turn's start reaches it first, so the proof records it as observed and does not require it.
 That tester is a launch of R's, so it carries R's helpers and contract.
 
 The proof stops R, boots H normally on that same store, and requires H to reapply the removed migrations.
@@ -93,7 +94,7 @@ It checks the retained runs' identities, record, timestamps and commit columns a
 The tester R launched is still in its held turn at the H boot.
 `retained-support-turn-at-reapply` requires its R session, processes, generation, contract and plugin files to be unchanged, and H keeps it under its mid-turn exemption.
 H's launches load H's helpers again.
-The tester then performs its own real record/completion operation at H, and the next reviewer start, H's next launch, must be queued, delivered and confirmed.
+The tester then performs its own real record/completion operation at H, and the next reviewer start, H's next launch, must be queued, and confirmed by the turn it started.
 Dispatch must still hold the implementation handoff at its original id, version and head.
 A successful pairing is recorded only after these observations.
 A refusal or relaunch of a held pane remains a failed pairing with its actual identities and lifecycle in the evidence.
