@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -154,6 +156,8 @@ func TestAnAcceptedListenerWakeTakesEffectOnceAfterAnotherStop(t *testing.T) {
 			}
 
 			runner := rig.restarted()
+			now := runner.now().UTC()
+			runner.now = func() time.Time { return now }
 			failed := false
 			if finishFails {
 				runner.failFinish = func(finished record.OutboxRow) error {
@@ -165,24 +169,97 @@ func TestAnAcceptedListenerWakeTakesEffectOnceAfterAnotherStop(t *testing.T) {
 				}
 			}
 			rig.due(t, row, -time.Minute)
-			drainWith(t, runner)
-			if finishFails {
-				if !failed {
-					t.Fatal("the deferred wake's finish was never tried")
-				}
-				if err := runner.execute(ctx, row); err != nil {
-					t.Fatalf("the retry after the failed finish = %v, want the synthetic fact's duplicate", err)
-				}
-				drainWith(t, runner)
-			}
-			if kinds := rig.resumeKinds(t); !slices.Equal(kinds, []string{pods.WakeAgentMessage}) {
-				t.Fatalf("pod resumes = %v, want the one deferred agent wake", kinds)
+			if err := runner.runRow(ctx, row); err != nil {
+				t.Fatalf("run the accepted listener wake: %v", err)
 			}
 			if !rig.processed(t, "outbox", synthetic) {
 				t.Fatalf("the applied deferred wake has no synthetic mark %s", synthetic)
 			}
-			if got := rig.machine.Claim(); got.Released() || rig.implementerStarts(t) != 0 {
-				t.Fatalf("the claim = %s by %s with %d starts queued, want it resumed by the one start", got.State, got.SuspendedBy, rig.implementerStarts(t))
+			if kinds := rig.resumeKinds(t); !slices.Equal(kinds, []string{pods.WakeAgentMessage}) || rig.implementerStarts(t) != 1 {
+				t.Fatalf("pod resumes = %v and starts queued = %d, want the one deferred agent wake and its one start",
+					kinds, rig.implementerStarts(t))
+			}
+			if finishFails {
+				if !failed {
+					t.Fatal("the deferred wake's finish was never tried")
+				}
+				// A failed finish leaves a live lifecycle lease, which holds the start back.
+				// The next daemon retries that row only once the lease has expired.
+				var leaseUntil time.Time
+				if err := rig.pool.QueryRow(ctx, `select lease_until from outbox where id = $1`, row.ID).Scan(&leaseUntil); err != nil {
+					t.Fatalf("read the deferred wake's unfinished lease: %v", err)
+				}
+				now = leaseUntil.Add(time.Microsecond)
+				if err := runner.runRow(ctx, row); err != nil {
+					t.Fatalf("retry the deferred wake after its lease expired: %v", err)
+				}
+			}
+			if rig.queued(t, row) {
+				t.Fatal("the accepted wake's row was not finished")
+			}
+
+			var start record.OutboxRow
+			if err := rig.pool.QueryRow(ctx, `select id, kind, issue from outbox where issue = $1
+				and kind = 'supervise' and payload->>'op' = 'start'`, rig.issue.Key).Scan(&start.ID, &start.Kind, &start.Issue); err != nil {
+				t.Fatalf("read the deferred wake's start: %v", err)
+			}
+			kept := rig.machine.Claim().Pending
+			if kept == nil {
+				t.Fatal("the released implementer lost its original phase task")
+			}
+			resumes := len(rig.rt.CallsOf("Resume"))
+			if err := runner.runRow(ctx, start); err != nil {
+				t.Fatalf("run the wake's start: %v", err)
+			}
+			rig.machine.Wait()
+			launched := rig.machine.Claim()
+			if launched.State != supervise.StateLaunching || launched.Locator == nil || len(rig.rt.CallsOf("Resume")) != resumes+1 {
+				t.Fatalf("the start left claim %+v after %d resumes, want its launch recorded after one resume",
+					launched, len(rig.rt.CallsOf("Resume"))-resumes)
+			}
+			conn := fake.NewConn()
+			rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)
+			for _, ev := range []supervise.Event{
+				supervise.StreamHello{Claim: rig.token, Generation: launched.Generation},
+				supervise.RequestRegister{Claim: rig.token, Generation: launched.Generation, Session: launched.Session,
+					SessionFile: launched.SessionFile, PluginContract: rig.sup.deps.PluginContract},
+				supervise.RequestReady{Claim: rig.token, Generation: launched.Generation, Session: launched.Session},
+			} {
+				if err := rig.machine.Handle(ctx, ev); err != nil {
+					t.Fatalf("bring the resumed implementer up with %T: %v", ev, err)
+				}
+			}
+			rig.machine.Wait()
+			awaitSent(t, rig.machine)
+			if got := rig.machine.Claim().Pending; got == nil || got.ID != kept.ID {
+				t.Fatalf("the resumed implementer holds %+v, want its kept phase task %s before the wake's task", got, kept.ID)
+			}
+			takeHeldTask(ctx, t, rig.machine, rig.token)
+			endTurn(ctx, t, rig.machine, rig.token)
+			rig.machine.Wait()
+			if got := rig.machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil {
+				t.Fatalf("the kept phase task's turn did not settle: %+v", got)
+			}
+			// The start's task waited behind the phase task. Retry at the next_at its attempt
+			// recorded, after that task's prompt result retired it.
+			if err := rig.pool.QueryRow(ctx, `select next_at from outbox where id = $1`, start.ID).Scan(&now); err != nil {
+				t.Fatalf("read when the wake's start retries: %v", err)
+			}
+			if err := runner.runRow(ctx, start); err != nil {
+				t.Fatalf("retry the wake's start after the kept task ended: %v", err)
+			}
+			rig.machine.Wait()
+			awaitSent(t, rig.machine)
+			if kinds := rig.resumeKinds(t); !slices.Equal(kinds, []string{pods.WakeAgentMessage}) {
+				t.Fatalf("pod resumes after the retries = %v, want the one deferred agent wake", kinds)
+			}
+			if got := rig.machine.Claim(); got.Released() || rig.implementerStarts(t) != 0 ||
+				got.Pending == nil || got.Pending.ID != fmt.Sprintf("outbox:%d", start.ID) || len(rig.rt.CallsOf("Resume")) != resumes+1 {
+				t.Fatalf("the settled claim = %+v with %d starts queued after %d resumes, want the wake task held, its start finished and one runtime resume",
+					got, rig.implementerStarts(t), len(rig.rt.CallsOf("Resume"))-resumes)
+			}
+			if prompts := conn.Prompts(); len(prompts) != 2 || prompts[0].DeliveryID != kept.ID || prompts[1].DeliveryID != rig.machine.Claim().Pending.ID {
+				t.Fatalf("the resumed implementer received %+v, want its kept task once and the wake's task once", prompts)
 			}
 		})
 	}
