@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,7 +40,7 @@ const agentTokenExpiryVersion = 20261202060032
 //     previous build that carries the migration answers 401 TOKEN_EXPIRED too.
 func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T) {
 	build := openPreviousBuild(t)
-	builds := &twoBuilds{dispatchPair: newPairOn(t, previousBuildDatabase(t, build)), build: build, binary: cmdtest.Build(t, "envoy-dispatch")}
+	builds := &twoBuilds{dispatchPair: newPairOn(t, previousBuildDatabase(t, build)), build: build, binary: dispatchdTestBinary(t)}
 	ctx := context.Background()
 	previous := builds.startPrevious(t, nil)
 	var previousKnowsExpiry bool
