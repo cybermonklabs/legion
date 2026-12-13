@@ -3,10 +3,11 @@
 #
 # Proves where build-dispatch-build.sh writes its receipt, the line that ends a run whose <dir>
 # holds the build, with no real install or compile. The real script is copied into a fixture
-# repository at packages/envoy/scripts/, so it takes that repository as its own. The repository
-# holds each part the script reads from the commit's archive, and its one commit carries the tag
-# legion-envoy-v30.11.0, the script's floor release. Stand-in `bun` and `go` first on PATH write
-# what the calls the script makes write: the web app, and an executable server. It checks:
+# repository at packages/envoy/scripts/, so it takes that repository as its own, with the retry
+# helper it sources from that repository (.github/scripts/ci-retry.sh and its ci-log-guard.sh). The
+# repository holds each part the script reads from the commit's archive, and its one commit carries
+# the tag legion-envoy-v30.11.0, the script's floor release. Stand-in `bun` and `go` first on PATH
+# write what the calls the script makes write: the web app, and an executable server. It checks:
 #   - --resolve prints the commit's sha and writes no receipt, and rejects --receipt;
 #   - --receipt makes a full build, and a run on a directory that already holds the build, write
 #     exactly their last line of standard error, including its newline, to the requested file,
@@ -43,8 +44,10 @@ readonly fx="$work/repo"
 readonly dispatch_dir="$fx/packages/envoy/internal/dispatch"
 mkdir -p "$fx/packages/envoy/scripts" "$fx/packages/contracts" "$fx/packages/dispatch" \
   "$fx/packages/envoy-client/scripts" "$dispatch_dir/pmdoc/testdata/corpus" \
-  "$dispatch_dir/pmdoc/schema" "$dispatch_dir/text/testdata"
+  "$dispatch_dir/pmdoc/schema" "$dispatch_dir/text/testdata" "$fx/.github/scripts"
 cp "$here/build-dispatch-build.sh" "$fx/packages/envoy/scripts/build-dispatch-build.sh"
+cp "$here/../../../.github/scripts/ci-retry.sh" "$here/../../../.github/scripts/ci-log-guard.sh" \
+  "$fx/.github/scripts/"
 printf '{}\n' >"$fx/packages/contracts/package.json"
 printf '{}\n' >"$fx/packages/dispatch/package.json"
 printf '# A corpus document\n' >"$dispatch_dir/pmdoc/testdata/corpus/one.md"
@@ -66,7 +69,8 @@ readonly sha
 
 # --- The stand-ins. bun answers the calls the script makes, each in the directory it makes it
 # in; only the web build writes anything: web/dist, with its index.html and assets/. go answers
-# `go build ... -o <file> ...` with an executable <file>. ---
+# the module download `go list -deps ./cmd/dispatch` with nothing, and `go build ... -o <file> ...`
+# with an executable <file>. ---
 mkdir -p "$work/bin"
 cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
@@ -85,6 +89,7 @@ esac
 EOF
 cat >"$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
+[[ "$*" == 'list -deps ./cmd/dispatch' ]] && exit 0
 [[ "$1" == build ]] || { echo "stand-in go: build-dispatch-build.sh makes no call go $*" >&2; exit 2; }
 while (($# > 1)); do
   if [[ "$1" == -o ]]; then

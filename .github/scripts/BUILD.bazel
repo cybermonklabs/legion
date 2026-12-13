@@ -1458,6 +1458,7 @@ exports_files(
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
     ],
 )
 

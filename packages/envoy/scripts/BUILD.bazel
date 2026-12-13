@@ -93,10 +93,16 @@ harness_test(
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the receipt test for
 # build-dispatch-build.sh (a fixture repository and stand-in bun and go; no install or compile).
+# The script sources the retry helper from its repository's .github/scripts, so the fixture holds
+# ci-retry.sh and the ci-log-guard.sh it sources beside itself.
 harness_test(
     name = "build_dispatch_build_test",
     src = "build-dispatch-build.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
+    ],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for callout-check.sh
