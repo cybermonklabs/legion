@@ -823,7 +823,10 @@ exports_files(
             "dispatch_retry_rollback_build",
             "RETRY_ROLLBACK_COMMIT",
             "DISPATCH_RETRY_ROLLBACK_BUILD",
-            ["--unless-previous", "$${PREVIOUS_COMMIT}"],
+            [
+                "--unless-previous",
+                "$${PREVIOUS_COMMIT}",
+            ],
         ),
     ]
 ]
