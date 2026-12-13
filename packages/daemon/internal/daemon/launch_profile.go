@@ -73,13 +73,17 @@ func (w *workflowRuntime) replayLaunches(ctx context.Context, bounds replayBound
 	if err != nil {
 		return err
 	}
-	for _, fact := range facts {
-		applying, stop := bounds.context(ctx)
-		err := w.applyLaunch(applying, fact)
-		stop()
-		if err != nil {
-			return fmt.Errorf("replay actual launch %s/%d: %w", fact.Claim, fact.Generation, err)
-		}
+	release, err := w.pool.FactTurn(ctx)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer release()
+	return store.Transact(store.WithoutWriteBound(ctx), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, fact := range facts {
+			if err := w.applyLaunch(ctx, fact); err != nil {
+				return fmt.Errorf("replay actual launch %s/%d: %w", fact.Claim, fact.Generation, err)
+			}
+		}
+		return nil
+	})
 }
