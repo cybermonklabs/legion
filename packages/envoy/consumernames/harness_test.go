@@ -147,7 +147,7 @@ func (m *memStore) Write(_ context.Context, logical string, record Record, revis
 	if m.missing != nil {
 		return 0, m.missing
 	}
-	if stored := m.records[logical]; stored.revision != revision {
+	if stored := m.records[logical]; stored.revision != revision && revision == 0 {
 		return 0, fmt.Errorf("%w: %s at revision %d, not %d", ErrConflict, logical, stored.revision, revision)
 	}
 	m.seq++
