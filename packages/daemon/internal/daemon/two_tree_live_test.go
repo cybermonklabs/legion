@@ -518,38 +518,50 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	return pane
 }
 
-// descendants is pid and every process below it, read from each process's parent in
-// /proc/<pid>/stat. A thread's children file lists only the children that thread forked, and a Go
-// shim or a Node host forks from whichever thread runs the call.
+// descendants is pid and every process below it, read as scripts/e2e/lib/process-tree.sh's
+// proc_children reads one process's children (docs/testing/a-test-that-looks-for-a-process-it-started.md):
+// from every thread's /proc/<pid>/task/<tid>/children, since a Go shim or a Node host forks from
+// whichever thread runs the call, keeping only an id that leads its own thread group, since
+// gVisor's children file also names a child's threads. It reads only the processes below pid.
 func (h *twoTreeHarness) descendants(pid int) []int {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	children := map[int][]int{}
-	for _, entry := range entries {
-		child, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child))
-		if err != nil {
-			continue
-		}
-		// The command name in parentheses can hold spaces; the parent follows the state after it.
-		fields := strings.Fields(string(stat)[strings.LastIndexByte(string(stat), ')')+1:])
-		if len(fields) < 2 {
-			continue
-		}
-		if parent, err := strconv.Atoi(fields[1]); err == nil {
-			children[parent] = append(children[parent], child)
-		}
-	}
 	found := []int{pid}
+	seen := map[int]bool{pid: true}
 	for i := 0; i < len(found); i++ {
-		found = append(found, children[found[i]]...)
+		lists, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", found[i]))
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		for _, list := range lists {
+			body, err := os.ReadFile(list)
+			if err != nil {
+				continue
+			}
+			for _, word := range strings.Fields(string(body)) {
+				child, err := strconv.Atoi(word)
+				if err != nil || seen[child] || !threadGroupLeader(child) {
+					continue
+				}
+				seen[child] = true
+				found = append(found, child)
+			}
+		}
 	}
 	return found
+}
+
+// threadGroupLeader is whether id is a process rather than another thread of one: the Tgid of
+// /proc/<id>/status is id. An id whose status cannot be read has ended, and is neither.
+func threadGroupLeader(id int) bool {
+	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", id))
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(string(body)) {
+		if tgid, ok := strings.CutPrefix(line, "Tgid:"); ok {
+			return strings.TrimSpace(tgid) == strconv.Itoa(id)
+		}
+	}
+	return false
 }
 
 func (h *twoTreeHarness) completionLogs(want func(loggedRecord) bool) []loggedRecord {
