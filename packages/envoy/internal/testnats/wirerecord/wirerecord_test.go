@@ -403,7 +403,6 @@ func syntheticStore(consumer wirerecord.ConsumerSnapshot) wirerecord.StoreSnapsh
 	})
 	return wirerecord.StoreSnapshot{Streams: []wirerecord.StreamSnapshot{{
 		Name: "WIRE", Info: info,
-		Messages:  []wirerecord.StoredMessage{{Seq: 1, Subject: "wire.1"}, {Seq: 2, Subject: "wire.2"}, {Seq: 3, Subject: "wire.3"}},
 		Consumers: []wirerecord.ConsumerSnapshot{consumer},
 	}}}
 }
@@ -456,8 +455,15 @@ func snapshot(t *testing.T, ctx context.Context, conn *natsgo.Conn) wirerecord.S
 	if err != nil {
 		t.Fatalf("read the store: %v", err)
 	}
-	if len(read.Streams) != 1 || read.Streams[0].Name != "WIRE" || len(read.Streams[0].Messages) < 3 {
+	if len(read.Streams) != 1 || read.Streams[0].Name != "WIRE" {
 		t.Fatalf("the store reads as %+v, want the stream WIRE with its identity and its messages", read)
+	}
+	var info jetstream.StreamInfo
+	if err := json.Unmarshal(read.Streams[0].Info, &info); err != nil {
+		t.Fatalf("decode stream info: %v", err)
+	}
+	if info.Config.Metadata["envoy_stream_id"] != "wire-stream" || info.State.Msgs < 3 {
+		t.Fatalf("snapshot lost the stream identity or messages: %s", read.Streams[0].Info)
 	}
 	return read
 }

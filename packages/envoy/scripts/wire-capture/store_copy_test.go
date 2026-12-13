@@ -84,7 +84,6 @@ func copyDirectory(t *testing.T, source, target string) {
 // The process clocks are real: no program has a process-level clock setting, and none is added.
 func (st *stack) startPoint(t *testing.T) {
 	t.Helper()
-	st.dispatchStarted(t)
 	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events"} {
 		st.awaitCount(t, dispatchProgram, "the intake bind for "+name, func(o wirerecord.Operation) bool {
 			return o.Direction == "client" && o.Verb == "PUB" && strings.HasPrefix(o.Subject, "$JS.API.CONSUMER.CREATE.") && strings.Contains(o.Subject, "."+name)

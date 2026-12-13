@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -24,22 +23,11 @@ type StoreSnapshot struct {
 	Streams []StreamSnapshot `json:"streams"`
 }
 
-// StreamSnapshot is one stream as JetStream answered for it (Info: its identity in its config's
-// metadata, its creation time, its whole config, its sequences and counts), the subject of each
-// message it holds, and its durables.
+// StreamSnapshot retains the complete server response beside the durable consumer responses.
 type StreamSnapshot struct {
-	Name string          `json:"name"`
-	Info json.RawMessage `json:"info"`
-	// Messages lets CompareStore tell a message a filtered durable never had to deliver from one a
-	// floor passed without a delivery.
-	Messages  []StoredMessage    `json:"messages"`
+	Name      string             `json:"name"`
+	Info      json.RawMessage    `json:"info"`
 	Consumers []ConsumerSnapshot `json:"consumers"`
-}
-
-// StoredMessage is one message a stream holds, by its sequence.
-type StoredMessage struct {
-	Seq     uint64 `json:"seq"`
-	Subject string `json:"subject"`
 }
 
 // ConsumerSnapshot is one durable consumer as JetStream answered for it (Info: its config, the
@@ -51,7 +39,7 @@ type ConsumerSnapshot struct {
 	Info json.RawMessage `json:"info"`
 }
 
-// Snapshot reads every stream of the account conn reaches, the subject of each message it holds,
+// Snapshot reads every stream of the account conn reaches
 // and every durable consumer of each.
 func Snapshot(ctx context.Context, conn *natsgo.Conn) (StoreSnapshot, error) {
 	js, err := jetstream.New(conn)
@@ -74,19 +62,9 @@ func Snapshot(ctx context.Context, conn *natsgo.Conn) (StoreSnapshot, error) {
 			return StoreSnapshot{}, fmt.Errorf("read the stream %s: %w", name, err)
 		}
 		info := stream.CachedInfo()
-		read := StreamSnapshot{Name: name, Messages: []StoredMessage{}, Consumers: []ConsumerSnapshot{}}
+		read := StreamSnapshot{Name: name, Consumers: []ConsumerSnapshot{}}
 		if read.Info, err = json.Marshal(info); err != nil {
 			return StoreSnapshot{}, fmt.Errorf("write the info of %s: %w", name, err)
-		}
-		for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
-			message, err := stream.GetMsg(ctx, seq)
-			if errors.Is(err, jetstream.ErrMsgNotFound) {
-				continue
-			}
-			if err != nil {
-				return StoreSnapshot{}, fmt.Errorf("read message %d of %s: %w", seq, name, err)
-			}
-			read.Messages = append(read.Messages, StoredMessage{Seq: seq, Subject: message.Subject})
 		}
 		consumers := stream.ListConsumers(ctx)
 		for consumer := range consumers.Info() {
@@ -151,9 +129,23 @@ func CompareStore(before, base, head StoreSnapshot, start Capture) []Difference 
 		}
 	}
 	deliveries := deliveriesIn(start)
-	beforeStreams, baseStreams, headStreams := streamsByName(before), streamsByName(base), streamsByName(head)
-	checkedStreams := map[string]bool{}
+	baseStreams, headStreams := streamsByName(base), streamsByName(head)
 	for _, earlier := range before.Streams {
+		stream, present := headStreams[earlier.Name]
+		if !present {
+			differ("stream "+earlier.Name, "is in x0 and not in x1")
+			continue
+		}
+		wasStream, nowStream := streamInfo(earlier), streamInfo(stream)
+		if !wasStream.Created.Equal(nowStream.Created) {
+			differ("stream "+earlier.Name, "creation time changed from x0: %s became %s", wasStream.Created, nowStream.Created)
+		}
+		for _, path := range differingPaths("config", field(earlier.Info, "config"), field(stream.Info, "config")) {
+			differ("stream "+earlier.Name, "%s: x0 %s, x1 %s", path.name, path.base, path.head)
+		}
+		if nowStream.State.FirstSeq < wasStream.State.FirstSeq {
+			differ("stream "+earlier.Name, "first sequence %d went back to %d", wasStream.State.FirstSeq, nowStream.State.FirstSeq)
+		}
 		for _, consumer := range earlier.Consumers {
 			where := "consumer " + earlier.Name + "/" + consumer.Name
 			was := consumerInfo(consumer)
@@ -185,7 +177,6 @@ func CompareStore(before, base, head StoreSnapshot, start Capture) []Difference 
 			if now.AckFloor.Stream < was.AckFloor.Stream {
 				differ(where, "ack floor %d went back to %d", was.AckFloor.Stream, now.AckFloor.Stream)
 			}
-			stream := headStreams[earlier.Name]
 			for _, check := range []struct {
 				what     string
 				from, to uint64
@@ -195,17 +186,6 @@ func CompareStore(before, base, head StoreSnapshot, start Capture) []Difference 
 						differ(where, "the %s passes message %d, which the head's transcript shows no delivery and +ACK of", check.what, seq)
 					}
 				}
-			}
-			if checkedStreams[earlier.Name] {
-				continue
-			}
-			checkedStreams[earlier.Name] = true
-			streamWhere := "stream " + earlier.Name
-			for _, path := range differingPaths("config", field(beforeStreams[earlier.Name].Info, "config"), field(stream.Info, "config")) {
-				differ(streamWhere, "%s: x0 %s, x1 %s", path.name, path.base, path.head)
-			}
-			if wasStream, nowStream := streamInfo(beforeStreams[earlier.Name]), streamInfo(stream); nowStream.State.FirstSeq < wasStream.State.FirstSeq {
-				differ(streamWhere, "first sequence %d went back to %d", wasStream.State.FirstSeq, nowStream.State.FirstSeq)
 			}
 		}
 	}

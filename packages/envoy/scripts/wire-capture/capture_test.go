@@ -114,13 +114,16 @@ func TestWireCapture(t *testing.T) {
 	baseRun := startStack(t, "base", base, first, fixture, out)
 	baseRun.run(t)
 	x0 := first.snapshot(t)
+	writeFile(t, out, "x0.json", x0)
 	baseCapture := baseRun.stop(t)
+	writeFile(t, out, "base.raw.json", baseCapture)
 
 	copy := first.copy(t, "S1b", fixture)
 	reference := startStack(t, "base-restart", base, copy, fixture, out)
 	reference.startPoint(t)
 	referenceCapture := reference.capture(t)
 	xb := copy.snapshot(t)
+	writeFile(t, out, "xb.json", xb)
 	writeFile(t, out, "base-restart.raw.json", referenceCapture)
 	writeFile(t, out, "base-restart.json", wirerecord.Normalize(referenceCapture))
 	reference.stop(t)
@@ -129,6 +132,7 @@ func TestWireCapture(t *testing.T) {
 	restart.startPoint(t)
 	restartCapture := restart.capture(t)
 	x1 := first.snapshot(t)
+	writeFile(t, out, "x1.json", x1)
 	writeFile(t, out, "restart.raw.json", restartCapture)
 	writeFile(t, out, "restart.json", wirerecord.Normalize(restartCapture))
 	restart.stop(t)
@@ -138,9 +142,6 @@ func TestWireCapture(t *testing.T) {
 	headRun.run(t)
 	headCapture := headRun.stop(t)
 
-	writeFile(t, out, "x0.json", x0)
-	writeFile(t, out, "xb.json", xb)
-	writeFile(t, out, "x1.json", x1)
 	verdict(t, out, baseCapture, headCapture, &storeReads{before: x0, reference: xb, after: x1, start: restartCapture}, deltas)
 }
 
@@ -608,6 +609,9 @@ func (st *stack) stop(t *testing.T) wirerecord.Capture {
 // writeLogs writes each program's output to its log, at the stop and again when the test ends, so
 // a failure in a step leaves the output too.
 func (st *stack) writeLogs() {
+	if encoded, err := json.MarshalIndent(st.recorder.Capture(), "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(st.out, st.label+"-"+st.store.name+".raw.json"), encoded, 0o644)
+	}
 	for _, p := range st.processes {
 		_ = os.WriteFile(p.log, []byte(p.Output.String()), 0o644)
 	}
@@ -974,9 +978,28 @@ func (st *stack) sendUndeployed(t *testing.T, step step) {
 		t.Fatalf("open JetStream on %s: %v", st.store.name, err)
 	}
 	subject := agentSubjects + step.Session
-	read := st.recorder.Count(listenerProgram, serverPayload(narrowedMark))
+	connection := 0
+	for _, operation := range st.recorder.Capture().Programs[listenerProgram] {
+		if operation.Verb != "CONNECT" {
+			continue
+		}
+		var connect struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal([]byte(operation.Payload), &connect) == nil && strings.HasPrefix(connect.Name, listenerProgram+" ") {
+			connection = operation.Connection
+			break
+		}
+	}
+	if connection == 0 {
+		t.Fatal("the listener's owning connection was not recorded")
+	}
+	narrowed := func(operation wirerecord.Operation) bool {
+		return operation.Connection == connection && serverPayload(narrowedMark)(operation)
+	}
+	read := st.recorder.Count(listenerProgram, narrowed)
 	original := bustest.NarrowStream(t, js, func(captured string) bool { return !covers(captured, subject) })
-	st.awaitCount(t, listenerProgram, "the listener to read the narrowed subjects", serverPayload(narrowedMark), read+1)
+	st.awaitCount(t, listenerProgram, "the listener's owning connection to read the narrowed subjects", narrowed, read+1)
 	sent := st.recorder.Count(listenerProgram, clientPublish(subject))
 	got := st.send(t, step)
 	if _, err := js.UpdateStream(&original); err != nil {
