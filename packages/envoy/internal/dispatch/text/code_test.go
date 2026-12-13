@@ -144,6 +144,21 @@ func TestReadSyntaxReadsLinksPastOneLeadingByteOrderMark(t *testing.T) {
 	}
 }
 
+func TestReadSyntaxKeepsReferenceLinkPlaces(t *testing.T) {
+	const body = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
+	syntax, err := ReadSyntax(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LinkRange{
+		{Open: 16, Words: 18, Close: 19, Address: [2]int{-1, -1}},
+		{Open: 24, Words: 26, Close: 46, Address: [2]int{28, 45}},
+	}
+	if !slices.Equal(syntax.Links, want) {
+		t.Fatalf("ReadSyntax(%q) reads %+v, want %+v", body, syntax.Links, want)
+	}
+}
+
 // A body near the 1 MiB request cap of openers that close nowhere inside their paragraph, each
 // kind's closer standing past a blank line, is read in one pass. The bound is generous for a
 // loaded machine; a reader that searched again from every opener takes minutes on these bodies.
