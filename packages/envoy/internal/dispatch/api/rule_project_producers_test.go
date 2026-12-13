@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const ruleProjectProducerPerson = "owner@example.com"
@@ -53,11 +54,15 @@ func seedRuleProjectRealProducers(t *testing.T, world *driveWorld) []ruleProject
 			}
 		}
 	}, strings.Compare)
-	for _, name := range names {
-		if seed := ruleProjectProducerFamilies[name].Seed; seed != nil {
-			seed(t, world)
+	func() {
+		drain := testcleanup.Scope(t)
+		defer drain()
+		for _, name := range names {
+			if seed := ruleProjectProducerFamilies[name].Seed; seed != nil {
+				seed(t, world)
+			}
 		}
-	}
+	}()
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)

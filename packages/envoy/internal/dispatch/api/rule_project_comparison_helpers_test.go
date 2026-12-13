@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -302,6 +301,8 @@ func newRuleProjectCorpus(t *testing.T) *ruleProjectCorpus {
 			snapshot = ruleProjectCapture(seed, source, target, directory)
 			identities := &driveWorld{values: maps.Clone(w.values), caller: w.caller, github: w.github,
 				readOnly: w.readOnly, writer: w.writer, personalReadOnly: w.personalReadOnly, personalWriter: w.personalWriter}
+			cancel()
+			drain()
 			ruleProjectCorpusMetadata.Lock()
 			ruleProjectCorpusMetadata.seed = identities
 			ruleProjectCorpusMetadata.Unlock()
@@ -355,7 +356,6 @@ func (c *ruleProjectCorpus) world(t *testing.T, database *store.Store, lifetime 
 	tracer := &poolStatements{}
 	options.store, options.tracer, options.lifetime = database, tracer, lifetime
 	handler, traced, deps, served := newRegisteredTestServer(t, options)
-	served.readWorkers = &duty.Work{}
 	world := &driveWorld{raw: database, tracer: tracer, github: c.github, caller: c.caller, values: map[string]string{},
 		rig: &brokerTokenRig{handler: handler, database: traced, deps: deps, served: served, broker: c.broker}}
 	tracer.waitWork = world.waitReadWork

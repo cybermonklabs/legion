@@ -88,6 +88,9 @@ func ruleProjectDocWitness(t *testing.T, world *driveWorld, table, column, key s
 
 func seedRuleProjectDocProducers(t *testing.T, world *driveWorld) {
 	t.Helper()
+	// Held settlement timers cannot discharge ordinary edits while the next producer waits for quiet.
+	drain := testcleanup.Scope(t)
+	defer drain()
 	service := world.rig.served.deps.Docs.(*docs.Service)
 	controlled := ruleProjectDocService(t, world)
 	persistence := docs.NewPgVersioned(world.raw)
