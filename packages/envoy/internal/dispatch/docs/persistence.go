@@ -830,11 +830,12 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		} {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
-		// The seed is the document's one row, so it has nothing a compaction could fold.
+		// The seed is the document's one row, so it has nothing a compaction could fold, and the
+		// deletions above take every guarded marker, so the seed holds no held-back part.
 		b.Queue("delete rebuilt document's compaction entry", `delete from doc_compaction_owed where artifact_id = $1`, room)
 		b.Queue("seed rebuilt document", `
-			insert into doc_updates (artifact_id, version, update, content_changed)
-			values ($1, $2, $3, true)
+			insert into doc_updates (artifact_id, version, update, content_changed, held_back)
+			values ($1, $2, $3, true, false)
 		`, room, report.Head, seed)
 		queueAnnounceDocumentChange(b, room, p.processID)
 		return nil

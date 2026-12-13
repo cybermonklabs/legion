@@ -87,6 +87,9 @@ type rowVersion struct {
 type foldedRow struct {
 	rowVersion
 	contentChanged bool
+	// heldBack is the row's held_back: whether its bytes hold a page's held-back part, nil when
+	// that is unknown.
+	heldBack *bool
 }
 
 // compactFold is what a compaction's read and fold found: the rows at or below the fold point,
@@ -100,6 +103,20 @@ type compactFold struct {
 // point is the fold point, the newest row the fold read.
 func (f compactFold) point() rowVersion {
 	return f.rows[len(f.rows)-1].rowVersion
+}
+
+// heldBack is what the rows of a fold say together about whether their bytes hold a page's
+// held-back part, the mark the fold point takes (writeCompaction): unknown when one of them is,
+// else whether one of them holds one.
+func (f compactFold) heldBack() *bool {
+	held := false
+	for _, row := range f.rows {
+		if row.heldBack == nil {
+			return nil
+		}
+		held = held || *row.heldBack
+	}
+	return &held
 }
 
 // compactRoom folds the room's rows at or below the fold point rule picks into that row, which then
@@ -198,7 +215,7 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 		return compactFold{}, compactNothing, nil
 	}
 	rows, err := tx.Query(ctx, `
-		select version, xmin::text, content_changed, octet_length(update)
+		select version, xmin::text, content_changed, held_back, octet_length(update)
 		from doc_updates where artifact_id = $1 and version <= $2
 		order by version asc
 	`, room, *point)
@@ -210,7 +227,7 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 	for rows.Next() {
 		var row foldedRow
 		var size int64
-		if err := rows.Scan(&row.version, &row.xmin, &row.contentChanged, &size); err != nil {
+		if err := rows.Scan(&row.version, &row.xmin, &row.contentChanged, &row.heldBack, &size); err != nil {
 			rows.Close()
 			return compactFold{}, compactNothing, fmt.Errorf("scan compacted document update: %w", err)
 		}
@@ -243,6 +260,12 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 // writeCompaction writes folded back under the room's lock, on a connection of pool, when the rows
 // at or below its fold point are still the ones it folded (compactRoom), and takes the document off
 // the sweep's list (doc_compaction_owed) when no row stands above the fold point.
+//
+// The fold point's held_back is what the folded rows say together (compactFold.heldBack): a guarded
+// marker of a row it folds names the fold point from then on, and the raw fold keeps that row's
+// bytes. The doc_updates_rewritten trigger clears the mark of a row whose bytes an update rewrites,
+// so that an earlier build's compaction, which writes no mark, leaves its fold point unknown; this
+// compaction therefore sets the mark in a statement of its own after the rewrite.
 func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()
@@ -290,6 +313,13 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, r
 			update doc_updates set update = $3, content_changed = $4 where artifact_id = $1 and version = $2
 		`, room, point.version, folded.state, contentChanged); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
+		}
+		if held := folded.heldBack(); held != nil {
+			if _, err := tx.Exec(ctx, `
+				update doc_updates set held_back = $3 where artifact_id = $1 and version = $2
+			`, room, point.version, *held); err != nil {
+				return fmt.Errorf("mark compacted document update: %w", err)
+			}
 		}
 		if _, err := tx.Exec(ctx, `
 			delete from doc_updates where artifact_id = $1 and version < $2

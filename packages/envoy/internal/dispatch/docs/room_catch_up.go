@@ -59,25 +59,24 @@ const (
 // history - its lowest version and its head (a prune's checkpoint ceiling while one stands, as
 // headVersion has it) - and every row past $2, the version the room's instance holds every update
 // through, up to that head. The bounds come back on every row, and on a row of their own with no
-// version when there is nothing past $2. The fifth column, the same on every row, is whether room
-// $1 holds any guarded range in this statement's snapshot. The rows' guarded markers are not
-// joined here, as guardedCatchUpStatement joins them: that join's plan costs every catch-up that
-// runs it, and almost no document holds a guarded range, so readCatchUp reads the markers only
-// for a room whose snapshot reports one.
+// version when there is nothing past $2. The fifth column is the row's held_back: false where its
+// bytes hold no page's held-back part, true or null (unknown) where they may. The rows' guarded
+// markers are not read here, as guardedCatchUpStatement reads them: that read's plan costs every
+// catch-up that runs it, and almost every row holds no held-back part, so readCatchUp reads the
+// markers only when a row it read may hold one.
 const catchUpStatement = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
 		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
 		from doc_updates where artifact_id = $1
 	)
-	select bounds.low, bounds.high, stored.version, stored.update,
-	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1) as guarded
+	select bounds.low, bounds.high, stored.version, stored.update, stored.held_back
 	from bounds
 	left join doc_updates stored
 		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
 	order by stored.version`
 
-// guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
+// guardedCatchUpStatement is catchUpStatement for rows that may hold a held-back part: the same
 // bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the
 // JSON array of the [client, clock, length] triples of the guarded ranges that name the row, null
 // for none (splitGuardedBlob). The guarded part resolves each of room $1's guarded ranges once, to
@@ -107,26 +106,36 @@ const guardedCatchUpStatement = `
 	left join guarded on guarded.version = stored.version
 	order by stored.version`
 
-// storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names.
+// storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names, or,
+// from catchUpStatement, its held_back mark.
 type storedRow struct {
-	version int64
-	update  []byte
-	markers []byte
+	version  int64
+	update   []byte
+	markers  []byte
+	heldBack *bool
+}
+
+// mayHoldHeldBack reports whether the row's bytes may hold a page's held-back part: its mark says
+// so, or is unknown.
+func (r storedRow) mayHoldHeldBack() bool {
+	return r.heldBack == nil || *r.heldBack
 }
 
 // readCatchUp reads room's stored history past through, through q: the lowest stored version and
 // the head (0 for none), and the rows past through in version order with the markers of the
-// guarded ranges that name each (nil for none). It runs catchUpStatement, and when that snapshot
-// reports a guarded range it discards what it read and runs guardedCatchUpStatement, whose own
+// guarded ranges that name each (nil for none). It runs catchUpStatement, and when a row it read
+// may hold a held-back part it discards what it read and runs guardedCatchUpStatement, whose own
 // snapshot gives the bounds, the rows and their markers. Either way the rows and their markers
-// come from one statement's snapshot - one in which room holds no guarded range, or the one that
-// resolved each range against those very rows - so a range stored or deleted between the two
-// reads never pairs the markers of one snapshot with the rows of another. The first result is
-// closed before the second statement runs, for q can be a transaction on one connection.
+// come from one statement's snapshot, so a range stored or deleted between the two reads never
+// pairs the markers of one snapshot with the rows of another. A row marked false holds nothing a
+// marker could cut: the guarded append marks its row true, a compaction of this build gives its
+// fold point what the rows it folds say together, and every other rewrite of a row's bytes leaves
+// the row unknown (migration 20261213085137's trigger), so a fold of an earlier build is never
+// read as holding none. The first result is closed before the second statement runs, for q can be
+// a transaction on one connection.
 func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
-	var guarded bool
-	low, high, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
-	if err != nil || !guarded {
+	low, high, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(row *storedRow) any { return &row.heldBack })
+	if err != nil || !slices.ContainsFunc(rows, storedRow.mayHoldHeldBack) {
 		return low, high, rows, err
 	}
 	return queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers })
