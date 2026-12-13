@@ -532,6 +532,10 @@ type ruleProjectCoverageProof struct {
 	ContentHash      string                     `json:"content_hash"`
 	Title            string                     `json:"title"`
 	Expected         map[string]json.RawMessage `json:"expected"`
+	PrimaryID        string                     `json:"primary_id"`
+	VersionArtifact  string                     `json:"version_artifact"`
+	VersionNumber    int                        `json:"version_number"`
+	VersionRow       json.RawMessage            `json:"version_row"`
 }
 
 const ruleProjectCoverageProofSQL = `select jsonb_build_object(
@@ -541,6 +545,9 @@ const ruleProjectCoverageProofSQL = `select jsonb_build_object(
  'embedding_present', e.id is not null, 'embedding_vector', e.embedding is not null,
  'source', src.source,
  'version_id', coalesce(spec.id::text, '-'), 'version_xid', coalesce(spec.xmin::text, '-'),
+ 'primary_id', coalesce((select a.id::text from artifacts a where a.issue_key=i.key and a.is_primary), '-'),
+ 'version_artifact', coalesce(spec.artifact_id::text, '-'), 'version_number', spec.number,
+ 'version_row', to_jsonb(spec) - 'xmin',
  'content_hash', coalesce(e.content_hash, '-'), 'title', i.title,
  'expected', jsonb_build_object(
    'has_text', (ascii(i.title) between 33 and 126 or issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'),
@@ -550,7 +557,7 @@ const ruleProjectCoverageProofSQL = `select jsonb_build_object(
       else encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex') end, false) then coalesce(e.model, '') else '' end,
    'dead', coalesce(e.dead, false), 'waited_since', greatest(e.pending_since, i.created_at)))
  from issues i
- left join lateral (select v.id, v.xmin from artifact_versions v
+ left join lateral (select v.*, v.xmin from artifact_versions v
    where v.artifact_id=(select a.id from artifacts a where a.issue_key=i.key and a.is_primary)
    order by v.number desc limit 1) spec on true
  left join embeddings e on e.kind='issue' and e.id=i.key
@@ -573,6 +580,10 @@ func (g *ruleProjectGenerated) coverageStamp(stored string, proof ruleProjectCov
 			return "", fmt.Errorf("issueSource latest-primary xmin is not a PostgreSQL xid: %w", err)
 		}
 	}
+	return g.coverageValue(proof, proof.VersionID)
+}
+
+func (g *ruleProjectGenerated) coverageValue(proof ruleProjectCoverageProof, versionID string) (string, error) {
 	epoch := proof.Epoch
 	canonicalTime := g.text(proof.CreatedAt)
 	if canonicalTime != proof.CreatedAt {
@@ -590,7 +601,7 @@ func (g *ruleProjectGenerated) coverageStamp(stored string, proof ruleProjectCov
 			return "", err
 		}
 	}
-	return epoch + ":" + proof.EmbeddingID + ":" + xid + ":" + proof.VersionID + ":" + versionXID + ":" + proof.ContentHash + ":" + proof.Title, nil
+	return epoch + ":" + proof.EmbeddingID + ":" + xid + ":" + versionID + ":" + versionXID + ":" + proof.ContentHash + ":" + proof.Title, nil
 }
 
 func (g *ruleProjectGenerated) coverageWrite(raw json.RawMessage, proof ruleProjectCoverageProof) error {
@@ -614,6 +625,96 @@ func (g *ruleProjectGenerated) coverageWrite(raw json.RawMessage, proof ruleProj
 	return nil
 }
 
+type ruleProjectCoverageVersion struct {
+	proof ruleProjectCoverageProof
+	row   json.RawMessage
+}
+
+type ruleProjectOrdinaryVersion struct {
+	row, normalized json.RawMessage
+}
+
+func (g *ruleProjectGenerated) deferCoverageVersion(raw json.RawMessage, proof ruleProjectCoverageProof, seed, after map[string][]json.RawMessage) error {
+	if proof.VersionNumber != 2 || proof.VersionID == "-" || ruleProjectSeedIDs(seed["artifact_versions"])[string(ruleProjectWriteJSON(proof.VersionID))] {
+		return nil
+	}
+	if label, anchored := g.ids[proof.VersionID]; anchored && label == proof.VersionID {
+		return nil
+	}
+	live := ruleProjectFields(proof.VersionRow)
+	var matched json.RawMessage
+	for _, row := range after["artifact_versions"] {
+		fields := ruleProjectFields(row)
+		if !bytes.Equal(fields["id"], ruleProjectWriteJSON(proof.VersionID)) {
+			continue
+		}
+		if matched != nil {
+			return fmt.Errorf("latest-primary version has duplicate captured rows")
+		}
+		if proof.PrimaryID == "" || proof.PrimaryID != proof.VersionArtifact ||
+			!bytes.Equal(fields["artifact_id"], ruleProjectWriteJSON(proof.PrimaryID)) ||
+			!bytes.Equal(fields["number"], ruleProjectWriteJSON(proof.VersionNumber)) {
+			return fmt.Errorf("latest-primary version does not match its captured parent and number")
+		}
+		projected := make(map[string]json.RawMessage, len(fields))
+		for column := range fields {
+			value, exists := live[column]
+			if !exists {
+				return fmt.Errorf("latest-primary live version has no captured column %s", column)
+			}
+			projected[column] = value
+		}
+		if !bytes.Equal(ruleProjectWriteJSON(projected), ruleProjectWriteJSON(fields)) {
+			return fmt.Errorf("latest-primary live version differs from its complete captured row")
+		}
+		matched = row
+	}
+	if matched == nil {
+		return fmt.Errorf("latest-primary version has no complete captured row")
+	}
+	if g.coverageVersions == nil {
+		g.coverageVersions = map[string]ruleProjectCoverageVersion{}
+	}
+	for _, previous := range g.coverageVersions {
+		if previous.proof.VersionID != proof.VersionID {
+			return fmt.Errorf("more than one new latest-primary version requires identity reuse")
+		}
+	}
+	g.coverageVersions[string(raw)] = ruleProjectCoverageVersion{proof: proof, row: matched}
+	return nil
+}
+
+func (g *ruleProjectGenerated) coverageVersionValue(raw json.RawMessage, value json.RawMessage) (json.RawMessage, error) {
+	version, deferred := g.coverageVersions[string(raw)]
+	if !deferred {
+		return value, nil
+	}
+	ordinary, exists := g.ordinaryVersions[version.proof.VersionID]
+	label, mapped := g.ids[version.proof.VersionID]
+	if !exists || !mapped || label == version.proof.VersionID || !bytes.Equal(ordinary.row, version.row) {
+		return nil, fmt.Errorf("latest-primary version has no matching ordinary-row identity")
+	}
+	var identity struct {
+		ID       string `json:"id"`
+		Artifact string `json:"artifact_id"`
+		Number   int    `json:"number"`
+	}
+	if err := json.Unmarshal(ordinary.normalized, &identity); err != nil {
+		return nil, fmt.Errorf("read ordinary latest-primary version identity: %w", err)
+	}
+	parent, known := g.ids[version.proof.PrimaryID]
+	if !known || identity.ID != label || identity.Artifact != parent || identity.Number != version.proof.VersionNumber {
+		return nil, fmt.Errorf("ordinary latest-primary version changed its parent, number or identity")
+	}
+	stamp, err := g.coverageValue(version.proof, label)
+	if err != nil {
+		return nil, err
+	}
+	inputs := ruleProjectFields(value)
+	inputs["value"] = ruleProjectWriteJSON(stamp)
+	return ruleProjectWriteJSON(inputs), nil
+}
+
 func (g *ruleProjectGenerated) coverageWrites(ctx context.Context, database *store.Store, seed, after map[string][]json.RawMessage) error {
 	kept := ruleProjectSeedRows(seed["search_coverage_issues"])
 	for _, raw := range after["search_coverage_issues"] {
@@ -629,6 +730,9 @@ func (g *ruleProjectGenerated) coverageWrites(ctx context.Context, database *sto
 			return fmt.Errorf("read %s's local coverage inputs: %w", row.Key, err)
 		}
 		if err := g.coverageWrite(raw, proof); err != nil {
+			return fmt.Errorf("search coverage %s: %w", row.Key, err)
+		}
+		if err := g.deferCoverageVersion(raw, proof, seed, after); err != nil {
 			return fmt.Errorf("search coverage %s: %w", row.Key, err)
 		}
 	}
@@ -858,6 +962,12 @@ func (g *ruleProjectGenerated) cacheWrites(seed, after map[string][]json.RawMess
 		remember(state.Markdown)
 	}
 	kept := ruleProjectSeedRows(seed["text_trees"])
+	type cacheRow struct {
+		raw           json.RawMessage
+		sum           [32]byte
+		mode, version int
+	}
+	var verified []cacheRow
 	for _, raw := range after["text_trees"] {
 		if kept[string(raw)] {
 			continue
@@ -886,12 +996,25 @@ func (g *ruleProjectGenerated) cacheWrites(seed, after map[string][]json.RawMess
 			return err
 		}
 		canonical := g.text(text)
+		canonicalSum := pmdoc.TextSum(canonical)
+		verified = append(verified, cacheRow{raw: raw, sum: canonicalSum, mode: row.Mode, version: row.Version})
 		if canonical == text {
 			continue
 		}
-		canonicalSum := pmdoc.TextSum(canonical)
 		g.writeField("text_trees", raw, "sum", ruleProjectWriteJSON(`\x`+hex.EncodeToString(canonicalSum[:])))
 		g.writeField("text_trees", raw, "tree", json.RawMessage(g.text(string(decoded))))
+	}
+	slices.SortFunc(verified, func(a, b cacheRow) int {
+		if order := bytes.Compare(a.sum[:], b.sum[:]); order != 0 {
+			return order
+		}
+		if a.mode != b.mode {
+			return a.mode - b.mode
+		}
+		return a.version - b.version
+	})
+	for _, row := range verified {
+		g.text(string(ruleProjectFields(row.raw)["created_at"]))
 	}
 	return nil
 }

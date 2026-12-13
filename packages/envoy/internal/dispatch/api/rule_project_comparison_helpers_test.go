@@ -477,6 +477,8 @@ type ruleProjectGenerated struct {
 	tokens                   map[string]string
 	blocks                   int
 	nearCopy                 [][]ruleProjectScoredCandidate
+	coverageVersions         map[string]ruleProjectCoverageVersion
+	ordinaryVersions         map[string]ruleProjectOrdinaryVersion
 }
 
 func (g *ruleProjectGenerated) text(text string) string {
@@ -558,6 +560,7 @@ func (base *ruleProjectBaseline) normalizeRows(before, after map[string][]json.R
 
 func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerated, before, after map[string][]json.RawMessage) map[string][]json.RawMessage {
 	generated.prime(before)
+	generated.ordinaryVersions = map[string]ruleProjectOrdinaryVersion{}
 	kept := map[string]bool{}
 	for table, values := range before {
 		for _, row := range values {
@@ -576,6 +579,9 @@ func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerat
 	rows := map[string][]json.RawMessage{}
 	for _, table := range slices.Sorted(maps.Keys(after)) {
 		rows[table] = nil
+		if table == "write_suggestions" {
+			generated.registerSuggestionIDs(after[table])
+		}
 		for _, row := range after[table] {
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(row, &fields); err != nil {
@@ -596,6 +602,8 @@ func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerat
 			}
 			var exactColumn string
 			switch table {
+			case "search_term_totals":
+				exactColumn = "snapshot"
 			case "search_coverage_issues":
 				exactColumn = "inputs"
 			case "embedding_issue_sources":
@@ -603,7 +611,7 @@ func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerat
 			}
 			var exactValue json.RawMessage
 			if exactColumn != "" {
-				// Semantic source bytes must not inherit UUID, timestamp or token normalization permission.
+				// Proofs and semantic source bytes must not inherit generated substitutions.
 				exactValue = fields[exactColumn]
 				delete(fields, exactColumn)
 			}
@@ -612,7 +620,23 @@ func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerat
 				panic(err)
 			}
 			normalized := json.RawMessage(generated.text(string(encoded)))
+			if table == "artifact_versions" && len(generated.coverageVersions) != 0 {
+				var identity struct{ ID string }
+				if err := json.Unmarshal(row, &identity); err != nil {
+					panic(err)
+				}
+				if _, duplicate := generated.ordinaryVersions[identity.ID]; duplicate {
+					panic("duplicate ordinary version identity")
+				}
+				generated.ordinaryVersions[identity.ID] = ruleProjectOrdinaryVersion{row: row, normalized: normalized}
+			}
 			if exactValue != nil {
+				if table == "search_coverage_issues" {
+					exactValue, err = generated.coverageVersionValue(row, exactValue)
+					if err != nil {
+						panic(err)
+					}
+				}
 				fields = ruleProjectFields(normalized)
 				fields[exactColumn] = exactValue
 				normalized = ruleProjectWriteJSON(fields)
@@ -622,6 +646,72 @@ func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerat
 		slices.SortFunc(rows[table], func(a, b json.RawMessage) int { return strings.Compare(string(a), string(b)) })
 	}
 	return rows
+}
+
+var ruleProjectSuggestionKeyColumns = [...]string{
+	"source_kind", "source_issue_key", "source_artifact_id", "source_ask_id",
+	"role", "suggested_kind", "suggested_id", "suggested_issue_key",
+}
+
+// Raw JSON distinguishes SQL null from the text "null" without joining field values.
+type ruleProjectSuggestionKey [len(ruleProjectSuggestionKeyColumns)]string
+
+// Registering a dependency here would make the key depend on raw row traversal.
+func (g *ruleProjectGenerated) suggestionKey(fields map[string]json.RawMessage) (ruleProjectSuggestionKey, bool) {
+	var key ruleProjectSuggestionKey
+	for index, column := range ruleProjectSuggestionKeyColumns {
+		key[index] = string(fields[column])
+		var id string
+		if json.Unmarshal(fields[column], &id) != nil || id == "" || ruleProjectUUID.FindString(id) != id {
+			continue
+		}
+		label, known := g.ids[id]
+		if !known {
+			return key, false
+		}
+		key[index] = string(ruleProjectWriteJSON(label))
+	}
+	return key, true
+}
+
+// Fresh row UUID order does not establish correspondence between logical suggestions.
+func (g *ruleProjectGenerated) registerSuggestionIDs(rows []json.RawMessage) {
+	type suggestion struct {
+		id  string
+		key ruleProjectSuggestionKey
+	}
+	var candidates []suggestion
+	for _, row := range rows {
+		fields := ruleProjectFields(row)
+		var id string
+		if json.Unmarshal(fields["id"], &id) != nil || id == "" || ruleProjectUUID.FindString(id) != id {
+			continue
+		}
+		key, ready := g.suggestionKey(fields)
+		if ready {
+			candidates = append(candidates, suggestion{id: id, key: key})
+		}
+	}
+	slices.SortFunc(candidates, func(a, b suggestion) int {
+		return slices.Compare(a.key[:], b.key[:])
+	})
+	qualified := candidates[:0]
+	for start := 0; start < len(candidates); {
+		end := start + 1
+		unique := true
+		for end < len(candidates) && candidates[start].key == candidates[end].key {
+			unique = unique && candidates[start].id == candidates[end].id
+			end++
+		}
+		candidate := candidates[start]
+		if _, known := g.ids[candidate.id]; unique && !known {
+			qualified = append(qualified, candidate)
+		}
+		start = end
+	}
+	for _, candidate := range qualified {
+		g.text(candidate.id)
+	}
 }
 
 func (g *ruleProjectGenerated) opaqueValues(text string, prime bool) string {

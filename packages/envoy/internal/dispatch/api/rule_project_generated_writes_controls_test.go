@@ -5,13 +5,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -321,6 +326,193 @@ func TestRuleProjectGeneratedWritesKeepDeterministicCheckFields(t *testing.T) {
 	second := map[string][]json.RawMessage{"write_suggestions": {json.RawMessage(`{"id":"suggestion","rank":1,"suggested_id":"P-1"}`)}}
 	if reflect.DeepEqual(base.normalizeRows(nil, first), base.normalizeRows(nil, second)) {
 		t.Fatal("a related rank changed without any score/tie proof")
+	}
+}
+
+func TestRuleProjectGeneratedWritesRegisterSuggestionIDsByLogicalKey(t *testing.T) {
+	t.Parallel()
+	sourceDocument, otherDocument := uuid.NewString(), uuid.NewString()
+	targetAsk, targetDocument := uuid.NewString(), uuid.NewString()
+	otherAsk, otherTarget := uuid.NewString(), uuid.NewString()
+	seed := map[string][]json.RawMessage{
+		"artifacts": {
+			ruleProjectWriteJSON(map[string]any{"id": sourceDocument}),
+			ruleProjectWriteJSON(map[string]any{"id": otherDocument}),
+			ruleProjectWriteJSON(map[string]any{"id": targetDocument}),
+			ruleProjectWriteJSON(map[string]any{"id": otherTarget}),
+		},
+		"asks": {
+			ruleProjectWriteJSON(map[string]any{"id": targetAsk}),
+			ruleProjectWriteJSON(map[string]any{"id": otherAsk}),
+		},
+	}
+	type world struct {
+		first, second map[string]any
+		response      map[string]any
+		seed          map[string][]json.RawMessage
+		earlier       []json.RawMessage
+		prime         func(*ruleProjectGenerated)
+		reverseRows   bool
+		rows          map[string][]json.RawMessage
+		body          []byte
+	}
+	normalize := func(reverseIDs bool, change func(*world)) *world {
+		t.Helper()
+		ids := []string{uuid.NewString(), uuid.NewString()}
+		slices.Sort(ids)
+		if reverseIDs {
+			slices.Reverse(ids)
+		}
+		sourceAsk := uuid.NewString()
+		suggestion := func(id, kind, target string, issue any, rank int) map[string]any {
+			return map[string]any{
+				"id": id, "created_at": "2026-12-01T00:00:00Z",
+				"source_kind": "ask", "source_issue_key": nil,
+				"source_artifact_id": sourceDocument, "source_ask_id": sourceAsk,
+				"actor_kind": "user", "actor_id": "alice",
+				"role": "related", "rank": rank, "suggested_kind": kind,
+				"suggested_id": target, "suggested_issue_key": issue,
+				"outcome": "ignored", "outcome_detail": nil,
+				"outcome_at": nil, "swept": false,
+			}
+		}
+		w := &world{
+			first:  suggestion(ids[0], "ask", targetAsk, "P-2", 0),
+			second: suggestion(ids[1], "document", targetDocument, nil, 1),
+			seed:   maps.Clone(seed),
+		}
+		related := []any{
+			map[string]any{"kind": "ask", "id": targetAsk},
+			map[string]any{"kind": "document", "id": targetDocument},
+		}
+		w.response = map[string]any{"id": sourceAsk, "advice": map[string]any{"suggestions": map[string]any{"related": related}}}
+		if change != nil {
+			change(w)
+		}
+		raw := []json.RawMessage{ruleProjectWriteJSON(w.first), ruleProjectWriteJSON(w.second)}
+		slices.SortFunc(raw, func(a, b json.RawMessage) int {
+			return strings.Compare(string(ruleProjectFields(a)["id"]), string(ruleProjectFields(b)["id"]))
+		})
+		if w.reverseRows {
+			slices.Reverse(raw)
+		}
+		g := &ruleProjectGenerated{}
+		g.prime(w.seed)
+		if w.prime != nil {
+			w.prime(g)
+		}
+		var err error
+		w.body, err = g.writeResponse(ruleProjectWriteJSON(w.response))
+		if err != nil {
+			t.Fatal(err)
+		}
+		anchored := maps.Clone(g.ids)
+		w.rows = (&ruleProjectBaseline{}).normalizeRowsWith(g, w.seed, map[string][]json.RawMessage{
+			"earlier": w.earlier, "write_suggestions": raw,
+		})
+		for id, label := range anchored {
+			if g.ids[id] != label {
+				t.Errorf("suggestion registration replaced an existing identity %s: %s became %s", id, label, g.ids[id])
+			}
+		}
+		return w
+	}
+	label := func(w *world, kind string) string {
+		t.Helper()
+		for _, row := range w.rows["write_suggestions"] {
+			fields := ruleProjectFields(row)
+			if bytes.Equal(fields["suggested_kind"], ruleProjectWriteJSON(kind)) {
+				return string(fields["id"])
+			}
+		}
+		t.Fatalf("no complete suggestion row for %s", kind)
+		return ""
+	}
+	first := normalize(false, nil)
+	for _, second := range []*world{
+		normalize(true, nil),
+		normalize(false, func(w *world) { w.reverseRows = true }),
+	} {
+		if !reflect.DeepEqual(first.rows, second.rows) || !bytes.Equal(first.body, second.body) {
+			t.Fatal("fresh suggestion UUID or raw row order changed complete rows or the response")
+		}
+	}
+	literalKey := "literal:" + uuid.NewString()
+	withLiteralKey := func(w *world) {
+		w.first["suggested_id"] = literalKey
+		w.second["suggested_id"] = literalKey
+	}
+	if !reflect.DeepEqual(normalize(false, withLiteralKey).rows, normalize(true, withLiteralKey).rows) {
+		t.Fatal("a non-UUID key containing UUID text prevented logical suggestion correspondence")
+	}
+	if len(first.rows["write_suggestions"]) != 2 || label(first, "ask") == label(first, "document") {
+		t.Fatal("distinct suggestion UUIDs or complete rows were collapsed")
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*world)
+	}{
+		{"changed rank", func(w *world) { w.first["rank"] = 2 }},
+		{"exchanged ranks", func(w *world) { w.first["rank"], w.second["rank"] = 1, 0 }},
+		{"anchored source document", func(w *world) { w.first["source_artifact_id"] = otherDocument }},
+		{"anchored source ask", func(w *world) { w.first["source_ask_id"] = otherAsk }},
+		{"anchored target", func(w *world) { w.second["suggested_id"] = otherTarget }},
+		{"source issue key", func(w *world) { w.first["source_issue_key"] = "P-3" }},
+		{"target issue key", func(w *world) { w.first["suggested_issue_key"] = "P-3" }},
+		{"null versus text", func(w *world) { w.second["suggested_issue_key"] = "null" }},
+		{"role", func(w *world) { w.first["role"] = "decision" }},
+		{"target kind", func(w *world) { w.first["suggested_kind"] = "comment" }},
+		{"actor kind", func(w *world) { w.first["actor_kind"] = "agent" }},
+		{"actor identity", func(w *world) { w.first["actor_id"] = "bob" }},
+		{"outcome", func(w *world) { w.first["outcome"] = "acted_on" }},
+		{"outcome detail", func(w *world) { w.first["outcome_detail"] = "cited" }},
+		{"outcome nullability", func(w *world) { w.first["outcome_at"] = "2026-12-01T00:00:01Z" }},
+		{"swept", func(w *world) { w.first["swept"] = true }},
+		{"timestamp sharing", func(w *world) { w.first["created_at"] = "2026-12-01T00:00:01Z" }},
+		{"shared row identity", func(w *world) { w.second["id"] = w.first["id"] }},
+	} {
+		changed := normalize(true, change.edit)
+		if reflect.DeepEqual(first.rows, changed.rows) {
+			t.Errorf("suggestion identity registration erased %s", change.name)
+		}
+	}
+	shared := normalize(true, func(w *world) { w.second["id"] = w.first["id"] })
+	if label(shared, "ask") != label(shared, "document") {
+		t.Error("a repeated suggestion UUID lost its global alias")
+	}
+	duplicate := func(w *world) {
+		w.second["suggested_kind"] = w.first["suggested_kind"]
+		w.second["suggested_id"] = w.first["suggested_id"]
+		w.second["suggested_issue_key"] = w.first["suggested_issue_key"]
+	}
+	if reflect.DeepEqual(normalize(false, duplicate).rows, normalize(true, duplicate).rows) {
+		t.Error("ambiguous duplicate logical keys acquired rank-based correspondence")
+	}
+	unready := func(w *world) { delete(w.response, "id") }
+	if reflect.DeepEqual(normalize(false, unready).rows, normalize(true, unready).rows) {
+		t.Error("an unknown source dependency acquired correspondence during key construction")
+	}
+	for _, anchor := range []func(*world){
+		func(w *world) {
+			w.seed["write_suggestions"] = []json.RawMessage{ruleProjectWriteJSON(w.first)}
+		},
+		func(w *world) {
+			w.prime = func(g *ruleProjectGenerated) {
+				g.prime(map[string][]json.RawMessage{"request": {ruleProjectWriteJSON(w.first["id"])}})
+			}
+		},
+		func(w *world) {
+			w.prime = func(g *ruleProjectGenerated) { g.text(w.first["id"].(string)) }
+		},
+		func(w *world) { w.response["registered"] = w.first["id"] },
+	} {
+		normalize(true, anchor)
+	}
+	earlier := normalize(true, func(w *world) {
+		w.earlier = []json.RawMessage{ruleProjectWriteJSON(map[string]any{"id": w.first["id"]})}
+	})
+	if !bytes.Equal(ruleProjectFields(earlier.rows["earlier"][0])["id"], []byte(label(earlier, "ask"))) {
+		t.Error("suggestion registration split an identity registered by an earlier table")
 	}
 }
 
@@ -846,6 +1038,589 @@ func TestRuleProjectGeneratedWritesKeepRecordedSourceExact(t *testing.T) {
 	} {
 		if bytes.Equal(first, normalize(changed, "2026-12-02T00:00:00Z")) {
 			t.Fatal("a recorded source change was canonicalized")
+		}
+	}
+}
+
+func TestRuleProjectGeneratedWritesReuseOnlyQualifiedVersionIDs(t *testing.T) {
+	t.Parallel()
+	normalize := func(id, parent, title string, seed, anchor bool, number int) map[string][]json.RawMessage {
+		t.Helper()
+		proof := ruleProjectCoverageControlProof("123.000000", "2026-12-01T00:00:00Z", "42", "99")
+		proof.VersionID, proof.Title = id, title
+		proof.Source = id + ":99:hash:" + title
+		proof.Inputs = proof.Epoch + ":P-1:42:" + proof.Source
+		version := ruleProjectWriteJSON(map[string]any{"id": id, "artifact_id": parent, "number": number, "markdown": "Complete version content", "authors": []any{}})
+		proof.PrimaryID, proof.VersionArtifact, proof.VersionNumber, proof.VersionRow = parent, parent, number, version
+		raw := ruleProjectCoverageControlRow(proof)
+		after := map[string][]json.RawMessage{"artifact_versions": {version}, "search_coverage_issues": {raw}}
+		before := map[string][]json.RawMessage{}
+		if seed {
+			before["artifact_versions"] = []json.RawMessage{version}
+		}
+		g := &ruleProjectGenerated{}
+		g.prime(before)
+		if anchor {
+			g.prime(map[string][]json.RawMessage{"request": {ruleProjectWriteJSON(id)}})
+		}
+		if err := g.coverageWrite(raw, proof); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.deferCoverageVersion(raw, proof, before, after); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := g.ids[id]; exists && !seed && !anchor {
+			t.Fatal("coverage allocated the version identity before its ordinary row")
+		}
+		if !seed && !anchor && number == 2 {
+			value := g.writes["search_coverage_issues"][string(raw)]["inputs"]
+			if _, err := g.coverageVersionValue(raw, value); err == nil {
+				t.Fatal("coverage reused an identity before observing the complete ordinary row")
+			}
+		}
+		rows := (&ruleProjectBaseline{}).normalizeRowsWith(g, before, after)
+		var inputs struct{ Value string }
+		if err := json.Unmarshal(ruleProjectFields(rows["search_coverage_issues"][0])["inputs"], &inputs); err != nil {
+			t.Fatal(err)
+		}
+		if !seed && !anchor && number == 2 && !strings.Contains(inputs.Value, ":"+g.ids[id]+":") {
+			t.Fatal("coverage did not reuse its exact ordinary-row identity")
+		}
+		return rows
+	}
+	const first = "00000000-0000-4000-8000-000000000301"
+	const second = "00000000-0000-4000-8000-000000000302"
+	const parent = "00000000-0000-4000-8000-000000000303"
+	want := normalize(first, parent, "Exact title", false, false, 2)
+	if !reflect.DeepEqual(want, normalize(second, parent, "Exact title", false, false, 2)) {
+		t.Fatal("qualified ordinary version identities did not correspond")
+	}
+	for _, name := range []string{"seed identity", "request identity", "wrong version", "source bytes", "parent sharing"} {
+		t.Run(name, func(t *testing.T) {
+			var left, right map[string][]json.RawMessage
+			switch name {
+			case "seed identity":
+				left, right = normalize(first, parent, "Exact title", true, false, 2), normalize(second, parent, "Exact title", true, false, 2)
+			case "request identity":
+				left, right = normalize(first, parent, "Exact title", false, true, 2), normalize(second, parent, "Exact title", false, true, 2)
+			case "wrong version":
+				left, right = normalize(first, parent, "Exact title", false, false, 3), normalize(second, parent, "Exact title", false, false, 3)
+			case "source bytes":
+				left, right = normalize(first, parent, first, false, false, 2), normalize(second, parent, second, false, false, 2)
+			case "parent sharing":
+				left, right = want, normalize(second, second, "Exact title", false, false, 2)
+			}
+			if reflect.DeepEqual(left, right) {
+				t.Fatal("version identity reuse erased a protected identity, source byte or sharing relationship")
+			}
+		})
+	}
+}
+
+func TestRuleProjectGeneratedWritesRejectUnmatchedVersionRows(t *testing.T) {
+	t.Parallel()
+	proof := ruleProjectCoverageControlProof("123.000000", "2026-12-01T00:00:00Z", "42", "99")
+	proof.PrimaryID, proof.VersionArtifact, proof.VersionNumber = "primary", "primary", 2
+	version := ruleProjectWriteJSON(map[string]any{"id": proof.VersionID, "artifact_id": "primary", "number": 2, "markdown": "Complete row"})
+	proof.VersionRow = version
+	for _, name := range []string{"parent", "number", "content", "duplicate", "missing"} {
+		t.Run(name, func(t *testing.T) {
+			fields := ruleProjectFields(version)
+			rows := []json.RawMessage{version}
+			switch name {
+			case "parent":
+				fields["artifact_id"] = ruleProjectWriteJSON("other")
+			case "number":
+				fields["number"] = json.RawMessage("1")
+			case "content":
+				fields["markdown"] = ruleProjectWriteJSON("Changed row")
+			case "duplicate":
+				rows = append(rows, version)
+			case "missing":
+				rows = nil
+			}
+			if len(rows) != 0 {
+				rows[0] = ruleProjectWriteJSON(fields)
+			}
+			if err := (&ruleProjectGenerated{}).deferCoverageVersion(ruleProjectCoverageControlRow(proof), proof, nil, map[string][]json.RawMessage{"artifact_versions": rows}); err == nil {
+				t.Fatal("an unmatched complete latest-primary row qualified for identity reuse")
+			}
+		})
+	}
+}
+
+func TestRuleProjectGeneratedWritesKeepCacheTimePartitions(t *testing.T) {
+	t.Parallel()
+	normalize := func(reverse, split, anchor bool) map[string][]json.RawMessage {
+		t.Helper()
+		var trees, texts []json.RawMessage
+		for index, text := range []string{"A cache text.", "B cache text.", "C cache text.", "D cache text.", "E cache text."} {
+			sum := pmdoc.TextSum(text)
+			tree := pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest)
+			at := "2026-12-01T00:00:00Z"
+			if split && index > 0 {
+				at = "2026-12-01T00:00:01Z"
+			}
+			trees = append(trees, ruleProjectWriteJSON(map[string]any{
+				"sum": `\x` + hex.EncodeToString(sum[:]), "tree": `\x` + hex.EncodeToString(tree),
+				"mode": int(pmdoc.DisplayLatest), "version": pmdoc.DisplayTreeVersionNow(), "created_at": at,
+			}))
+			texts = append(texts, ruleProjectWriteJSON(map[string]any{"text": text}))
+		}
+		if reverse {
+			slices.Reverse(trees)
+		}
+		after := map[string][]json.RawMessage{"text_trees": trees, "texts": texts,
+			"shared_time": {json.RawMessage(`{"at":"2026-12-01T00:00:00Z"}`)}}
+		g := &ruleProjectGenerated{}
+		if anchor {
+			g.prime(map[string][]json.RawMessage{"request": {json.RawMessage(`"2026-12-01T00:00:00Z"`)}})
+		}
+		if err := g.cacheWrites(nil, after, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if anchor && g.times["2026-12-01T00:00:00Z"] != "2026-12-01T00:00:00Z" {
+			t.Fatal("cache registration overwrote a supplied timestamp anchor")
+		}
+		return (&ruleProjectBaseline{}).normalizeRowsWith(g, nil, after)
+	}
+	for _, split := range []bool{false, true} {
+		if !reflect.DeepEqual(normalize(false, split, false), normalize(true, split, false)) {
+			t.Fatal("concrete cache row order changed timestamp registration")
+		}
+	}
+	if reflect.DeepEqual(normalize(false, false, false), normalize(false, true, false)) {
+		t.Fatal("five shared timestamps became a one-plus-four partition")
+	}
+	normalize(true, true, true)
+}
+
+func ruleProjectSnapshotControlRows(snapshot, writer, retainedWriter, otherWriter, at string) (*ruleProjectSnapshotCapture, map[string][]json.RawMessage) {
+	queue := func(id int64, xid, project string) ruleProjectSnapshotQueue {
+		return ruleProjectSnapshotQueue{Project: &project, Row: ruleProjectWriteJSON(map[string]any{
+			"id": id, "xid": xid, "kind": "issue", "issue_key": project + "-1",
+			"artifact_id": nil, "item_id": nil, "old_search": nil,
+		})}
+	}
+	before := &ruleProjectSnapshotCapture{
+		Queue:            []ruleProjectSnapshotQueue{queue(7, writer, "P"), queue(8, retainedWriter, "P"), queue(9, otherWriter, "OTHER")},
+		RestoredSequence: ruleProjectSnapshotSequence{LastValue: "9", IsCalled: true},
+		Metadata:         ruleProjectSnapshotSequenceMetadata{CacheSize: 1, Increment: 1},
+		route:            ruleProjectSnapshotRoute, project: "P",
+	}
+	after := map[string][]json.RawMessage{
+		"search_term_totals": {ruleProjectWriteJSON(map[string]any{
+			"project_key": "P", "items": 1, "snapshot": snapshot, "refreshed_at": at, "snapshot_at": at,
+		})},
+		"search_term_stats": {json.RawMessage(`{"project_key":"P","lexeme":"distinctive","ndoc":1}`)},
+		"search_term_queue": {before.Queue[1].Row, before.Queue[2].Row},
+		"writer_anchor":     {ruleProjectWriteJSON(map[string]any{"xid": writer})},
+	}
+	return before, after
+}
+
+func TestRuleProjectGeneratedWritesProveSnapshotCorrespondence(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	base := &ruleProjectBaseline{xids: map[string]map[string]bool{
+		"search_term_queue": {"xid": true}, "writer_anchor": {"xid": true},
+	}}
+	normalize := func(snapshot, writer, retainedWriter, otherWriter, at string) []byte {
+		t.Helper()
+		before, after := ruleProjectSnapshotControlRows(snapshot, writer, retainedWriter, otherWriter, at)
+		g := &ruleProjectGenerated{}
+		if err := g.snapshotWrites(t.Context(), database, nil, after, before, before.RestoredSequence); err != nil {
+			t.Fatal(err)
+		}
+		if len(g.xids) != 0 {
+			t.Fatal("snapshot boundaries or queue writers acquired an early xid correspondence")
+		}
+		rows := base.normalizeRowsWith(g, nil, after)
+		want := json.RawMessage(`{"valid":true,"non_null":true,"mode_predicate":false,"sequence_unchanged":true,"drained_queue_ids":[7],"retained_project_queue_ids":[8]}`)
+		var proof ruleProjectSnapshotProof
+		if err := json.Unmarshal(ruleProjectFields(rows["search_term_totals"][0])["snapshot"], &proof); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(ruleProjectWriteJSON(proof), want) {
+			t.Fatalf("the normalized row lost its nonempty drain/retain proof: %s", ruleProjectWriteJSON(proof))
+		}
+		return ruleProjectWriteJSON([]any{rows, base.normalizeRowsWith(g, nil, before.rows())})
+	}
+	first := normalize("100:103:100", "101", "100", "99", "2026-12-01T00:00:00Z")
+	for _, got := range [][]byte{
+		normalize("200:203:200", "201", "200", "199", "2026-12-02T00:00:00Z"),
+		normalize("4294967396:4294967399:4294967396", "4294967397", "4294967396", "4294967395", "2026-12-03T00:00:00Z"),
+	} {
+		if !bytes.Equal(first, got) {
+			t.Fatal("corresponding refreshes differ under the shared full-width xid/time maps")
+		}
+	}
+}
+
+func TestRuleProjectGeneratedWritesRejectUnprovenSnapshots(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	validBefore, validAfter := ruleProjectSnapshotControlRows("100:103:100", "101", "100", "99", "2026-12-01T00:00:00Z")
+	valid := &ruleProjectGenerated{}
+	if err := valid.snapshotWrites(t.Context(), database, nil, validAfter, validBefore, validBefore.RestoredSequence); err != nil {
+		t.Fatal(err)
+	}
+	want := (&ruleProjectBaseline{}).normalizeRowsWith(valid, nil, validAfter)
+	for _, name := range []string{
+		"visibility-only mutation", "NULL flip", "invalid bounds", "unordered xip", "duplicate xip", "out-of-range xip", "overflow",
+		"unequal timestamps", "unobserved drain", "first sequence call", "changed retained row", "missing other-project row", "unobserved explicit id",
+		"pre-read allocation", "cache mismatch", "increment mismatch", "cycle mismatch", "artifact removal route",
+		"wrong request project", "other-project totals update", "unaccounted removal",
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, after := ruleProjectSnapshotControlRows("100:103:100", "101", "100", "99", "2026-12-01T00:00:00Z")
+			sequence := before.RestoredSequence
+			fields := ruleProjectFields(after["search_term_totals"][0])
+			switch name {
+			case "visibility-only mutation":
+				fields["snapshot"] = ruleProjectWriteJSON("100:103:100,101")
+			case "NULL flip":
+				fields["snapshot"] = json.RawMessage("null")
+			case "invalid bounds":
+				fields["snapshot"] = ruleProjectWriteJSON("103:100:")
+			case "unordered xip":
+				fields["snapshot"] = ruleProjectWriteJSON("100:103:102,100")
+			case "duplicate xip":
+				fields["snapshot"] = ruleProjectWriteJSON("100:103:100,100")
+			case "out-of-range xip":
+				fields["snapshot"] = ruleProjectWriteJSON("100:103:103")
+			case "overflow":
+				fields["snapshot"] = ruleProjectWriteJSON("100:18446744073709551616:")
+			case "unequal timestamps":
+				fields["snapshot_at"] = ruleProjectWriteJSON("2026-12-01T00:00:01Z")
+			case "unobserved drain", "pre-read allocation":
+				sequence.LastValue = "10"
+			case "first sequence call":
+				before.RestoredSequence.IsCalled = false
+			case "changed retained row":
+				retained := ruleProjectFields(after["search_term_queue"][0])
+				retained["old_search"] = ruleProjectWriteJSON("")
+				after["search_term_queue"][0] = ruleProjectWriteJSON(retained)
+			case "missing other-project row":
+				after["search_term_queue"] = after["search_term_queue"][:1]
+			case "unobserved explicit id":
+				added := ruleProjectFields(before.Queue[0].Row)
+				added["id"] = json.RawMessage("10")
+				after["search_term_queue"] = append(after["search_term_queue"], ruleProjectWriteJSON(added))
+			case "cache mismatch":
+				before.Metadata.CacheSize = 2
+			case "increment mismatch":
+				before.Metadata.Increment = 2
+			case "cycle mismatch":
+				before.Metadata.Cycle = true
+			case "artifact removal route":
+				before.route = "DELETE /api/v2/artifacts/{id}"
+			case "wrong request project":
+				before.project = "OTHER"
+			case "other-project totals update":
+				other := ruleProjectFields(after["search_term_totals"][0])
+				other["project_key"] = ruleProjectWriteJSON("OTHER")
+				after["search_term_totals"] = append(after["search_term_totals"], ruleProjectWriteJSON(other))
+			case "unaccounted removal":
+				after["search_term_queue"] = after["search_term_queue"][1:]
+			}
+			after["search_term_totals"][0] = ruleProjectWriteJSON(fields)
+			g := &ruleProjectGenerated{}
+			proofErr := g.snapshotWrites(t.Context(), database, nil, after, before, sequence)
+			rows := (&ruleProjectBaseline{}).normalizeRowsWith(g, nil, after)
+			if reflect.DeepEqual(rows, want) {
+				t.Fatal("an invalid snapshot transition reached downstream correspondence")
+			}
+			if proofErr == nil && name != "NULL flip" {
+				t.Fatalf("an unproven snapshot was substituted: %s", rows["search_term_totals"][0])
+			}
+			if len(g.xids) != 0 {
+				t.Fatal("an unproven snapshot changed the shared xid map")
+			}
+		})
+	}
+}
+
+func TestRuleProjectGeneratedWritesKeepSnapshotStateAndCounts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	base := &ruleProjectBaseline{xids: map[string]map[string]bool{
+		"search_term_queue": {"xid": true}, "writer_anchor": {"xid": true},
+	}}
+	normalize := func(before *ruleProjectSnapshotCapture, after map[string][]json.RawMessage) []byte {
+		t.Helper()
+		g := &ruleProjectGenerated{}
+		if err := g.snapshotWrites(t.Context(), database, nil, after, before, before.RestoredSequence); err != nil {
+			t.Fatal(err)
+		}
+		return ruleProjectWriteJSON([]any{base.normalizeRowsWith(g, nil, after), base.normalizeRowsWith(g, nil, before.rows())})
+	}
+	before, after := ruleProjectSnapshotControlRows("100:103:100", "101", "100", "99", "2026-12-02T00:00:00Z")
+	want := normalize(before, after)
+	for _, name := range []string{"items", "ndoc", "writer xid sharing"} {
+		t.Run(name, func(t *testing.T) {
+			before, after := ruleProjectSnapshotControlRows("100:103:100", "101", "100", "99", "2026-12-02T00:00:00Z")
+			switch name {
+			case "items":
+				fields := ruleProjectFields(after["search_term_totals"][0])
+				fields["items"] = json.RawMessage("2")
+				after["search_term_totals"][0] = ruleProjectWriteJSON(fields)
+			case "ndoc":
+				after["search_term_stats"][0] = json.RawMessage(`{"project_key":"P","lexeme":"distinctive","ndoc":2}`)
+			case "writer xid sharing":
+				after["writer_anchor"][0] = json.RawMessage(`{"xid":"102"}`)
+			}
+			if bytes.Equal(want, normalize(before, after)) {
+				t.Fatal("snapshot correspondence erased a count or writer-xid relationship")
+			}
+		})
+	}
+	prior := json.RawMessage(`{"project_key":"P","items":0,"snapshot":"90:90:","refreshed_at":"2026-12-01T00:00:00Z","snapshot_at":"2026-12-01T00:00:00Z"}`)
+	before.Totals = []json.RawMessage{prior}
+	g := &ruleProjectGenerated{}
+	if err := g.snapshotWrites(t.Context(), database, nil, after, before, before.RestoredSequence); err != nil {
+		t.Fatal(err)
+	}
+	var proof ruleProjectSnapshotProof
+	if err := json.Unmarshal(ruleProjectFields(base.normalizeRowsWith(g, nil, after)["search_term_totals"][0])["snapshot"], &proof); err != nil {
+		t.Fatal(err)
+	}
+	if !proof.ModePredicate {
+		t.Fatal("the proof lost the pre-state step predicate")
+	}
+	seed := map[string][]json.RawMessage{"search_term_totals": {prior}}
+	unchanged := &ruleProjectSnapshotCapture{Totals: seed["search_term_totals"], RestoredSequence: before.RestoredSequence,
+		Metadata: before.Metadata, route: before.route, project: before.project}
+	for _, name := range []string{"snapshot", "refreshed_at", "snapshot_at", "items"} {
+		fields := ruleProjectFields(prior)
+		switch name {
+		case "snapshot":
+			fields[name] = ruleProjectWriteJSON("90:91:")
+		case "items":
+			fields[name] = json.RawMessage("1")
+		default:
+			fields[name] = ruleProjectWriteJSON("2026-12-02T00:00:00Z")
+		}
+		changed := map[string][]json.RawMessage{"search_term_totals": {ruleProjectWriteJSON(fields)}}
+		if err := (&ruleProjectGenerated{}).snapshotWrites(t.Context(), database, seed, changed, unchanged, unchanged.RestoredSequence); err == nil {
+			t.Fatalf("a no-op step changed the seed %s", name)
+		}
+	}
+}
+
+func TestRuleProjectGeneratedWritesKeepNullSnapshotsExact(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []json.RawMessage{
+		json.RawMessage(`{"project_key":"P","items":0,"snapshot":null,"refreshed_at":"2026-12-01T00:00:00Z","snapshot_at":null}`),
+		json.RawMessage(`{"project_key":"P","items":0,"snapshot":"90:90:","refreshed_at":"2026-12-01T00:00:00Z","snapshot_at":"2026-12-01T00:00:00Z"}`),
+	} {
+		seed := map[string][]json.RawMessage{"search_term_totals": {raw}}
+		before := &ruleProjectSnapshotCapture{Totals: seed["search_term_totals"]}
+		g := &ruleProjectGenerated{}
+		if err := g.snapshotWrites(t.Context(), nil, seed, seed, before, before.RestoredSequence); err != nil {
+			t.Fatal(err)
+		}
+		fields := ruleProjectFields((&ruleProjectBaseline{}).normalizeRowsWith(g, seed, seed)["search_term_totals"][0])
+		for _, column := range []string{"snapshot", "snapshot_at", "refreshed_at", "items"} {
+			if !bytes.Equal(fields[column], ruleProjectFields(raw)[column]) {
+				t.Fatalf("an unchanged seed field %s was substituted", column)
+			}
+		}
+	}
+}
+
+func ruleProjectSnapshotControlOrigin(t *testing.T, database *store.Store, last int64, called bool) *ruleProjectSnapshot {
+	t.Helper()
+	var name string
+	if err := database.Pool.QueryRow(t.Context(), `select relname::text from pg_class
+ where oid=pg_get_serial_sequence('public.search_term_queue', 'id')::regclass`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	return &ruleProjectSnapshot{sequences: []ruleProjectSequenceSnapshot{{name: name, last: last, called: called}}}
+}
+
+func TestRuleProjectGeneratedWritesCaptureSnapshotState(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCopiedProjectOwners(t, database)
+	ruleProjectComparisonExec(t, database.Pool, `delete from search_term_queue;
+ insert into search_term_queue(id, xid, kind, issue_key, old_search)
+ values (7, '4294967397'::xid8, 'issue', 'ACME-1', null)`)
+	ruleProjectComparisonExec(t, database.Pool, `select setval(pg_get_serial_sequence('public.search_term_queue', 'id'), 7, false)`)
+	origin := ruleProjectSnapshotControlOrigin(t, database, 7, false)
+	before, err := captureRuleProjectSnapshots(t.Context(), database, origin, ruleProjectSnapshotRoute,
+		httptest.NewRequest("POST", "/api/v2/projects/ACME/related-searches", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.RestoredSequence != (ruleProjectSnapshotSequence{LastValue: "7", IsCalled: false}) ||
+		len(before.Queue) != 1 || before.Queue[0].Project == nil || *before.Queue[0].Project != "ACME" {
+		t.Fatalf("capture lost the resolved project or origin counter: %+v", before)
+	}
+	var queued ruleProjectSnapshotQueueIdentity
+	if err := json.Unmarshal(before.Queue[0].Row, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued.ID != 7 || queued.XID != "4294967397" {
+		t.Fatalf("capture changed the stored top-level xid8: %+v", queued)
+	}
+	sequence, err := before.sequenceAfter(t.Context(), database)
+	if err != nil || sequence != before.RestoredSequence {
+		t.Fatalf("idle sequence = %+v, %v", sequence, err)
+	}
+	ruleProjectComparisonExec(t, database.Pool, `select nextval(pg_get_serial_sequence('public.search_term_queue', 'id'))`)
+	sequence, err = before.sequenceAfter(t.Context(), database)
+	if err != nil || sequence.LastValue != "7" || !sequence.IsCalled || sequence == before.RestoredSequence {
+		t.Fatalf("the first allocation was not observed: %+v, %v", sequence, err)
+	}
+}
+
+func ruleProjectSnapshotControlBase() *ruleProjectBaseline {
+	return &ruleProjectBaseline{columns: map[string][]string{
+		"search_term_totals": {"project_key", "items", "refreshed_at", "snapshot", "snapshot_at"},
+		"search_term_stats":  {"project_key", "lexeme", "ndoc"},
+		"search_term_queue":  {"id", "kind", "issue_key", "artifact_id", "item_id", "old_search", "xid"},
+	}, xids: map[string]map[string]bool{"search_term_queue": {"xid": true}}}
+}
+
+func TestRuleProjectGeneratedWritesSnapshotCaptureFeedsBaseRows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCopiedProjectOwners(t, database)
+	origin := ruleProjectCapture(t, database, database, t.TempDir())
+	if err := origin.restore(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+	base := ruleProjectSnapshotControlBase()
+	seed := base.rows(t, database.Pool)
+	before, err := captureRuleProjectSnapshots(t.Context(), database, origin, ruleProjectSnapshotRoute,
+		httptest.NewRequest("POST", "/api/v2/projects/ACME/related-searches", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before.Queue) < 2 {
+		t.Fatal("the actual capture needs target and other-project queue rows")
+	}
+	refreshed, err := refreshSearchTermStats(t.Context(), database.Pool, "ACME")
+	if err != nil || refreshed.Mode != searchTermModeFull {
+		t.Fatalf("full refresh = %+v, %v", refreshed, err)
+	}
+	after := base.rows(t, database.Pool)
+	sequence, err := before.sequenceAfter(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &ruleProjectGenerated{}
+	g.prime(seed)
+	if err := g.snapshotWrites(t.Context(), database, seed, after, before, sequence); err != nil {
+		t.Fatal(err)
+	}
+	rows := base.normalizeRowsWith(g, seed, after)
+	var proof ruleProjectSnapshotProof
+	if err := json.Unmarshal(ruleProjectFields(rows["search_term_totals"][0])["snapshot"], &proof); err != nil {
+		t.Fatal(err)
+	}
+	if !proof.Valid || len(proof.DrainedQueueIDs) == 0 || len(after["search_term_queue"]) == 0 {
+		t.Fatalf("actual base-row wiring lost its nonempty drain/retain proof: %+v", proof)
+	}
+}
+
+func TestRuleProjectGeneratedWritesRejectSnapshotDefaultMismatch(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCopiedProjectOwners(t, database)
+	origin := ruleProjectSnapshotControlOrigin(t, database, 6, true)
+	request := httptest.NewRequest("POST", "/api/v2/projects/ACME/related-searches", nil)
+	before, err := captureRuleProjectSnapshots(t.Context(), database, origin, ruleProjectSnapshotRoute, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wrong := range []string{"0", "nextval('search_term_queue_wrong_seq'::regclass)"} {
+		if strings.Contains(wrong, "wrong_seq") {
+			ruleProjectComparisonExec(t, database.Pool, `create sequence search_term_queue_wrong_seq`)
+		}
+		ruleProjectComparisonExec(t, database.Pool, `alter table search_term_queue alter column id set default `+wrong)
+		if _, err := captureRuleProjectSnapshots(t.Context(), database, origin, ruleProjectSnapshotRoute, request); err == nil {
+			t.Fatal("capture accepted a default unrelated to its owned sequence")
+		}
+		if _, err := before.sequenceAfter(t.Context(), database); err == nil {
+			t.Fatal("the final sequence read accepted a changed default")
+		}
+	}
+}
+
+func TestRuleProjectGeneratedWritesRejectAllocationBeforePreRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCopiedProjectOwners(t, database)
+	ruleProjectComparisonExec(t, database.Pool, `delete from search_term_queue`)
+	ruleProjectComparisonExec(t, database.Pool, `select setval(pg_get_serial_sequence('public.search_term_queue', 'id'), 6, true)`)
+	origin := ruleProjectSnapshotControlOrigin(t, database, 6, true)
+	base := ruleProjectSnapshotControlBase()
+	seed := base.rows(t, database.Pool)
+	writer, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(t.Context())
+	var id int64
+	if err := writer.QueryRow(t.Context(), `insert into search_term_queue(kind, issue_key)
+ values ('issue', 'ACME-1') returning id`).Scan(&id); err != nil || id != 7 {
+		t.Fatalf("pending allocation = %d, %v", id, err)
+	}
+	before, err := captureRuleProjectSnapshots(t.Context(), database, origin, ruleProjectSnapshotRoute,
+		httptest.NewRequest("POST", "/api/v2/projects/ACME/related-searches", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before.Queue) != 0 {
+		t.Fatal("the pre-read saw the pending row")
+	}
+	preReadSequence, err := before.sequenceAfter(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := refreshSearchTermStats(t.Context(), database.Pool, "ACME")
+	if err != nil || refreshed.Mode != searchTermModeFull {
+		t.Fatalf("full refresh = %+v, %v", refreshed, err)
+	}
+	after := base.rows(t, database.Pool)
+	postSequence, err := before.sequenceAfter(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after["search_term_queue"]) != 0 || preReadSequence != postSequence || postSequence == before.RestoredSequence {
+		t.Fatalf("the fixture did not isolate an inserted-and-drained writer: origin=%+v pre=%+v post=%+v", before.RestoredSequence, preReadSequence, postSequence)
+	}
+	g := &ruleProjectGenerated{}
+	if err := g.snapshotWrites(t.Context(), database, seed, after, before, postSequence); err == nil {
+		t.Fatal("an insertion absent from both captures acquired snapshot correspondence")
+	}
+	rows := base.normalizeRowsWith(g, seed, after)
+	if !bytes.Equal(ruleProjectFields(rows["search_term_totals"][0])["snapshot"], ruleProjectFields(after["search_term_totals"][0])["snapshot"]) {
+		t.Fatal("the rejected allocation still changed the raw snapshot")
+	}
+}
+
+func TestRuleProjectGeneratedWritesWithholdSnapshotsOutsideRelatedSearch(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"DELETE /api/v2/artifacts/{id}", "POST /api/v2/issues"} {
+		before, err := captureRuleProjectSnapshots(t.Context(), nil, nil, route,
+			httptest.NewRequest("POST", "/api/v2/projects/P/related-searches", nil))
+		if err != nil || before != nil {
+			t.Fatalf("an unclosed route obtained a capture: %s, %+v, %v", route, before, err)
+		}
+		_, after := ruleProjectSnapshotControlRows("100:103:100", "101", "100", "99", "2026-12-01T00:00:00Z")
+		g := &ruleProjectGenerated{}
+		if err := g.snapshotWrites(t.Context(), nil, nil, after, before, ruleProjectSnapshotSequence{}); err != nil {
+			t.Fatal(err)
+		}
+		rows := (&ruleProjectBaseline{}).normalizeRowsWith(g, nil, after)
+		if !bytes.Equal(ruleProjectFields(rows["search_term_totals"][0])["snapshot"], ruleProjectWriteJSON("100:103:100")) {
+			t.Fatal("another route acquired snapshot correspondence")
 		}
 	}
 }
