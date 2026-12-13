@@ -1573,14 +1573,6 @@ Two writing passes at once (`backfill-files` and `--restore`, in any pairing) ar
 lock`).
 `--verify-only` reads back every cleared row against its hash, moves nothing, takes no lock (it runs beside either pass, reading only what that pass has finished), and exits 1 naming each row whose object is missing or wrong.
 
-A delete of a file can take a row while a pass runs (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)): its tombstone clears the row's bytes and its hash, and owes the removal of the hash's object.
-So each pass reads a row again before it acts on what it read, and counts a row a delete took since as no failure:
-the move clears a row's bytes only while the row still holds the hash it stored them under, in a transaction that takes that hash's lock first (`files.LockHash`), the lock the removal pass and an upload of the same bytes take, and where a delete took the row since its read it owes the hash's removal again (`artifact_object_removals`), so an object its write put back leaves the bucket once no version holds the hash;
-`--restore` writes bytes only into a row that still holds the hash it read the object under, so it writes none into a deleted row;
-and `--verify-only` reads a row again before it names the row's object missing or wrong, and passes over a row a delete took since.
-An earlier build's `--restore` that read a row before this build deleted it stops at that row with nothing written into it, since the trigger `artifact_versions_deletion_holds_no_bytes` refuses bytes or a hash in a version that `artifact_version_deletions` marks, from any build (Database migrations, below).
-An earlier build's move of such a row puts its object back and owes no removal, so the object then stays in the bucket: run `backfill-files` of this build or a later one.
-
 While a live server process has no bucket (a process without `DISPATCH_FILE_STORE_BUCKET`, or one of a build that writes a `server_processes` row with no `file_store`), that process serves a file only from its row.
 So an upload to a process with a bucket keeps its bytes in its row as well as in the bucket, and the move refuses before it touches a row, with exit 1 and a line that names each such process by its instance id, its build and when it started.
 `--verify-only` and `--restore` take no bytes out of a row and run beside such a process.
@@ -2633,24 +2625,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
 
-- **A deleted file.**
-  The delete of a file, or of one version of it, keeps every row and clears each deleted version's bytes and hash (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-  A build before migration `20261213072232_artifact_version_deletions` does not read a version's mark (Database migrations, below), so this is what an earlier build does with a deleted file while a release rolls:
-
-  - It lists a deleted file and reads it as live, until it stops.
-
-  - It cannot serve a byte of a deleted version: the row holds no bytes and no hash, so its version route answers an error (`500 FILE_MISSING` with a bucket, `503 FILE_STORE_UNAVAILABLE` with none), whether or not the object is still in the bucket.
-
-  - Its upload under a deleted file's name is the file's next version, and this build reads the file live again, its deleted versions still deleted.
-    That upload takes no hash lock, so it takes no part in the order of an upload and a removal pass on one hash (`files.KeepForUpload`): a pass that deleted the object between that upload's write of it and its commit would leave a live version naming an object the bucket does not hold.
-
-  - So each process registers whether its uploads take part (`server_processes.file_removal`, migration `20261201174959_server_processes_file_removal`): this build 1 (`processes.FileRemoval`), and an earlier build's row reads the column's default, 0.
-    The removal pass deletes no object while a row at 0 has heartbeated within the last 10 minutes (`processes.EarlierFileRemoval`, `store.OwnerLockLegacyWindow`), a read it makes in each hash's own transaction, so a process of an earlier build that registers during a pass is seen; it leaves each removal owed and tries again at its next pass (Background loops, below).
-    The window is the prune age and not the 15-second live window, because a process whose heartbeat lapsed still drains its requests for about 30 seconds before its row goes, and an upload it drains can commit then.
-
-  - A build before migration `0135_server_processes` registers no row, so no read of the column sees it, as no other fleet decision does (Settings, below).
-    While such a build serves, the pass can delete the object of that build's upload before its version commits, and the version then names an object the bucket does not hold: this release keeps that known limit.
-
 - **NATS.**
   Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.
   Shared listeners alone own the stream and its configuration generation (`dispatch.stream-generation`, `streamConfigGeneration` in `internal/bus/stream.go`).
@@ -2748,7 +2722,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes and, for a row a delete took during its move, that hash's owed removal, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
   The production deployment runs one of them as a Job from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and it writes no owner's row.
   No deployment step runs `census`; its no-flag form exits 2 (Migration guardrails, below), and `census --store` is the graph store census.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
@@ -2772,8 +2746,6 @@ Beside a build that writes no document nodes, they hold the census to naming a r
 Beside a build whose removals write document nodes, they hold each node to that build's own statement and the census to naming none.
 The same-tree pairing (CI job `dispatch-two-builds-same`) follows the deletion behavior described in those tests rather than assuming that a delete frees an address.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
-With one bucket that both builds share, a fake S3 endpoint, it deletes a file and one version of it through this build, and holds the previous build to serving no byte of either, its upload under the deleted file's name to making the file live on this build, and this build's removal pass to deleting no object while the previous build is in the fleet and to deleting it once that build has stopped (`twobuild_files_test.go`).
-Beside this tree built as the previous build, which registers `file_removal` 1, that last row skips.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
@@ -2841,7 +2813,7 @@ Each worker's package documents periodic coordination and other idle database wo
 
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 These wakes avoid polling for new work.
-The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package; and the removal pass of deleted files' objects, which replaced none either, holds no gap, so a pass follows each delete's commit.
+The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package.
 
 - Embedding work wakes when text is queued or retry work falls due.
   The [embedding queue package](../../internal/dispatch/embedqueue/) defines its pacing, coordination and idle database work.
@@ -2896,16 +2868,6 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   It takes no lease:
   the cursor row each page holds is what serialises two processes woken by one commit, the first pass included, since the row is there from `0154` with a null `event_id`.
   The second process's page waits on the row and then reads the cursor the first advanced, so it judges what the first did not rather than the same page twice, and no wake is given up to another process's pass.
-
-- The removal pass of deleted files' objects (`files.RemovalPass`, `fileRemovalLoop`) runs only in a process with a file store (`DISPATCH_FILE_STORE_BUCKET`): a process with none runs no pass and registers no wake, and the removals a delete owes meanwhile wait for a process that has one.
-  It is woken by a row trigger on `artifact_object_removals` (`20261201174912`) that notifies `dispatch_object_removals_owed` (`files.RemovalsOwedChannel`) for each hash a commit owes a removal, whichever build or command wrote it: the delete of a file or of one version, and `backfill-files`' move of a row a delete took.
-  Each pass also asks for the next 5 minutes on (`files.RemovalPeriod`), its one timer, since a removal that a failed try or the fleet gate left owed announces nothing.
-  A pass reads the owed hashes, oldest first, and settles each in a transaction of its own: it takes the hash's lock (`files.LockHash`), then the owed row `for update`, passing over one that is gone or already removed, then reads the fleet gate, then whether a row of `artifact_versions` holds the hash (`artifact_versions_sha256`, `20261201174935`), which a deleted version does not.
-  Where one does, the removal is moot and its row goes with no object deleted; where none does, the pass deletes the object, within 30 s, and marks the row removed (`removed_at`).
-  It keeps a removed row 24 hours, so an upload that wrote the object before the pass deleted it and commits after finds the row and writes the object again (`files.KeepForUpload`), and a later pass deletes the row once it is older.
-  While a process of an earlier build is in the fleet (Two builds at once, above), it deletes no object and leaves every removal owed.
-  A delete the store fails keeps the row owed with `tried_at` and `last_error`, writes one ERROR line, `dispatch: delete a file's object no version holds` with `sha256` and `error`, wakes no pass, and is tried again at the next.
-  It takes no lease: the hash's lock and its owed row keep two processes' passes apart on one hash, so the second finds the removal made, and a lease would cost a connection the lease pool does not hold spare.
 
 - The delivery settings both GitHub intakes route by are one cache per process (`delivery.SettingsCache`), read at start and again when `delivery_settings` changes:
   `delivery_settings_changed` notifies `dispatch_delivery_settings` (`0156`) for a change to any column but the freshness ones every GitHub event and reconcile pass rewrite.
@@ -4649,7 +4611,6 @@ A key to `artifact_versions` would also lock that large table for the migration'
 Nothing is lost by leaving it out, because every reader joins `artifacts` on `a.kind = 'doc'`, so a row whose document no longer exists cannot surface.
 No trigger deletes a row of it.
 The [artifact lifecycle implementation](../../internal/dispatch/api/artifact_removal.go) describes what the delete route keeps or removes.
-The delete of a file, or of one version of it, keeps each version's row as a tombstone that holds no bytes, and writes no document's version, so this table has nothing to follow (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 Both statements lock only the table this same migration creates, which no other session can reach before the commit, so the transaction holds nothing of `artifacts` or `artifact_versions` and takes milliseconds.
 The table is new and holds no row, and the migration reads no other table.
 No operator follow-up — `20261101182454` keeps the table in step and the boot's fill (`20261101182501` below) covers the documents already stored, both in the same boot.
@@ -5195,28 +5156,6 @@ No writer of the row's head touches the column, so a write that moves `head_sha`
 The column is null on every row the migration finds, so the first passes of this release take up every open head once, at most `cireconcile.UnreadPerPass` (500) a pass, and stamp a head the webhooks recorded with no GitHub call.
 An added nullable column with no default writes no row; the index is built in the runner's one transaction under `SHARE` on `pull_request_heads`, over the open rows alone.
 The release before this one neither reads nor writes the column and rolls beside this one.
-
-Migration `20261213072232_artifact_version_deletions` creates `artifact_version_deletions`, one row for each version of a file or an image that a delete took: `version_id`, its primary key and a foreign key to the version's `artifact_versions` row that takes the mark with the row; `deleted_at`; and `deleted_by`, both `not null`.
-The delete of a file or of one version of it clears each deleted version's `content` and `sha256` and inserts its mark in one statement (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), so every version stored before this release reads live, and a file reads deleted while its newest version does: no write of a file's delete sets `artifacts.deleted_at` or writes `artifact_deletions`.
-No statement clears a mark, and the key holds each version to one, so a second delete of a deleted version writes nothing.
-Its row trigger `artifact_versions_deletion_holds_no_bytes` refuses, with `23514`, an update that leaves bytes or a hash in a version the table marks, from any build, so an earlier build's `backfill-files --restore` that read a row before this build deleted it stops at that row (Moving uploaded files to the bucket, above).
-The mark is a table and not columns of `artifact_versions`, because adding a column or a check to `artifact_versions` takes `ACCESS EXCLUSIVE` on a table that long reads hold, which `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses.
-The foreign key and the trigger each take `SHARE ROW EXCLUSIVE` on `artifact_versions` until the migration's short transaction commits, which holds back a version's write and no read, and no row is read or rewritten.
-The release before this one names no such table and deletes no version, so both builds run together, and "A deleted file" in "Two builds at once" (above) says what that release does with a deleted file.
-
-Migration `20261201174912_artifact_object_removals` creates `artifact_object_removals`, one row for each hash whose object in the files bucket a delete owes a removal: `sha256`, the object's key; `owed_at`; `removed_at`, null while the removal is owed; and `tried_at` and `last_error`, the last failed try.
-A delete owes each hash its tombstones cleared, in its own transaction and in `sha256` order, and owes again a hash already there (`files.OweRemovals`); the removal pass deletes the object once no version holds the hash, marks the row removed, and deletes the row 24 hours later (Background loops, above).
-It declares no foreign key: one object serves every version that holds its hash.
-Its row trigger `artifact_object_removals_owed_notify` notifies `dispatch_object_removals_owed` at each insert, and at each update of `owed_at` or `removed_at` that leaves the row owed, which wakes the pass.
-A new table, its function and its trigger: nothing existing is read, locked or rewritten, and the release before neither reads nor writes the table.
-
-Migration `20261201174935_artifact_versions_sha256` builds `artifact_versions_sha256` concurrently, on `artifact_versions (sha256)` where `sha256` is not null, the versions of files and images that hold their bytes' hash: the removal pass reads through it whether a version still holds a hash.
-The build reads the table's main fork twice under `SHARE UPDATE EXCLUSIVE`, which no ordinary read or write of `artifact_versions` waits on, and not its TOAST, where the bytes are, so its time grows with the number of versions and not with their bytes; a start applies it before the process serves, so it adds to that boot.
-A build that fails leaves an invalid index, which the next boot drops and builds again.
-
-Migration `20261201174959_server_processes_file_removal` adds `server_processes.file_removal`, `integer not null default 0`: whether the process's upload of a file takes the lock of its object's hash and puts the object again over a removal that stands, which this build registers as 1 (`processes.FileRemoval`).
-The removal pass deletes no object while a row at 0 has heartbeated within the last 10 minutes (`processes.EarlierFileRemoval`; Two builds at once, above).
-The constant default rewrites no row, so the ALTER holds `server_processes` `ACCESS EXCLUSIVE` for the catalog write alone, and a row of the release before, which names its columns in every statement on the table, reads 0.
 
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
@@ -8064,17 +8003,6 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   Nothing was deleted.
   The message names the latest saved version, says that Dispatch rebuilds only a document whose stored history cannot load, and tells the caller to stop and ask a person what to do with the document;
   it offers no repair.
-
-- `409 ARTIFACT_VERSION_LATEST`
-
-  The delete of one version (`DELETE /api/v1/artifacts/{id}/versions/{number}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)) named the file's latest live version, which only the delete of the whole file takes, so a file always shows a live latest version or reads as deleted.
-  The message says to upload a new version first, or to delete the whole file.
-  Nothing was written.
-
-- `409 ARTIFACT_VERSION_DOCUMENT`
-
-  The delete of one version named a version of a document, live or deleted, decided by the artifact's kind: a document's versions are its history, and only a file's or an image's version is deleted alone.
-  Nothing was written.
 
 ### A block of a document whose block index is owed
 
