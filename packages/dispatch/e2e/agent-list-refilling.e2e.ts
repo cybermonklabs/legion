@@ -27,9 +27,8 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 // A refused registry read cannot establish absence, whether it asked for states or the full list.
-// The shared retry policy waits Retry-After plus jitter before reporting failure. Use a one-second
-// Retry-After in these rows so the two retries fit REFILL_TIMEOUT instead of taking up to 20 s.
-// The rows advance those page timers (`untilRefilling`, `untilNotRefilling`, `untilShown`) rather
+// The shared retry policy waits Retry-After plus jitter before reporting failure. The rows spend
+// those waits on the page's clock (`untilRefilling`, `untilNotRefilling`, `untilShown`) rather
 // than waiting them out.
 
 const REFILLING = "The agent list is refilling. Try again in a moment.";
