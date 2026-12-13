@@ -56,6 +56,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"legion_observations_current":                          {},
 	"messages_search_items_queue":                          {},
 	"messages_search_term_queue":                           {},
+	"owe_block_texts_copy":                                 {},
 	"owner_lock_legacy_arrival":                            {},
 	"owner_lock_legacy_registration":                       {},
 	"priority_members_recompute":                           {},
@@ -86,6 +87,13 @@ var writingSQLFunctions = map[string]struct{}{
 	"refs_grammar_owe":                                     {},
 	"refs_grammar_owe_ask_scope":                           {},
 	"refs_grammar_owe_version":                             {},
+	"refs_one_source_owe":                                  {},
+	"refs_one_source_owe_added":                            {},
+	"refs_one_source_owe_added_ask_block_refs":             {},
+	"refs_one_source_owe_added_block_refs":                 {},
+	"refs_one_source_owe_added_comment_block_refs":         {},
+	"refs_one_source_owe_added_message_block_refs":         {},
+	"refs_one_source_owe_version":                          {},
 	"refs_result_forms_relay":                              {},
 	"refs_store_forms_relay":                               {},
 	"role_holders_mirror":                                  {},
@@ -104,6 +112,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"user_threads_comment":                                 {},
 	"user_threads_message":                                 {},
 	"user_threads_record":                                  {},
+	"write_legacy_block_texts":                             {},
 }
 
 var lockingSQLFunctions = map[string]struct{}{

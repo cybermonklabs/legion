@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // agentTokenExpiryVersion is this tree's migration that gives each personal token an expiry.
@@ -24,7 +23,7 @@ const agentTokenExpiryVersion = 20261202060032
 
 // A token the release before minted keeps working through the rollout and ends 90 days after the
 // migration: the row's database is migrated by the previous build alone, as production's is before
-// the release rolls (previousBuildDatabase).
+// the release rolls (previousOnlyDatabase).
 //
 //   - The migration's row: the previous build mints a token of alice's naming no expiry, then this
 //     tree boots beside it and migrates. The token's expires_at is 90 days after the migration ran
@@ -41,7 +40,7 @@ const agentTokenExpiryVersion = 20261202060032
 //     previous build that carries the migration answers 401 TOKEN_EXPIRED too.
 func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T) {
 	build := openPreviousBuild(t)
-	builds := &twoBuilds{dispatchPair: newPairOn(t, previousBuildDatabase(t, build)), build: build, binary: cmdtest.Build(t, "envoy-dispatch")}
+	builds := &twoBuilds{dispatchPair: newPairOn(t, previousOnlyDatabase(t, build)), build: build, binary: cmdtest.Build(t, "envoy-dispatch")}
 	ctx := context.Background()
 	previous := builds.startPrevious(t, nil)
 	var previousKnowsExpiry bool
@@ -153,14 +152,4 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 			t.Logf("the %s serves the token past its expiry (200), as a build before the expiry does", builds.previousName())
 		}
 	})
-}
-
-// previousBuildDatabase is a database the previous build alone migrated from empty, as
-// production's stands before this tree's release rolls: a clone of a template made once per build
-// in the test binary (migrateInOrder with that build alone). The arrival mark a boot of a build
-// before the owner lock stamps is cleared, where the build's schema has its table, as laneDatabase
-// clears it.
-func previousBuildDatabase(t *testing.T, build previousBuild) *store.Store {
-	t.Helper()
-	return laneDatabase(t, "the previous build alone "+build.dir, build.path("envoy-dispatch"))
 }

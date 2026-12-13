@@ -646,7 +646,12 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, table := range reportTables {
-		if want := fmt.Sprint(held[table]); reported[table] != want {
+		count, ok := held[table]
+		if !ok {
+			t.Errorf("the row-count oracle did not count reported relation %s", table)
+			continue
+		}
+		if want := fmt.Sprint(count); reported[table] != want {
 			t.Errorf("the report counts %q rows of %s, which holds %s", reported[table], table, want)
 		}
 	}
@@ -1105,13 +1110,13 @@ func assertSameRowCounts(t *testing.T, first, second *store.Store) {
 // package's parallel tests share.
 const readsAtOnce = 8
 
-// rowCountsOf is the count of rows of each table of database's public schema, by table. The
-// tables are counted at once, readsAtOnce at a time, and the first count to fail cancels the rest.
+// rowCountsOf counts each table and view of database's public schema.
+// Relations are counted at once, readsAtOnce at a time, and the first failure cancels the rest.
 func rowCountsOf(database *store.Store) (map[string]int, error) {
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
 		select table_name from information_schema.tables
-		where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name
+		where table_schema = 'public' and table_type in ('BASE TABLE', 'VIEW') order by table_name
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)

@@ -660,3 +660,94 @@ func TestASnapshotReadsOneViewAndRefusesEveryStatementButARead(t *testing.T) {
 		}
 	}
 }
+
+func TestASnapshotRecordsAndQuotesItsPreReadLock(t *testing.T) {
+	t.Parallel()
+	database, ctx := transactionFixture(t)
+	execute(t, ctx, database.Pool, `create table "classed""items" (id int)`)
+	var recorded []store.RanStatement
+	ctx = store.ObserveStatements(ctx, func(statement store.RanStatement) {
+		recorded = append(recorded, statement)
+	})
+	sent := new(storetest.SentStatements)
+	pool := storetest.SentStore(t, database, sent).Pool
+	tx, err := pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `lock table classed_items in access share mode`)
+	before := len(sent.Statements())
+	requireRefusal(t, err)
+	if err := store.LockForSnapshot(ctx, tx, `classed"items`); err != nil {
+		t.Fatalf("lock the quoted relation before the first read: %v", err)
+	}
+	const lock = `lock table "classed""items" in access share mode`
+	if len(recorded) != 1 || recorded[0].SQL != lock || recorded[0].Class != store.Lock {
+		t.Fatalf("recorded %+v, want the quoted ACCESS SHARE lock recorded as Lock", recorded)
+	}
+	if wire := sent.Statements()[before:]; len(wire) != 1 || wire[0].SQL != lock {
+		t.Fatalf("sent %+v, want only the quoted ACCESS SHARE lock", wire)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `select count(*) from "classed""items"`).Scan(&count); err != nil {
+		t.Fatalf("read the locked relation: %v", err)
+	}
+	commit(t, ctx, tx)
+	if err := store.LockForSnapshot(ctx, tx, "classed_items"); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Fatalf("lock on the closed snapshot = %v, want ErrTxClosed", err)
+	}
+	ordinary := begin(t, ctx, pool)
+	requireRefusal(t, store.LockForSnapshot(ctx, ordinary, "classed_items"))
+}
+
+func TestASnapshotRefusesALockAfterEveryReadPath(t *testing.T) {
+	t.Parallel()
+	database, ctx := transactionFixture(t)
+	for _, row := range []struct {
+		name string
+		read func(pgx.Tx) error
+	}{
+		{"Exec", func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "select 1")
+			return err
+		}},
+		{"Query", func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, "select 1")
+			if err != nil {
+				return err
+			}
+			rows.Close()
+			return rows.Err()
+		}},
+		{"QueryRow", func(tx pgx.Tx) error {
+			var one int
+			return tx.QueryRow(ctx, "select 1").Scan(&one)
+		}},
+		{"SendBatch", func(tx pgx.Tx) error {
+			var batch pgx.Batch
+			batch.Queue("select 1")
+			return tx.SendBatch(ctx, &batch).Close()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sent := new(storetest.SentStatements)
+			tx, err := storetest.SentStore(t, database, sent).Pool.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if err := row.read(tx); err != nil {
+				t.Fatalf("read through %s: %v", row.name, err)
+			}
+			sp := begin(t, ctx, tx)
+			before := len(sent.Statements())
+			for _, reader := range []pgx.Tx{tx, sp} {
+				requireRefusal(t, store.LockForSnapshot(ctx, reader, "classed_items"))
+			}
+			if got := sent.Statements()[before:]; len(got) != 0 {
+				t.Fatalf("late snapshot locks sent %+v", got)
+			}
+		})
+	}
+}

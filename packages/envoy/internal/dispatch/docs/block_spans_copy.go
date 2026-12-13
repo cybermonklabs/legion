@@ -1250,7 +1250,7 @@ func (tick *copyTick) survey(ctx context.Context, document string) (copySurvey, 
 // first statement sets its bounds (copyPlanBoundsStatement) and takes its snapshot, which every
 // statement after it reads.
 func (tick *copyTick) readOnly(ctx context.Context, work func(ctx context.Context, tx pgx.Tx) error) error {
-	tx, err := tick.s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := tick.s.store.Pool.Snapshot(ctx)
 	if err != nil {
 		return err
 	}

@@ -131,15 +131,16 @@ func beginTransaction(ctx context.Context, db transactionBeginner, options pgx.T
 // tracks one level; SQL sent on a parent while a savepoint is open still runs in the
 // innermost active level, just as it does in PostgreSQL.
 type transactionState struct {
-	active   *classedTx
-	attempt  *Attempt
-	steps    []BeforeCommit
-	observer func(RanStatement)
-	history  []RanStatement
-	cut      asof.Cut
-	ordinal  int
-	atCut    bool
-	snapshot bool
+	active       *classedTx
+	attempt      *Attempt
+	steps        []BeforeCommit
+	observer     func(RanStatement)
+	history      []RanStatement
+	cut          asof.Cut
+	ordinal      int
+	atCut        bool
+	snapshot     bool
+	snapshotRead bool
 }
 
 // classedTx implements pgx.Tx and records statement effects.
@@ -300,6 +301,9 @@ func checkedClass(sql string, args []any, snapshot bool) (Class, error) {
 func writes(class Class) bool { return class == Write || class == Copy }
 
 func (s *transactionState) record(statement RanStatement) {
+	if s.snapshot && statement.Class == Read {
+		s.snapshotRead = true
+	}
 	if writes(statement.Class) {
 		s.active.wrote = true
 	}
@@ -331,11 +335,14 @@ func (t *classedTx) fault(sql string, class Class) string {
 	return s.attempt.takeFault(BeforeStatement, ordinal, sql)
 }
 
-func (t *classedTx) statement(sql string, args []any) (string, []any, RanStatement, error) {
+func (t *classedTx) statement(sql string, args []any, snapshotLock bool) (string, []any, RanStatement, error) {
 	if t.closed {
 		return "", nil, RanStatement{}, pgx.ErrTxClosed
 	}
-	class, err := checkedClass(sql, args, t.state.snapshot)
+	if snapshotLock && t.state.snapshotRead {
+		return "", nil, RanStatement{}, &SnapshotStatementError{Class: Lock}
+	}
+	class, err := checkedClass(sql, args, t.state.snapshot && !snapshotLock)
 	if err != nil {
 		if t.state.atCut {
 			err = cutRefusal(sql, t.state.cut, err)
@@ -358,7 +365,11 @@ func (t *classedTx) statement(sql string, args []any) (string, []any, RanStateme
 }
 
 func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	bound, args, statement, err := t.statement(sql, args)
+	return t.exec(ctx, sql, args, false)
+}
+
+func (t *classedTx) exec(ctx context.Context, sql string, args []any, snapshotLock bool) (pgconn.CommandTag, error) {
+	bound, args, statement, err := t.statement(sql, args, snapshotLock)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -370,7 +381,7 @@ func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 }
 
 func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	bound, args, statement, err := t.statement(sql, args)
+	bound, args, statement, err := t.statement(sql, args, false)
 	if err != nil {
 		return nil, err
 	}
@@ -381,7 +392,7 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 }
 
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	bound, args, statement, err := t.statement(sql, args)
+	bound, args, statement, err := t.statement(sql, args, false)
 	if err != nil {
 		return errRow{err: err}
 	}

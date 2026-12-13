@@ -1972,7 +1972,7 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			if err := pastTheIdleBound(ctx); err != nil {
 				return err
 			}
-			return tx.Conn().PgConn().Conn().Close()
+			return store.InnerConnForTest(tx).PgConn().Conn().Close()
 		}, func(err error) bool { return err == nil }, "no error: the hook closes the batch's socket once the server has ended its session", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1994,7 +1994,7 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 				case event.Artifact != document.ID:
 				case batch == 0 && event.Stage == copyStageLocked:
 					capBefore = service.blockTextsCopy.capOf(document.ID)
-					batch = event.Tx.Conn().PgConn().PID()
+					batch = store.InnerConnForTest(event.Tx).PgConn().PID()
 					calls.startWrite(time.Now())
 					queued = watchBlocked(database, calls.writeConn.PgConn().PID(), batch, pause)
 					paused = row.pause(batchCtx, event.Tx)
@@ -2055,7 +2055,7 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 				switch {
 				case event.Artifact != document.ID || committed != 0:
 				case event.Stage == copyStageLocked:
-					locked = event.Tx.Conn().PgConn().PID()
+					locked = store.InnerConnForTest(event.Tx).PgConn().PID()
 				case event.Stage == copyStageCommitted && event.Rows > 0:
 					committed = locked
 				}
@@ -3070,7 +3070,7 @@ func oversizedMissingKey(t *testing.T, r *oversizedRow) {
 			return err
 		})
 		siblingWrote = callFrom(siblingConn, signal, write(sibling.ID))
-		queued = watchBlocked(r.database, siblingConn.PgConn().PID(), event.Tx.Conn().PgConn().PID(), oversizedPause)
+		queued = watchBlocked(r.database, siblingConn.PgConn().PID(), store.InnerConnForTest(event.Tx).PgConn().PID(), oversizedPause)
 		return r.large.pause(ctx, event.Tx, oversizedPause)
 	}
 	mark := len(r.logs.String())
@@ -3651,7 +3651,7 @@ func (r *largeKeyTxs) hook(ctx context.Context, event copyEvent) error {
 		switch event.Stage {
 		case copyStageLocked:
 			r.lockedAt = time.Now()
-			r.open = &largeKeyTx{locked: true, owner: holdsIssueOwnerLock(r.t, r.database, event.Tx.Conn().PgConn().PID(), blocktexttest.Issue)}
+			r.open = &largeKeyTx{locked: true, owner: holdsIssueOwnerLock(r.t, r.database, store.InnerConnForTest(event.Tx).PgConn().PID(), blocktexttest.Issue)}
 			if deadline, ok := ctx.Deadline(); ok {
 				r.open.deadline = time.Until(deadline)
 			}
@@ -4738,7 +4738,7 @@ type pausedWrite struct {
 // statements is.
 func pauseFor(database *store.Store, event copyEvent, pause time.Duration, writes ...*pausedWrite) {
 	from := time.Now()
-	holder := event.Tx.Conn().PgConn().PID()
+	holder := store.InnerConnForTest(event.Tx).PgConn().PID()
 	for _, write := range writes {
 		write.answered = callFrom(write.conn, from, write.write)
 		write.queued = watchBlocked(database, write.conn.PgConn().PID(), holder, pause)

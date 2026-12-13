@@ -9,7 +9,7 @@ import (
 var snapshotOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 // Snapshot opens a classed REPEATABLE READ READ ONLY transaction on the shared pool.
-// It accepts only Read statements and refuses settings that can change its transaction mode.
+// It refuses mode-changing settings and accepts Read statements, plus LockForSnapshot before its first read.
 func (p *Pool) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -22,16 +22,14 @@ func SnapshotOn(ctx context.Context, db transactionBeginner) (pgx.Tx, error) {
 	return beginTransaction(ctx, db, snapshotOptions, true)
 }
 
-// LockForSnapshot takes relation's ACCESS SHARE lock, the lock every read of it takes, in tx, a
-// Snapshot that has run no read yet, whose own statements refuse a Lock. LOCK takes no snapshot,
-// so the snapshot tx's first read takes is taken once the lock is held: a migration that holds a
-// stronger lock on relation commits before that snapshot or waits for tx to end (graphcensus'
-// openCensusSnapshot). relation is a name the caller writes, never input.
+// LockForSnapshot records and takes relation's ACCESS SHARE lock before tx's first read.
+// LOCK takes no snapshot, so a migration holding a stronger lock commits before that snapshot
+// or waits for tx to end. relation is a single unqualified relation name.
 func LockForSnapshot(ctx context.Context, tx pgx.Tx, relation string) error {
 	classed, ok := tx.(*classedTx)
 	if !ok || !classed.state.snapshot {
 		return &RefusedMethodError{Method: "LockForSnapshot outside a Snapshot"}
 	}
-	_, err := classed.inner.Exec(ctx, `lock table `+relation+` in access share mode`)
+	_, err := classed.exec(ctx, `lock table `+pgx.Identifier{relation}.Sanitize()+` in access share mode`, nil, true)
 	return err
 }

@@ -213,6 +213,9 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	// Preflight already read every item. Without a test observer or fault, the
 	// aggregate is all the record needs and we need not read those classes again.
 	if !s.atCut && s.observer == nil && writeOracle == nil && classCensus == nil && !s.attempt.hasFault() {
+		if s.snapshot && batch.Len() != 0 {
+			s.snapshotRead = true
+		}
 		if wrote {
 			s.active.wrote = true
 			if s.ordinal == 0 {

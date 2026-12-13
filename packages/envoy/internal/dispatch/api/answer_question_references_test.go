@@ -39,10 +39,9 @@ func TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted(t *testing.T
 
 // An answer that leaves its ask's question citing what it cited leaves the question's references
 // as they stood, each row whole, and settles every row the ask owes a reference queue: the whole
-// grammar's, the forms queue, and the three a delete from that one relays into, the Decisions
-// page's two and the store forms'. Each row is written before the answer as a build before this
-// one, or a migration's seed, leaves it, and the answer owes the forms queue the ask again itself
-// (the asks trigger on its answer).
+// grammar's, the drained queues and the queues a forms delete relays into. Each row is written
+// before the answer as a build before this one, or a migration's seed, leaves it, and the answer
+// owes the forms queue the ask again itself (the asks trigger on its answer).
 func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -75,10 +74,11 @@ func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testi
 	}
 }
 
-// askReferenceQueues is every queue that owes a source an index of its references: the whole
-// grammar's, the forms queue, and the three a delete from the forms queue relays into.
+// askReferenceQueues includes the whole grammar's queue, both drained queues, the relayed forms
+// queues and the Decisions page's bootstrap queue.
 var askReferenceQueues = []string{
 	refs.RefsGrammarOwed.Table(), refs.RefsFormsOwed.Table(), refs.RefsStoreFormsOwed.Table(),
+	refs.RefsOneSourceOwed.Table(), refs.RefsResultFormsOwed.Table(),
 	refs.RefsDecisionsFormsOwed.Table(), refs.RefsDecisionsFormsSeedOwed.Table(),
 }
 

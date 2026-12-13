@@ -280,10 +280,9 @@ func (r *StoreReport) Refused() bool {
 
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
-// transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with, the lock of the block history that follows it with the sizing
-// (openCensusSnapshot) and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// transaction is read only, and every statement it runs is a select, but for the block-history
+// lock when sizing (openCensusSnapshot), `set local jit = off`, and the savepoint the growth pass
+// reads the store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -438,10 +437,10 @@ func blockHistoryRows(relation string) string {
 // block history, so it looks up none and locks none: such a lock would only make the contract
 // migration, and every block-text read queued behind it, wait for nothing.
 //
-// The lock, in access share mode, is the transaction's first statement after `set local jit =
-// off`. A repeatable-read transaction takes its snapshot at its first select, and the migration
-// that re-states the view over document_block_spans and drops document_block_texts
-// (block_texts_contract_2_drop.sql) takes access exclusive locks on both. So that migration waits
+// With sizing, the history's access share lock is the transaction's first statement, before
+// `set local jit = off`. A repeatable-read transaction takes its snapshot at its first select,
+// and the migration that re-states the view over document_block_spans and drops
+// document_block_texts (block_texts_contract_2_drop.sql) takes access exclusive locks on both. It waits
 // for a census that holds the lock, and a census that starts while it runs waits for its commit
 // and takes its snapshot after it: no census reads the view as the migration left it over a
 // snapshot from before the last rows were copied into document_block_spans, which would miss
@@ -469,6 +468,15 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 		if err != nil {
 			return nil, "", fmt.Errorf("open the census snapshot: %w", err)
 		}
+		if held && !hooks.lockOff {
+			if err := store.LockForSnapshot(ctx, tx, history); err != nil {
+				_ = tx.Rollback(ctx)
+				if attempt > 0 || !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+					return nil, "", fmt.Errorf("lock %s for the census snapshot: %w", history, err)
+				}
+				continue
+			}
+		}
 		// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
 		// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as
 		// soon as a table's statistics count its rows.
@@ -476,17 +484,7 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 			_ = tx.Rollback(ctx)
 			return nil, "", fmt.Errorf("turn JIT off for the census snapshot: %w", err)
 		}
-		if !held || hooks.lockOff {
-			return tx, history, nil
-		}
-		err = store.LockForSnapshot(ctx, tx, history)
-		if err == nil {
-			return tx, history, nil
-		}
-		_ = tx.Rollback(ctx)
-		if attempt > 0 || !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-			return nil, "", fmt.Errorf("lock %s for the census snapshot: %w", history, err)
-		}
+		return tx, history, nil
 	}
 }
 

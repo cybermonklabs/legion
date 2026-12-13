@@ -490,7 +490,7 @@ func TestTheOneSourceSeedGivesWayInATwoWriterDeadlock(t *testing.T) {
 		return tx
 	}
 	w1, w2 := beginWriter("W1", c2), beginWriter("W2", c3)
-	w1PID, w2PID := w1.Conn().PgConn().PID(), w2.Conn().PgConn().PID()
+	w1PID, w2PID := InnerConnForTest(w1).PgConn().PID(), InnerConnForTest(w2).PgConn().PID()
 
 	// Use an observer connection separate from the writers and the seed. A zero waiter PID
 	// finds the seed by its wait on W1.

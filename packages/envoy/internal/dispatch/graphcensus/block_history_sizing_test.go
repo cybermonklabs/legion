@@ -169,8 +169,8 @@ func (a sizedAnswers) replayed(replayed replayedParents) {
 	a["moved"], a["read"], a["unreadable"] = strconv.FormatInt(replayed.moved, 10), strconv.FormatInt(replayed.read, 10), strconv.FormatInt(replayed.unreadable, 10)
 }
 
-// mainReplayed is replayParents' fold at e4cb76f8 (sizing_replay.go), which this build has not
-// changed, over rows, the replay statement's answer, writing each row out into answers beside it.
+// mainReplayed folds the oracle statement's rows without a declared schema version: that
+// statement has no declared-version column.
 func mainReplayed(rows pgx.Rows, answers sizedAnswers) (replayedParents, error) {
 	defer rows.Close()
 	var done replayedParents

@@ -69,9 +69,9 @@ import (
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
 //   - api: api/settings_delivery.go, api/architecture_source.go, api/github_app_installation.go,
 //     api/forward_merges.go (getForwardMerges's contents-token mint and its base-branch read),
-//     specresults and the delivery reads a route makes (branch.go, commit_held.go, merges.go,
-//     pull_request_heads.go), all under the route table's one tag (routeContext); the delivery
-//     settings save stands for them.
+//     specresults and the delivery reads a route makes (commit_held.go and pull_request_heads.go),
+//     all under the route table's one tag (routeContext); the delivery settings save stands for
+//     them.
 //   - merge_window: delivery/window_reconcile.go, from its pass and its refresh, and the head row
 //     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
@@ -85,7 +85,9 @@ import (
 //     its caller's file (CIResults.readCaller's RepositoryToken and File).
 //   - architecture_import: architecture/importer.go and flight.go, from the leased pass and the
 //     import a push starts.
-//   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
+//   - delivery_reconcile: delivery/reconcile.go and the delivery reads it shares with the intakes;
+//     comparison_reads_owed.go's default-branch, branch-membership and merge-containment reads
+//     (branch.go and merges.go); deploy_attribution.go's merge-containment reads (merges.go);
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
 //     row leaves off.
@@ -138,7 +140,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
-	natsClient := startDispatchStream(t, []string{natsURL}, nil)
+	natsClient := connectSettingsBus(t, natsURL)
 
 	// A core reset set from the start keeps every caller from waiting for the rate reading's first
 	// read (serverRateGitHub.serve), and that read closes coreResetReady once.

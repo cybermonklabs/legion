@@ -59,7 +59,7 @@ func TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle(t *testing.T) {
 		return tx
 	}
 	w1, w3, w2 := beginWriter("W1", c2), beginWriter("W3", c3), beginWriter("W2", c4)
-	w1PID, w2PID := w1.Conn().PgConn().PID(), w2.Conn().PgConn().PID()
+	w1PID, w2PID := InnerConnForTest(w1).PgConn().PID(), InnerConnForTest(w2).PgConn().PID()
 
 	observer, err := store.Pool.Acquire(ctx)
 	if err != nil {

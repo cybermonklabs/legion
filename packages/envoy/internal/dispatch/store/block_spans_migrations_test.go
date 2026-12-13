@@ -1136,7 +1136,7 @@ func TestADumpTakenBetweenC1AndC2RestoresInParallel(t *testing.T) {
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			t.Parallel()
-			s := openMigratedTestStore(t, blockSpansCopyMigration)
+			s := openTestStore(t)
 			doc := seedBlockSpansDocument(t, s, "spec")
 			if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 1, []string{"b-outer", "b-inner"}, []string{"alpha beta", "beta"}); err != nil {
 				t.Fatalf("write block texts as an earlier build does: %v", err)

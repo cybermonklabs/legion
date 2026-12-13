@@ -56,10 +56,9 @@ const (
 	// added the store forms queue drains those queues and that queue under, and
 	// previousRefsFormsResultLease the one a build of main before this one drains those queues and
 	// the result forms queue under. This build runs its reference drains, the forms queues' and the
-	// one-source queue's, under docs.RefsDrainsLease, a name no earlier build takes (cmd/dispatch's
-	// README, "That lease is named apart from the releases before this one"), so a row that holds
-	// the forms drain of a database a process of an earlier build serves holds every name
-	// (formsLeases), whichever of those builds the previous build is.
+	// one-source queue's, under docs.RefsDrainsLease, a name no earlier build takes, so a row
+	// that holds the forms drain of a database a process of an earlier build serves holds every
+	// name (formsLeases), whichever of those builds the previous build is.
 	previousRefsFormsLease          = "refs-forms"
 	previousRefsFormsDecisionsLease = "refs-forms-decisions"
 	previousRefsFormsStoreLease     = "refs-forms-store"
