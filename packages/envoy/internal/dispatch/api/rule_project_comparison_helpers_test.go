@@ -455,14 +455,29 @@ func ruleProjectStaleSources(t *testing.T, database *store.Store) {
 
 var ruleProjectUUID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 var ruleProjectTimestamp = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})`)
+var ruleProjectDocumentToken = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
 
-type ruleProjectGenerated struct{ ids, times, xids, opaque map[string]string }
+type ruleProjectGenerated struct {
+	ids, times, xids, opaque map[string]string
+	writes                   ruleProjectWriteFields
+	tokens                   map[string]string
+	blocks                   int
+	nearCopy                 [][]ruleProjectScoredCandidate
+}
 
 func (g *ruleProjectGenerated) text(text string) string {
 	if g.ids == nil {
 		g.ids, g.times = map[string]string{}, map[string]string{}
 	}
 	text = g.opaqueValues(text, false)
+	if len(g.tokens) != 0 && strings.Contains(text, "sha256:") {
+		text = ruleProjectDocumentToken.ReplaceAllStringFunc(text, func(token string) string {
+			if canonical, verified := g.tokens[token]; verified {
+				return canonical
+			}
+			return token
+		})
+	}
 	text = ruleProjectUUID.ReplaceAllStringFunc(text, func(value string) string {
 		if _, exists := g.ids[value]; !exists {
 			g.ids[value] = fmt.Sprintf("<id:%d>", len(g.ids)+1)
@@ -481,9 +496,34 @@ func (g *ruleProjectGenerated) prime(rows map[string][]json.RawMessage) {
 	if g.ids == nil {
 		g.ids, g.times = map[string]string{}, map[string]string{}
 	}
-	for _, values := range rows {
+	for table, values := range rows {
 		for _, row := range values {
+			g.primeBlockIDs(row)
 			g.opaqueValues(string(row), true)
+			if table == "search_coverage_issues" || table == "embedding_issue_sources" {
+				var source struct{ Inputs, Source string }
+				if err := json.Unmarshal(row, &source); err != nil {
+					panic(err)
+				}
+				var xids []string
+				// Bounded splitting keeps colons in titles out of the seed's physical stamp anchors.
+				if table == "search_coverage_issues" {
+					if parts := strings.SplitN(source.Inputs, ":", 7); len(parts) == 7 {
+						xids = []string{parts[2], parts[4]}
+					}
+				} else if parts := strings.SplitN(source.Source, ":", 4); len(parts) == 4 {
+					xids = []string{parts[1]}
+				}
+				for _, xid := range xids {
+					if xid != "-" {
+						if g.xids == nil {
+							g.xids = map[string]string{}
+						}
+						value := string(ruleProjectWriteJSON(xid))
+						g.xids[value] = value
+					}
+				}
+			}
 			for _, id := range ruleProjectUUID.FindAllString(string(row), -1) {
 				if _, exists := g.ids[id]; !exists {
 					g.ids[id] = id
@@ -527,6 +567,9 @@ func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerat
 			if err := json.Unmarshal(row, &fields); err != nil {
 				panic(err)
 			}
+			for column, value := range generated.writes[table][string(row)] {
+				fields[column] = value
+			}
 			for column := range base.xids[table] {
 				value := string(fields[column])
 				if value == "null" || kept[table+"."+column+"="+value] {
@@ -537,11 +580,30 @@ func (base *ruleProjectBaseline) normalizeRowsWith(generated *ruleProjectGenerat
 				}
 				fields[column] = json.RawMessage(generated.xids[value])
 			}
+			var exactColumn string
+			switch table {
+			case "search_coverage_issues":
+				exactColumn = "inputs"
+			case "embedding_issue_sources":
+				exactColumn = "source"
+			}
+			var exactValue json.RawMessage
+			if exactColumn != "" {
+				// Semantic source bytes must not inherit UUID, timestamp or token normalization permission.
+				exactValue = fields[exactColumn]
+				delete(fields, exactColumn)
+			}
 			encoded, err := json.Marshal(fields)
 			if err != nil {
 				panic(err)
 			}
-			rows[table] = append(rows[table], json.RawMessage(generated.text(string(encoded))))
+			normalized := json.RawMessage(generated.text(string(encoded)))
+			if exactValue != nil {
+				fields = ruleProjectFields(normalized)
+				fields[exactColumn] = exactValue
+				normalized = ruleProjectWriteJSON(fields)
+			}
+			rows[table] = append(rows[table], normalized)
 		}
 		slices.SortFunc(rows[table], func(a, b json.RawMessage) int { return strings.Compare(string(a), string(b)) })
 	}

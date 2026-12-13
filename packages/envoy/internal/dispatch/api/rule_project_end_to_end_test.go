@@ -343,8 +343,15 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 									generated := &ruleProjectGenerated{}
 									generated.prime(seed)
 									generated.prime(map[string][]json.RawMessage{"request": {wireBody, wireHeaders, json.RawMessage(wireRequest.URL.RequestURI())}})
-									response.Body = bytes.NewBufferString(generated.text(response.Body.String()))
 									after := base.rows(t, database.Pool)
+									if err := generated.prepareWrites(t.Context(), database, seed, after, response.Body.Bytes()); err != nil {
+										t.Fatalf("%s generated write proof: %v", phases[index], err)
+									}
+									canonicalResponse, err := generated.writeResponse(response.Body.Bytes())
+									if err != nil {
+										t.Fatalf("%s generated response proof: %v", phases[index], err)
+									}
+									response.Body = bytes.NewBuffer(canonicalResponse)
 									rows := base.normalizeRowsWith(generated, seed, after)
 									if phases[index] == "filled" {
 										var changed []string

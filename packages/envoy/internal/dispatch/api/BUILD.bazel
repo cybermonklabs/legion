@@ -1784,6 +1784,8 @@ go_test(
         "rule_project_fill_retry_test.go",
         "rule_project_fill_test.go",
         "rule_project_followed_columns_test.go",
+        "rule_project_generated_writes_controls_test.go",
+        "rule_project_generated_writes_test.go",
         "rule_project_go_writers_test.go",
         "rule_project_going_skip_source_test.go",
         "rule_project_going_skip_test.go",
