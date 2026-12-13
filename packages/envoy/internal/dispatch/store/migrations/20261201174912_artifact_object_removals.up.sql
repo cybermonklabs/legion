@@ -1,7 +1,7 @@
 -- 20261201174912_artifact_object_removals.up.sql
 --
 -- The objects of the files bucket (DISPATCH_FILE_STORE_BUCKET, files.Store) owed a removal: the
--- hash of each version a delete of a file cleared (20261201174845_artifact_versions_deleted), so
+-- hash of each version a delete of a file cleared (20261213072232_artifact_version_deletions), so
 -- that the removal pass deletes the hash's object once no live version holds the hash.
 --
 --   sha256      the object's key in the store (files.Key), the hash the deleted version held: 64
@@ -16,9 +16,7 @@
 --               error. The row stays owed and a later pass tries it again.
 --
 -- No foreign key: one object serves every version that holds its hash, of any file, and the row
--- is the removal's, which outlives each of them. A key to artifact_versions would also make the
--- census size that table, 5.2 GiB, against its 1 GiB limit (cmd/dispatch/README.md, "Pre-deploy
--- census").
+-- is the removal's, which outlives each of them.
 --
 -- Each insert of a row, and each update of its owed_at or removed_at that leaves it owed
 -- (removed_at null), announces itself on dispatch_object_removals_owed at commit
@@ -34,7 +32,7 @@
 -- A new table, its function and its trigger, which name no other: the transaction locks only
 -- them, which no other session can reach before the commit, and nothing existing is read, locked
 -- or rewritten. The release before this migration neither reads nor writes the table, so it rolls
--- beside this one (cmd/dispatch/README.md, "Database migrations"). The census answers 0.
+-- beside this one (cmd/dispatch/README.md, "Database migrations").
 create table artifact_object_removals (
     sha256 text primary key check (sha256 ~ '^[0-9a-f]{64}$'),
     owed_at timestamptz not null default now(),

@@ -11,10 +11,15 @@
 #           a token that does not cover a private project), what is refused (the issue's primary
 #           document and a role document, 409 ARTIFACT_NOT_DELETABLE), the answer of every route of
 #           the route table (410 ARTIFACT_DELETED naming who and when, or the route's live
-#           answer), the lists with and without include_deleted=true, the issue read, the keyword
-#           and the meaning search, a read at a past time, the reference targets, the events, an upload
-#           under the deleted name, a second delete and a second restore, and the restore by the
-#           API and by the command, which brings the document back whole.
+#           answer), among them a new lens on the document, a finding and a risk under the
+#           pre-mortem lens that stands on it, the state, the settle and a pointer of the
+#           document's own node and of that lens, its pre-mortem conversion, the Rewrite of its
+#           block ask and an issue ask anchored to it, and a Define of its words and of its block
+#           ask's, the lists with and without include_deleted=true, the issue read, the keyword
+#           search and the meaning search at a past time, a read at a past time, the reference
+#           targets, the events, an upload under the deleted name, a second delete and a second
+#           restore, and the restore by the API and by the command, which brings the document back
+#           whole.
 #   asks    c-asks: what the delete and the restore do to the asks: the delete withdraws the
 #           document's open block asks and open approval requests (resolution kind
 #           document_deleted) and leaves an answered ask answered; a copy of a block ask in
@@ -27,9 +32,10 @@
 # Inputs: DISPATCH_E2E_PORT (the port of the harness's Dispatch server, which with-harness.sh
 # exports; the run speaks to http://127.0.0.1:<port> and to no other server), DATABASE_URL (that
 # server's own database, which with-harness.sh exports too, on a loopback address: the run writes
-# it directly for what no route writes, a project made private (other-project) and an ask left
-# withdrawn as an earlier build's close would leave it (repair, repair-control), and reads there
-# the versions a document stores, the settlements each document owes and the database's clock),
+# it directly for what no route writes, a project made private and then public again
+# (other-project) and an ask left withdrawn as an earlier build's close would leave it (repair,
+# repair-control), and reads there the versions a document stores, the settlements each document
+# owes and the database's clock),
 # and DOCUMENT_DELETE_CLI_ENTRY (the `dispatch` entry the rows run, by default this checkout's
 # packages/envoy-client/bin/dispatch.ts; a base run names the base's). The bearer is e2e-token, the
 # shared token the harness pins, which acts for nobody and proves no session. DISPATCH_URL,
@@ -684,7 +690,10 @@ route_gone() {
 }
 
 # live_answer LABEL: the live twin's answer reached the route (not "no route") and is not the
-# deleted answer, a server error or no answer.
+# deleted answer, a server error or no answer. The harness's server holds a Rewrite and Define
+# model (the stand-in run-server.sh names with FAKE_MODEL_PORT), so the twin's Rewrite of an ask is
+# answered 202 like any other write that reaches its route, and its Define 201, the stand-in's
+# answer to a Define no row scripts being the definition's failure.
 live_answer() {
   local code
   code="$(jq -r '.code? // ""' "$work/body" 2>/dev/null)"
@@ -786,15 +795,20 @@ walk() {
     "$(jq -cn --arg n "renamed-again-$name" '{name: $n}')"
 }
 
-# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION: the routes that are
+# walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION LENS ANCHORED_ASK: the routes that are
 # keyed by something else and reach the document ID of issue KEY: a suggestion's accept and reject
-# (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword of its ask ASK
-# (of block BLOCK), the reader's own marks of it, and the reference reads of its text and blocks.
+# (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword, the Rewrite and
+# the Define of its ask ASK (of block BLOCK), the Rewrite of ANCHORED_ASK, an issue ask anchored to
+# it, a Define of its words, the reader's own marks of it, the reference reads of its text and
+# blocks, a new lens on it, a finding and a risk under LENS (a
+# pre-mortem lens on it, which walk_fixture invoked), the state, the settle and a pointer of its
+# own node and of LENS, and its pre-mortem conversion.
 walk_reaching() {
-  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" w block_ref
+  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" anchored_ask="$8" w ref block_ref node version
   w="$(writer)"
+  ref="dispatch://$key/artifact/$slug"
   # A block id's `_` is written %5F in a reference (block-graph.sh's block_ref).
-  block_ref="dispatch://$key/artifact/$slug#b-${block//_/%5F}"
+  block_ref="$ref#b-${block//_/%5F}"
   route "POST /api/v1/comments/{id}/accept" person POST "/api/v1/comments/$suggestion/accept" '{}'
   route "POST /api/v1/comments/{id}/reject" person POST "/api/v1/comments/$suggestion/reject" '{}'
   route "PUT /api/v2/comments/{id}/state accepted" person PUT "/api/v2/comments/$suggestion/state" \
@@ -807,6 +821,20 @@ walk_reaching() {
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
+  # The Rewrite is a person's: the shared bearer proves none (actingPerson).
+  route "POST /api/v1/asks/{id}/rewrites of its block ask" person POST "/api/v1/asks/$ask/rewrites"
+  route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
+  route "POST /api/v1/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
+    "/api/v1/asks/$anchored_ask/rewrites"
+  route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
+    "/api/v2/asks/$anchored_ask/rewrites"
+  # A Define is a person's, as the Rewrite is.
+  for version in v1 v2; do
+    route "POST /api/$version/definitions of its words" person POST "/api/$version/definitions" \
+      "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
+    route "POST /api/$version/definitions of its block ask" person POST "/api/$version/definitions" \
+      "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
+  done
   route "GET /api/v1/me/documents/{id}/read" person GET "/api/v1/me/documents/$id/read"
   route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
   route "GET /api/v2/me/marks/document/{id}" person GET "/api/v2/me/marks/document/$id"
@@ -818,6 +846,40 @@ walk_reaching() {
   route "GET /api/v1/references?to={block}@v2" agent GET "/api/v1/references?to=$(q "$block_ref@v2")"
   route "GET /api/v2/references?to={block}" agent GET "/api/v2/references?to=$(q "$block_ref")"
   route "GET /api/v2/references?to={block}@v2" agent GET "/api/v2/references?to=$(q "$block_ref@v2")"
+  route "POST /api/v1/issues/{key}/lenses on the document" agent POST "/api/v1/issues/$key/lenses" \
+    "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
+  route "POST /api/v2/issues/{key}/lenses on the document" agent POST "/api/v2/issues/$key/lenses" \
+    "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
+  # The lens's address is one percent-encoded path segment of the finding's route.
+  route "POST /api/v1/issues/{key}/nodes/{id}/findings under its lens" agent POST \
+    "/api/v1/issues/$key/nodes/$(q "$lens")/findings" \
+    "$(jq -cn --argjson w "$w" '{text: "A finding the walk adds.", actor: $w}')"
+  route "POST /api/v1/issues/{key}/risks under its lens" agent POST "/api/v1/issues/$key/risks" \
+    "$(jq -cn --arg l "$lens" --argjson w "$w" \
+      '{lens: $l, heading: "The walk stalls.", early_warning: "Rows stop.", prevention: "Batch it.", actor: $w}')"
+  # The state, the settle and a pointer of the document's own node and of LENS, each address one
+  # percent-encoded path segment. The state route moves the twin's nodes to overtaken, so its
+  # settles reach the route's 409 NODE_NOT_PROPOSED; no pointer goes out of a document, so the
+  # twin's own node answers the store's 400 INVALID_POINTER, and a pre-mortem keeps its kind, so
+  # the twin's lens answers 409 POINTER_ALREADY_ASSERTED.
+  for node in "own node|$ref" "lens|$lens"; do
+    route "POST /api/v1/issues/{key}/nodes/{id}/state on its ${node%%|*}" agent POST \
+      "/api/v1/issues/$key/nodes/$(q "${node#*|}")/state" "$(jq -cn --argjson w "$w" '{state: "overtaken", actor: $w}')"
+    route "POST /api/v1/issues/{key}/nodes/{id}/settle on its ${node%%|*}" person POST \
+      "/api/v1/issues/$key/nodes/$(q "${node#*|}")/settle" '{}'
+  done
+  route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its own node" agent POST \
+    "/api/v1/issues/$key/nodes/$(q "$ref")/pointers" \
+    "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "append", to: "trade-off", actor: $w}')"
+  route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its lens" agent POST \
+    "/api/v1/issues/$key/nodes/$(q "$lens")/pointers" \
+    "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "retarget", from: "pre-mortem", to: "trade-off", actor: $w}')"
+  # A dry run, which writes nothing should the conversion take the document; neither the twin nor
+  # design.md is a pre-mortem document, and the deleted document's refusal comes before its text
+  # is read.
+  route "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, a dry run" agent POST \
+    "/api/v1/issues/$key/artifacts/$slug/premortem-convert" \
+    "$(jq -cn --argjson w "$w" '{prevented_by: [], dry_run: true, actor: $w}')"
 }
 
 # suggest KEY SLUG: a suggestion comment on the words "second version" of issue KEY's document SLUG;
@@ -829,6 +891,16 @@ suggest() {
   want_status 201 "$row" "suggest a change to $2"
   suggestion="$(jq -er '.id' "$work/body")" || fail "$row" "suggest a change to $2" "no id: $(body)"
   pass "$row" "suggested a change to $2 ($suggestion)"
+}
+
+# premortem KEY SLUG: the writer invokes a lens of kind pre-mortem on issue KEY's document SLUG;
+# sets $lens to its address, which the walk's finding and risk are written under.
+premortem() {
+  send POST "/api/v1/issues/$1/lenses" "$(jq -cn --arg o "dispatch://$1/artifact/$2" --argjson w "$(writer)" \
+    '{on: $o, kind: "pre-mortem", actor: $w}')"
+  want_status 201 "$row" "invoke a pre-mortem on $2"
+  lens="$(jq -er '.address' "$work/body")" || fail "$row" "invoke a pre-mortem on $2" "no address: $(body)"
+  pass "$row" "invoked a pre-mortem on $2 ($lens)"
 }
 
 # The live reads: they answer for the deleted document as they answered before the
@@ -864,6 +936,19 @@ same_as_before() {
   pass "$row" "$5 answers as before the delete (HTTP $status)"
 }
 
+# live_lenses MODE REF LENS: the lens invoked before the delete stays readable, with all its data.
+live_lenses() {
+  get "/api/v2/lenses?on=$(q "$2")"
+  want_status 200 "$row" "GET /api/v2/lenses reads the document's retained lens"
+  expect "$row" "GET /api/v2/lenses lists the pre-delete lens on its document" true --arg o "$2" --arg l "$3" \
+    '.on.address == $o and any(.lenses[]; .address == $l and .kind.id == "pre-mortem" and .on == $o and .state == "live")'
+  if [[ "$1" == snapshot ]]; then
+    jq -cS . "$work/body" >"$rowdir/lenses.before"
+  else
+    expect "$row" "GET /api/v2/lenses keeps all the pre-delete lens's data" "$(<"$rowdir/lenses.before")" '.'
+  fi
+}
+
 # live_reads MODE ID OWNER KEY: the Live rows of the route table for the document ID of OWNER,
 # MODE `snapshot` before the delete and `compare` after it. The /artifacts/{id} reads of its asks,
 # comments and events are a project document's: an issue document's answer 400 ARTIFACT_LINKED,
@@ -886,6 +971,7 @@ live_reads() {
     )
   fi
   if [[ "$owner" == issue:* ]]; then
+    each live_lenses "$1" "$doc_ref" "$doc_lens"
     reads+=(
       "issue-comments|same|agent|/api/v1/issues/$key/comments"
       "issue-asks|same|agent|/api/v1/issues/$key/asks"
@@ -936,14 +1022,30 @@ marks_leave_out() {
     --arg d "$1" 'any(.items[]; .id == $d)'
 }
 
+# anchor_ask KEY SLUG: opens an issue ask anchored to words the suggestion does not replace.
+# Sets anchored_ask to its id.
+anchor_ask() {
+  send POST "/api/v1/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
+    '{question: "Which store keeps the records?", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
+  want_status 201 "$row" "ask anchored to $2"
+  anchored_ask="$(jq -er '.id' "$work/body")" || fail "$row" "ask anchored to $2" "no id: $(body)"
+  pass "$row" "opened ask anchored to $2 ($anchored_ask)"
+}
+
 # walk_fixture: the documents a whole walk reads: the issue's document (`document`), a live twin of
-# it with a suggestion of its own, and a project document with its own twin, each with what the
-# Live rows read. Sets doc_* and pdoc_* of the documents walked, and the twins' ids.
+# it with a suggestion, a pre-mortem lens and an anchored issue ask of its own, and a project
+# document with its own twin, each with what the Live rows read. design.md holds a suggestion,
+# a pre-mortem lens and an anchored issue ask too. Sets doc_*, pdoc_*, the twins' ids and the
+# anchored asks' ids.
 walk_fixture() {
   document "issue:$key" twin.md twin_ask
   twin_id="$doc_id" twin_slug="$doc_slug" twin_ask_id="$doc_ask"
   suggest "$key" "$twin_slug"
   twin_suggestion="$suggestion"
+  premortem "$key" "$twin_slug"
+  twin_lens="$lens"
+  anchor_ask "$key" "$twin_slug"
+  twin_anchored_ask="$anchored_ask"
   document "project:$project" project-twin.md project_twin_ask
   ptwin_id="$doc_id" ptwin_slug="$doc_slug"
   document "project:$project" project-design.md project_ask
@@ -951,6 +1053,10 @@ walk_fixture() {
   document "issue:$key" design.md design_ask
   suggest "$key" "$doc_slug"
   doc_suggestion="$suggestion" doc_link_ref="$link_ref"
+  premortem "$key" "$doc_slug"
+  doc_lens="$lens"
+  anchor_ask "$key" "$doc_slug"
+  doc_anchored_ask="$anchored_ask"
   # alice's mark of the document, which the marks list then lists and must leave out once deleted.
   request person PATCH "/api/v2/me/marks/document/$doc_id" '{"read_version": 1}'
   want_status 200 "$row" "mark $doc_name read for $person"
@@ -961,7 +1067,7 @@ walk_fixture() {
   pass "$row" "$person's marks of documents list $doc_name"
   walking=live
   walk "$twin_id" "$twin_slug" twin.md "issue:$key" twin_ask
-  walk_reaching "$key" "$twin_id" "$twin_slug" twin_ask "$twin_ask_id" "$twin_suggestion"
+  walk_reaching "$key" "$twin_id" "$twin_slug" twin_ask "$twin_ask_id" "$twin_suggestion" "$twin_lens" "$twin_anchored_ask"
   walk "$ptwin_id" "$ptwin_slug" project-twin.md "project:$project" project_twin_ask
   live_reads snapshot "$doc_id" "issue:$key" "$key"
   live_reads snapshot "$pdoc_id" "project:$project" "$key"
@@ -974,7 +1080,7 @@ walk_fixture() {
 walk_deleted() {
   walking=deleted
   walk "$doc_id" "$doc_slug" design.md "issue:$key" design_ask
-  walk_reaching "$key" "$doc_id" "$doc_slug" design_ask "$doc_ask" "$doc_suggestion"
+  walk_reaching "$key" "$doc_id" "$doc_slug" design_ask "$doc_ask" "$doc_suggestion" "$doc_lens" "$doc_anchored_ask"
   walk "$pdoc_id" "$pdoc_slug" project-design.md "project:$project" project_ask
   live_reads compare "$doc_id" "issue:$key" "$key"
   live_reads compare "$pdoc_id" "project:$project" "$key"
@@ -1155,10 +1261,19 @@ mint_session() {
   pass "$row" "minted a token of the fake broker naming $2${3:+, of project $3 alone}"
 }
 
+# public_again: $project public again, as other-project leaves it however it ends: while any
+# project is private, GET /api/v1/search/coverage answers 404 to every caller that may not read
+# every project, the shared bearer among them, and the meaning rows after other-project read it.
+public_again() {
+  query "$row" "make $project public again" "update projects set visibility = 'public' where key = '$project' returning key"
+  [[ "$answer" == "$project" ]] || fail "$row" "make $project public again" "updated '$answer'"
+}
+
 # other-project: on a public project, a token of another project deletes and restores a document
 # at both /api/v1 and /api/v2; once the project is private, that same token is refused 403
 # PROJECT_SCOPE by both deletes and both restores and the document stays live, while the same kind
-# of token naming the document's own project deletes it.
+# of token naming the document's own project deletes it. The project is public again when the row
+# ends (public_again).
 row_other_project() {
   tree
   written "issue:$key" design.md
@@ -1171,6 +1286,9 @@ row_other_project() {
   restore_doc v1 broker:other "$doc_id" "design.md on a public project, by a token of $other"
   delete_doc v2 broker:other "$doc_id" "design.md on a public project, by a token of $other"
   restore_doc v2 broker:other "$doc_id" "design.md on a public project, by a token of $other"
+  # The row runs in a subshell of its own (run_row), so this trap makes the project public again
+  # when a failed check ends the row before its last step does.
+  trap public_again EXIT
   query "$row" "make $project private" "update projects set visibility = 'private' where key = '$project' returning key"
   [[ "$answer" == "$project" ]] || fail "$row" "make $project private" "updated '$answer'"
   pass "$row" "made $project private, as no route does"
@@ -1182,10 +1300,13 @@ row_other_project() {
   answers 403 PROJECT_SCOPE "POST /api/v1/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE on a private project"
   request broker:other POST "/api/v2/artifacts/$doc_id/restores"
   answers 403 PROJECT_SCOPE "POST /api/v2/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE on a private project"
-  query "$row" "read the mark of design.md" "select deleted_at is null from artifacts where id = '$doc_id'"
-  [[ "$answer" == t ]] || fail "$row" "the refused deletes left design.md live" "deleted_at is null reads '$answer'"
+  query "$row" "read the mark of design.md" "select d.deleted_at is null from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = '$doc_id'"
+  [[ "$answer" == t ]] || fail "$row" "the refused deletes left design.md live" "artifact_deletions.deleted_at is null reads '$answer'"
   pass "$row" "the refused deletes left design.md live"
   delete_doc v1 broker:own "$doc_id" "design.md, by a token of $project"
+  trap - EXIT
+  public_again
+  pass "$row" "made $project public again"
 }
 
 # include-deleted: both include_deleted=true lists at /api/v1 and /api/v2 list the deleted document
@@ -1387,8 +1508,9 @@ row_issue_read() {
 }
 
 # The words a search row's document holds, which no other document of the run holds: the keyword
-# search finds it by the first, and the meaning search by the passage, whose words the dev embedder
-# hashes (packages/envoy/internal/dispatch/embed/dev.go), so a query of them reaches its window.
+# search finds it by the first, and the meaning search at a past time (below) by the passage, whose
+# words the dev embedder hashes (packages/envoy/internal/dispatch/embed/dev.go), so a query of them
+# reaches its window.
 search_text() {
   printf '# Field notes of %s\n\nThe %s survey counted marbled quoll burrows beside the saltbush %s ridge, where the fennel lanterns hum.\n' \
     "$row" "$1" "$1"
@@ -1406,25 +1528,50 @@ keyword_finds() {
   [[ "$(jq -r --arg d "$2" 'any(.items[]; .kind == "document" and .id == $d)' "$work/body")" == "$3" ]]
 }
 
-# meaning_finds QUERY ID: the search for QUERY in the row's project finds a block of the document
-# ID by meaning: block_id is what the meaning list sets on a document's hit, and the keyword list
-# sets none (block-graph.sh, A9).
+# The search by meaning is a search at a past time, at a cut taken after the row's last write: after
+# the upload's windows are embedded, after the delete, and after the restore.
+# "Meaning search of the present reads no comment or document window"
+# (packages/envoy/cmd/dispatch/README.md): every meaning statement of the present leaves the
+# document arm out, and finds a document by its words alone. "A search at a past time (`as_of`)
+# still reads comment and document windows by meaning", so only a search at a cut can find the
+# document by meaning or leave it out: at a cut after the delete it reads the delete's mark, and at
+# one after the restore it reads none. /api/v1 alone searches at a cut: /api/v2 declares no as_of
+# (400 QUERY_KEY_UNKNOWN), so its search is read at the present.
+
+# search_at QUERY CUT: the search for QUERY in the row's project at the cut CUT, at /api/v1. A
+# search at a cut that the keyword fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, and the
+# fill's reach stays 1 s behind the database's clock, so the search is sent again every half second,
+# for up to 30 s, while it answers that; the caller reads the last answer.
+search_at() {
+  local deadline=$((SECONDS + 30))
+  while :; do
+    get "/api/v1/search?q=$(q "$1")&project=$project&as_of=$(q "$2")"
+    [[ "$status" == 409 && "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" == AS_OF_SEARCH_NOT_FILLED ]] || return 0
+    ((SECONDS < deadline)) || return 0
+    sleep 0.5
+  done
+}
+
+# meaning_finds QUERY ID CUT: the search for QUERY in the row's project at the cut CUT finds a
+# block of the document ID by meaning: block_id is what the meaning list sets on a document's hit,
+# and the keyword list sets none (block-graph.sh, A9).
 meaning_finds() {
-  get "/api/v1/search?q=$(q "$1")&project=$project"
+  search_at "$1" "$3"
   [[ "$status" == 200 ]] || return 1
   jq -e --arg d "$2" 'any(.results[]; .kind == "document" and .id == $d and .block_id != null)' \
     "$work/body" >/dev/null
 }
 
-# meaning_leaves_out QUERY ID: the search for QUERY at /api/v1 and /api/v2 holds no hit of ID.
+# meaning_leaves_out QUERY ID CUT: the search for QUERY at /api/v1 at the cut CUT, and at /api/v2 at
+# the present, holds no hit of ID.
 meaning_leaves_out() {
-  get "/api/v1/search?q=$(q "$1")&project=$project"
-  want_status 200 "$row" "search by meaning after the delete"
-  expect "$row" "the search by meaning leaves the deleted document out" false \
+  search_at "$1" "$3"
+  want_status 200 "$row" "search by meaning at a cut after the delete"
+  expect "$row" "the search by meaning at a cut after the delete leaves the deleted document out" false \
     --arg d "$2" 'any(.results[]; .kind == "document" and .id == $d)'
   get "/api/v2/search-results?q=$(q "$1")&project=$project"
-  want_status 200 "$row" "search /api/v2 by meaning after the delete"
-  expect "$row" "the /api/v2 search by meaning leaves the deleted document out" false \
+  want_status 200 "$row" "search /api/v2 at the present after the delete"
+  expect "$row" "the /api/v2 search at the present leaves the deleted document out" false \
     --arg d "$2" 'any(.items[]; .kind == "document" and .id == $d)'
 }
 
@@ -1464,17 +1611,20 @@ row_keyword_search() {
   wait_until "the keyword search at /api/v1 and /api/v2 leaves field-notes.md out" 5 keyword_finds "$word" "$doc_id" false
 }
 
-# meaning-search: the meaning search leaves the deleted document out.
+# meaning-search: the meaning search, at a past time after the delete, leaves the deleted document
+# out; the same search at a cut after the upload's windows were embedded finds it.
 row_meaning_search() {
   tree
   embedder
   local word="tarnwick${number}"
   upload "issue:$key" field-notes.md "$(search_text "$word")"
   wait_until "every block of field-notes.md is embedded" 180 blocks_embedded "$doc_id"
-  wait_until "the search by meaning finds a block of field-notes.md" 180 meaning_finds "$(search_query "$word")" "$doc_id"
+  clock
+  wait_until "the search by meaning finds a block of field-notes.md" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
   checks
   delete_doc v1 agent "$doc_id" field-notes.md
-  meaning_leaves_out "$(search_query "$word")" "$doc_id"
+  clock
+  meaning_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
 }
 
 # route-table: DELETE /api/v1/artifacts/{id} deletes the document of c-delete, and a project's
@@ -1741,7 +1891,9 @@ row_second_restore() {
 }
 
 # search-again: after the restore, the keyword search and the search by meaning find the document
-# again, as before the delete.
+# again, as before the delete; the search by meaning at a past time, a cut after the restore, as
+# the one before the delete is at a cut after the upload's windows were embedded and the one after
+# the delete at a cut after the delete.
 row_search_again() {
   tree
   embedder
@@ -1749,14 +1901,17 @@ row_search_again() {
   upload "issue:$key" field-notes.md "$(search_text "$word")"
   wait_until "the keyword search finds field-notes.md" 60 keyword_finds "$word" "$doc_id" true
   wait_until "every block of field-notes.md is embedded" 180 blocks_embedded "$doc_id"
-  wait_until "the search by meaning finds a block of field-notes.md" 180 meaning_finds "$(search_query "$word")" "$doc_id"
+  clock
+  wait_until "the search by meaning finds a block of field-notes.md" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
   checks
   delete_doc v1 agent "$doc_id" field-notes.md
   wait_until "the keyword search leaves field-notes.md out" 5 keyword_finds "$word" "$doc_id" false
-  meaning_leaves_out "$(search_query "$word")" "$doc_id"
+  clock
+  meaning_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
   restore_doc v1 agent "$doc_id" field-notes.md
   wait_until "the keyword search at /api/v1 and /api/v2 finds field-notes.md again" 30 keyword_finds "$word" "$doc_id" true
-  wait_until "the search by meaning finds field-notes.md again" 30 meaning_finds "$(search_query "$word")" "$doc_id"
+  clock
+  wait_until "the search by meaning finds field-notes.md again" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
 }
 
 # --- the rows of c-asks ----------------------------------------------------------------------------

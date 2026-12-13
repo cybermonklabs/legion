@@ -46,8 +46,10 @@ import {
   followsAsk,
   notSubscribed,
   resolvedTopic,
+  withWriteRecipients,
   writeResultDetails,
 } from "./results";
+import { orDash } from "./steps";
 
 /**
  * The comment a `comment` argument names: its full id, and the project document it is on where
@@ -165,15 +167,19 @@ export async function resolveCommentCommand(context: CommandContext): Promise<Di
     throw refuseMissingPost(error, { kind: "comment", id });
   });
   const { label, details } = await commentOwnerResult(client, comment, document);
-  return { text: `Resolved comment ${comment.id} on ${label}.`, details };
+  return withWriteRecipients(
+    { text: `Resolved comment ${comment.id} on ${label}.`, details },
+    comment
+  );
 }
 
 /**
- * The full id of the comment `reference` names for a follow or a leave of its thread. A reference
- * resolves as every comment argument does (`resolveCommentArgument`); a bare whole uuid is that
- * comment; a bare 8+ hex prefix is read from Dispatch, whose prefix layer resolves it as the
- * follower routes do, so the write names the comment's full id and the result can print it.
- * `argumentProblems` refused a value that is none of these.
+ * The full id of the comment `reference` names for a follow or a leave of its thread, or for the
+ * read of the thread's followers (`followersCommand`). A reference resolves as every comment
+ * argument does (`resolveCommentArgument`); a bare whole uuid is that comment; a bare 8+ hex
+ * prefix is read from Dispatch, whose prefix layer resolves it as the follower routes do, so the
+ * request names the comment's full id and the result can print it. `argumentProblems` refused a
+ * value that is none of these.
  */
 async function threadCommentId(
   tool: string,
@@ -213,17 +219,23 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
     throw refuseMissingPost(error, { kind: "comment", id });
   };
   if (!follow) {
-    await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
-    return {
-      text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`,
-      details: { comment: id },
-    };
+    const answer = await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
+    return withWriteRecipients(
+      {
+        text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`,
+        details: { comment: id },
+      },
+      answer
+    );
   }
-  await client.followCommentThread(id, sessionId, actor).catch(missing);
-  return {
-    text: `Following the thread of comment ${id}: its replies reach this session directly.`,
-    details: { comment: id },
-  };
+  const answer = await client.followCommentThread(id, sessionId, actor).catch(missing);
+  return withWriteRecipients(
+    {
+      text: `Following the thread of comment ${id}: its replies reach this session directly.`,
+      details: { comment: id },
+    },
+    answer
+  );
 }
 
 /** `dispatch follow`: follow an ask or a comment thread (`setFollow`). */
@@ -234,6 +246,48 @@ export function followCommand(context: CommandContext): Promise<DispatchToolResu
 /** `dispatch unfollow`: unfollow an ask or leave a comment thread (`setFollow`). */
 export function unfollowCommand(context: CommandContext): Promise<DispatchToolResult> {
   return setFollow(context, false);
+}
+
+/**
+ * `dispatch followers`: with `comment`, the sessions Dispatch lists as reached by a person's later
+ * reply in the thread that comment is in, each with how (explicit, writer, document or spec); with
+ * `issue`, the sessions whose Envoy subscriptions deliver the issue's events, each with the state
+ * the listener holds for it. Each prints a summary line, then one line per session, the title last
+ * since it can hold spaces and a field with no value as `-`. Any comment of the thread names it,
+ * resolved to its whole id first (`threadCommentId`), so the line names the id the read used. The
+ * read's refusal of a comment it does not hold, `404 COMMENT_NOT_FOUND`, names that id itself, so
+ * it passes as it came. The contract refused a call that names both or neither,
+ * `resolveOwnerArguments` left a call by comment without an issue, and `argumentProblems` refused
+ * a comment value that is no comment id or comment reference.
+ */
+export async function followersCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client, input, issue } = context;
+  const reference = optionalString(args, "comment");
+  if (reference === undefined) {
+    const key = await client.resolveIssue(issue());
+    const subscribers = await client.listIssueSubscribers(key);
+    return {
+      text: [
+        `${key}: ${subscribers.length} subscribers`,
+        ...subscribers.map(
+          (subscriber) =>
+            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}`
+        ),
+      ].join("\n"),
+      details: { issue: key, subscribers },
+    };
+  }
+  const id = await threadCommentId(input.tool, reference, client);
+  const { followers } = await client.listCommentThreadFollowers(id);
+  return {
+    text: [
+      `Thread of comment ${id}: ${followers.length} followers`,
+      ...followers.map(
+        (follower) => `${follower.session_id} ${follower.how} ${orDash(follower.title)}`
+      ),
+    ].join("\n"),
+    details: { comment: id, followers },
+  };
 }
 
 /** `dispatch edit-comment`: the author replaces the body of their own comment. */
@@ -251,7 +305,10 @@ export async function editCommentCommand(context: CommandContext): Promise<Dispa
   // The answer proves the edit landed and nothing else. A build that takes the edit and keeps no
   // earlier body answers the same way (dispatch://INFRA-1523), so a sentence here about the kept
   // body would be this command telling a person something its own answer does not show.
-  return { text: `Edited comment ${comment.id} on ${label}.`, details };
+  return withWriteRecipients(
+    { text: `Edited comment ${comment.id} on ${label}.`, details },
+    comment
+  );
 }
 
 /** What each delete command says the delete leaves readable: no read of the post gives its body
@@ -315,10 +372,13 @@ export async function deleteCommentCommand(context: CommandContext): Promise<Dis
     id,
   });
   const { label, details } = await commentOwnerResult(client, comment, document);
-  return {
-    text: `Deleted comment ${comment.id} on ${label}. ${DELETED_COMMENT_READS}`,
-    details,
-  };
+  return withWriteRecipients(
+    {
+      text: `Deleted comment ${comment.id} on ${label}. ${DELETED_COMMENT_READS}`,
+      details,
+    },
+    comment
+  );
 }
 
 /** `dispatch edit-message`: the author replaces the body of their own issue message. */
@@ -340,10 +400,13 @@ export async function editMessageCommand(context: CommandContext): Promise<Dispa
   const issue = messageIssueKey(message);
   // The answer proves the edit landed; what became of the body it replaced is the history read's
   // to answer, as the comment edit above says.
-  return {
-    text: `Edited message ${message.id} on ${issue}.`,
-    details: { issue, message: message.id },
-  };
+  return withWriteRecipients(
+    {
+      text: `Edited message ${message.id} on ${issue}.`,
+      details: { issue, message: message.id },
+    },
+    message
+  );
 }
 
 /** `dispatch delete-message`: the author withdraws their own issue message. */
@@ -361,10 +424,13 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
     id,
   });
   const issue = messageIssueKey(message);
-  return {
-    text: `Deleted message ${message.id} on ${issue}. ${DELETED_MESSAGE_READS}`,
-    details: { issue, message: message.id },
-  };
+  return withWriteRecipients(
+    {
+      text: `Deleted message ${message.id} on ${issue}. ${DELETED_MESSAGE_READS}`,
+      details: { issue, message: message.id },
+    },
+    message
+  );
 }
 
 /** `dispatch comment`: post a comment, a reply in a thread, or a reply under an ask. */
@@ -440,31 +506,39 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
       requestedTurn !== "agent" && comment.ask_waiting_on === "agent"
         ? await movedApprovalLine(client, replyToAsk)
         : undefined;
-    return {
+    return withWriteRecipients(
+      {
+        text: [
+          `Replied on ask ${replyToAsk} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
+          ...(moved === undefined ? [] : [moved]),
+          ...adviceLines,
+        ].join("\n"),
+        details: {
+          ...commentDetails,
+          ask: replyToAsk,
+          follows: { ask: replyToAsk },
+          ...(comment.ask_waiting_on === undefined
+            ? {}
+            : { ask_waiting_on: comment.ask_waiting_on }),
+          ...(comment.advice === undefined ? {} : { advice: comment.advice }),
+        },
+      },
+      comment
+    );
+  }
+  return withWriteRecipients(
+    {
       text: [
-        `Replied on ask ${replyToAsk} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
-        ...(moved === undefined ? [] : [moved]),
+        `Posted comment ${comment.id}${await notSubscribed(commentOwner, input.subscriptions)}`,
         ...adviceLines,
       ].join("\n"),
       details: {
         ...commentDetails,
-        ask: replyToAsk,
-        follows: { ask: replyToAsk },
-        ...(comment.ask_waiting_on === undefined ? {} : { ask_waiting_on: comment.ask_waiting_on }),
         ...(comment.advice === undefined ? {} : { advice: comment.advice }),
       },
-    };
-  }
-  return {
-    text: [
-      `Posted comment ${comment.id}${await notSubscribed(commentOwner, input.subscriptions)}`,
-      ...adviceLines,
-    ].join("\n"),
-    details: {
-      ...commentDetails,
-      ...(comment.advice === undefined ? {} : { advice: comment.advice }),
     },
-  };
+    comment
+  );
 }
 
 /** `dispatch suggest`: propose a replacement for a passage of a document. */
@@ -484,10 +558,13 @@ export async function suggestCommand(context: CommandContext): Promise<DispatchT
     resolved.owner.kind === "project"
       ? await client.artifactSuggest(resolved.artifact.id, suggestionInput)
       : await client.suggest(issue(), suggestionInput);
-  return {
-    text: `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
-    details: writeResultDetails(resolved, { comment: comment.id }),
-  };
+  return withWriteRecipients(
+    {
+      text: `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+      details: writeResultDetails(resolved, { comment: comment.id }),
+    },
+    comment
+  );
 }
 
 /** How a posted message points the agent at the conversation it was written into. The two
@@ -536,12 +613,15 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // follow-up) posts nothing, and Dispatch says so, so the session is not told it sent
     // something new.
     if (reply.duplicate === true && reply.body === body) {
-      return {
-        text:
-          `Dispatch already has this exact text in the conversation (message ${reply.id}); ` +
-          "nothing new was posted. Send different text if you have more to say.",
-        details: { message: reply.id, in_reply_to: inReplyTo, posted: false, duplicate: true },
-      };
+      return withWriteRecipients(
+        {
+          text:
+            `Dispatch already has this exact text in the conversation (message ${reply.id}); ` +
+            "nothing new was posted. Send different text if you have more to say.",
+          details: { message: reply.id, in_reply_to: inReplyTo, posted: false, duplicate: true },
+        },
+        reply
+      );
     }
     // A Dispatch that predates follow-ups ignores `?follow_up=true` and keeps one reply per
     // attempt: it answers any second call with the stored reply - often the host's own
@@ -549,30 +629,36 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // body is how that reads apart from a send, so this says what happened instead of
     // reporting a send that did not occur.
     if (reply.body !== body) {
-      return {
-        text:
-          `Message ${inReplyTo} was already answered by message ${reply.id}; Dispatch kept ` +
-          "that reply and posted nothing. Wait for their next message rather than answering " +
-          "this one again.",
-        details: { message: reply.id, in_reply_to: inReplyTo, posted: false },
-      };
+      return withWriteRecipients(
+        {
+          text:
+            `Message ${inReplyTo} was already answered by message ${reply.id}; Dispatch kept ` +
+            "that reply and posted nothing. Wait for their next message rather than answering " +
+            "this one again.",
+          details: { message: reply.id, in_reply_to: inReplyTo, posted: false },
+        },
+        reply
+      );
     }
     const readBack = conversationReadBack(inReplyTo);
     const parent = reply.in_reply_to ?? undefined;
     const follows = parent === inReplyTo ? undefined : parent;
-    return {
-      text:
-        follows === undefined
-          ? `Replied to message ${inReplyTo} with message ${reply.id}. ${readBack}`
-          : `Replied to message ${inReplyTo} with message ${reply.id}, a follow-up threaded ` +
-            `under your reply ${follows}. ${readBack}`,
-      details: {
-        message: reply.id,
-        in_reply_to: inReplyTo,
-        posted: true,
-        ...(follows === undefined ? {} : { follows }),
+    return withWriteRecipients(
+      {
+        text:
+          follows === undefined
+            ? `Replied to message ${inReplyTo} with message ${reply.id}. ${readBack}`
+            : `Replied to message ${inReplyTo} with message ${reply.id}, a follow-up threaded ` +
+              `under your reply ${follows}. ${readBack}`,
+        details: {
+          message: reply.id,
+          in_reply_to: inReplyTo,
+          posted: true,
+          ...(follows === undefined ? {} : { follows }),
+        },
       },
-    };
+      reply
+    );
   }
   const issueKey = issue();
   const body = await postWithPictures(written, issueKey, (upload) =>
@@ -588,17 +674,20 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
   const adviceLines = renderAdvice(input.tool, issueKey, message.advice, {
     legionRunsIssue: await legionRunsPostedIssue(client, input.tool, issueKey, message.advice),
   });
-  return {
-    text: [
-      `Posted message ${message.id} (${messageRef})${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
-      ...adviceLines,
-    ].join("\n"),
-    details: {
-      issue: issueKey,
-      message: message.id,
-      ...(message.advice === undefined ? {} : { advice: message.advice }),
+  return withWriteRecipients(
+    {
+      text: [
+        `Posted message ${message.id} (${messageRef})${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
+        ...adviceLines,
+      ].join("\n"),
+      details: {
+        issue: issueKey,
+        message: message.id,
+        ...(message.advice === undefined ? {} : { advice: message.advice }),
+      },
     },
-  };
+    message
+  );
 }
 
 /** What `dispatch send-to-agent` says of the message's latest delivery attempt. A queued attempt
@@ -633,13 +722,16 @@ export async function sendToAgentCommand(context: CommandContext): Promise<Dispa
   const attempt = message.deliveries?.at(-1);
   const readBack = conversationReadBack(message.id);
   const arrival = arrivalText(attempt);
-  return {
-    text: `Sent message ${message.id} to session ${session}; ${arrival}. ${readBack}`,
-    details: {
-      session,
-      message: message.id,
-      ...(attempt === undefined ? {} : { delivery: attempt.state }),
-      ...(inReplyTo === undefined ? {} : { in_reply_to: inReplyTo }),
+  return withWriteRecipients(
+    {
+      text: `Sent message ${message.id} to session ${session}; ${arrival}. ${readBack}`,
+      details: {
+        session,
+        message: message.id,
+        ...(attempt === undefined ? {} : { delivery: attempt.state }),
+        ...(inReplyTo === undefined ? {} : { in_reply_to: inReplyTo }),
+      },
     },
-  };
+    message
+  );
 }

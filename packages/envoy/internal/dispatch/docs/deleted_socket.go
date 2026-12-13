@@ -23,7 +23,7 @@ import (
 const documentDeletedCloseCode = contracts.DocumentDeletedCloseCode
 
 // deleteCountParameter is the query parameter of a document socket's URL that carries the count of
-// the document's deletes (artifacts.delete_count) the page read with the document's text
+// the document's deletes (artifact_deletions.delete_count) the page read with the document's text
 // (artifactText.DeleteCount in the API). A page of the build before this one sends none.
 const deleteCountParameter = "delete_count"
 
@@ -33,7 +33,7 @@ const deleteCountParameter = "delete_count"
 const documentAdmissionRevokedCloseCode = contracts.DocumentAdmissionRevokedCloseCode
 
 // admitDeleteFence is the part of a document socket's admission that holds the socket to the
-// document's count of deletes (artifacts.delete_count): the page's, and the room's it would join.
+// document's count of deletes (artifact_deletions.delete_count): the page's, and the room's it would join.
 // It runs once the document is found live, before the socket takes a place under any cap or loads
 // anything, so a refusal has nothing to give back. It answers refused true when it has answered the
 // request, and fence otherwise, which the socket keeps for the answer to its token.
@@ -101,7 +101,7 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room 
 
 // deleteFence is what a document socket's admission knows of the document's count of deletes: the
 // count the page sent (the query's delete_count), nil for a page that sent none, and the row's own
-// count (artifacts.delete_count) as the admission read it, nil where it read none: it reads the row
+// count (artifact_deletions.delete_count) as the admission read it, nil where it read none: it reads the row
 // for a page that sent a count and for a socket to a room that is resident, which is all the
 // checks here need it for. The row's count only rises, so the one the admission read is a floor
 // of the row's count from then on, and the answer to the socket's token judges the room the socket
@@ -256,7 +256,7 @@ func (s *Service) roomAtRowsCount(ctx context.Context, connection *connectionSta
 	return false
 }
 
-// readDeletesUnderLock is the document's count of deletes (artifacts.delete_count) as read under
+// readDeletesUnderLock is the document's count of deletes (artifact_deletions.delete_count) as read under
 // its advisory lock, which a delete takes before it writes its mark and a restore before it
 // clears it, in a transaction of its own that ends here. A deleted or gone document is
 // pgx.ErrNoRows (readLiveDeletes).

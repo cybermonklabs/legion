@@ -629,6 +629,7 @@ function Turn({
       className={`${ENTRY} flex min-w-0 flex-col ${marked ? `rounded-r-md ${pageMarkBg}` : ""}`}
       data-history-item={turn.id}
       data-history-kind={turn.kind}
+      data-issue-comment-result={turn.kind === "comment" ? turn.id : undefined}
     >
       <p className="min-w-0 break-words">
         <Link
@@ -654,6 +655,7 @@ function Turn({
             source={textSourceOf(turn.kind, turn.id, issueKey)}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
+            wholeText
           />
         ) : (
           <DeletedLine deleted={turn.deleted} />
@@ -667,7 +669,7 @@ function Turn({
             onClick={() => {
               // On a phone Details covers the outline whose foot the line is at, so it closes
               // for the reader to write there.
-              if (phone) drawer?.setOpen(false);
+              if (phone) drawer?.setOpen(false, "reader");
               writer.replyTo({
                 author: turn.author,
                 id: turn.id,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,8 +39,9 @@ type fileVersionRow struct {
 func fileVersionRows(t *testing.T, database *store.Store, artifactID string) []fileVersionRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select number, size, mime, content is not null, sha256, deleted_at, deleted_by
-		from artifact_versions where artifact_id = $1 order by number
+		select v.number, v.size, v.mime, v.content is not null, v.sha256, d.deleted_at, d.deleted_by
+		from artifact_versions v left join artifact_version_deletions d on d.version_id = v.id
+		where v.artifact_id = $1 order by v.number
 	`, artifactID)
 	if err != nil {
 		t.Fatalf("read the versions of %s: %v", artifactID, err)
@@ -538,11 +540,11 @@ func TestFileDeleteCallers(t *testing.T) {
 
 // seedRoleFile stores, by SQL through the test store, issueKey's file at the slug of its
 // Verification document, as an upload of a file under verification.md stored it before such an
-// upload was refused (seedRoleDocumentAsFile), with versions versions, each holding its bytes and
-// their hash, and answers its id.
+// upload was refused (apitest.SeedRoleDocumentAsFile), with versions versions, each holding its
+// bytes and their hash, and answers its id.
 func seedRoleFile(t *testing.T, database *store.Store, issueKey string, versions int) string {
 	t.Helper()
-	id := seedRoleDocumentAsFile(t, database, issueKey, "verification.md", "file", "text/plain",
+	id := apitest.SeedRoleDocumentAsFile(t, database.Pool, issueKey, "verification.md", "file", "text/plain",
 		[]byte("Version 1 of a Verification document stored as a file.\n"))
 	for number := 2; number <= versions; number++ {
 		content := fmt.Appendf(nil, "Version %d of a Verification document stored as a file.\n", number)

@@ -481,7 +481,8 @@ describe("a command that names a deleted document", () => {
     // The issue's read leaves the document out, so the list of its deleted documents finds it,
     // and the read of it by its id is what Dispatch refuses.
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      `GET /api/v1/issues/DSP-1/artifacts/${reference}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
       "GET /api/v1/artifacts/design-2",
     ]);
@@ -546,7 +547,7 @@ describe("dispatch artifact-delete", () => {
       `Deleted design.md (design-md) of DSP-1 by session ${SESSION} at ${DELETED_AT}. Dispatch keeps its versions, comments, asks, reviews, check results and links; dispatch artifact-restore --issue DSP-1 --artifact design-md brings it back.\n`
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "DELETE /api/v1/artifacts/design-2",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
     ]);
@@ -568,7 +569,7 @@ describe("dispatch artifact-delete", () => {
       "design.md (design-md) of DSP-1 was already deleted by session ses-other at 2026-11-29T08:00:00Z; this delete changed nothing. dispatch artifact-restore --issue DSP-1 --artifact design-md brings it back.\n"
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
       "DELETE /api/v1/artifacts/design-2",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
@@ -671,7 +672,7 @@ describe("dispatch artifact-delete for a file or an image", () => {
         "Nothing links to this file.\n"
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/artifacts/tarball-4/references",
       "DELETE /api/v1/artifacts/tarball-4",
     ]);
@@ -699,7 +700,7 @@ describe("dispatch artifact-delete for a file or an image", () => {
       ].join("\n")
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/artifacts/diagram-5/references",
       "DELETE /api/v1/artifacts/diagram-5",
     ]);
@@ -818,7 +819,7 @@ describe("dispatch artifact-delete for a file or an image", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain("BAD_REQUEST: the references read failed");
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/artifacts/tarball-4/references",
     ]);
     const target = documents.find((doc) => doc.id === "tarball-4");
@@ -842,7 +843,7 @@ describe("dispatch artifact-delete for a file or an image", () => {
         "Nothing links to this file.\n"
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/artifacts/tarball-4/references",
       "DELETE /api/v1/artifacts/tarball-4/versions/1",
     ]);
@@ -866,7 +867,6 @@ describe("dispatch artifact-delete for a file or an image", () => {
     );
     expect(requests).toEqual([
       "GET /api/v1/projects/DSP/artifacts/rubric-tar-gz",
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
       "GET /api/v1/artifacts/rubric-6/references",
       "DELETE /api/v1/artifacts/rubric-6/versions/1",
     ]);
@@ -889,7 +889,7 @@ describe("dispatch artifact-delete for a file or an image", () => {
         "Nothing links to this file.\n"
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
       "GET /api/v1/artifacts/tarball-4/references",
       "DELETE /api/v1/artifacts/tarball-4",
@@ -915,7 +915,7 @@ describe("dispatch artifact-delete for a file or an image", () => {
         "Nothing links to this file.\n"
     );
     expect(requests).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/artifacts/tarball-4/references",
       "DELETE /api/v1/artifacts/tarball-4/versions/1",
     ]);

@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_block_id": {
+      "type": "string"
+    },
+    "check_issue_key": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "result_id": {
+      "type": "string"
+    },
+    "screenshot": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "result_id",
+    "issue_key",
+    "check_issue_key",
+    "check_block_id",
+    "ref",
+    "screenshot"
+  ],
+  "type": "object"
+}

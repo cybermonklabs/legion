@@ -24,7 +24,6 @@ import {
 const SESSION = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 const CONTROL = agentStreamControlSubject(SESSION)
 const DIRECT = legacyAgentSubject(SESSION)
-/** What every `codex queue` call wrote, one call after another. */
 const QUEUED = CODEX_QUEUED
 const codexSession = codexSessionFor(SESSION)
 
@@ -43,7 +42,6 @@ test(
     const controlSubscriptions = (): number =>
       broker.subscribed.filter((subject) => subject === CONTROL).length
     try {
-      // The live view takes its control subject as the session starts.
       await waitFor(
         async () => controlSubscriptions() === 1,
         "the live view's control subject",
@@ -53,8 +51,6 @@ test(
       const firstEpoch = run.deliveries.at(-1)?.epoch
       await run.closeForGood()
 
-      // The session is told once that it receives nothing, naming why, as it is told everything:
-      // through `codex queue`.
       await waitFor(
         async () =>
           count(await queued(), "Envoy inbound unavailable") === 1 &&
@@ -67,8 +63,6 @@ test(
         "because its relay subject could not be opened: Authorization Violation",
       )
 
-      // The hub admits again: the relay subject is taken on a new connection and a new epoch is
-      // registered, so the listener restarts the relay at its ack floor.
       const refusedUntil = run.deliveries.length
       gate.open()
       await waitFor(
@@ -114,7 +108,6 @@ test(
       expect(answers()).toEqual(["received", "done"])
       expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
 
-      // The accepted registration ends the outage, told once in the session and on stderr.
       await waitFor(
         async () =>
           count(await queued(), "Envoy inbound restored") === 1 &&
@@ -173,7 +166,6 @@ test(
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       await run.stderrEnded
       expect(stderr()).not.toContain("Codex Envoy channel server failed")
-      // Nothing registered: the start ended before its first registration.
       expect(run.sessions).toEqual([])
       await waitFor(
         async () => broker.liveConnections === 0,
@@ -188,9 +180,6 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-// The dial before it waits too: a hub the server cannot reach is dialed again for the server's
-// life. A stop meanwhile ends the dial and the process exits as an asked-for stop does, not as a
-// failed start.
 test(
   "a stop while a Codex session's first dial is dialed again ends the dial, and the server exits as an asked-for stop does",
   async () => {
@@ -217,7 +206,6 @@ test(
         server.exited,
         Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
       ])
-      // Its stderr to its end once it exited; a process still running is named as it stands.
       if (exited !== "still running") await run.stderrEnded
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       expect(stderr()).not.toContain("Codex Envoy channel server failed")
@@ -266,7 +254,6 @@ test(
         PROCESS_WAIT_MS,
       )
       server.kill("SIGTERM")
-      // The stop runs before the held registration is answered: it has removed the entry.
       await waitFor(
         async () => (await entries()).length === 0,
         "the stop to have run",

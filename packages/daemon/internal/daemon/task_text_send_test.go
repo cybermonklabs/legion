@@ -1,0 +1,122 @@
+package daemon
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// The send of a held task of a plan of two tasks gives it the text of its own task, by the plan task
+// its start named. LEGION-208's plan holds task a, which needs b and waits, and task b, whose
+// implementer's step runs. The start of b's implementer is queued as the engine writes a start
+// (workflow.StartOrOwe), naming the plan task b, with the task its step was composed with, which
+// holds the text b started with; the plan in force gives b another text, as a version that changes
+// b's text alone while b runs leaves it. The outbox runs the start, the implementer's ready claim
+// takes its task with the plan task the start named (supervise.Delivery.PlanTask), and the
+// send-time read of that task (taskText, supervise's Deps.TaskText) gives it b's text as the plan
+// gives it now, and no text of a.
+//
+// The fault it catches is a start whose plan task does not reach the claim's pending task: the send
+// then reads the task as the plan's one task, which a plan of two does not have, and sends it with
+// the text it was composed with (its control: the outbox's start without the plan task on the task
+// it hands the claim, supervise.RequestDeliver.PlanTask).
+func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing.T) {
+	t.Parallel()
+	const aText, bWas, bNow = "Write the output.", "Read the input first.", "Read the input, then check it."
+	const entry int64 = 1
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	putOutboxIssue(t, pool, records, issue)
+	openTree(t, pool, "LEGION", issue.Tree)
+	holdSlot(t, pool, issue.Key)
+	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	clock := time.Now()
+
+	// The task b's step was composed with: the daemon's lines of the step, then the owner's text of
+	// b inside a fence after the label ` Task text: `, the part of a task the send rewrites.
+	held := "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task text: the text of the task's block, " +
+		"which the owner of the issue wrote in its plan, between the two fence lines below.\n```\n" + bWas + "\n```\n"
+	if !workflow.HoldsTaskText(held) {
+		t.Fatalf("premise: the task of b's step %q holds no owner's text the send rewrites", held)
+	}
+	version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock.UTC()}
+	tasks := []record.PlanTask{
+		{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: aText, Needs: []string{"b"}, State: record.TaskWaiting},
+		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: bNow, State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+	}
+	steps := []record.PlanStep{
+		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		{Issue: issue.Key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+	}
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: token, Task: held, PlanTask: "b",
+		Generation: issue.Generation, Phase: issue.Phase, Entry: entry}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
+			StepTask: "b", StepPlace: 1, Entry: entry, EntryTask: held, EntryRaisedAt: clock}); err != nil {
+			return err
+		}
+		return workflow.StartOrOwe(ctx, tx, records, issue.Key, start, clock)
+	}); err != nil {
+		t.Fatalf("write the plan of two tasks and the start of b's implementer: %v", err)
+	}
+	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Session: "ses-implementer",
+		SessionFile: "/tmp/implementer.jsonl", ServingGeneration: issue.Generation,
+	}, "")
+	if err != nil {
+		t.Fatalf("create the implementer claim: %v", err)
+	}
+
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: func() time.Time { return clock },
+		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		},
+		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the start of b's implementer: %v", err)
+	}
+	machine.Wait()
+
+	got := machine.Claim()
+	if got.Pending == nil || got.Pending.Task != held {
+		t.Fatalf("the implementer's pending task after the start = %+v, want the task of b's step, %q", got.Pending, held)
+	}
+	if len(runtime.Calls()) != 0 {
+		t.Fatalf("the start made %d runtime calls, want none: the claim was ready and only owed its task", len(runtime.Calls()))
+	}
+	if got.Pending.PlanTask != "b" {
+		t.Errorf("the plan task of the implementer's pending task = %q, want b, the plan task its start named", got.Pending.PlanTask)
+	}
+	sender := &workflowRuntime{pool: pool, records: records}
+	sent, _, err := sender.taskText(ctx, got, *got.Pending)
+	if err != nil {
+		t.Fatalf("the send-time read of the implementer's pending task: %v", err)
+	}
+	holdsText(t, "sent implementer of b", sent, bNow, bWas)
+	if strings.Contains(sent, aText) {
+		t.Fatalf("the task sent to b's implementer = %q, want no text of a, %q", sent, aText)
+	}
+}

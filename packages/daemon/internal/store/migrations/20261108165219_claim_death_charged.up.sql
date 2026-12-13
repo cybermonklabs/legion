@@ -36,4 +36,6 @@
 -- that process is charged nothing — until a report that finds the process running clears the
 -- flag again. It is one death at most, as the rollback above is, and the claim is relaunched for
 -- that death as it would be for one charged.
+--
+-- It carries no way back: rolling the image back needs no restore of the database.
 alter table claims add column death_charged boolean not null default false;

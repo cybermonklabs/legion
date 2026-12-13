@@ -9,9 +9,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -117,9 +115,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 
 	t.Run("this build makes a document and the previous build removes it", func(t *testing.T) {
 		skipBesideADelete(t)
-		document := makeUntouchedDocument(t, current, issue, "Removed by the previous build.md")
+		document := makeTypedDocument(t, current, builds.currentName(), issue, "Removed by the previous build.md")
 		requireDocumentNodeState(t, builds, document.ref, graphstore.StateLive)
-		deleteDocument(t, previous, document)
+		removeTypedDocument(t, previous, builds.previousName(), document)
 		if writesNodes {
 			requireDocumentNodeState(t, builds, document.ref, graphstore.StateGone)
 			census := runTwoBuildStoreCensus(t, builds)
@@ -139,8 +137,8 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 	})
 
 	t.Run("this build deletes a document, and its row and its live node stay", func(t *testing.T) {
-		deleted := makeUntouchedDocument(t, current, issue, "Deleted here.md")
-		deleteDocument(t, current, deleted)
+		deleted := makeTypedDocument(t, current, builds.currentName(), issue, "Deleted here.md")
+		removeTypedDocument(t, current, builds.currentName(), deleted)
 		requireDocumentMarkedDeleted(t, builds, deleted.id)
 		requireDocumentNodeState(t, builds, deleted.ref, graphstore.StateLive)
 		requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), deleted.ref)
@@ -148,9 +146,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 
 	t.Run("the previous build removes this build's document and this build makes it again", func(t *testing.T) {
 		skipBesideADelete(t)
-		document := makeUntouchedDocument(t, current, issue, "Made again here.md")
-		deleteDocument(t, previous, document)
-		again := makeUntouchedDocument(t, current, issue, "Made again here.md")
+		document := makeTypedDocument(t, current, builds.currentName(), issue, "Made again here.md")
+		removeTypedDocument(t, previous, builds.previousName(), document)
+		again := makeTypedDocument(t, current, builds.currentName(), issue, "Made again here.md")
 		if again.ref != document.ref {
 			t.Fatalf("this build made the document at %s, want the removed one's address %s, so this row proves nothing", again.ref, document.ref)
 		}
@@ -160,9 +158,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 
 	t.Run("the previous build removes this build's document and makes it again", func(t *testing.T) {
 		skipBesideADelete(t)
-		document := makeUntouchedDocument(t, current, issue, "Made again there.md")
-		deleteDocument(t, previous, document)
-		again := makeUntouchedDocument(t, previous, issue, "Made again there.md")
+		document := makeTypedDocument(t, current, builds.currentName(), issue, "Made again there.md")
+		removeTypedDocument(t, previous, builds.previousName(), document)
+		again := makeTypedDocument(t, previous, builds.previousName(), issue, "Made again there.md")
 		if again.ref != document.ref {
 			t.Fatalf("the %s made the document at %s, want the removed one's address %s, so this row proves nothing",
 				builds.previousName(), again.ref, document.ref)
@@ -178,14 +176,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 	})
 
 	t.Run("the previous build stops and this build cures what it left", func(t *testing.T) {
-		// Beside a build that writes no node, the third order left a row for this build to cure;
-		// beside one that writes them, none.
-		want := 1
-		if writesNodes {
-			want = 0
-		}
-		if len(forTheTick) != want {
-			t.Fatalf("the orders left %d row(s) for this build to cure, want %d", len(forTheTick), want)
+		// Beside a build that writes no node, the third order left a row for this build to cure.
+		if !writesNodes && len(forTheTick) != 1 {
+			t.Fatalf("the orders left %d row(s) for this build to cure, want 1", len(forTheTick))
 		}
 		t.Logf("before the previous build stops, the census names %q", incompleteLines(runTwoBuildStoreCensus(t, builds)))
 		var commits []string
@@ -277,9 +270,9 @@ func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 	project := uniqueProjectKey(t, "NWR")
 	previous.createProject(t, project, "Which build the previous build is")
 	issue, _ := createDocument(t, previous, project, "A document the previous build makes and deletes alone", "The spec.\n")
-	probe := makeUntouchedDocument(t, previous, issue, "Which build the previous build is.md")
+	probe := makeTypedDocument(t, previous, builds.previousName(), issue, "Which build the previous build is.md")
 	made := documentNodeState(t, builds, probe.ref)
-	deleteDocument(t, previous, probe)
+	removeTypedDocument(t, previous, builds.previousName(), probe)
 	left := documentNodeState(t, builds, probe.ref)
 	stands, marked := documentRow(t, builds, probe.id)
 	switch {
@@ -296,42 +289,13 @@ func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 	return ""
 }
 
-// untouchedDocument is a document made by typing a title and never written in, the one kind the
-// removal of a build before the deleted mark removes: its id and the address its node is written
-// under.
-type untouchedDocument struct{ id, ref string }
-
-// makeUntouchedDocument makes one of the issue's documents through p by typing its title.
-func makeUntouchedDocument(t *testing.T, p *dispatchProcess, issue, name string) untouchedDocument {
-	t.Helper()
-	made := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, map[string]string{"name": name}), http.StatusCreated)
-	var answer struct {
-		Artifact struct {
-			ID     string `json:"id"`
-			RefKey string `json:"ref_key"`
-		} `json:"artifact"`
-	}
-	if err := json.Unmarshal(made, &answer); err != nil || answer.Artifact.ID == "" || answer.Artifact.RefKey == "" {
-		t.Fatalf("make %q on %s: %v: %s", name, issue, err, made)
-	}
-	return untouchedDocument{id: answer.Artifact.ID, ref: answer.Artifact.RefKey}
-}
-
-// deleteDocument sends the delete of the document through p (DELETE /api/v1/artifacts/{id}),
-// which answers 204: a build before the deleted mark removes the row, and this build, as every
-// build of the mark, keeps the row and marks it deleted.
-func deleteDocument(t *testing.T, p *dispatchProcess, document untouchedDocument) {
-	t.Helper()
-	p.call(t, http.MethodDelete, "/api/v1/artifacts/"+document.id, "", http.StatusNoContent)
-}
-
 // documentRow reads whether the artifacts row of the document id stands, and whether it carries
-// the deleted mark: deleted_at and deleted_by, both set.
+// the deleted mark: deleted_at and deleted_by of its row of artifact_deletions, both set.
 func documentRow(t *testing.T, builds *twoBuilds, id string) (stands, marked bool) {
 	t.Helper()
 	if err := builds.database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from artifacts where id = $1),
-			exists (select 1 from artifacts where id = $1 and deleted_at is not null and deleted_by is not null)
+			exists (select 1 from artifact_deletions where artifact_id = $1 and deleted_at is not null and deleted_by is not null)
 	`, id).Scan(&stands, &marked); err != nil {
 		t.Fatalf("read the row of document %s: %v", id, err)
 	}

@@ -7,7 +7,8 @@
 # scenario setup, its own state past what these set, its own cleanup and its own front_backends;
 # this file holds only what the two did the same way.
 #
-# Sourced, never run, after lib/exec-env.sh (broker_env_of, with_broker_env). The caller sets
+# Sourced, never run, after lib/exec-env.sh (broker_env_of, with_broker_env) and lib/rig-banner.sh
+# (rig_banner_export, the banners' lines). The caller sets
 # CHECK_NAME, the name its messages start with (the script's own file name when unset), SCRIPT_DIR,
 # WORK_DIR, STACK_LOG and EXTRA_BROKER_PIDS=(). Six functions:
 #
@@ -16,11 +17,13 @@
 #       seconds pass: a stack that never came up proves nothing, and the check's own steps would
 #       each fail with a reason that is not the check's.
 #   stack_start [dev-airlock.sh option...]
-#       Runs dev-airlock.sh with the options into STACK_LOG, sets STACK_PID, waits for its banner,
-#       evaluates every export the banner names (dev-broker.sh's export block is in the same log
-#       and is read first, so where the two name one variable the airlock's wins, as the banner
-#       says), and sets BROKER_API_ADDRS, BROKER_PROXY_ADDRS, BROKER_PIDS and BROKER_LOGS, one
-#       entry per stack broker, and BROKER_BIN.
+#       Runs dev-airlock.sh with the options into STACK_LOG, sets STACK_PID, waits for its banner to
+#       be whole, exports what each banner names (dev-broker.sh's banner is in the same log and is
+#       read first, so where the two name one variable the airlock's wins, as the banner says),
+#       each read from its own block of the log alone (lib/rig-banner.sh): the log holds the
+#       stack's processes' output too, and a line there that looks like an export runs nothing. It
+#       sets BROKER_API_ADDRS, BROKER_PROXY_ADDRS, BROKER_PIDS and BROKER_LOGS, one entry per stack
+#       broker, and BROKER_BIN.
 #   broker_env [NAME=value...]
 #       broker_env_of on the first stack broker: BROKER_ENV is its environment with the entries
 #       named on top. It is read out of /proc/<pid>/environ rather than spelled here, so that a
@@ -61,8 +64,9 @@ stack_start() { # [dev-airlock.sh option...]
 	: >"$STACK_LOG"
 	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
-	await "the stack" 900 "$STACK_LOG" '^dev-airlock: ready\.$' "$STACK_PID"
-	eval "$(sed -n 's/^  \(export [A-Z][A-Z_0-9]*=.*\)$/\1/p' "$STACK_LOG")"
+	await "the stack" 900 "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
+	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
+	rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}"
 	mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' "$STACK_LOG")
 	mapfile -t BROKER_PROXY_ADDRS < <(sed -n 's/^  broker [0-9]*:.*proxy \([^,]*\),.*/\1/p' "$STACK_LOG")
 	mapfile -t BROKER_PIDS < <(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG")

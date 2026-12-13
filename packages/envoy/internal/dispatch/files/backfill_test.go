@@ -257,8 +257,11 @@ func deleteVersion(t *testing.T, database *store.Store, id, sha string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
-		update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
-		where id = $1
+		with cleared as (
+			update artifact_versions set content = null, sha256 = null where id = $1 returning id
+		)
+		insert into artifact_version_deletions (version_id, deleted_at, deleted_by)
+		select id, now(), '{"kind":"user","id":"alice"}'::jsonb from cleared
 	`, id); err != nil {
 		t.Fatalf("delete version %s: %v", id, err)
 	}

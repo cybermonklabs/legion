@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  dispatch login --device --scope takes issue-create, alone or beside person and p0, so a session
+  can ask for issue creation within its person's project access without acting as the person.
+time: 2026-12-11T14:52:22Z
+custom:
+  Issue: pr8974

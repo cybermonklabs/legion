@@ -1,8 +1,9 @@
-/** the server decides that a document of an open issue, of a closed issue and of a project is
- *  deleted with its text in it, that every read of it then answers 410 ARTIFACT_DELETED and its
- *  owner's include_deleted list its mark, that the primary document and plan.md are not
- *  deletable, and that the restore brings back the text it kept; a reference to it reads its mark
- *  from the names read; each row reads back its own delete and restore on the open page */
+/** @stack real the server decides that a document of an open issue, of a closed issue and of a
+ *  project is deleted with its text in it, that every read of it then answers 410
+ *  ARTIFACT_DELETED and its owner's include_deleted list its mark, that the primary document and
+ *  plan.md are not deletable, and that the restore brings back the text it kept; a reference to it
+ *  reads its mark from the names read; each row reads back its own delete and restore on the open
+ *  page */
 import { expect, type Page, test } from "@playwright/test";
 
 import {

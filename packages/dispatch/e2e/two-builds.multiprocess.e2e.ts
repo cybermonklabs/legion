@@ -1,5 +1,13 @@
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+/** @stack real two Dispatch processes serve two builds of the web app behind the round-robin proxy,
+ *  and every route's page is opened from one process with its assets fetched from the other */
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -20,74 +28,112 @@ import {
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
+import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
+  binaryB,
   type DispatchProcess,
-  entryChunkOf,
+  dispatchProcesses,
+  pinnedTo,
   processPinCookie,
   processPinHeader,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
+import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import type { ProxiedRequest } from "./round-robin-proxy";
+import { liveWindowSeconds } from "./seed";
+import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Dist,
+  distCommit,
+  lazyFiles,
+  type PairVerdict,
+  pairVerdict,
+  readDist,
+} from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
 
 /**
  * A rolling release of Dispatch runs two builds at once behind one load balancer: a page one
  * build's process served names chunks only that build emitted, and the other process may be the
- * one asked for them. Here Dispatch A serves `web/dist` and B serves `web/dist-b`, a second build
- * of the same source with another build id (`bun run e2e:multiprocess`), and every route of the
- * app is opened with its page from one process and every `/assets/` request pinned to the other.
- * Each must render, ask for no asset that fails, and between the routes ask for every script and
- * stylesheet its build emitted. Then every file of both builds is fetched from both processes.
+ * one asked for them. Here Dispatch A serves this tree's `web/dist`, and Dispatch B serves the web
+ * dist of a release: CI's previous release, or the deployed release a tester names, as
+ * packages/envoy/scripts/build-dispatch-build.sh builds either (`DISPATCH_E2E_WEB_DIST_B`, or the
+ * `web/` beside `DISPATCH_E2E_BINARY_B`). B is never a second build of this tree. Before any row
+ * the pair is read file by file (e2e/two-builds-pair.ts) and said: one build, where B's dist
+ * equals A's, or two builds, with the lazily loaded files only the outgoing build of a roll holds
+ * in each direction (its witnesses). The file runs only in a run that names that B
+ * (`twoBuildsSpecs`, e2e/playwright.config.ts): without one, B serves A's dist and there is no
+ * pair to read.
+ *
+ * The walk rows open every route of the app with its page from one process and every `/assets/`
+ * request pinned to the other. Each must render, ask for no asset that fails, and between the
+ * routes ask for every script and stylesheet its build emitted. Where the run serves browser RUM
+ * (`startsRum`), the Inbox also checks that Dispatch forwards the real SDK's view to the loopback
+ * intake. The focus rows read the new-version notice while both builds are live and once only
+ * A's is. The roll rows open a tab of one build, stop every process of that build
+ * (e2e/process-control.ts), and have that tab fetch each of its lazy files from the process left
+ * and walk every route in the same document. Where the pair lacks a witness in either direction,
+ * the retention rows run the roll again with B serving the newest earlier release that holds
+ * witnesses both ways (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body
+ * from each process.
  */
 
-/** Each process's web dist, as e2e/run-server.sh serves it, and the entry chunk that dist's
- *  `index.html` names: both from e2e/harness-processes.ts, so this spec and
- *  e2e/cross-build.multiprocess.e2e.ts read one answer rather than two. */
+/** Each process's web dist, as e2e/run-server.sh serves it: from e2e/harness-processes.ts, so this
+ *  spec and e2e/cross-build.multiprocess.e2e.ts read one answer rather than two. */
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
-interface Build {
-  readonly dist: string;
-  /** The entry chunk the build's `index.html` names, `/assets/index-*.js`. */
-  readonly entry: string;
-  /** Every file of the build's `assets` directory, by name. */
-  readonly assets: readonly string[];
+/** The pair this run was given, as the `beforeAll` below read it. */
+interface GivenPair {
+  readonly dists: Record<DispatchProcess, Dist>;
+  readonly verdict: PairVerdict;
+  /** The verdict in one line, which the run's log and every row's annotation carry and the
+   *  retention rows skip with. */
+  readonly line: string;
 }
 
-function readBuild(dist: string): Build {
-  const assets = readdirSync(join(dist, "assets"), { withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => entry.name)
-    .sort();
-  return { assets, dist, entry: entryChunkOf(dist) };
-}
+let given: GivenPair;
 
-let builds: Record<DispatchProcess, Build>;
+/** A direction's witnesses as a verdict line counts them: how many, and the first. */
+function witnessCount(direction: string, witnesses: readonly string[]): string {
+  return `${direction} witnesses ${witnesses.length} (${witnesses[0] ?? "none"})`;
+}
 
 /** Scripts and stylesheets of a build that no route can load, each with the reason and the
  *  source that makes it so. None today: every chunk either build emits is loaded by a route or
  *  a lazy piece the walk opens. */
 const unreachable: readonly { readonly file: RegExp; readonly reason: string }[] = [];
 
-// Two identical builds would pass every row below on a server that cannot serve the other
-// build's assets at all, since each process would hold every file asked for.
+// The pair decides what the rows below can show, so it is read once, before any row, and said in
+// the log and in an annotation every row carries. Equal dists fail nothing here: the walk and the
+// focus rows run them as one build, and the retention rows below show what one build cannot.
 test.beforeAll(() => {
-  builds = { a: readBuild(webDists.a), b: readBuild(webDists.b) };
-  expect(
-    builds.b.entry,
-    `${webDists.a}/index.html and ${webDists.b}/index.html name one entry chunk, so the two ` +
-      "builds cannot tell a cross-build asset request from a same-build one. Build B with another " +
-      "DISPATCH_BUILD, as `bun run e2e:multiprocess` does."
-  ).not.toBe(builds.a.entry);
-  expect(
-    builds.b.assets,
-    `${webDists.a}/assets and ${webDists.b}/assets hold the same files`
-  ).not.toEqual(builds.a.assets);
+  const dists: Record<DispatchProcess, Dist> = {
+    a: readDist(webDists.a),
+    b: readDist(webDists.b),
+  };
+  const verdict = pairVerdict(dists.a, dists.b);
+  const line =
+    verdict.verdict === "one build"
+      ? "one build: B's web dist equals A's"
+      : `two builds: A ${dists.a.entry} (this tree), B ${dists.b.entry} ` +
+        `(${distCommit(webDists.b) ?? "provenance unknown"}); ` +
+        `${witnessCount("A→B", verdict.aToB)}, ${witnessCount("B→A", verdict.bToA)}`;
+  given = { dists, line, verdict };
+  test.info().annotations.push({ description: line, type: "the given pair" });
+  console.log(line);
+});
+
+// The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
+// is not in the database, so it is cleared here for the rows that read which process answered.
+test.beforeEach(async () => {
+  expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
 });
 
 /** The machine the seeded session reports. It reports it as `machine_id` and no `host`, which
@@ -136,8 +182,8 @@ const shown = {
   spec: "Both builds serve every page.",
 };
 
-/** The list the issue message carries under its diagram, drawn from the tree the server read the
- *  message into: a stored text is parsed nowhere, however long it is
+/** The list the issue message carries under its diagram and its code, drawn from the tree the
+ *  server read the message into: a stored text is parsed nowhere, however long it is
  *  (features/refs/markdown-engine.ts), and the walk's point here is that the whole of it is drawn
  *  from a build's own chunks. It rides the message rather than the comment because the
  *  Conversation draws a message's body whole, where a comment card shows a preview until its
@@ -179,9 +225,10 @@ interface Seeded {
 
 /** What every route needs to show its own content rather than an empty or missing state: a
  *  project with an architecture source, an issue with a spec, a child, a comment, a message
- *  holding a Mermaid diagram and a document artifact, a project document, a live session with a
- *  broadcast, a replayed conversation and a picture, a priority with a description and an issue
- *  in flight that advances it, and the delivery timeline's runs. */
+ *  holding a Mermaid diagram and a block of code in each language Dispatch highlights, a document
+ *  artifact, a project document, a live session with a broadcast, a replayed conversation and a
+ *  picture, a priority with a description and an issue in flight that advances it, and the
+ *  delivery timeline's runs. */
 async function seedEveryRoute(): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
@@ -203,7 +250,13 @@ async function seedEveryRoute(): Promise<Seeded> {
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
-    { body: `\`\`\`mermaid\ngraph TD\n  ${diagram.from} --> ${diagram.to}\n\`\`\`\n\n${longList}` },
+    {
+      body: [
+        `\`\`\`mermaid\ngraph TD\n  ${diagram.from} --> ${diagram.to}\n\`\`\``,
+        ...codeSamples.map(([language, text]) => `\`\`\`${language}\n${text}\n\`\`\``),
+        longList,
+      ].join("\n\n"),
+    },
     messageAuthor
   );
   const issueArtifact = await createIssueArtifact(issue.key, {
@@ -282,8 +335,9 @@ interface Visit {
   readonly url: string;
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
-  /** Runs before the visit's `goto`, and what it sets stays on the walk's one context. */
-  readonly prepare?: (page: Page) => Promise<void>;
+  /** Opens with the new issue page turned on for alice, which stays on for every visit after it:
+   *  so it is the walk's last visit (`walkOf`). */
+  readonly outline?: true;
 }
 
 function heading(page: Page, name: string): Locator {
@@ -306,9 +360,30 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 /** The timeline fixture's day (`seedDeliveryFixture`). */
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-function visits(seed: Seeded): readonly Visit[] {
+/** The highlighter's Web Worker, as a build's dist names it. */
+const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
+
+/** Whether a page of `dist` colours a fenced block of a known language: whether that build holds
+ *  the highlighter's worker. A build without the highlighter draws every block plain, and the
+ *  walk opens pages of both builds: `walk` those of the process it pins pages to, B in one
+ *  direction, which in CI is the previous release, and `roll` a tab of the outgoing build, which
+ *  can be B or the retention build R. So what shows a block drawn is chosen by the build that
+ *  served the page. */
+function highlightsCode(dist: Dist): boolean {
+  return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
+}
+
+/** The issue map's own chunk, as a build's dist names it: `IssueMap`, which the Children tab loads
+ *  lazily (features/issue/ChildrenTab.tsx). A build from before the map draws the tab's list
+ *  alone, and like the highlighter (`highlightsCode`) the walk meets pages of both builds, so
+ *  whether the tab shows the map is chosen by the build that served the page. */
+const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
+
+function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
+  const highlights = highlightsCode(dist);
+  const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -320,6 +395,11 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/answers",
     },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
+    {
+      route: "/agents/workspace",
+      shows: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
+      url: "/agents/workspace",
+    },
     {
       // The preview is the headless renderer's: without it the bold is literal asterisks.
       loads: ["headless-markdown"],
@@ -409,11 +489,15 @@ function visits(seed: Seeded): readonly Visit[] {
     },
     {
       // The message's diagram is the Mermaid worker's: without it the body shows its source. Its
-      // list is no worker's: a stored message arrives with the tree the server read it into and
-      // is parsed nowhere (`longList`), so what the list proves here is that the whole of a long
+      // code is the highlighter's: a block is coloured only once the highlighter's worker, its
+      // engine, its themes and that block's grammar have run, and every language's grammar comes
+      // from the build that did not serve this page. A build without the highlighter draws the
+      // block plain (`highlightsCode`), so on its page the block itself is the landmark. Its list
+      // is no worker's: a stored message arrives with the tree the server read it into and is
+      // parsed nowhere (`longList`), so what the list proves here is that the whole of a long
       // stored body is drawn from the chunks of the build that did not serve this page, which is
       // the walk's whole point.
-      loads: ["mermaid"],
+      loads: ["code-highlighting", "mermaid"],
       route: "/issues/:key/*",
       shows: (page) => [
         page.locator("#issue-conversation-panel").getByText(shown.comment),
@@ -423,12 +507,32 @@ function visits(seed: Seeded): readonly Visit[] {
           .getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
           .filter({ hasText: diagram.from })
           .filter({ hasText: diagram.to }),
+        ...codeSamples.map(([language]) => {
+          const block = page.locator(`#issue-conversation-panel pre[data-language="${language}"]`);
+          return highlights ? block.locator(".proof-code-token").first() : block;
+        }),
       ],
       url: `${issue}/conversation`,
     },
     {
+      // The child's row of the list, and the child's card on the map above it, which the map's own
+      // chunk draws: the list is read alone, since the card carries the child's title too. A build
+      // without the map (`issueMapChunk`) draws the list alone, so on its page the row is the
+      // landmark.
+      loads: ["issue-map"],
       route: "/issues/:key/*",
-      shows: (page) => [page.locator("#issue-children-panel").getByText(shown.child)],
+      shows: (page) => [
+        page.locator("#issue-children-panel > ul > li").getByText(shown.child),
+        ...(maps
+          ? [
+              page
+                .locator("#issue-children-panel")
+                .getByTestId("issue-map")
+                .locator("[data-map-card]")
+                .getByText(shown.child, { exact: true }),
+            ]
+          : []),
+      ],
       url: `${issue}/children`,
     },
     {
@@ -545,9 +649,9 @@ function visits(seed: Seeded): readonly Visit[] {
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
       // Only a reader with the new issue page turned on loads its chunk (`IssueOutlinePage`), so
-      // no visit above loads it. This visit is last because the init script stays on the walk's
-      // one context: an issue visit after it would draw the new page rather than today's.
-      prepare: (page) => withIssuePage(page.context(), "alice"),
+      // no visit above loads it. This visit is last because the choice stays on for the rest of
+      // the walk: an issue visit after it would draw the new page rather than today's.
+      outline: true,
       route: "/issues/:key/*",
       shows: (page) => [
         page
@@ -563,17 +667,65 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
-/** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
- *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
- *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
- *  200: the page names only its own build's chunks. */
-async function walk(
-  browser: Browser,
-  pageProcess: DispatchProcess,
-  assetProcess: DispatchProcess
+const rumForwardPath = "/api/v2/rum/forward";
+
+/** The RUM SDK's own chunk in a build's assets (`rumSDK` in web/vite.config.ts names it). */
+const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
+
+/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands both servers
+ *  the fixture RUM settings only while B runs this tree's server (`rumInputs`,
+ *  e2e/harness-listeners.ts). A's page is this tree's build, which always loads the SDK; B's is a
+ *  release's, which loads it only once that release holds the SDK's chunk. */
+function startsRum(target: DispatchProcess): boolean {
+  if (binaryB !== undefined) return false;
+  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+}
+
+async function expectInboxRum(
+  page: Page,
+  rumReplies: ReadonlyMap<string, number>,
+  pageProcess: DispatchProcess
 ): Promise<void> {
-  const seed = await seedEveryRoute();
-  const planned = visits(seed);
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            (window as Window & { DD_RUM?: DatadogRum }).DD_RUM?.getInternalContext()?.view?.name
+        ),
+      { message: "the real RUM SDK has started the Inbox view" }
+    )
+    .toBe("/");
+  const direct = await page.evaluate(async () => {
+    const response = await fetch("/api/v2/rum", { method: "POST" });
+    return response.status;
+  });
+  expect(direct, "a browser cannot post directly to the fixture intake").toBe(403);
+  // Trigger the SDK's own page-exit flush, keeping the page alive to read the forward's answer.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide"));
+  });
+  await expect
+    .poll(() => [...rumReplies.values()], {
+      message: "Dispatch's same-origin forward returned the local intake's Inbox view receipt",
+    })
+    .toContain(202);
+  const log = await fetch(new URL("/_proxy/requests", baseUrl));
+  expect(log.status).toBe(200);
+  const forwarded = (await log.json()) as ProxiedRequest[];
+  expect(
+    forwarded.some(
+      ({ method, path, upstream }) =>
+        method === "POST" && upstream === pageProcess && rumReplies.get(path) === 202
+    ),
+    `Dispatch ${pageProcess.toUpperCase()} forwarded the Inbox view`
+  ).toBe(true);
+}
+
+/** Every visit of a walk on pages of `dist`, held to e2e/two-builds-routes.ts: a visit for each
+ *  route and for each lazy piece, and the visit that turns the new issue page on last of all. */
+function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
+  const planned = visits(seed, dist);
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
@@ -584,11 +736,39 @@ async function walk(
     ),
     "every lazy piece of e2e/two-builds-routes.ts has a visit that loads it"
   ).toEqual([]);
+  expect(
+    planned.findIndex((visit) => visit.outline),
+    "the visit that turns the new issue page on is the walk's last"
+  ).toBe(planned.length - 1);
+  return planned;
+}
+
+/** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
+ *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
+ *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
+ *  200: the page names only its own build's chunks. */
+async function walk(
+  browser: Browser,
+  pageProcess: DispatchProcess,
+  assetProcess: DispatchProcess
+): Promise<void> {
+  const dist = given.dists[pageProcess];
+  const planned = walkOf(await seedEveryRoute(), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  const offOriginRum = new Set<string>();
+  await context.route(
+    (url) =>
+      url.origin !== dashboardOrigin &&
+      (url.pathname.startsWith("/api/v2/rum") || url.hostname.startsWith("browser-intake-")),
+    (route) => {
+      offOriginRum.add(new URL(route.request().url()).origin);
+      return route.abort();
+    }
+  );
   await context.route(isAsset, (route) =>
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
@@ -596,6 +776,7 @@ async function walk(
 
   /** Every status each asset path was answered with, across the walk. */
   const answers = new Map<string, number[]>();
+  const rumReplies = new Map<string, number>();
   /** Asset requests not yet finished: a visit ends only once none is, so the next navigation
    *  never cancels one and reads as a failed request. Each is keyed to the document that made it
    *  (`documents`, counted at the main-frame commit each `goto` makes): a page being left can
@@ -630,6 +811,13 @@ async function walk(
   });
   page.on("response", (response) => {
     const url = new URL(response.url());
+    if (
+      url.origin === dashboardOrigin &&
+      url.pathname === rumForwardPath &&
+      response.request().method() === "POST"
+    ) {
+      rumReplies.set(`${url.pathname}${url.search}`, response.status());
+    }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
     if (response.status() >= 400) {
@@ -644,7 +832,7 @@ async function walk(
       problems = [];
       const shows = visit.shows(page);
       try {
-        await visit.prepare?.(page);
+        if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
         await page.goto(visit.url);
         // A failed asset ends the visit at once: the landmark it keeps from rendering would
@@ -658,6 +846,9 @@ async function walk(
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          if (visit.route === "/" && startsRum(pageProcess)) {
+            await expectInboxRum(page, rumReplies, pageProcess);
+          }
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -674,7 +865,7 @@ async function walk(
     await context.close();
   }
 
-  const build = builds[pageProcess];
+  expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   expect
     .soft(
       failures,
@@ -682,15 +873,15 @@ async function walk(
         `assets from ${assetsFrom}`
     )
     .toEqual([]);
-  const missed = build.assets.filter(
+  const missed = [...dist.files.keys()].filter(
     (file) =>
       /\.(js|css)$/.test(file) &&
       !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
-      !answers.get(`/assets/${file}`)?.includes(200)
+      !answers.get(file)?.includes(200)
   );
   expect(
     missed,
-    `every script and stylesheet of ${build.dist}/assets was answered 200 by ${assetsFrom}`
+    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
   ).toEqual([]);
 }
 
@@ -698,6 +889,7 @@ async function walk(
 // suite's 60 s test timeout (e2e/playwright.config.ts) by design.
 const walkTimeout = 300_000;
 
+// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
 test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
   browser,
 }) => {
@@ -705,6 +897,7 @@ test("every route renders with its page from Dispatch A and every asset from Dis
   await walk(browser, "a", "b");
 });
 
+// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
 test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
   browser,
 }) => {
@@ -747,15 +940,16 @@ async function focusedTab(
 }
 
 // While a release overlaps two builds, a reload could land on either, so no tab is told to reload:
-// the route names both builds, from whichever process answers, and the notice stays away.
+// the route names both builds, from whichever process answers, and the notice stays away. Under
+// one build both processes serve one entry chunk, which the route names once.
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
   const { builds: answer, page } = await focusedTab(browser, "a");
   try {
     expect(answer).toEqual({
-      live: [builds.a.entry, builds.b.entry].sort(),
-      serving: builds.a.entry,
+      live: [...new Set([given.dists.a.entry, given.dists.b.entry])].sort(),
+      serving: given.dists.a.entry,
     });
     // The absence is read once the signed-in page has drawn, not off the shell's loading
     // skeleton, and after the page has read the builds answer (`focusedTab`).
@@ -770,19 +964,22 @@ test("a tab of build A focused while A and B are both live shows no new-version 
 // The counterpart, so the row above cannot pass on a notice that never shows: once A's build is
 // the one every live process serves, a tab of build B is offered the reload. B's registry row is
 // made to name A's build for the length of the row (its heartbeat stamps only heartbeat_at), which
-// is what the registry reads once B has been replaced by a process of build A.
+// is what the registry reads once B has been replaced by a process of build A. Under one build
+// B's page is A's, which is live, so the tab is offered nothing: the notice is absent there, and
+// the retention rows below are what show two builds.
 test("a tab of build B focused once only build A is live shows the new-version notice", async ({
   browser,
 }) => {
-  for (const entry of [builds.a.entry, builds.b.entry]) {
+  const { a, b } = given.dists;
+  for (const entry of [a.entry, b.entry]) {
     expect(entry, "an entry chunk path safe to name in SQL").toMatch(/^\/assets\/[\w.-]+$/);
   }
   const buildOf = (entry: string) =>
     `(select build from dashboard_builds where entry = '${entry}')`;
   const moved = (
     await sql(
-      `update server_processes set dashboard_build = ${buildOf(builds.a.entry)}
-       where dashboard_build in ${buildOf(builds.b.entry)} returning instance`
+      `update server_processes set dashboard_build = ${buildOf(a.entry)}
+       where dashboard_build in ${buildOf(b.entry)} returning instance`
     )
   )
     .split("\n")
@@ -792,15 +989,540 @@ test("a tab of build B focused once only build A is live shows the new-version n
     expect(moved, "B's registry row").not.toEqual([]);
     const tab = await focusedTab(browser, "b");
     page = tab.page;
-    expect(tab.builds).toEqual({ live: [builds.a.entry], serving: builds.b.entry });
-    await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+    expect(tab.builds).toEqual({ live: [a.entry], serving: b.entry });
+    const notice = page.getByRole("status", { name: "A new version is available" });
+    if (given.verdict.verdict === "one build") {
+      // The absence is read once the signed-in page has drawn and has read the builds answer.
+      await expect(heading(page, "Inbox")).toBeVisible();
+      // The waits above settled the content this reads, so one read is enough.
+      expect(await notice.count()).toBe(0);
+    } else {
+      await expect(notice).toBeVisible();
+    }
   } finally {
     if (moved.length > 0) {
       await sql(
-        `update server_processes set dashboard_build = ${buildOf(builds.b.entry)}
+        `update server_processes set dashboard_build = ${buildOf(b.entry)}
          where instance in (${moved.map((instance) => `'${instance}'`).join(", ")})`
       );
     }
     await page?.context().close();
   }
+});
+
+/** A build one process serves in a roll: what the row's messages call it, and its web dist. */
+interface Served {
+  readonly name: string;
+  readonly dist: Dist;
+}
+
+/** Every HTTP request the round-robin proxy forwarded since the row's reset (`beforeEach`), with
+ *  the process that answered it. */
+async function proxied(): Promise<ProxiedRequest[]> {
+  return (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[];
+}
+
+/** The page `GET /` answers from `target`, pinned to it with `X-Dispatch-E2E-Process`. */
+async function pageFrom(target: DispatchProcess): Promise<string> {
+  const response = await fetch(new URL("/", baseUrl), { headers: pinnedTo(target) });
+  expect(response.status, `GET / from Dispatch ${target.toUpperCase()}`).toBe(200);
+  return response.text();
+}
+
+/** The live server processes, each by the entry chunk of the build it registered, sorted: the
+ *  registry's rows whose heartbeat is inside the live window. It counts processes, not builds, so
+ *  two processes of one build are that entry twice. */
+async function liveEntries(): Promise<string[]> {
+  const read = await sql(
+    `select coalesce(b.entry, 'no dashboard build') from server_processes p
+     left join dashboard_builds b on b.build = p.dashboard_build
+     where p.heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
+  );
+  return read === "" ? [] : read.split("\n").sort();
+}
+
+/** What a lazy file answered a fetch from inside the tab: its status, its type and its bytes'
+ *  sha256. */
+interface Fetched {
+  readonly file: string;
+  readonly status: number;
+  readonly type: string;
+  readonly sha256: string;
+}
+
+/**
+ * One roll: a tab of the build `outgoing` serves, pinned whole to it, is open when every process
+ * of that build stops and the other is the only one live, as a tab open across a deploy is. The
+ * tab then needs each of its own lazy files (`lazyFiles`) from the process left, which answers a
+ * file its own dist lacks from the asset store the outgoing build published to. The tab fetches
+ * every one from inside its document, uncached, and each must be the outgoing build's own file:
+ * the witnesses, the lazy files the survivor's own dist does not hold with those bytes, are the
+ * ones only that store can answer. Then the same document walks every visit by in-app navigation,
+ * as a reader clicking on does, loading chunks on the way, and never reloads: a reload would load
+ * the survivor's page and show nothing of the outgoing one. The caller starts the stopped process
+ * again.
+ */
+async function roll(
+  browser: Browser,
+  served: Record<DispatchProcess, Served>,
+  outgoing: DispatchProcess,
+  witnesses: readonly string[]
+): Promise<void> {
+  const survivor: DispatchProcess = outgoing === "a" ? "b" : "a";
+  const from = served[outgoing];
+  const to = served[survivor];
+  const direction = `${from.name}→${to.name}`;
+  const survivorName = `Dispatch ${survivor.toUpperCase()}`;
+  const lazy = lazyFiles(from.dist);
+  if (lazy.length === 0) {
+    throw new Error(
+      `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
+    );
+  }
+  const planned = walkOf(await seedEveryRoute(), from.dist);
+
+  const context = await browser.newContext();
+  await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
+  await signIn(context, "alice");
+  const page = await context.newPage();
+  const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
+
+  /** Set as the outgoing process is told to stop: every asset request from then on is the
+   *  survivor's to answer. */
+  let stopped = false;
+  let walking = false;
+  /** The asset files the tab loaded before the stop, and in its walk after it. */
+  const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
+  /** Asset requests not yet finished, so that the stop cuts none of the first load's. */
+  const pending = new Set<Request>();
+  /** Every asset request after the stop that failed or answered 400 or more. */
+  const refused: string[] = [];
+  const uncaught: string[] = [];
+  /** Document requests of the tab's own frame: the first load alone, unless something reloads it. */
+  let documents = 0;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
+    if (isAsset(new URL(request.url()))) pending.add(request);
+  });
+  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfailed", (request) => {
+    pending.delete(request);
+    const url = new URL(request.url());
+    if (stopped && isAsset(url)) {
+      refused.push(`${url.pathname} failed: ${request.failure()?.errorText}`);
+    }
+  });
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (!isAsset(url)) return;
+    if (!stopped) loaded.beforeTheStop.add(url.pathname);
+    else if (walking) loaded.inTheWalk.add(url.pathname);
+    if (stopped && response.status() >= 400) {
+      refused.push(`${url.pathname} answered ${response.status()}`);
+    }
+  });
+  page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
+
+  try {
+    await page.goto("/");
+    await expect(heading(page, "Inbox")).toBeVisible();
+    const entry = await entryScript.getAttribute("src");
+    expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
+    await expect.poll(() => pending.size, "the first load's assets have all arrived").toBe(0);
+
+    // A process that drains deletes its registry row as it exits, and one killed at the end of
+    // the stop's grace keeps it until its last heartbeat leaves the live window, so each read of
+    // the registry may outlast that window once.
+    const registry = { timeout: 2 * liveWindowSeconds * 1000 };
+    await expect
+      .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
+      .toEqual([from.dist.entry, to.dist.entry].sort());
+    const mark = (await proxied()).length;
+    stopped = true;
+    await stopProcess(outgoing);
+    await expect
+      .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
+      .toEqual([to.dist.entry]);
+    expect(await pageFrom(survivor), `${survivorName} serves ${to.name}'s page`).toContain(
+      `src="${to.dist.entry}"`
+    );
+    expect(
+      (await fetch(new URL("/healthz", baseUrl), { headers: pinnedTo(survivor) })).status,
+      `${survivorName} answers /healthz`
+    ).toBe(200);
+
+    // Every lazy file of the outgoing build, from inside the tab that needs them. `no-store` keeps
+    // the browser's cache out of it, so each answer is the survivor's, now. One file at a time,
+    // so each answer is the survivor's verdict on that file rather than its memory cap's on a
+    // burst (`serveRetainedAsset`, packages/envoy/internal/dispatch/routes/router.go).
+    const fetched = await page.evaluate(async (files) => {
+      const answers: Fetched[] = [];
+      for (const file of files) {
+        const response = await fetch(file, { cache: "no-store" });
+        const digest = await crypto.subtle.digest("SHA-256", await response.arrayBuffer());
+        answers.push({
+          file,
+          sha256: Array.from(new Uint8Array(digest), (byte) =>
+            byte.toString(16).padStart(2, "0")
+          ).join(""),
+          status: response.status,
+          type: response.headers.get("content-type") ?? "",
+        });
+      }
+      return answers;
+    }, lazy);
+    const wrong = fetched.flatMap(({ file, sha256, status, type }) => {
+      const kind = file.endsWith(".css") ? "text/css" : "text/javascript";
+      const problems = [
+        ...(status === 200 ? [] : [`answered ${status}`]),
+        ...(type === kind || type.startsWith(`${kind};`) ? [] : [`is typed ${type || "nothing"}`]),
+        ...(sha256 === from.dist.files.get(file) ? [] : [`holds other bytes than ${from.name}'s`]),
+      ];
+      return problems.length === 0 ? [] : [`${file} ${problems.join(", ")}`];
+    });
+    expect(
+      wrong,
+      `every lazy file of ${from.name} answered 200 by ${survivorName}, typed, with its own bytes`
+    ).toEqual([]);
+    const log = (await proxied()).slice(mark);
+    expect(
+      lazy.filter((file) => {
+        const answers = log.filter((request) => request.path === file);
+        return answers.length === 0 || answers.some((request) => request.upstream !== survivor);
+      }),
+      `/_proxy/requests names ${survivorName} for every lazy file of ${from.name}`
+    ).toEqual([]);
+    const said =
+      `${direction}: ${lazy.length} lazy files of ${from.name} answered 200 by ${survivorName} ` +
+      `with ${from.name}'s bytes; witnesses ${witnesses.length}: ${witnesses.join(", ") || "none"}`;
+    test.info().annotations.push({ description: said, type: `${direction} witnesses` });
+    console.log(said);
+
+    walking = true;
+    const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+    for (const visit of planned) {
+      const before = { refused: refused.length, uncaught: uncaught.length };
+      const shows = visit.shows(page);
+      const problems: string[] = [];
+      try {
+        // What `withIssuePage`'s init script sets for a new document, set in this one.
+        if (visit.outline) {
+          await page.evaluate(() =>
+            window.localStorage.setItem("dispatch.issue.page:alice", "outline")
+          );
+        }
+        await navigateInApp(page, visit.url);
+        // A refused asset ends the visit at once: the landmark it keeps from rendering would
+        // only add a timeout.
+        await expect
+          .poll(async () => {
+            if (refused.length > before.refused) return true;
+            for (const locator of shows) if (!(await locator.isVisible())) return false;
+            return true;
+          })
+          .toBe(true);
+      } catch (error) {
+        for (const locator of shows) {
+          // The visit has already failed, so this reads once which landmarks are missing at the
+          // failure, for its message: a wait here would only add a timeout to a failed visit.
+          if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
+        }
+        if (problems.length === 0) problems.push(String(error));
+      }
+      problems.push(...refused.slice(before.refused));
+      if (problems.length > 0) {
+        failures.push({
+          problems: [...problems, ...uncaught.slice(before.uncaught)],
+          url: visit.url,
+        });
+      }
+    }
+    expect
+      .soft(failures, `every visit renders in the tab of ${from.name} after the roll to ${to.name}`)
+      .toEqual([]);
+    expect
+      .soft(refused, "no asset request after the stop failed or answered 400 or more")
+      .toEqual([]);
+    expect(documents, "the tab made one document request in all: nothing reloaded it").toBe(1);
+    expect(await entryScript.getAttribute("src"), `the tab still runs ${from.name}'s page`).toBe(
+      entry
+    );
+    const walked =
+      `${direction}: the tab loaded ${loaded.beforeTheStop.size} asset files before the stop and ` +
+      `${loaded.inTheWalk.size} in its walk of ${planned.length} visits after it, ` +
+      `${lazy.filter((file) => loaded.inTheWalk.has(file)).length} of them lazy files of ${from.name}`;
+    test.info().annotations.push({ description: walked, type: `${direction} walk` });
+    console.log(walked);
+  } finally {
+    await context.close();
+  }
+}
+
+// The deploy's own moment: every process of a tab's build has stopped, the other build's process
+// is the only one live, and the tab, still on its own build's page, needs its own lazy files.
+// Under one build these rolls run as they are and name no witness, and the retention rows below
+// show both directions.
+// SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
+// a walk of every route in one tab.
+test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
+  browser,
+}) => {
+  test.setTimeout(walkTimeout);
+  try {
+    await roll(
+      browser,
+      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+      "a",
+      given.verdict.aToB
+    );
+  } finally {
+    await startProcess("a");
+  }
+});
+
+// SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
+// a walk of every route in one tab.
+test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
+  browser,
+}) => {
+  test.setTimeout(walkTimeout);
+  try {
+    await roll(
+      browser,
+      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+      "b",
+      given.verdict.bToA
+    );
+  } finally {
+    await startProcess("b");
+  }
+});
+
+// A tab whose build has gone asks for its chunks by name, and a chunk no build holds must fail as
+// a missing file, which the page's loader reports as one: the app's page answered in its place
+// would be run as a script and fail on its first `<`. Each request here is a navigation, which
+// asks for HTML first, so a server that answers a missing asset with its page fails the row.
+test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
+  page,
+}) => {
+  const missing = "/assets/index-missing.js";
+  for (const target of dispatchProcesses) {
+    const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
+    await page.setExtraHTTPHeaders(pinnedTo(target));
+    const response = await page.goto(missing);
+    if (response === null) throw new Error(`${from} made no request`);
+    const body = await response.text();
+    expect(response.status(), from).toBe(404);
+    expect(response.headers()["content-type"], from).toMatch(/^application\/json/);
+    expect(body.trimStart().startsWith("<"), `${from} answered markup: ${body}`).toBe(false);
+    expect(JSON.parse(body), from).toMatchObject({ code: "STATIC_NOT_FOUND" });
+  }
+  expect(
+    (await proxied())
+      .filter((request) => request.path === missing)
+      .map((request) => request.upstream),
+    "each process answered the request pinned to it"
+  ).toEqual(dispatchProcesses);
+});
+
+/** The variable that names the retention build `<R>`: a directory build-dispatch-build.sh wrote,
+ *  its `web/` beside its `COMMIT`. CI sets it from its own run of e2e/tools/retention-pair.ts, so
+ *  its browser step builds nothing; where it is unset or empty, the retention rows run that tool. */
+const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";
+
+/** This package, where the retention tool runs, in the repository whose release tags it reads. */
+const packageDirectory = fileURLToPath(new URL("..", import.meta.url));
+
+// The tool builds the candidate releases one after another, newest first, and counts none of them
+// (e2e/tools/retention-pair.ts): its bound is the wall clock of whoever runs it, here an hour, a
+// dozen builds of a release at a few minutes each.
+const retentionToolTimeout = 60 * 60_000;
+
+/** How much of the tool's stderr, which relays each build's own output, an UNKNOWN repeats. */
+const toolStderrKept = 20_000;
+
+/** A run of e2e/tools/retention-pair.ts: what it printed, and the build it took or why it took
+ *  none. */
+type ToolRun = { readonly stdout: string; readonly stderr: string } & (
+  | { readonly dir: string }
+  | { readonly failure: string }
+);
+
+/** Runs e2e/tools/retention-pair.ts over the given pair, building into `out`, under a deadline of
+ *  its own. Its stderr, which relays each build as it runs, is relayed here too, so a run of
+ *  minutes shows where it is. */
+async function runRetentionTool(out: string): Promise<ToolRun> {
+  const command = "bun e2e/tools/retention-pair.ts";
+  // A process group of its own, so the deadline stops the builds the tool started with it.
+  const tool = spawn(
+    "bun",
+    ["e2e/tools/retention-pair.ts", "--a", webDists.a, "--b", webDists.b, "--out", out],
+    { cwd: packageDirectory, detached: true, stdio: ["ignore", "pipe", "pipe"] }
+  );
+  let stdout = "";
+  let stderr = "";
+  tool.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  tool.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    process.stderr.write(chunk);
+    stderr = (stderr + chunk).slice(-toolStderrKept);
+  });
+  const stopTool = () => {
+    try {
+      if (tool.pid !== undefined) process.kill(-tool.pid, "SIGKILL");
+    } catch {
+      // The group has already gone.
+    }
+  };
+  let timedOut = false;
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    stopTool();
+  }, retentionToolTimeout);
+  // A worker that leaves before the tool ends stops it, rather than leave its builds running.
+  process.once("exit", stopTool);
+  let failure: string | undefined;
+  try {
+    const [code, signal] = (await once(tool, "close")) as [number | null, NodeJS.Signals | null];
+    if (timedOut) {
+      failure = `${command} ran past its ${retentionToolTimeout / 60_000} minutes and was stopped`;
+    } else if (code !== 0) {
+      failure = `${command} ${signal === null ? `exited ${code}` : `was killed by ${signal}`}`;
+    }
+  } catch (error) {
+    failure = `${command} did not start: ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    clearTimeout(deadline);
+    process.off("exit", stopTool);
+  }
+  if (failure !== undefined) return { failure, stderr, stdout };
+  // The last line is the tool's contract: the retention build's directory, or empty where the
+  // pair needs none.
+  const last = stdout.replace(/\n$/, "").split("\n").at(-1) ?? "";
+  if (!isAbsolute(last)) {
+    return {
+      failure: `${command} took no retention build, though the given pair needs one; its last line is ${JSON.stringify(last)}`,
+      stderr,
+      stdout,
+    };
+  }
+  return { dir: last, stderr, stdout };
+}
+
+/** The retention build the retention rows roll over: its directory, its web dist, and its pair
+ *  with A, which holds witnesses both ways. */
+interface RetentionPair {
+  readonly dir: string;
+  readonly dist: Dist;
+  readonly verdict: PairVerdict;
+}
+
+// Where the given pair lacks a witness in either direction, its own roll rows cannot show that
+// direction, and these rows run the roll over A and the retention build R instead: the newest
+// earlier release that holds witnesses both ways with A. They are declared in every run, run
+// where the given pair needs them, and skip elsewhere with the verdict as their reason.
+test.describe(() => {
+  /** The retention pair, or the UNKNOWN each row fails with, read once in `beforeAll`. */
+  let retention: RetentionPair | { readonly unknown: string } | undefined;
+  /** The directory this run built the candidates in, its own, made in `beforeAll`. */
+  let out: string | undefined;
+
+  test.beforeAll(async () => {
+    if (!given.verdict.needsRetention) return;
+    // The tool's own deadline ends it first, so the rows fail as UNKNOWN rather than the hook
+    // as a timeout.
+    test.setTimeout(retentionToolTimeout + 60_000);
+    let dir = process.env[retentionBuildVariable] ?? "";
+    let output = `${retentionBuildVariable} names ${dir}`;
+    if (dir === "") {
+      out = mkdtempSync(join(tmpdir(), "dispatch-retention-"));
+      const ran = await runRetentionTool(out);
+      output =
+        `the tool's stdout:\n${ran.stdout}\n` +
+        `the tool's stderr, at most its last ${toolStderrKept} characters:\n${ran.stderr}`;
+      if ("failure" in ran) {
+        retention = { unknown: `UNKNOWN: ${ran.failure}.\n${output}` };
+        return;
+      }
+      console.log(ran.stdout);
+      dir = ran.dir;
+    }
+    dir = resolve(dir);
+    const web = join(dir, "web");
+    let dist: Dist;
+    let commit: string | undefined;
+    try {
+      dist = readDist(web);
+      commit = distCommit(web);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      retention = {
+        unknown: `UNKNOWN: the retention build ${dir} is unreadable: ${why}.\n${output}`,
+      };
+      return;
+    }
+    const verdict = pairVerdict(given.dists.a, dist);
+    const line =
+      `retention pair: R ${dist.entry} (${commit ?? "provenance unknown"}) in ${dir}; ` +
+      `${witnessCount("A→R", verdict.aToB)}, ${witnessCount("R→A", verdict.bToA)}`;
+    if (verdict.needsRetention) {
+      retention = { unknown: `UNKNOWN: ${line}, so it lacks a witness.\n${output}` };
+      return;
+    }
+    retention = { dir, dist, verdict };
+    test.info().annotations.push({ description: line, type: "the retention pair" });
+    console.log(line);
+  });
+
+  // The candidates' builds are large, and nothing after these rows reads them: each row's
+  // `finally` has put back the build the run gave B.
+  test.afterAll(() => {
+    if (out !== undefined) rmSync(out, { force: true, recursive: true });
+  });
+
+  /** A retention row: B serves R for the row, and the roll of the rows above runs over A and R. */
+  async function rollBesideRetention(browser: Browser, outgoing: DispatchProcess): Promise<void> {
+    test.skip(
+      !given.verdict.needsRetention,
+      `${given.line}: the given pair holds witnesses both ways, so its own roll rows show both`
+    );
+    test.setTimeout(walkTimeout);
+    if (retention === undefined || "unknown" in retention) {
+      throw new Error(retention?.unknown ?? "UNKNOWN: the retention pair was never read");
+    }
+    const pair = retention;
+    try {
+      // The row's own reset put back the build the run gave each process (e2e/seed.ts), so R is
+      // started here, in the row.
+      await startProcess("b", { webDist: join(pair.dir, "web") });
+      expect(await pageFrom("b"), "Dispatch B serves R's page").toContain(
+        `src="${pair.dist.entry}"`
+      );
+      await roll(
+        browser,
+        { a: { dist: given.dists.a, name: "A" }, b: { dist: pair.dist, name: "R" } },
+        outgoing,
+        outgoing === "a" ? pair.verdict.aToB : pair.verdict.bToA
+      );
+    } finally {
+      await restoreProcesses();
+    }
+  }
+
+  // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
+  // lazy file of a build fetched, and a walk of every route in one tab.
+  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
+    browser,
+  }) => {
+    await rollBesideRetention(browser, "a");
+  });
+
+  // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
+  // lazy file of a build fetched, and a walk of every route in one tab.
+  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
+    browser,
+  }) => {
+    await rollBesideRetention(browser, "b");
+  });
 });

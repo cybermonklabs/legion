@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The Legion skills say that a fix in another repository can be a second pull request of the
+    same issue, linked on it by its URL, and that the work of an issue ends when no pull request of
+    the issue is open. The daily report lists each pull request under a finished issue's
+    `External links:`.
+time: 2026-12-04T21:04:25Z
+custom:
+    Issue: pr5781

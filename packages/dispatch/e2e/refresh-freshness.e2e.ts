@@ -1,3 +1,4 @@
+/** @stack real writes after load must reach the open page within 2 s */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -216,8 +217,7 @@ test("architecture: an attached issue's new title shows in its component's open 
   }
 });
 
-// @pr: A two-context race: alice's snooze in her other tab moves the row to Later here within 2 s.
-test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s @pr", async ({
+test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -251,7 +251,8 @@ test("replies: an issue's new title shows on the open Inbox's Reply row within 2
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Replies page is the Inbox narrowed to its Reply rows now (`/replies` lands here).
+    // A saved address naming `type=reply` opens the Inbox narrowed to Comment and Message, where
+    // this comment thread's row is.
     await openLive(page, "/?type=reply");
     const row = page.locator(`[data-inbox-row="reply:${root.id}"]`);
     await expect(row).toContainText("Release train");

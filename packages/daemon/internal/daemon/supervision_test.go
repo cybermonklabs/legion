@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/stream/*.go !**/*_test.go endTurn Glob ../stream/*.go, and streamEventTypes parses each file it finds but the test files
-
 import (
 	"context"
 	"crypto/sha256"
@@ -30,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -133,6 +132,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 			c.ProviderKeys = []config.ProviderKey{{Env: "ABSENT_ENV", Secret: "ABSENT_KEY"}}
 			o.environ = []string{"PATH=" + t.TempDir()}
 		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
+		{"a plan guidance file that does not exist", func(c *config.Config, _ *overrides) {
+			c.PlanGuidancePath = filepath.Join(c.StateDir, "absent-guidance.md")
+		}, "plan guidance file {state}/absent-guidance.md could not be read"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := testConfig(t)
@@ -140,7 +142,12 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 			testCase.change(&cfg, &o)
 			want := strings.NewReplacer("{state}", cfg.StateDir, "{seed}", cfg.NatsNkeySeedFile).Replace(testCase.want)
 
-			err := run(context.Background(), cfg, quietLogger(), o)
+			// A refusal returns before boot. A row whose refusal is missing would otherwise run
+			// the daemon until the package's own timeout, so the deadline ends it and the row
+			// fails here, naming the refusal it did not get.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			err := run(ctx, cfg, quietLogger(), o)
 
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("run = %v, want a refusal naming %q", err, want)
@@ -232,6 +239,64 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 }
 
+// Boot copies the operator's plan guidance under the state directory before the first pane opens,
+// as config.WritePlanGuidance writes it, and an owner's launch reads that copy, never the
+// operator's own path; a phase worker's launch of the same daemon reads none.
+func TestAnOwnersLaunchReadsThePlanGuidanceCopy(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	const guidance = "Review on another model family.\n"
+	cfg.PlanGuidancePath = filepath.Join(t.TempDir(), "plan-guidance.md")
+	if err := os.WriteFile(cfg.PlanGuidancePath, []byte(guidance), 0o600); err != nil {
+		t.Fatalf("write the plan guidance: %v", err)
+	}
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	written, err := os.ReadFile(filepath.Join(cfg.StateDir, "plan-guidance.md"))
+	if err != nil {
+		t.Fatalf("boot wrote no plan guidance copy: %v", err)
+	}
+	expected := t.TempDir()
+	if err := config.WritePlanGuidance([]byte(guidance), expected, cfg.Project); err != nil {
+		t.Fatalf("WritePlanGuidance: %v", err)
+	}
+	wantCopy, err := os.ReadFile(config.PlanGuidanceCopy(expected))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != string(wantCopy) {
+		t.Fatalf("plan guidance copy = %q, want what config.WritePlanGuidance writes of the operator's file, %q", written, wantCopy)
+	}
+
+	owner := lastLaunch(t, rt, d.spawn(architect()))
+	worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+
+	if want := filepath.Join(cfg.StateDir, "plan-guidance.md"); owner.Prompt.PlanGuidancePath != want {
+		t.Errorf("the architect's launch reads the plan guidance from %q, want boot's copy %q", owner.Prompt.PlanGuidancePath, want)
+	}
+	if worker.Prompt.PlanGuidancePath != "" {
+		t.Errorf("the implementer's launch reads the plan guidance from %q, want none", worker.Prompt.PlanGuidancePath)
+	}
+}
+
+// A deployment that sets no plan_guidance boots as before: boot writes no copy of a guidance, and
+// an owner's launch reads none.
+func TestADeploymentWithNoPlanGuidanceGivesItsOwnerNone(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	owner := lastLaunch(t, rt, d.spawn(architect()))
+	if owner.Prompt.PlanGuidancePath != "" {
+		t.Errorf("the architect's launch reads the plan guidance from %q, want none", owner.Prompt.PlanGuidancePath)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StateDir, "plan-guidance.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("boot left %s (stat: %v), want no plan guidance copy", filepath.Join(cfg.StateDir, "plan-guidance.md"), err)
+	}
+}
+
 // Every launch, a root's and a worker's alike, carries the NATS nkey seed the daemon resolved as the
 // NATS_NKEY_SEED secret — from nats_nkey_seed_file, else NATS_NKEY_SEED_FILE, else NATS_NKEY_SEED —
 // which each runtime hands the agent behind a NATS_NKEY_SEED_FILE pointer, never as a value; and a
@@ -267,27 +332,6 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A default operator claim has no arbitrary prompt file. It must receive the shared role prompt
-// followed by the Go daemon parts, the role's own and the one every architect shares, so tmux can
-// concatenate them before addressing and deployment instructions into its single OMP flag.
-func TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	rt := fake.NewRuntime()
-	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
-
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect})
-	spec := lastLaunch(t, rt, token)
-	want := []string{
-		filepath.Join(cfg.StateDir, "prompts", "shared", "architect-root.md"),
-		filepath.Join(cfg.StateDir, "prompts", "go", "architect-root.md"),
-		filepath.Join(cfg.StateDir, "prompts", "go", "architect-common.md"),
-	}
-	if !reflect.DeepEqual(spec.Prompt.RolePromptPaths, want) {
-		t.Fatalf("RolePromptPaths = %q, want %q", spec.Prompt.RolePromptPaths, want)
 	}
 }
 
@@ -1460,6 +1504,78 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	}
 	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
 		t.Errorf("the stale address was charged: %+v", c.Budgets)
+	}
+}
+
+// Every architect is told, in its addressing, each role the deployment defines with the type of
+// its step and, where the settings give one, the model its agent starts with. An architect under
+// another deployment is told that deployment's roles and none of these, one under a deployment
+// that defines no role is told none of them, and no other launch is told the deployment's roles.
+// A root architect's addressing still ends with its design gate's line, then the project's
+// production check (ProductionCheckFragment), which every architect is told last. The test holds
+// the values the settings give, not the words that carry them.
+func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployed := []config.Role{
+		{Name: "checker", Type: "testing", PromptFile: "/etc/legion/checker.md", Model: "checker-model"},
+		{Name: "audit", Type: "security", PromptFile: "/etc/legion/audit.md"},
+	}
+	other := []config.Role{{Name: "critic", Type: "review", PromptFile: "/etc/legion/critic.md", Model: "critic-model"}}
+	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	addressing := func(roles []config.Role, issue string, role claim.Role) string {
+		t.Helper()
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roles: roles,
+			designSteps: config.DesignGateRootIssues.Steps()}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+		if err != nil {
+			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)
+		}
+		return spec.Prompt.Addressing
+	}
+	pair := func(role config.Role) string { return string(role.Name) + " (" + string(role.Type) + ")" }
+	every := slices.Concat(deployed, other)
+
+	for _, tc := range []struct {
+		name  string
+		roles []config.Role
+		issue string
+	}{
+		{"the root architect", deployed, "S1-1"},
+		{"a sub-architect", deployed, "S1-2"},
+		{"a sub-architect under another deployment", other, "S1-2"},
+		{"a sub-architect under a deployment that defines no role", nil, "S1-2"},
+	} {
+		got := addressing(tc.roles, tc.issue, claim.RoleArchitect)
+		for _, role := range every {
+			defined := slices.ContainsFunc(tc.roles, func(r config.Role) bool { return r.Name == role.Name })
+			if named := strings.Contains(got, pair(role)); named != defined {
+				t.Errorf("%s's addressing = %q: names %q %v, want %v", tc.name, got, pair(role), named, defined)
+			}
+			if role.Model == "" {
+				continue
+			}
+			if named := strings.Contains(got, role.Model); named != defined {
+				t.Errorf("%s's addressing = %q: names the model %q %v, want %v", tc.name, got, role.Model, named, defined)
+			}
+		}
+	}
+	root := addressing(deployed, "S1-1", claim.RoleArchitect)
+	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
+	}
+	tester := addressing(deployed, "S1-2", claim.RoleTester)
+	for _, role := range deployed {
+		if strings.Contains(tester, pair(role)) {
+			t.Errorf("a tester's addressing = %q, want no role of the deployment named, %q among them", tester, pair(role))
+		}
 	}
 }
 

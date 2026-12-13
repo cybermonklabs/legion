@@ -18,9 +18,9 @@ import (
 // an issue's route roster. They are open to every signed-in caller, as those reads are.
 
 // issueSummary is GET /api/v1/issues/{key}/summary: the issue's key, project, title and status,
-// and its documents and files in the order the full read lists its artifacts, a deleted document
-// and a deleted file left out as the full read leaves them out (model.ArtifactLiveOf), so an
-// issue link and its documents' links share one read.
+// and its documents and files in the order the full read lists its artifacts, deleted documents
+// and files (model.ArtifactLiveOf) and retired documents left out as the full read leaves them
+// out, so an issue link and its documents' links share one read.
 type issueSummary struct {
 	Key       string                 `json:"key"`
 	Project   string                 `json:"project"`
@@ -71,7 +71,8 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
-		from artifacts a where a.issue_key = $1 and `+model.ArtifactLiveOf("a")+` order by a.created_at, a.id
+		from artifacts a where a.issue_key = $1 and `+model.ArtifactLiveOf("a")+`
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.created_at, a.id
 	`, summary.Key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

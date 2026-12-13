@@ -3,11 +3,14 @@ package docs
 import (
 	"context"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // documentRemovedStatement reads whether a document's artifacts row has gone or is marked deleted
-// (deleted_at): either way the document owes no settlement this process can run.
-const documentRemovedStatement = `select not exists(select 1 from artifacts where id = $1 and deleted_at is null)`
+// (its row of artifact_deletions): either way the document owes no settlement this process can run.
+const documentRemovedStatement = `select not exists(select 1 from artifacts a where a.id = $1
+	and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))`
 
 // documentRemoved reports whether the document this settlement is about has been deleted or
 // removed (settleRoomWithin): a settlement that stopped short asks it. A settlement that holds the
@@ -25,7 +28,7 @@ const documentRemovedStatement = `select not exists(select 1 from artifacts wher
 // every statement of a transaction an error aborted does, answers false, and the settlement stops
 // short as it would have.
 func (st *settlement) documentRemoved(ctx context.Context) bool {
-	var q Queryer = st.service.store.Pool
+	var q store.Queryer = st.service.store.Pool
 	if st.tx != nil {
 		q = st.tx
 	}

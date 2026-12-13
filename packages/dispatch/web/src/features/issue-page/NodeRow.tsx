@@ -164,8 +164,9 @@ export function NodeRow({
    *  every other row. */
   current?: PointMark;
   /** The document this row's node is a block of, which its body writes against: a decision's
-   *  Keep and Change are writes on the decisions document (R7). Undefined for a node that is
-   *  no block of a document of this issue. */
+   *  Keep and Change are writes on the document its `decision` block stands in, the spec or
+   *  another of the issue's (R7). Undefined for a node that is no block of a document of this
+   *  issue. */
   document?: Artifact;
   /** Whether the row carries `data-editable`, for a view that lets the reader edit its words in
    *  place and draws such a row its own way: part I's outline passes it, and its styles draw the
@@ -303,6 +304,7 @@ export function NodeRow({
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
+      data-issue-comment-result={node.type === "comment" ? node.source?.id : undefined}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -932,6 +934,7 @@ export function NodeOptions({
                   surface="ask-option-text"
                   tree={option.labelTree}
                   variant="inline"
+                  wholeText
                 />
               </span>
               {body && option.description !== undefined ? (
@@ -944,6 +947,7 @@ export function NodeOptions({
                       surface="ask-option-text"
                       tree={option.descriptionTree}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </span>
@@ -1116,14 +1120,14 @@ export function RowActs({
  */
 export function AskAnswer({
   answerer,
-  focused = false,
+  focused,
   node,
   own,
   tabStops = false,
 }: {
   answerer: string;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused?: boolean;
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */
@@ -1199,6 +1203,7 @@ function AnswerChoices({
             surface="answers-chosen-options"
             tree={answer.selectedTrees?.[index]}
             variant="inline"
+            wholeText
           />
         </li>
       ))}

@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createElement } from "react";
+import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -14,7 +14,18 @@ import type {
   Priorities,
   Project,
 } from "../api/types";
+import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
+import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+
+function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
+  const workspace = useAgentWorkspace(props.user.login, false);
+  return createElement(
+    AgentWorkspaceNavigation.Provider,
+    { value: workspace.navigation },
+    createElement(Sidebar, props)
+  );
+}
 
 /** The summary call the rail reads (`?summary=true`): the two fault counts, and `empty` where
  *  the deployment has written no priority at all. Neither answer carries a priority row. */
@@ -58,6 +69,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     progress: { tasks: null, children: null },
     parent: null,
     blocked_by: [],
+    needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,
     claim: null,
@@ -114,7 +126,7 @@ function renderSidebar(
       edited_at: null,
       id: "ask-1",
       // Needs you counts the questions waiting on the reader, which is what the server answers
-      // in `waiting_on_person`: nobody has handed these on, so it is their issue's assignee.
+      // in `waiting_on_person`: these have no explicit recipients, so it is their issue's assignee.
       issue: { assignee: "alice", key: "CORE-1", title: "Pinned work" },
       issue_key: "CORE-1",
       last_reply: null,
@@ -268,7 +280,7 @@ function renderSidebar(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(Sidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
+        createElement(WorkspaceSidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
       )
     )
   );
@@ -518,7 +530,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
       createElement(
         QueryClientProvider,
         { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
-        createElement(Sidebar, {
+        createElement(WorkspaceSidebar, {
           onHide: () => {
             hideCount += 1;
           },

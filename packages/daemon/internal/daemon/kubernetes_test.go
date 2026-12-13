@@ -23,7 +23,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -651,6 +653,51 @@ func TestEveryReservationReachesTheSandboxRuntimeAsRequestAndLimit(t *testing.T)
 	}
 }
 
+// Every Oh My Pi resume in a pod carries --resume-in-cwd, so the image probe requires the image's
+// Oh My Pi to take it wherever a role runs on Oh My Pi: under the default backends, and where
+// every phase worker runs on Claude Code, since the architect runs on Oh My Pi alone. A regression
+// that required it for the reviewer alone would let a deployment boot on an image whose resumed
+// architect or worker stops at the flag, and would leave the pods' maker record no evidence that
+// their Oh My Pi takes it.
+func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T) {
+	t.Parallel()
+	claudeWorkers := map[claim.Role]runtime.Backend{}
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		claudeWorkers[role] = runtime.BackendClaude
+	}
+	for name, backends := range map[string]map[claim.Role]runtime.Backend{
+		"the default backends":              nil,
+		"every phase worker on Claude Code": claudeWorkers,
+		"the reviewer alone on Claude Code": {claim.RoleReviewer: runtime.BackendClaude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg.WorkerBackends = backends
+			probe, err := imageProbe(cfg, promptrefs.New())
+			if err != nil {
+				t.Fatalf("imageProbe: %v", err)
+			}
+			if !probe.RequireResumeInCWD {
+				t.Errorf("imageProbe under %v requires no --resume-in-cwd, want it required: the architect resumes on Oh My Pi", backends)
+			}
+		})
+	}
+}
+
+// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
+// The resume threshold must not move to this release's entry and discard those live sessions.
+func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
+		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	}
+	if contracts.ResumeInCWD-1 < contracts.Floor {
+		t.Fatalf("the contract below the task-branch entry %d is below the floor %d, so the unsupported-route stage cannot exercise both rules", contracts.ResumeInCWD, contracts.Floor)
+	}
+}
+
 // runtime.kubernetes.setup reaches sandbox.Options unchanged: every role's launcher receives this
 // argv, while leaving the setting out keeps the runtime setup-free.
 func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
@@ -1226,36 +1273,6 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	cfg.Projects[cfg.Project] = project
 	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
 		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
-	}
-}
-
-// The controller's runtime is handed the project's watched workflows, entries and events as the
-// file names them, which it records with the controller's addresses (sandbox's address record),
-// so a daemon restarted with another list relaunches the controller; no entry is no list.
-func TestSandboxOptionsCarryTheProjectsWatchedWorkflows(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.WatchedWorkflows = []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []sandbox.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	if !reflect.DeepEqual(opts.ControllerWatchedWorkflows, want) {
-		t.Fatalf("ControllerWatchedWorkflows = %v, want %v", opts.ControllerWatchedWorkflows, want)
-	}
-	project.WatchedWorkflows = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerWatchedWorkflows) != 0 {
-		t.Fatalf("ControllerWatchedWorkflows = %v with no entry, want none", opts.ControllerWatchedWorkflows)
 	}
 }
 

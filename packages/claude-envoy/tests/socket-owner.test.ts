@@ -56,7 +56,6 @@ const TABLE = [
   "",
 ].join("\n")
 
-/** The far end asked for: port 4222 of 127.0.0.1, the gate's. */
 const GATE = { host: "127.0.0.1", port: 4222 }
 
 test("a row is the connection from the local port to that port of 127.0.0.1, in a state ss lists by default", () => {
@@ -103,7 +102,6 @@ interface StandInProcess {
   readonly fds?: Readonly<Record<string, string>>
 }
 
-/** A stand-in /proc: its two socket tables and each process's `comm` and `fd` links. */
 async function standInProc(
   tables: { readonly tcp?: string; readonly tcp6?: string },
   processes: readonly StandInProcess[],
@@ -112,7 +110,6 @@ async function standInProc(
   await mkdir(join(proc, "net"))
   if (tables.tcp !== undefined) await writeFile(join(proc, "net", "tcp"), tables.tcp)
   if (tables.tcp6 !== undefined) await writeFile(join(proc, "net", "tcp6"), tables.tcp6)
-  // The entries of /proc that are no process.
   await mkdir(join(proc, "self"))
   await writeFile(join(proc, "uptime"), "1.00 1.00\n")
   await Promise.all(
@@ -157,10 +154,8 @@ test("the process the caller expects is the owner when it holds the connection, 
   // A scan would name the higher pid, as `ss` does.
   expect(await socketOwner(54321, GATE, { proc, expected: 200 })).toBe("bun pid=200")
   expect(await socketOwner(54321, GATE, { proc })).toBe("sleep pid=9000")
-  // One that does not hold it, or is no process, leaves the owner to the scan.
   expect(await socketOwner(54321, GATE, { proc, expected: 300 })).toBe("sleep pid=9000")
   expect(await socketOwner(54321, GATE, { proc, expected: 77 })).toBe("sleep pid=9000")
-  // It is not the owner of a connection the tables do not list.
   expect(await socketOwner(54321, { ...GATE, port: 443 }, { proc, expected: 200 })).toBe(
     "unknown (no connection)",
   )
@@ -200,8 +195,6 @@ test("of the sockets on one local port, the owner is the connection's, not a hig
 })
 
 test("a holder whose pid is below every pid of the scan's first batches is found", async () => {
-  // Processes this user cannot read, which the scan reads and passes over, as many as fill three
-  // of its batches of two.
   const others = Array.from({ length: 6 }, (_, index) => ({ pid: 1000 + index, comm: "other" }))
   const proc = await standInProc({ tcp: TABLE, tcp6: EMPTY }, [
     ...others,
@@ -266,7 +259,6 @@ test("a connection to a port of another loopback address is told from one to tha
   ])
   expect(await socketOwner(54321, otherGate, { proc })).toBe("bun pid=200")
   expect(await socketOwner(54321, GATE, { proc })).toBe("other pid=9000")
-  // A host that is no IPv4 address is named, never read as no connection.
   expect(await socketOwner(54321, { host: "localhost", port: 4222 }, { proc })).toBe(
     "unknown (localhost is not an IPv4 address)",
   )

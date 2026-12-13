@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -102,14 +103,14 @@ func issueIn(t *testing.T, handler http.Handler, project, title string) string {
 	return decodeBody[model.Issue](t, response).Key
 }
 
-// deletedMark is the deleted mark the document's row holds: its time and its actor, both nil for a
-// live document.
+// deletedMark is the deleted mark the document's row of artifact_deletions holds: its time and its
+// actor, both nil for a live document, one with no row there among them.
 func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.Time, *model.Actor) {
 	t.Helper()
 	var at *time.Time
 	var by []byte
 	if err := database.Pool.QueryRow(context.Background(),
-		`select deleted_at, deleted_by from artifacts where id = $1`, artifactID).Scan(&at, &by); err != nil {
+		`select d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, artifactID).Scan(&at, &by); err != nil {
 		t.Fatalf("read the mark of %s: %v", artifactID, err)
 	}
 	deletedAt, deletedBy, err := model.DeletedPostMark(at, by)
@@ -502,6 +503,50 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 	}
 }
 
+// TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes: an issue's decisions.md that the
+// decisions step has not yet moved into the spec, in each shape decisions_documents() selects -
+// one that plays the role decisions, and one with no role under the slug decisions-md, as a build
+// older than the role stored it - is refused 409 ARTIFACT_NOT_DELETABLE by both deletes, the
+// refusal saying the step has not yet moved it into the spec, and stays live with no
+// artifact.removed appended. The routes of this release refuse a new decisions.md, so each is
+// seeded below them. Once the step has converted and retired it (docs.RetireDocument), the delete
+// takes it: 204, and its row is marked deleted.
+func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	documents := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "OWED")
+	for _, shape := range []struct {
+		what string
+		role bool
+	}{
+		{"a decisions.md that plays the decisions role", true},
+		{"a decisions.md with no role under the slug decisions-md", false},
+	} {
+		issue := issueIn(t, handler, "OWED", "Decided in "+shape.what)
+		decisions := seedDecisionsDocument(t, database, documents, issue, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
+		if !shape.role {
+			if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1`, decisions); err != nil {
+				t.Fatalf("clear the stored role of %s: %v", shape.what, err)
+			}
+		}
+		for _, version := range []string{"v1", "v2"} {
+			requireMarkWriteRefused(t, "delete "+shape.what+" at /api/"+version,
+				dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+decisions, nil, "alice"),
+				http.StatusConflict, apicode.ArtifactNotDeletable.V1Name(), "the decisions step has not yet moved it into the spec")
+		}
+		requireLive(t, database, decisions)
+		if removals := documentMarkEvents(t, database, "artifact.removed", decisions); len(removals) != 0 {
+			t.Fatalf("%s holds the artifact.removed events %+v after the refusals, want none", shape.what, removals)
+		}
+
+		retireTestDocument(t, database, decisions)
+		removedDocument(t, handler, decisions)
+		requireDeletedBy(t, database, decisions, "user", "alice")
+	}
+}
+
 // TestTheDeletesTakeAFileAndAnImageRefuseAConversationsFileAndTheRestoreRefusesEach: both deletes
 // take the image and the file of an issue - the first deletes every version, the second answers
 // 204 as a second delete does - and leave the row's own mark unset, since a file's mark is its
@@ -553,7 +598,8 @@ func TestTheDeletesTakeAFileAndAnImageRefuseAConversationsFileAndTheRestoreRefus
 		requireLive(t, database, row.id)
 		var live int
 		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from artifact_versions where artifact_id = $1 and deleted_at is null`, row.id).Scan(&live); err != nil {
+			`select count(*) from artifact_versions v where v.artifact_id = $1
+				and not exists (select from artifact_version_deletions d where d.version_id = v.id)`, row.id).Scan(&live); err != nil {
 			t.Fatalf("count the live versions of %s: %v", row.what, err)
 		}
 		if row.deleted != (live == 0) {
@@ -744,7 +790,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// one, hearing the first's announcements over the database alone.
 	secondStore := storetest.SecondProcess(t, database)
 	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
 	issue := createInteractionIssue(t, handler, "ROOM", "A document two processes hold", "The spec.\n")
@@ -753,14 +799,14 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// A person opens the document on the second process, which loads its room there: the room a
 	// delete on the other process must close.
 	secondServer := httptest.NewServer(http.HandlerFunc(holding.ServeHTTP))
-	t.Cleanup(secondServer.Close)
+	testcleanup.Add(t, secondServer.Close)
 	connection, wsResponse, err := dialLive(t, gws.DefaultDialer,
 		"ws"+strings.TrimPrefix(secondServer.URL, "http")+"/ws/doc/"+document.ID,
 		http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		t.Fatalf("open the document on the second process: response=%#v err=%v", wsResponse, err)
 	}
-	t.Cleanup(func() { _ = connection.Close() })
+	testcleanup.Add(t, func() { _ = connection.Close() })
 
 	// Each process is read holding a room of the document, so what is said of the two rooms after
 	// the delete is said of rooms that existed. The deleting process loads its own in the
@@ -826,7 +872,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	second := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
 	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	// The hub's first dial fails and every later one waits on through, so this process hears
 	// nothing until the test lets it dial, as TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect
 	// drives the issue-open lane.
@@ -848,14 +894,14 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// A person opens the document on the third process, which loads its room there; a cold read
 	// would load none.
 	thirdServer := httptest.NewServer(http.HandlerFunc(third.ServeHTTP))
-	t.Cleanup(thirdServer.Close)
+	testcleanup.Add(t, thirdServer.Close)
 	thirdConnection, thirdResponse, err := dialLive(t, gws.DefaultDialer,
 		"ws"+strings.TrimPrefix(thirdServer.URL, "http")+"/ws/doc/"+second.ID,
 		http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		t.Fatalf("open the document on the third process: response=%#v err=%v", thirdResponse, err)
 	}
-	t.Cleanup(func() { _ = thirdConnection.Close() })
+	testcleanup.Add(t, func() { _ = thirdConnection.Close() })
 	if _, err := third.Text(ctx, second.ID); err != nil {
 		t.Fatalf("the third process reads the live document: %v", err)
 	}
@@ -920,13 +966,13 @@ func TestADeletesLateCloseLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 	held := &heldDeleteClose{reached: make(chan struct{}), release: make(chan struct{})}
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		held.Service = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
-		t.Cleanup(func() { _ = held.Service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = held.Service.Shutdown(context.Background()) })
 		return held
 	})
 	// Registered after the service's shutdown, so it runs first: a row that fails while the close
 	// is held leaves no delete waiting on it.
 	let := sync.OnceFunc(func() { close(held.release) })
-	t.Cleanup(let)
+	testcleanup.Add(t, let)
 	issue := createInteractionIssue(t, handler, "LATE", "A document restored before its delete's close", "The spec.\n")
 	document := emptyDocument(t, handler, issue.Key, "Late notes")
 
@@ -1023,8 +1069,9 @@ func TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLoc
 
 			// Mark the document deleted under the held owner lock, as DELETE /artifacts/{id} does,
 			// and commit so the waiting create sees the committed mark the moment it acquires the lock.
-			if _, err := tx.Exec(ctx,
-				`update artifacts set deleted_at = now(), deleted_by = '{"kind": "user", "id": "alice"}' where id = $1`,
+			if _, err := tx.Exec(ctx, `
+				insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1, now(), '{"kind": "user", "id": "alice"}')
+				on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by`,
 				doc.ID); err != nil {
 				t.Fatalf("mark %s deleted under the lock: %v", doc.ID, err)
 			}

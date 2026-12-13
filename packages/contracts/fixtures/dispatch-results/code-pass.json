@@ -51,7 +51,7 @@
           "failed": 0,
           "id": "00000000-0000-4000-8000-000000000002",
           "issue_key": "ACME-1",
-          "negative_control": "",
+          "negative_control": "Broke what the check proves and the run failed.",
           "observed": "",
           "role": "tester",
           "run": "",

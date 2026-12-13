@@ -1,3 +1,4 @@
+/** @stack real writes after load, counted reads and the server's event feed */
 import { writeFile } from "node:fs/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -422,9 +423,10 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 19 reads the page and its shell send whatever the
- *  message cites. */
-const FIRST_LOAD_GETS = 69;
+ *  (`tagTimedPolls`): the 50 summaries and the 20 reads the page and its shell send whatever the
+ *  message cites, among them the Conversation's first page of comment threads
+ *  (`?order=activity`) beside the review margin's list of the comments. */
+const FIRST_LOAD_GETS = 70;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
@@ -895,7 +897,7 @@ test("project default: a project's default moved between two other people reads 
   const open = await createIssue({ project: "CORE", title: "Alice's open page" });
   const hers = await createIssue({ project: "CORE", title: "Alice's own" });
   await createAsk(hers.key, { question: "Alice's decision" }, bob);
-  // A create always lands on a person, so the issue nobody holds is created and then cleared.
+  // Create an issue and clear its assignee.
   const unheld = await createIssue({ project: "CORE", title: "Nobody holds this" }, bob);
   await patchIssue(unheld.key, { assignee: null }, bob);
   await createAsk(unheld.key, { question: "Anyone's decision" }, bob);

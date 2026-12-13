@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,6 +37,17 @@ func askBlockText(id, question string) string {
 // documentOf is a document's text: a heading and each of blocks after it.
 func documentOf(title string, blocks ...string) string {
 	return "# " + title + "\n\n" + strings.Join(blocks, "\n")
+}
+
+// specVersionCount is how many versions the document artifactID has.
+func specVersionCount(t *testing.T, database *store.Store, artifactID string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&count); err != nil {
+		t.Fatalf("count the versions of %s: %v", artifactID, err)
+	}
+	return count
 }
 
 // answerPostgres answers the ask askID with Postgres as alice, its first answer, and fails the
@@ -375,8 +387,8 @@ func TestTheRestoreOnAClosedIssueLeavesTheAsksToTheReopen(t *testing.T) {
 
 	restoredDocument(t, handler, design.ID)
 	ask := requireAskReads(t, handler, waiting, "the ask on the closed issue after the restore", "resolved", model.AskResolutionWithdrawn)
-	if ask.Resolution.Reason != withdrawnReason(issue) {
-		t.Fatalf("the restore withdrew the ask with %q, want the close's reason %q", ask.Resolution.Reason, withdrawnReason(issue))
+	if ask.Resolution.Reason != WithdrawnReason(issue) {
+		t.Fatalf("the restore withdrew the ask with %q, want the close's reason %q", ask.Resolution.Reason, WithdrawnReason(issue))
 	}
 	setIssueStatus(t, handler, issue, "backlog")
 	requireAskReads(t, handler, waiting, "the ask after the reopen", "open", "")
@@ -620,7 +632,7 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 		}
 		for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
 			got := requireAskMatchesAtCut(t, handler, database, served, ask.id, "after delete then close then restore, "+ask.name)
-			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != withdrawnReason(issue) || got.Resolution.Actor.ID != "bob" {
+			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != WithdrawnReason(issue) || got.Resolution.Actor.ID != "bob" {
 				t.Fatalf("after delete then close then restore, %s reads %s %+v, want withdrawn by bob", ask.name, got.State, got.Resolution)
 			}
 		}
@@ -641,7 +653,7 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 		}
 		for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
 			got := requireAskMatchesAtCut(t, handler, database, served, ask.id, "after close then delete then restore, "+ask.name)
-			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != withdrawnReason(issue) || got.Resolution.Actor.ID != "carol" {
+			if got.State != "resolved" || got.Resolution == nil || got.Resolution.Kind != model.AskResolutionWithdrawn || got.Resolution.Reason != WithdrawnReason(issue) || got.Resolution.Actor.ID != "carol" {
 				t.Fatalf("after close then delete then restore, %s reads %s %+v, want withdrawn by carol", ask.name, got.State, got.Resolution)
 			}
 		}
@@ -744,7 +756,7 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 				}
 			},
 			kind:   model.AskResolutionWithdrawn,
-			reason: withdrawnReason,
+			reason: WithdrawnReason,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -897,7 +909,7 @@ func runDocumentRoomSyncWithFlushSpy(t *testing.T, database *store.Store, docume
 		defer running.Done()
 		hub.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		running.Wait()
 	})
@@ -936,7 +948,7 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 			// member of this database and every flush is asked of it.
 			second := storetest.SecondProcess(t, database)
 			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
-			t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
 			otherFlushes, recordFlushes := runDocumentRoomSyncWithFlushSpy(t, second, other)
 			// Require both processes to be visible as room-sync members in pg_stat_activity before
 			// the restore runs, so askMembers finds the second process and asks it for a flush.

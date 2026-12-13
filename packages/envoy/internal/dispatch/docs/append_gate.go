@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // documentCursor is the durable version the document a write was made on holds every update
@@ -60,7 +62,7 @@ var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update 
 type appendKind int
 
 const (
-	// appendBrowser is a raw client delta (servicePersistenceAdapter.StoreUpdateContext): a Yjs
+	// appendBrowser is a raw client delta (servicePersistenceAdapter.StoreUpdateStored): a Yjs
 	// update commutes with whatever landed since, so it is admitted from a room that is behind
 	// with its history intact, at the head, and its room's cursor folds it in once catch-up fills
 	// the gap. A replaced history refuses it unless that history still holds every item it builds
@@ -106,12 +108,14 @@ const closeMargin = 2 * time.Second
 // prune or a compaction replaced (appendGateRead.historyIntact, historyReplaced), how long ago
 // the document's issue closed, in microseconds on the database's clock, null while it is open and
 // for a document of no issue (as issueOpen has it open), whether the document is deleted
-// (deleted_at; false for a row that has gone, which the doc_updates foreign key refuses itself)
-// and how many times it has been deleted (delete_count; 0 for a row that has gone). It is one
-// indexed scan of one document's rows at each end and one primary-key lookup in artifacts and in
-// issues, the artifacts row read once for the issue, the mark and the count (the lateral join,
-// which leaves them null for a row that has gone). The age is read at clock_timestamp(), the
-// moment of the read, not now(), the start of the appending transaction.
+// (artifact_deletions.deleted_at; false for a row that has gone, which the doc_updates foreign
+// key refuses itself, and for a document never deleted, which has no row there) and how many times
+// it has been deleted (artifact_deletions.delete_count; 0 for a row that has gone and for a
+// document never deleted). It is one indexed scan of one document's rows at each end and one
+// primary-key lookup in artifacts, in artifact_deletions and in issues, the artifacts row read
+// once for the issue and its row of artifact_deletions once for the mark and the count (the
+// lateral join, which leaves them null for a row that has gone). The age is read at
+// clock_timestamp(), the moment of the read, not now(), the start of the appending transaction.
 //
 // The room's cursor is no parameter of it: the bound comes back and the comparison is made in Go,
 // so the read takes the document's id alone and a batch can queue it into the very pipeline that
@@ -140,8 +144,10 @@ const appendGateStatement = `
 	) h
 	left join lateral (
 		select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint as closed_micros,
-			a.deleted_at is not null as deleted, a.delete_count as deletes
-		from artifacts a left join issues i on i.key = a.issue_key where a.id = $1
+			ad.deleted_at is not null as deleted, coalesce(ad.delete_count, 0) as deletes
+		from artifacts a left join issues i on i.key = a.issue_key
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.id = $1
 	) d on true`
 
 // appendGateRead is what one appendGateStatement read says about a document: latest, its head
@@ -149,7 +155,7 @@ const appendGateStatement = `
 // how long ago its issue closed on the database's clock, nil while it is open and for a document
 // of no issue; pruneCeiling, a crashed prune's checkpoint, nil while none stands; deleted,
 // whether its delete marked it; and deletes, how many deletes it has had, the one that marks it
-// now among them (artifacts.delete_count).
+// now among them (artifact_deletions.delete_count).
 type appendGateRead struct {
 	latest       int64
 	oldest       int64
@@ -197,7 +203,7 @@ func (read *appendGateRead) scan(row pgx.Row) error {
 // under the document's advisory lock that transaction's session holds. ceiling bounds the rows it
 // reads to those an interrupted prune's queued recovery leaves, nil for a read of every stored
 // row.
-func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64) (appendGateRead, error) {
+func readAppendGate(ctx context.Context, q store.Queryer, room string, ceiling *int64) (appendGateRead, error) {
 	var read appendGateRead
 	if err := read.scan(q.QueryRow(ctx, appendGateStatement, room, ceiling)); err != nil {
 		return appendGateRead{}, err
@@ -293,10 +299,10 @@ func updateAge(observed time.Time) time.Duration {
 // A run, of either kind, of a room instance that was loaded before a delete the document has had
 // since is refused whole as well (ErrDocumentDeleted), whether the document's restore has
 // cleared the mark by now or not, and before any rule but the instance's mark
-// (roomCursor.outlivedDelete): the delete's count (artifacts.delete_count) is read here with the
-// mark, and the instance recorded the count when its room loaded, so a count above the instance's
-// says the instance was open when a delete committed. The room's close for the delete may not
-// have run yet - the announcement on its way, the deleting process's own close behind a restore
+// (roomCursor.outlivedDelete): the delete's count (artifact_deletions.delete_count) is read here
+// with the mark, and the instance recorded the count when its room loaded, so a count above the
+// instance's says the instance was open when a delete committed. The room's close for the delete
+// may not have run yet - the announcement on its way, the deleting process's own close behind a restore
 // that committed first, which finds the document live and closes nothing - and the mark alone
 // cannot tell, since the restore cleared it. Such an instance holds what its browsers typed while
 // the document was deleted, and that is stored never, whatever the mark reads. An appendBrowser
@@ -326,7 +332,7 @@ func updateAge(observed time.Time) time.Duration {
 // update of its browsers down this path, a decode of the whole stored document under the
 // document's lock each. logger is the store's, which a decode of that history writes to when the
 // history does not fold (documentThrough).
-func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -384,7 +390,7 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string
 // items, which a room's update parks on. A history that already parks something answers false, as
 // does a run it cannot apply: the run is admitted whole or not at all. logger is the store's
 // (documentThrough).
-func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
+func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
 	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
 	if err != nil || doc == nil {
@@ -421,7 +427,7 @@ type roomCursorContextKey struct{}
 // room outside any live write mark their own context, since no ledger of theirs names the document
 // they were made on: settlement's repairs (settleRoomWithin), the block-id backfill's stamp
 // (backfillBlockIDs) and the room's own append of an update its observer recorded no class for
-// (servicePersistenceAdapter.StoreUpdateContext). A room's own batch of browser updates is gated
+// (servicePersistenceAdapter.StoreUpdateStored). A room's own batch of browser updates is gated
 // on the flush it stores instead (RoomFlush, appendRoomTx).
 func withRoomCursor(ctx context.Context, cursor *roomCursor) context.Context {
 	if cursor == nil {

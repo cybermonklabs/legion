@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -40,6 +41,22 @@ func mkEvent(t *testing.T, id int64, key, typ string, at time.Time, actor map[st
 		t.Fatal(err)
 	}
 	return ev
+}
+
+// servedEvents is an issue's event page as Dispatch serves it: the events' own bytes, as a list.
+func servedEvents(evs ...replayEvent) []byte {
+	var out []json.RawMessage
+	for _, ev := range evs {
+		out = append(out, ev.Raw)
+	}
+	b, _ := json.Marshal(out)
+	return b
+}
+
+// versionAnswer is a document version's JSON as the version route serves it, holding text.
+func versionAnswer(text string) []byte {
+	b, _ := json.Marshal(map[string]any{"markdown": text})
+	return b
 }
 
 func issueSnap(key, title, status string, extra map[string]any) map[string]any {
@@ -361,15 +378,6 @@ func TestStateCountsWrittenDocs(t *testing.T) {
 // TestFetchCreatedSpecs fetches version 1 of each window-created issue's spec into created-docs/:
 // by the event's primary_artifact_id, else by the issue's listing, and records the readable ones.
 func TestFetchCreatedSpecs(t *testing.T) {
-	raw := func(evs ...replayEvent) []byte {
-		var out []json.RawMessage
-		for _, ev := range evs {
-			out = append(out, ev.Raw)
-		}
-		b, _ := json.Marshal(out)
-		return b
-	}
-	version := func(text string) []byte { b, _ := json.Marshal(map[string]any{"markdown": text}); return b }
 	listing := func(id string) []byte {
 		b, _ := json.Marshal([]map[string]any{{"id": id, "name": "spec", "kind": "doc", "primary": true,
 			"created_at": mins(-100), "versions": []map[string]any{{"number": 1, "created_at": mins(-100)}}}})
@@ -377,16 +385,16 @@ func TestFetchCreatedSpecs(t *testing.T) {
 	}
 	routes := map[string][]byte{
 		"/api/v1/issues":              []byte(`[{"key":"PRJ-1"},{"key":"PRJ-2"},{"key":"PRJ-3"}]`),
-		"/api/v1/issues/PRJ-1/events": raw(mkEvent(t, 1, "PRJ-1", "issue.created", mins(-100), sess("s0"), issueSnap("PRJ-1", "t", "open", nil))),
-		"/api/v1/issues/PRJ-2/events": raw(mkEvent(t, 2, "PRJ-2", "issue.created", mins(5), sess("s0"), issueSnap("PRJ-2", "t", "open", map[string]any{"primary_artifact_id": "spec-2"})),
+		"/api/v1/issues/PRJ-1/events": servedEvents(mkEvent(t, 1, "PRJ-1", "issue.created", mins(-100), sess("s0"), issueSnap("PRJ-1", "t", "open", nil))),
+		"/api/v1/issues/PRJ-2/events": servedEvents(mkEvent(t, 2, "PRJ-2", "issue.created", mins(5), sess("s0"), issueSnap("PRJ-2", "t", "open", map[string]any{"primary_artifact_id": "spec-2"})),
 			mkEvent(t, 3, "PRJ-2", "artifact.created", mins(6), sess("s0"), map[string]any{"artifact": map[string]any{"id": "doc-9", "kind": "doc"}}),
 			mkEvent(t, 4, "PRJ-2", "artifact.created", mins(7), sess("s0"), map[string]any{"artifact": map[string]any{"id": "spec-2", "kind": "doc"}})),
-		"/api/v1/issues/PRJ-3/events":         raw(mkEvent(t, 5, "PRJ-3", "issue.created", mins(8), sess("s0"), issueSnap("PRJ-3", "t", "open", map[string]any{"primary_artifact_id": nil}))),
+		"/api/v1/issues/PRJ-3/events":         servedEvents(mkEvent(t, 5, "PRJ-3", "issue.created", mins(8), sess("s0"), issueSnap("PRJ-3", "t", "open", map[string]any{"primary_artifact_id": nil}))),
 		"/api/v1/issues/PRJ-1/artifacts":      listing("art-1"),
 		"/api/v1/issues/PRJ-3/artifacts":      listing("spec-3"),
-		"/api/v1/artifacts/art-1/versions/1":  version("state spec\n"),
-		"/api/v1/artifacts/spec-2/versions/1": version("created spec two\n"),
-		"/api/v1/artifacts/doc-9/versions/1":  version("created doc nine\n"),
+		"/api/v1/artifacts/art-1/versions/1":  versionAnswer("state spec\n"),
+		"/api/v1/artifacts/spec-2/versions/1": versionAnswer("created spec two\n"),
+		"/api/v1/artifacts/doc-9/versions/1":  versionAnswer("created doc nine\n"),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := routes[r.URL.Path]
@@ -427,5 +435,114 @@ func TestFetchCreatedSpecs(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, bundleRawDir, "versions", "spec-3", "1.unreadable")); err != nil {
 		t.Fatalf("unreadable spec not cached as such: %v", err)
+	}
+}
+
+// TestFetchReadsNoStoredFileAsADocument reads each document of the state at its version at -at,
+// where Dispatch answers a version that stores a file's bytes as an attachment (serveFileVersion):
+// json-file's version 1, a JSON file shaped like a version's answer, with its version 2 after
+// -at, and byte-file's version 1, bytes that are no JSON, its header in capitals with a parameter
+// and no space. Neither body is decoded: each version is asked for once, cached as <n>.unreadable
+// and counted unreadable, with no docs/<id>.md, and a second run asks for neither again. empty's
+// version 1, a document version holding "", is read as an empty document. In the cache,
+// json-file/1.json, which holds the JSON file's bytes, is never read, and gone/1.unreadable, a
+// 404's marker, stands, so gone/1 is never asked for.
+func TestFetchReadsNoStoredFileAsADocument(t *testing.T) {
+	document := func(id string, primary bool, versions ...time.Time) map[string]any {
+		var listed []map[string]any
+		for i, at := range versions {
+			listed = append(listed, map[string]any{"number": i + 1, "created_at": at})
+		}
+		return map[string]any{"id": id, "name": id + ".md", "kind": "doc", "primary": primary, "created_at": mins(-100), "versions": listed}
+	}
+	listing, _ := json.Marshal([]map[string]any{
+		document("json-file", false, mins(-100), mins(5)),
+		document("byte-file", false, mins(-100)),
+		document("empty", true, mins(-100)),
+		document("gone", false, mins(-100)),
+	})
+	fileJSON := []byte(`{"markdown":"a stored file's bytes, shaped as a version\n","number":1,"blocks":[]}`)
+	type answer struct {
+		disposition string
+		body        []byte
+	}
+	routes := map[string]answer{
+		"/api/v1/issues":                         {"", []byte(`[{"key":"PRJ-1"}]`)},
+		"/api/v1/issues/PRJ-1/events":            {"", servedEvents(mkEvent(t, 1, "PRJ-1", "issue.created", mins(-100), sess("s0"), issueSnap("PRJ-1", "t", "open", nil)))},
+		"/api/v1/issues/PRJ-1/artifacts":         {"", listing},
+		"/api/v1/artifacts/json-file/versions/1": {`attachment; filename="plan.json"`, fileJSON},
+		"/api/v1/artifacts/json-file/versions/2": {"", versionAnswer("the plan, as Markdown\n")},
+		"/api/v1/artifacts/byte-file/versions/1": {"ATTACHMENT;filename=plan.png", []byte("\x89PNG\r\n\x1a\n")},
+		"/api/v1/artifacts/empty/versions/1":     {"", versionAnswer("")},
+	}
+	var mu sync.Mutex
+	gets := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gets[r.URL.Path]++
+		mu.Unlock()
+		a, ok := routes[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if a.disposition != "" {
+			w.Header().Set("Content-Disposition", a.disposition)
+		}
+		_, _ = w.Write(a.body)
+	}))
+	defer srv.Close()
+	out := t.TempDir()
+	rawDir := filepath.Join(out, bundleRawDir)
+	for rel, data := range map[string][]byte{"versions/json-file/1.json": fileJSON, "versions/gone/1.unreadable": []byte("404\n")} {
+		if err := writeFileAtomic(filepath.Join(rawDir, filepath.FromSlash(rel)), data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(rel string) bool {
+		_, err := os.Stat(filepath.Join(out, filepath.FromSlash(rel)))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	for run := 1; run <= 2; run++ {
+		f := &replayFetcher{api: newAPI(srv.URL, "tok", 2), raw: rawDir, conc: 2, lg: log.New(io.Discard, "", 0)}
+		counts, err := f.run(context.Background(), "PRJ", tAt, tUntil, out, nil)
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		if counts.DocsUnreadable != 3 || counts.DocsFellBack != 0 {
+			t.Fatalf("run %d: counts %+v, want json-file, byte-file and gone unreadable and none fallen back", run, counts)
+		}
+		for _, id := range []string{"json-file", "byte-file", "gone"} {
+			if exists(bundleDocsDir + "/" + id + ".md") {
+				t.Fatalf("run %d: %s has a document text", run, id)
+			}
+		}
+		if text, err := os.ReadFile(filepath.Join(out, bundleDocsDir, "empty.md")); err != nil || len(text) != 0 {
+			t.Fatalf("run %d: empty's text is %q, %v, want the empty document", run, text, err)
+		}
+		for _, rel := range []string{"versions/json-file/1.unreadable", "versions/byte-file/1.unreadable", "versions/empty/1.document.json"} {
+			if !exists(bundleRawDir + "/" + rel) {
+				t.Fatalf("run %d: %s is not cached", run, rel)
+			}
+		}
+		for _, rel := range []string{"versions/json-file/1.document.json", "versions/byte-file/1.document.json"} {
+			if exists(bundleRawDir + "/" + rel) {
+				t.Fatalf("run %d: a stored file's bytes are cached as a document version, %s", run, rel)
+			}
+		}
+		mu.Lock()
+		for path, want := range map[string]int{
+			"/api/v1/artifacts/json-file/versions/1": 1, "/api/v1/artifacts/byte-file/versions/1": 1,
+			"/api/v1/artifacts/empty/versions/1": 1, "/api/v1/artifacts/json-file/versions/2": 0, "/api/v1/artifacts/gone/versions/1": 0,
+		} {
+			if gets[path] != want {
+				t.Errorf("run %d: GET %s %d times, want %d", run, path, gets[path], want)
+			}
+		}
+		mu.Unlock()
 	}
 }

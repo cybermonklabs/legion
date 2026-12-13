@@ -109,7 +109,7 @@ func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(tx.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
-			from artifacts
+			from artifacts`+docs.ArtifactDeletionJoin+`
 			where issue_key = $1 and (id::text = $2 or slug = $2)
 		`, *owner.IssueKey, artifactRef))
 	}
@@ -118,7 +118,7 @@ func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	}
 	artifact, err := docs.ScanArtifact(tx.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts
+		from artifacts`+docs.ArtifactDeletionJoin+`
 		where id = $1 and issue_key is null
 	`, *owner.ArtifactID))
 	if err != nil {
@@ -163,6 +163,6 @@ func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.A
 	}
 	// The field names the code by the name both versions give a document code and INTERNAL.
 	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
-		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", err)
+		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
 	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil
 }

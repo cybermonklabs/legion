@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { CONTROL, controlIn } from "./control-names";
 import { DisplayMenu, type DisplayMenuSection } from "./DisplayMenu";
 
 const SORT: DisplayMenuSection = {
@@ -58,7 +59,7 @@ test("the panel is drawn only while the menu is open, under the trigger's own co
     expect(trigger).toHaveAttribute("data-control", "display-menu");
     // One name per control: the display menu is found by its own, not by the button it is built
     // from, so a row looking for a page's display menu cannot land on a column filter.
-    expect(document.querySelector('[data-control="panel-trigger"]')).toBeNull();
+    expect(controlIn(document, CONTROL.panelTrigger)).toBeNull();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await user.click(trigger);
@@ -116,6 +117,50 @@ test("a host's trigger class and row height take the place of the menu's own, an
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("in the bar's look the menu is quiet, and given an icon it draws it alone, its label still the name of the trigger and of the panel", () => {
+  const view = render(
+    <DisplayMenu
+      appearance={{ kind: "bar", look: {} }}
+      label="Group by"
+      onOpenChange={() => undefined}
+      open={false}
+      sections={[SORT]}
+    />
+  );
+  try {
+    const quiet = screen.getByRole("button", { name: "Group by" });
+    expect(quiet).toHaveTextContent("Group by");
+    expect(quiet).toHaveClass("bg-transparent");
+    expect(quiet).not.toHaveClass("border");
+    view.rerender(
+      <DisplayMenu
+        appearance={{ kind: "bar", look: { icon: <svg aria-hidden="true" /> } }}
+        label="Group by"
+        onOpenChange={() => undefined}
+        open
+        sections={[SORT]}
+      />
+    );
+    const trigger = screen.getByRole("button", { name: "Group by" });
+    expect(trigger.textContent).toBe("");
+    expect(trigger.querySelector("svg")).not.toBeNull();
+    expect(screen.getByRole("dialog", { name: "Group by" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a menu outside any bar keeps PanelTrigger's own look", () => {
+  const view = render(<Host sections={[SORT]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "View" });
+    expect(trigger).toHaveClass("border");
+    expect(trigger).not.toHaveClass("bg-transparent");
+  } finally {
+    view.unmount();
   }
 });
 

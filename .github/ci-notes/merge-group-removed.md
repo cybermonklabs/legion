@@ -14,8 +14,7 @@ conflict, a person's dequeue). A removed group's ci.yaml merge-group run tests a
 not land, and nothing else ends it: it keeps its runners to the end and decides nothing. That
 runner time is what this workflow takes back, for the case ci.yaml's own cancel act cannot see.
 That act, `cancel-started`, cancels the older groups of a pull request when a new group of it
-starts (.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top),
-and a pull request that left the queue builds no new group.
+starts, and a pull request that left the queue builds no new group.
 
 The workflow this one replaces ran on `pull_request_target` with the activity
 type `dequeued`. GitHub stops starting `pull_request_target` runs under its default Actions
@@ -38,7 +37,7 @@ The alternatives, and why each was not taken:
 | `pull_request` with `types: [dequeued]` | GitHub runs no `pull_request` workflow for a pull request that has a merge conflict, which is the case to cover, and it runs the pull request's own copy of the workflow. |
 | `merge_group` with `types: [destroyed]` | Actions supports only `checks_requested` for `merge_group`. |
 | `workflow_run` of `CI` | No run starts at a removal, so it becomes a sweep on every CI run, with a delay bounded only by the next run. |
-| A webhook the Legion daemon or Envoy receives | The repository's own CI would then depend on one deployment of Legion, and the listener drops GitHub's reason for a removal. |
+| A webhook a service of the deployment receives, in place of this workflow | The repository's own CI would then depend on one deployment of Legion. A deployment can enable a service that receives GitHub's `merge_group` webhook to cancel a removed group's run first, on the `destroyed` event, whose `reason` the listener publishes; this workflow stays as the independent fallback either way, so the repository's CI depends on no deployment. |
 | A watcher job inside every merge-group run | It holds a runner for the whole of every group run (a median of 31 minutes) and polls to learn that its sibling jobs ended. |
 
 What the act holds to, the rules dispatch://INFRA-6468's spec sets for any canceller of a merge

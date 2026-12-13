@@ -125,7 +125,8 @@ export function DecisionsRow({
   /** Whether this row draws what its focus adds: it has the focus, the reader pinned it open,
    *  or the cycle key opens every body. */
   body: boolean;
-  /** The decisions document a decision is a block of, which its Keep writes against. */
+  /** The document a decision's `decision` block stands in - the spec, or another document of the
+   *  issue - which its Keep writes against. */
   document?: Artifact;
   entry: DecisionsEntry | NamedEntry;
   focused: boolean;
@@ -262,7 +263,12 @@ export function DecisionsRow({
             <NodeOptions body={body} node={node} writer={writer} />
           )}
           {node.answer === undefined ? null : (
-            <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
+            <AskAnswer
+              answerer={agentText.author(node.answer.by)}
+              focused={focused}
+              node={node}
+              own={ownAnswer}
+            />
           )}
           {entry.kind !== "ask" || entry.declined === undefined ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />

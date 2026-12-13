@@ -39,6 +39,7 @@ const implementer: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T09:00:00Z",
@@ -70,6 +71,7 @@ const tester: StepRecord = {
   model: "",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T10:00:00Z",
@@ -103,6 +105,7 @@ const mergedByGitHub: StepRecord = {
   model: "",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: null,
@@ -133,6 +136,7 @@ const docsDraft: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T08:00:00Z",
@@ -163,6 +167,7 @@ const docsReview: StepRecord = {
   model: "openai/gpt-6.1-sol",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 2,
   started_at: "2026-11-16T11:00:00Z",
@@ -194,6 +199,7 @@ const ratedRetro: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T11:30:00Z",
@@ -225,6 +231,7 @@ const mergeSentBack: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T12:00:00Z",
@@ -331,6 +338,52 @@ describe("dispatch steps", () => {
     expect(result.text.split("\n")[2]).toBe(
       "default 0 merge merger - attempt 1 - - - 2026-11-16T12:00:00Z passed set - answered unknown"
     );
+  });
+
+  // The role profile the launch of a run's agent ran prints after its answers, as `profile
+  // <profile>`, where the record names one. A record that names none — null, as a run of a Legion
+  // daemon before the profile reads — prints nothing of it, and so does one an older Dispatch
+  // answers without the key: no line guesses a profile.
+  test("a run names the profile of its agent's launch where its record names one, and none otherwise", async () => {
+    const { profile: _held, ...older } = implementer;
+    const answer: IssueSteps = {
+      issue: "LEG-1",
+      tasks: [
+        {
+          task: "default",
+          needs: null,
+          steps: [
+            {
+              ...implementer,
+              profile: "rebuilt",
+              start_commit: "a1b2c3d4e5f6",
+              end_commit: "b2c3d4e5f6a7",
+              fix_check: "ci / go test",
+            },
+            {
+              ...implementer,
+              id: "6a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49",
+              attempt: 2,
+              profile: "legacy",
+            },
+            implementer,
+            older as StepRecord,
+          ],
+        },
+      ],
+    };
+
+    const { result } = await readSteps(answer);
+
+    const line = "default 2 step implementer implementation attempt";
+    const run =
+      "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
+    expect(result.text.split("\n").slice(1)).toEqual([
+      `${line} 1 ${run} profile rebuilt at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test"`,
+      `${line} 2 ${run} profile legacy`,
+      `${line} 1 ${run}`,
+      `${line} 1 ${run}`,
+    ]);
   });
 
   // The five records the route's test writes and reads back. Each line's first twelve words are

@@ -15,9 +15,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers 204 and no body, and appends artifact.removed {artifact} to the issue's history, or to a project " +
 			"artifact's own events. Dispatch keeps every row of a document - its versions, comments, asks, reviews, check " +
 			"results and links - and marks it deleted with who deleted it and when. The delete withdraws each open block " +
-			"ask of the document and each open approval request of it; an answered ask stays answered. Every read and " +
-			"write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its " +
-			"events, comments, asks, reviews, check results and references, which answer as for a live document; POST " +
+			"ask of the document and each open approval request of it, each resolved with resolution kind " +
+			"document_deleted, the reason `Withdrawn by the delete of <name>.` and one ask.resolved; an answered ask " +
+			"stays answered. On a closed issue each ask of the document that the close withdrew becomes " +
+			"document_deleted, with an ask.resolved marked quiet, which notifies no one. While the document is deleted " +
+			"the issue's close writes no block state into it, and neither the issue's reopen nor its ask repair opens a " +
+			"document_deleted ask. Each other document that shows a copy of an open block ask of it owes a settlement, " +
+			"which opens an ask of the copy's own. Every read and write of a deleted document then answers 410 " +
+			"ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews, check results " +
+			"and references, which answer as for a live document, and an upload under its name or its slug, which the " +
+			"document keeps, answers it too. The lists of documents, the issue read and both arms of search leave it " +
+			"out; an issue's or a project's list asked include_deleted=true lists it. POST " +
 			"/api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes " +
 			"nothing. A file or an image is deleted with every version, which cannot be undone: each version keeps its " +
 			"row, its number, its size and its type, with who deleted it and when, and holds no bytes and no hash, and " +

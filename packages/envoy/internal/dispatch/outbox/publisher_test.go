@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1439,7 +1440,7 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			payload := model.NewAskEventPayload(model.Ask{
 				ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved",
 				Resolution: &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: alice, At: fixtureTime},
-			}, model.ReferenceChanges{})
+			}, model.ReferenceChanges{}, "")
 			payload.Quiet = tc.quiet
 			payload.ThreadLogins = []string{}
 			event := model.Event{ID: 100, IssueKey: new("T-1"), Type: "ask.resolved", Actor: alice, CreatedAt: fixtureTime, Payload: payload}
@@ -2143,6 +2144,27 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 	}
 }
 
+func TestRunSettlesAReferencesPublishedEventWithoutASend(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := appendEvent(t, database, broker, model.Event{
+		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+		Payload: model.ReferencesPublishedEventPayload{
+			ArtifactID: "00000000-0000-4000-8000-000000000001", Version: 1, VersionEventID: new(int64(1)),
+		},
+	})
+	publisher := &recordingPublisher{}
+	stop := run(t, database, publisher, broker)
+	defer stop()
+	waitFor(t, "ownerless reference publication settlement", func() bool {
+		return publishedAt(t, database, event.ID) != nil
+	})
+	if items := publisher.all(); len(items) != 0 {
+		t.Fatalf("references.published sent %d NATS envelopes, want none: %#v", len(items), items)
+	}
+}
+
 // run runs an outbox on database, publishing through publisher, until the returned func stops it.
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
@@ -2361,6 +2383,7 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 const outboxTestParallelism = 8
 
 func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -2411,7 +2434,7 @@ func TestRunRoutesChangedDocumentAskAnswerToFollower(t *testing.T) {
 		Type:       "ask.answered",
 		Actor:      model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.AskAnsweredEventPayload{
-			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 			PreviousAnswer:  &previous,
 		},
 	})

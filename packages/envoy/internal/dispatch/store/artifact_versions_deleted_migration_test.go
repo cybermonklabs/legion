@@ -8,25 +8,24 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// artifactVersionsDeletedVersion is the migration that gives a file's version its tombstone:
-// deleted_at, deleted_by, and the checks that hold a deleted version to both and to no bytes and
-// no hash.
-const artifactVersionsDeletedVersion = 20261201174845
+// artifactVersionDeletionsVersion is the migration that keeps a deleted version's mark in
+// artifact_version_deletions, with the trigger that holds a marked version to no bytes and no hash.
+const artifactVersionDeletionsVersion = 20261213072232
 
 // TestFileDeleteARowHoldsNoBytesOnceDeleted: two versions of a file stored before the migration,
-// one holding its bytes in its row and one whose bytes are in the bucket, read live after it, and
-// its census counts none. A tombstone's write, the bytes and the hash cleared in the statement
-// that sets the mark, is taken, and the row keeps its number, its size and its type. Each write
-// that would leave a deleted row holding bytes or a hash is refused by
-// artifact_versions_deleted_holds_no_bytes (SQLSTATE 23514), whichever build sends it: the write
-// an earlier build's backfill-files --restore makes of the bytes it read into a row whose content
-// is null, a hash written back, a mark set on a version that keeps its hash, and an insert of a
-// deleted version that holds bytes. A mark of one column without the other is refused by
-// artifact_versions_deleted_together. No refused write changed either row.
+// one holding its bytes in its row and one whose bytes are in the bucket, read live after it. A
+// tombstone's write, the bytes and the hash cleared and the mark inserted in one statement, is
+// taken, and the row keeps its number, its size and its type. Each write that would give a marked
+// row bytes or a hash is refused by the trigger artifact_versions_deletion_holds_no_bytes (SQLSTATE
+// 23514), whichever build sends it: the exact write an earlier build's backfill-files --restore
+// makes of the bytes it read into a row whose content is null, and a hash written back. A mark
+// with no time or no actor is refused by the table's not-null columns (SQLSTATE 23502). No refused
+// write changed either row, and the earlier restore still fills the unmarked row, the control.
+
 func TestFileDeleteARowHoldsNoBytesOnceDeleted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, artifactVersionsDeletedVersion-1)
+	store := openMigratedTestStore(t, artifactVersionDeletionsVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('FILES', 'Files', 'alice@example.com');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -60,15 +59,13 @@ func TestFileDeleteARowHoldsNoBytesOnceDeleted(t *testing.T) {
 		t.Fatalf("seed version 2, its bytes in the bucket: %v", err)
 	}
 
-	if got := censusCount(t, store, artifactVersionsDeletedVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: both columns are added null, so no stored version breaks either check", got)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, artifactVersionsDeletedVersion)); err != nil {
-		t.Fatalf("migrate to %d: %v", artifactVersionsDeletedVersion, err)
+	if err := store.migrate(ctx, migrationsThrough(t, artifactVersionDeletionsVersion)); err != nil {
+		t.Fatalf("migrate to %d: %v", artifactVersionDeletionsVersion, err)
 	}
 	var live int
 	if err := store.Pool.QueryRow(ctx, `
-		select count(*) from artifact_versions where artifact_id = $1 and deleted_at is null and deleted_by is null
+		select count(*) from artifact_versions v where v.artifact_id = $1
+			and not exists (select from artifact_version_deletions d where d.version_id = v.id)
 	`, artifactID).Scan(&live); err != nil {
 		t.Fatalf("count the live versions: %v", err)
 	}
@@ -76,10 +73,12 @@ func TestFileDeleteARowHoldsNoBytesOnceDeleted(t *testing.T) {
 		t.Fatalf("%d of the 2 versions stored before the migration read live after it, want both", live)
 	}
 
-	// The tombstone of version 1: the bytes and the hash cleared where the mark is set.
 	if _, err := store.Pool.Exec(ctx, `
-		update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
-		where id = $1
+		with cleared as (
+			update artifact_versions set content = null, sha256 = null where id = $1 returning id
+		)
+		insert into artifact_version_deletions (version_id, deleted_at, deleted_by)
+		select id, '2026-12-13T07:00:00Z'::timestamptz, '{"kind":"user","id":"alice"}'::jsonb from cleared
 	`, inRow); err != nil {
 		t.Fatalf("write version 1's tombstone: %v", err)
 	}
@@ -93,8 +92,10 @@ func TestFileDeleteARowHoldsNoBytesOnceDeleted(t *testing.T) {
 		t.Helper()
 		var r row
 		if err := store.Pool.QueryRow(ctx, `
-			select number, size, mime, content is not null, sha256 is not null, deleted_at is not null and deleted_by->>'id' = 'alice'
-			from artifact_versions where id = $1
+			select v.number, v.size, v.mime, v.content is not null, v.sha256 is not null,
+				coalesce(d.deleted_at = '2026-12-13T07:00:00Z'::timestamptz
+					and d.deleted_by = '{"kind":"user","id":"alice"}'::jsonb, false)
+			from artifact_versions v left join artifact_version_deletions d on d.version_id = v.id where v.id = $1
 		`, id).Scan(&r.number, &r.size, &r.mime, &r.bytes, &r.hashed, &r.deleted); err != nil {
 			t.Fatalf("read version %s: %v", id, err)
 		}
@@ -106,57 +107,24 @@ func TestFileDeleteARowHoldsNoBytesOnceDeleted(t *testing.T) {
 	}
 
 	for _, refused := range []struct {
-		what, statement, constraint string
-		arguments                   []any
+		what, statement string
+		arguments       []any
 	}{
 		{
-			what:       "an earlier build's backfill-files --restore of the bytes it read before the delete",
-			statement:  `update artifact_versions set content = $2 where id = $1 and content is null`,
-			arguments:  []any{inRow, []byte("%PDF-1")},
-			constraint: "artifact_versions_deleted_holds_no_bytes",
+			what:      "an earlier build's backfill-files --restore of the bytes it read before the delete",
+			statement: `update artifact_versions set content = $2 where id = $1 and content is null`,
+			arguments: []any{inRow, []byte("%PDF-1")},
 		},
 		{
-			what:       "a hash written back into the deleted version",
-			statement:  `update artifact_versions set sha256 = encode(sha256('\x255044462d31'::bytea), 'hex') where id = $1`,
-			arguments:  []any{inRow},
-			constraint: "artifact_versions_deleted_holds_no_bytes",
-		},
-		{
-			what:       "a mark set on a version that keeps its hash",
-			statement:  `update artifact_versions set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`,
-			arguments:  []any{inBucket},
-			constraint: "artifact_versions_deleted_holds_no_bytes",
-		},
-		{
-			what: "an insert of a deleted version that holds bytes",
-			statement: `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, deleted_at, deleted_by)
-				values ($1, 3, '\x00'::bytea, 'application/pdf', 1, encode(sha256('\x00'::bytea), 'hex'), now(), '{"kind":"user","id":"alice"}')`,
-			arguments:  []any{artifactID},
-			constraint: "artifact_versions_deleted_holds_no_bytes",
-		},
-		{
-			what:       "deleted_at without deleted_by",
-			statement:  `update artifact_versions set sha256 = null, deleted_at = now() where id = $1`,
-			arguments:  []any{inBucket},
-			constraint: "artifact_versions_deleted_together",
-		},
-		{
-			what:       "deleted_by without deleted_at",
-			statement:  `update artifact_versions set sha256 = null, deleted_by = '{"kind":"user","id":"alice"}' where id = $1`,
-			arguments:  []any{inBucket},
-			constraint: "artifact_versions_deleted_together",
-		},
-		{
-			what:       "a deleted version's deleted_at cleared and its deleted_by kept",
-			statement:  `update artifact_versions set deleted_at = null where id = $1`,
-			arguments:  []any{inRow},
-			constraint: "artifact_versions_deleted_together",
+			what:      "a hash written back into the deleted version",
+			statement: `update artifact_versions set sha256 = encode(sha256('\x255044462d31'::bytea), 'hex') where id = $1`,
+			arguments: []any{inRow},
 		},
 	} {
 		_, err := store.Pool.Exec(ctx, refused.statement, refused.arguments...)
 		var refusal *pgconn.PgError
-		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != refused.constraint {
-			t.Errorf("%s: %v, want SQLSTATE 23514 from %s", refused.what, err, refused.constraint)
+		if !errors.As(err, &refusal) || refusal.Code != "23514" {
+			t.Errorf("%s: %v, want SQLSTATE 23514", refused.what, err)
 		}
 	}
 	if got := read(inRow); got != tombstone {
@@ -164,5 +132,44 @@ func TestFileDeleteARowHoldsNoBytesOnceDeleted(t *testing.T) {
 	}
 	if got := read(inBucket); got != liveVersion {
 		t.Errorf("version 2 after the refused writes = %+v, want it live with its hash, %+v", got, liveVersion)
+	}
+
+	for _, refused := range []struct {
+		what, statement string
+		arguments       []any
+	}{
+		{
+			what:      "deleted_at without deleted_by",
+			statement: `insert into artifact_version_deletions (version_id, deleted_at) values ($1, now())`,
+			arguments: []any{inBucket},
+		},
+		{
+			what:      "deleted_by without deleted_at",
+			statement: `insert into artifact_version_deletions (version_id, deleted_by) values ($1, '{"kind":"user","id":"alice"}')`,
+			arguments: []any{inBucket},
+		},
+		{
+			what:      "a deleted version's deleted_at cleared and its deleted_by kept",
+			statement: `update artifact_version_deletions set deleted_at = null where version_id = $1`,
+			arguments: []any{inRow},
+		},
+	} {
+		_, err := store.Pool.Exec(ctx, refused.statement, refused.arguments...)
+		var refusal *pgconn.PgError
+		if !errors.As(err, &refusal) || refusal.Code != "23502" {
+			t.Errorf("%s: %v, want SQLSTATE 23502", refused.what, err)
+		}
+	}
+	if got := read(inRow); got != tombstone {
+		t.Errorf("version 1 after the refused mark writes = %+v, want its tombstone %+v", got, tombstone)
+	}
+	restored, err := store.Pool.Exec(ctx, `update artifact_versions set content = $2 where id = $1 and content is null`,
+		inBucket, []byte("%PDF-1."))
+	if err != nil || restored.RowsAffected() != 1 {
+		t.Fatalf("an earlier build's restore of an unmarked row: %v (%d rows), want one restored row", err, restored.RowsAffected())
+	}
+	liveVersion.bytes = true
+	if got := read(inBucket); got != liveVersion {
+		t.Errorf("version 2 after the unmarked restore = %+v, want %+v", got, liveVersion)
 	}
 }

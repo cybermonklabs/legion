@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // renameArtifactInput is the body of PATCH /api/v1/artifacts/{id} and of PATCH
@@ -73,6 +74,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return model.Artifact{}, false
 	}
+	warnOfALoneCR(r, "name", input.Name)
 	if refusal := newArtifactNameRefusal(name); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false
@@ -98,9 +100,18 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, renameRoleNameRefusal(name, slug, *role))
 		return model.Artifact{}, false
 	}
+	// A name a decisions document would take is refused as an upload of it is, unless the
+	// document already is one: a later upload of that name would find this document and be stored
+	// where nothing reads a decision (decisionsAreNodes).
+	if refusal := decisionsAreNodes(target, name); refusal != nil && artifact.Slug != refs.RetiredDecisionsSlug {
+		s.writeHandlerError(w, r, refusal)
+		return model.Artifact{}, false
+	}
+	// The renamed row is read through a common table expression named as the table, so the mark
+	// joins it as it joins every read of a row (docs.ArtifactDeletionJoin).
 	renamed, err := docs.ScanArtifact(tx.QueryRow(r.Context(), `
-		update artifacts set name = $2 where id = $1
-		returning `+docs.ArtifactColumns, artifact.ID, name))
+		with renamed as (update artifacts set name = $2 where id = $1 returning *)
+		select `+docs.ArtifactColumns+` from renamed artifacts`+docs.ArtifactDeletionJoin, artifact.ID, name))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false

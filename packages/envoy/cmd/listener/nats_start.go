@@ -68,10 +68,19 @@ func newNATSStart(wait time.Duration) *natsStart {
 // same bound. A connect made once the bound has passed gets no wait (a bound of zero or less): it
 // tries ten times, a second apart, whatever the error, as every connect did before the wait. A
 // dial that fails for another reason than a refusal gets those ten tries whatever is left of the
-// bound.
+// bound. Each connect takes storeRequestWait too, before the extra options, as its connection's
+// request wait (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang
+// guard of each bucket opened on its connection, its stream's ensure and its keeper's steps
+// (bus.WithStartHangGuard), and as the bound of each bucket read the bus bounds itself on it
+// (bus.WithBucketReadTimeout): a test build's wait (storeRequestWaitBuild), and 0 in every deployed
+// build, which keeps the bus's own waits: the defaults bus.WithRequestWait's doc names for the
+// request wait, 36 s for the start's hang guard and 10 s for the bucket reads; in a build whose
+// route budget is above production, listenerRequestWaitOptions' scaled bus.WithRequestWait comes
+// later in s.extra and wins over it for the request wait.
 func (s *natsStart) options() []bus.ConnectOption {
 	s.once.Do(func() { s.began = s.clock.Now() })
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted)}, s.extra...)
+	wait := storeRequestWait()
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
 }
 
 // refused records err as the last refusal of the credential.
@@ -173,8 +182,10 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 //
 // /healthz is always reachable, before NATS setup as well as after it: start's answer while the
 // start waits out a refusal of the credential (natsStart.healthz), and healthzHandler's otherwise,
-// over deps. Every answer carries what issuers sets, the identity token issuers' fields
-// (issuerHealthFields), which never decide its status.
+// over deps, and before deps is set over the client starting holds once it connects, whose
+// selection state a fresh naming mode's start reports (startingSelectionHealth). Every answer
+// carries what issuers sets, the identity token issuers' fields (issuerHealthFields), which never
+// decide its status.
 //
 // /livez answers 204 and touches nothing: no flush to NATS, no cache ping and no read of the
 // durable consumer. It says only that the process answers, for the startup and liveness probes,
@@ -182,7 +193,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 // whose credential is refused waits for the hub to admit it, and a restart would only drop its
 // warm caches. /healthz stays the readiness route, the one that reads the bus, because its HTTP
 // status is what tells a starting pod from a serving one.
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], start *natsStart, issuers func(*listenerwire.Health)) {
-	mux.Handle("/healthz", start.healthz(healthzHandler(deps, issuers), issuers))
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
+	mux.Handle("/healthz", start.healthz(healthzHandler(deps, starting, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

@@ -9,7 +9,8 @@ body: |-
   or lower, or every one where it has read none, so a restore stores nothing typed after the
   delete. A room that was open when its document was deleted stores nothing more after the delete
   either, whether or not the room had been closed by the time the document was restored: each delete
-  adds one to the document's count of deletes (migration `20261203020029_artifacts_delete_count`),
+  adds one to the document's count of deletes (`artifact_deletions.delete_count`, migration
+  `20261210055750_artifact_deletions`),
   the room records the count when it loads, and a room that recorded a lower one than the document
   holds is refused every update and closes. A restore that finds such a room writes the document's
   ask states from the stored document and answers `200`.

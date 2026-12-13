@@ -8,7 +8,7 @@ import (
 
 // The one door to a resident room. A room instance takes part in what this process reads, joins or
 // forks only while its count of the document's deletes (roomCursor.deletes, the count of
-// artifacts.delete_count its load read) is the row's, and while it has dropped no update the gate
+// artifact_deletions.delete_count its load read) is the row's, and while it has dropped no update the gate
 // refused (roomCursor.refusalDropped): an instance that loaded before a delete the document has
 // had since holds what its browsers typed while the document was deleted, a restore clears the
 // mark that said so, and what such a room holds is never the document's. Such an instance is stale,

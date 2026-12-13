@@ -59,7 +59,7 @@ func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 }
 
 // A room whose browser update the gate refused, for the delete or for the closed issue, holds an
-// edit its stored history does not: the update leaves the room's queue unstored (StoreUpdateContext
+// edit its stored history does not: the update leaves the room's queue unstored (StoreUpdateStored
 // drops it), and the room is closed for it. Until that close has run, the room goes on taking its
 // browsers' keystrokes, and each of them can build on the refused one - here alice types over the
 // very text her refused keystroke typed. Once the refusal is lifted (the restore, the reopen) the

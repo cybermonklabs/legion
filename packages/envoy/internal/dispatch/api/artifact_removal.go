@@ -37,15 +37,26 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // document of an issue, open or closed, or of a project, written in or not, or a file or an image
 // of an issue, open or closed, or of a project, whose delete is deleteFileAs'. Dispatch keeps
 // every row of a document - its versions, its edits, its comments, asks, reviews, check results
-// and links - and marks the document's own row deleted, with the time and the actor that deleted
-// it (artifacts.deleted_at and deleted_by), so a restore brings the document back whole
-// (restoreArtifact).
+// and links - and marks the document deleted, with the time and the actor that deleted it, in its
+// row of artifact_deletions (deleted_at and deleted_by), so a restore brings the document back
+// whole (restoreArtifact). It deletes no row of the document: no artifact, no version, and no row
+// of document_search (migration 20261101182447), whose rows no trigger deletes either. A build
+// before the deleted mark removes a document nobody wrote in instead, and that removal deletes
+// the document's rows itself, document_search's among them, in its own transaction.
 //
-// The mark's statement adds one to the row's count of deletes (artifacts.delete_count) as well,
-// which the restore leaves as it is. A room that was open when this commits recorded the count it
-// loaded at, so it is behind the row's from here on, and the append gate refuses what it holds
-// whether the document's restore has committed by the time its append arrives or not
+// The mark's statement adds one to the row's count of deletes (artifact_deletions.delete_count) as
+// well, which the restore leaves as it is. A room that was open when this commits recorded the
+// count it loaded at, so it is behind the row's from here on, and the append gate refuses what it
+// holds whether the document's restore has committed by the time its append arrives or not
 // (docs.gateAppend).
+//
+// The mark's write moves the document's question-map revision: the two triggers of
+// artifact_deletions (migration 20261210055750), which run artifact_deletions_question_revisions,
+// bump the document (question_document_bump) for each write of its mark, as every other table a
+// question map reads has triggers that move its keys, so a question-map poll that holds a tag
+// sealed before the delete is not answered 304 from the revision tables: it reads the map again,
+// and is refused 410 ARTIFACT_DELETED by the mark (readQuestionMapWithTag). The restore's clear of
+// the mark moves it too.
 //
 // The caller is the correction's (correctionActor): the session the credential proves or the body
 // names, or the person whose own credential names nothing. Any writer of the document's project
@@ -65,10 +76,13 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // never deleted, 400 ARTIFACT_AGENT_OWNED (conversationFileRefusal), and the issue's primary
 // document and a document that plays a role (documentNotDeletableRefusal). A file or an image of
 // an issue or a project goes to its own delete there (deleteFileAs), before any of a document's
-// steps: it takes no room's lock, withdraws no ask, writes no mark on its own row, announces
-// nothing and closes no room, since a file has no room and no block ask. A document already
-// deleted is answered 204 there too, with nothing written and no event appended: the first
-// delete's mark and event stand.
+// steps: it takes no room's lock, withdraws no ask, writes no mark in artifact_deletions,
+// announces nothing and closes no room, since a file has no room and no block ask. A decisions
+// document the decisions step still owes (decisions_documents(), migration 20261117093337) is
+// refused 409 ARTIFACT_NOT_DELETABLE too: the step reads such a document at its next pass whatever
+// its mark, so a delete would put the deleted words in the spec, and once the step has converted
+// and retired it the delete takes it. A document already deleted is answered 204 there too, with
+// nothing written and no event appended: the first delete's mark and event stand.
 //
 // Every lock a document's delete waits for after the owner's lock waits at most
 // artifactRemovalLockTimeout: the room's, and each lock its reads and its writes take. A wait past
@@ -97,8 +111,14 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // document's own events for a project document, whose row stays - and its payload is {artifact},
 // the document as it stood before the delete, the shape the release before this one wrote; its
 // actor and its time are who deleted it and when. It states nothing of the document's node,
-// which stays live in the store as a deleted comment's does: every read of the node reads the
-// row's mark beside it.
+// which stays live in the store as a deleted comment's does, with every changed_by_run out of it,
+// which neither the delete nor the restore retracts or appends, so a run that changed the
+// document lists and counts it through the delete and the restore alike: every read of the node
+// reads the row's mark beside it. Nor does it state a lens on the document gone: the row each
+// lens recorded still stands at the document's address, so no lens on it is stale
+// (refs.StaleSQL). A write of a new lens, finding or risk on the deleted document, and a write of
+// the state, the settle or a pointer of its node or of a node that stands on it, is 410
+// ARTIFACT_DELETED (refuseDeletedDocumentParents, refuseDeletedStandingDocument).
 func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
 	actor, ok := s.correctionActor(w, r, supplied)
 	if !ok {
@@ -124,6 +144,17 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 	}
 	if refusal := documentNotDeletableRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	// kept for one release: decisions-step
+	var owedToTheStep bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from decisions_documents() where id = $1)`, artifact.ID).Scan(&owedToTheStep); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read whether the decisions step owes %s: %w", artifact.ID, err))
+		return
+	}
+	if owedToTheStep {
+		s.writeHandlerError(w, r, errorf(apicode.ArtifactNotDeletable,
+			"artifact %s (%s) is not deletable: the decisions step has not yet moved it into the spec", artifact.Slug, artifact.Name))
 		return
 	}
 	if artifact.DeletedAt != nil {
@@ -153,8 +184,7 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, `update artifacts set deleted_at = now(), deleted_by = $2, delete_count = delete_count + 1 where id = $1`,
-		artifact.ID, deletedBy); err != nil {
+	if err := queueExec(ledger, deletedMarkStatement, artifact.ID, deletedBy); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
 		return
 	}
@@ -204,9 +234,9 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 //
 // Each live version becomes a tombstone in one statement (queueFileTombstones): its bytes and its
 // hash are cleared, and it keeps its number, its size and its type, with the time and the actor
-// of the delete. The file's own row is left as it was: no write sets artifacts.deleted_at on a
-// file, which the upload of the release before refuses under, so an upload under the file's name
-// from any build makes its next version, live, and the file with it. Each distinct hash the
+// of the delete. The file's own row is left as it was, with no mark in artifact_deletions, which
+// the upload of the release before refuses under. An upload under the file's name from any build
+// makes its next version, live, and the file with it. Each distinct hash the
 // tombstones cleared is owed a removal from the file store in the same transaction
 // (files.QueueOweRemovals), whether or not this process has a store: `backfill-files --restore`
 // leaves the objects in the bucket, and an owed removal waits for a process with a store, which
@@ -230,7 +260,8 @@ func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx,
 		return
 	}
 	rows, err := tx.Query(ctx, `
-		select sha256 from artifact_versions where artifact_id = $1 and deleted_at is null and sha256 is not null
+		select v.sha256 from artifact_versions v where v.artifact_id = $1 and v.sha256 is not null
+			and not exists (select from artifact_version_deletions d where d.version_id = v.id)
 	`, artifact.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the hashes of the live versions of %s: %w", artifact.ID, err))
@@ -327,24 +358,40 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // the hash its bytes are stored under, null for a deleted version and for one stored before
 // versions recorded their hash.
 const versionDeleteRead = `
-	select v.deleted_at is not null,
+	select exists (select from artifact_version_deletions d where d.version_id = v.id),
 	       not exists (select from artifact_versions later
-	                   where later.artifact_id = v.artifact_id and later.number > v.number and later.deleted_at is null),
+	                   where later.artifact_id = v.artifact_id and later.number > v.number
+	                     and not exists (select from artifact_version_deletions d where d.version_id = later.id)),
 	       v.sha256
 	from artifact_versions v where v.artifact_id = $1 and v.number = $2`
 
-// fileTombstonesWrite makes a tombstone of each live version of the file $1, by the actor $2 (its
-// JSON) at the statement's time: the delete of the whole file. A tombstone's bytes and hash are
-// cleared, and it keeps its number, its size and its type. The two checks of migration
-// 20261201174845_artifact_versions_deleted hold the row to this shape: the mark set together, and
-// no bytes and no hash beside it.
-const fileTombstonesWrite = `
-	update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = $2
-	where artifact_id = $1 and deleted_at is null`
+// fileTombstonesClear and fileTombstonesMark are the two halves of one statement that makes a
+// tombstone of each live version of the file $1, by the actor $2 (its JSON) at the transaction's
+// time: the update clears each version's bytes and hash, and the insert writes each cleared
+// version's row of artifact_version_deletions (migration 20261213072232). One statement leaves no
+// snapshot that sees a mark beside bytes or a hash, or a cleared version with no mark. The update
+// takes each version's row lock before the mark is written, so an earlier build's restore of the
+// row waits for the delete's commit, and its trigger then reads the committed mark and refuses it.
+// A version already marked is passed over, so it keeps its first mark, and the mark's primary key
+// holds each version to one.
+const fileTombstonesClear = `
+	with cleared as (
+		update artifact_versions v set content = null, sha256 = null
+		where v.artifact_id = $1
+			and not exists (select from artifact_version_deletions d where d.version_id = v.id)`
+
+const fileTombstonesMark = `
+		returning v.id
+	)
+	insert into artifact_version_deletions (version_id, deleted_at, deleted_by)
+	select id, now(), $2::jsonb from cleared`
+
+// fileTombstonesWrite is the delete of the whole file: a tombstone of each of its live versions.
+const fileTombstonesWrite = fileTombstonesClear + fileTombstonesMark
 
 // versionTombstoneWrite is fileTombstonesWrite of the live version numbered $3 alone: the delete
 // of one version.
-const versionTombstoneWrite = fileTombstonesWrite + ` and number = $3`
+const versionTombstoneWrite = fileTombstonesClear + ` and v.number = $3` + fileTombstonesMark
 
 // queueFileTombstones is the write phase of the delete of a file (version nil: every live version
 // of it, fileTombstonesWrite) or of one version (the number version points at,
@@ -393,6 +440,29 @@ func (s *server) queueFileTombstones(
 	s.publish(ctx, appendedEvents(removed)...)
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// deletedMarkStatement is the delete's write of the document's deleted mark (deleteArtifactAs), $1
+// the document's id and $2 the actor that deletes it: it marks the document's row of
+// artifact_deletions, inserting it for a document never deleted before, and counts the delete, in
+// the one statement, whose write the table's trigger answers with the bump of the document's
+// question-map revision (question_document_bump). The lock-order test holds the delete at it
+// (documentDeleteWithdrawing), so the two read one text.
+//
+// It locks the document's row of artifact_deletions, the row it writes, and takes no lock on a row
+// of artifacts stronger than its foreign key's key share (below):
+// the delete holds the owner's lock and the room's (the order the header of deleteArtifactAs
+// gives) from its read phase to its commit, and every reader or writer that serialises with the
+// mark does so on one of those two locks - the append gate, a room's load and a socket's count on
+// the room's, a writer of the document and the read that finds it deleted under its owner on the
+// owner's - while no statement of this module locks an artifacts row outside the owner lock's own
+// sites (TestNoForUpdateOnOwnerTables). The insert's foreign key takes the artifacts row for key
+// share, as every child insert of the document does. A document whose artifacts row has gone
+// marks nothing, so its trigger bumps nothing.
+const deletedMarkStatement = `
+	insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
+	select a.id, now(), $2::jsonb, 1 from artifacts a where a.id = $1
+	on conflict (artifact_id) do update
+		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1`
 
 // artifactRemovalLockTimeout bounds each lock wait of a document's delete once it holds the
 // owner's lock: the document's room, and the rows its reads and its writes take. Every comment,
@@ -469,7 +539,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	if err := queueExec(ledger, `update artifacts set deleted_at = null, deleted_by = null where id = $1`, artifact.ID); err != nil {
+	if err := queueExec(ledger, clearedMarkStatement, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("clear the deleted mark of the document %s: %w", artifact.ID, err))
 		return
 	}
@@ -506,6 +576,16 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	s.publish(ctx, appendedEvents(append(events, event)...)...)
 	WriteJSON(w, http.StatusOK, restored)
 }
+
+// clearedMarkStatement is the restore's clear of the document's deleted mark (restoreArtifact), $1
+// the document's id: it clears the mark of the document's row of artifact_deletions, leaving the
+// row and its count of deletes, and the table's trigger answers the clear with the bump of the
+// document's question-map revision (question_document_bump). It locks that row of
+// artifact_deletions and no row of artifacts, under the owner's lock and the room's the restore
+// holds, as deletedMarkStatement does and for its reason. The lock-order test holds each restore
+// at it (documentRestoreSteps), so the two read one text.
+const clearedMarkStatement = `
+	update artifact_deletions d set deleted_at = null, deleted_by = null where d.artifact_id = $1`
 
 // beginDocumentMarkWrite is beginArtifactWrite without the closed issue's refusal and without
 // the deleted document's, for the two writes of a document's deleted mark alone, the delete and
@@ -623,9 +703,10 @@ type versionMarks struct {
 // $1, its four columns last: fileVersionBytesRead and refuseVersionDeletedSince each select it,
 // and scan those columns where versionMarks.after puts them.
 var versionMarksRead = model.ArtifactMarkOf("a", "deleted_at") + `, ` + model.ArtifactMarkOf("a", "deleted_by") + `,
-	       v.deleted_at, v.deleted_by
+	       vd.deleted_at, vd.deleted_by
 	from artifact_versions v
 	join artifacts a on a.id = v.artifact_id
+	left join artifact_version_deletions vd on vd.version_id = v.id
 	where v.artifact_id = $1 and v.number = $2`
 
 // after is the destinations of a scan of a statement that ends with versionMarksRead: dest, for

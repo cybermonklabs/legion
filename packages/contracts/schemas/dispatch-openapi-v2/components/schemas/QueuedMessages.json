@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "queued": {
+      "items": {
+        "$ref": "#/components/schemas/QueuedMessage"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "queued"
+  ],
+  "type": "object"
+}

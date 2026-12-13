@@ -1,7 +1,5 @@
 package ghroute
 
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help/* savedGhHelp and ghReferenceUsages read gh's saved help and reference under ../../cmd/legion/testdata/gh-help (ghHelpDir)
-
 import (
 	"context"
 	"fmt"

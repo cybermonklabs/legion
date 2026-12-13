@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The stall watch reads a call's arguments from a `tool_execution_start` under `args`, where Oh
+    My Pi carries them. A start whose `tool_call` the watch never saw threw an `extension_error`
+    (`input[tool.argument]` of undefined) and left the call unwatched; such a call now opens a
+    watched record with the deadline its arguments declare, as a call `tool_call` recorded does.
+time: 2026-12-04T19:21:22Z
+custom:
+    Issue: LINUX-2309

@@ -115,6 +115,7 @@ var deletedFileAnswers = map[string]fileDeleteAnswer{
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        fileAnswer410,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":                   fileAnswerRefused,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":                fileAnswerRefused,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":       fileAnswerRefused,
 	"GET /api/v1/projects/{key}/artifacts/{slug}":                        fileAnswer410,
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":                 fileAnswerRefused,
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   fileAnswerRefused,
@@ -331,6 +332,7 @@ var fileRouteBodies = map[string]fileRouteBody{
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        {},
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":                   {body: walkEdit},
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":                {body: walkVersion},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":       {body: map[string]any{"prevented_by": []any{}}, acting: true},
 	"GET /api/v1/projects/{key}/artifacts/{slug}":                        {},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":                 {},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   {},
@@ -548,8 +550,8 @@ func requireFileDeletedAnswer(t *testing.T, what string, response *httptest.Resp
 	}
 }
 
-// requireSameRefusal fails unless deleted is the refusal live is: its status and its code.
-func requireSameRefusal(t *testing.T, what string, live, deleted *httptest.ResponseRecorder) {
+// requireSameFileRefusal fails unless deleted is the refusal live is: its status and its code.
+func requireSameFileRefusal(t *testing.T, what string, live, deleted *httptest.ResponseRecorder) {
 	t.Helper()
 	if deleted.Code != live.Code || refusalCode(deleted.Body.Bytes()) != refusalCode(live.Body.Bytes()) {
 		t.Errorf("%s: the deleted file is answered %d %s, want %d %s as its live twin is: %s",
@@ -610,7 +612,7 @@ func TestFileDeleteRoutes(t *testing.T) {
 		}
 		for _, subject := range f.subjects {
 			for _, caller := range fileCallers {
-				before[key(route, subject, caller)] = answerOf(f.send(t, caller, route, subject.deleted, number))
+				before[key(route, subject, caller)] = deletedAnswerOf(f.send(t, caller, route, subject.deleted, number))
 			}
 		}
 	}
@@ -639,7 +641,7 @@ func TestFileDeleteRoutes(t *testing.T) {
 						successes++
 						requireFileDeletedAnswer(t, what, deleted, subject.deleted.Name, subject.deletedAt, 0)
 					} else {
-						requireSameRefusal(t, what, live, deleted)
+						requireSameFileRefusal(t, what, live, deleted)
 					}
 				case fileAnswerRefused:
 					live, deleted := f.send(t, caller, route, subject.live, number), f.send(t, caller, route, subject.deleted, number)
@@ -647,9 +649,9 @@ func TestFileDeleteRoutes(t *testing.T) {
 						t.Errorf("%s: the live twin is answered %d %s, and deletedFileAnswers classes the route fileAnswerRefused",
 							what, live.Code, live.Body.String())
 					}
-					requireSameRefusal(t, what, live, deleted)
+					requireSameFileRefusal(t, what, live, deleted)
 				case fileAnswerLive:
-					live, deleted := f.send(t, caller, route, subject.live, number), answerOf(f.send(t, caller, route, subject.deleted, number))
+					live, deleted := f.send(t, caller, route, subject.live, number), deletedAnswerOf(f.send(t, caller, route, subject.deleted, number))
 					was := before[what]
 					if deleted.status != was.status || deleted.status != live.Code {
 						t.Errorf("%s: status=%d body=%s, want %d as before its delete and as its live twin's %d: %s",
@@ -687,7 +689,7 @@ func TestFileDeleteRoutes(t *testing.T) {
 					successes++
 					requireFileDeletedAnswer(t, what, deleted, subject.live.Name, subject.versionAt, 1)
 				} else {
-					requireSameRefusal(t, what, live, deleted)
+					requireSameFileRefusal(t, what, live, deleted)
 				}
 			}
 		}

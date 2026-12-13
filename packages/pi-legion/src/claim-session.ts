@@ -51,8 +51,7 @@ export interface ClaimSession {
  * What this pane's jj attribution overlay is written from
  * (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`): the Oh My Pi session id read
  * off the transcript (undefined for a subagent's, which owns no claim), the state directory the
- * daemon names, and the pane's own key, the repository of its workspace and its role
- * (`paneAttributionOptions`, which holds the rule both harnesses read those three variables by).
+ * daemon names, and what `paneAttributionOptions` gives.
  */
 export function attributionInputs(
   sessionFile: string,
@@ -127,6 +126,7 @@ export function createClaimSession(
   ): Promise<void> => {
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
+    const retryState = { conditioned: false, legacy: false };
     await bootLegionClaim({
       daemon,
       registration: {
@@ -149,7 +149,7 @@ export function createClaimSession(
       // replaces, is the claim's `previous_session_id`, so its unread messages come here.
       claimRole: async (role, replaces) => {
         try {
-          await claimEnvoyRole(sessionID, role, context, replaces);
+          await claimEnvoyRole(sessionID, role, context, replaces, retryState);
         } catch (error) {
           // Envoy refused the claim because the session's stop has begun: the stop is this
           // boot's too, so the failure ends the claim step quietly (`claimRoleAtFirstTurn`).

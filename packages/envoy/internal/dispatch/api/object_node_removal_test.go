@@ -49,7 +49,7 @@ func TestADeletedDocumentsNodeStaysLiveThroughItsDeleteAndItsRestore(t *testing.
 func requireDocumentNode(t *testing.T, database *store.Store, refKey, state string, event int64) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, refKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, refKey)
 	if err != nil || !held {
 		t.Fatalf("the store holds no node of %s (held %t, %v)", refKey, held, err)
 	}

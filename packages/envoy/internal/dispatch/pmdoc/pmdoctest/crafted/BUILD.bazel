@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "crafted",
+    srcs = [
+        "crafted.go",
+        "spec.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+    ],
+)

@@ -1662,7 +1662,7 @@ func TestFileDeleteVersionReadRacingTheDelete(t *testing.T) {
 	}
 
 	t.Run("a version the delete took of a file a Markdown upload made a role's document", func(t *testing.T) {
-		id := seedRoleDocumentAsFile(t, database, issue, "verification.md", "file", "text/plain", []byte("A Verification document stored as a file.\n"))
+		id := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue, "verification.md", "file", "text/plain", []byte("A Verification document stored as a file.\n"))
 		requireDeleteAnswered(t, "delete the file at verification-md", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+id, nil, "alice"))
 		converted := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{"name": "verification.md", "content": twoChecks}, "alice")
 		if uploaded := decodeBody[uploadedArtifact](t, converted); converted.Code != http.StatusCreated || uploaded.Artifact.ID != id ||

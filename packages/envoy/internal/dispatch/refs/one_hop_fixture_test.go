@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,7 +44,10 @@ var oneHopTables = []copyTable{
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
 	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
-	{"artifact_versions", []string{"artifact_id", "number", "authors"}},
+	{"artifact_retirements", []string{"artifact_id"}},
+	{"artifact_deletions", []string{"artifact_id", "deleted_at", "deleted_by", "delete_count"}},
+	{"artifact_versions", []string{"id", "artifact_id", "number", "authors"}},
+	{"artifact_version_deletions", []string{"version_id", "deleted_at", "deleted_by"}},
 	{"document_indexed_versions", []string{"artifact_id", "version"}},
 	{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
 	{"document_block_texts", []string{"artifact_id", "block_id", "version", "text"}},
@@ -60,6 +64,7 @@ var oneHopTables = []copyTable{
 	{"ask_block_refs", []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"comment_block_refs", []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"message_block_refs", []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
+	{"graph_nodes", []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
 }
 
 // fixtureAuthors is the authors of every version of the one-hop fixture, whose rows are each made
@@ -75,6 +80,12 @@ func seededUUID(random *rand.Rand) uuid.UUID {
 	id[6] = id[6]&0x0f | 0x40
 	id[8] = id[8]&0x3f | 0x80
 	return id
+}
+
+// fixtureVersionID is the id of version 1 of the fixture's artifact id, made from that id alone so
+// that it draws nothing from the fixture's random source and the ids drawn after it stay as they were.
+func fixtureVersionID(artifact uuid.UUID) uuid.UUID {
+	return uuid.NewSHA1(artifact, []byte("version 1"))
 }
 
 // fixtureDocument is one document of a fixture: its id, its ref_key, which a link to it stores,
@@ -144,7 +155,8 @@ type oneHopFixture struct {
 	database *store.Store
 	issue    string
 	// links and linkedFrom are the rows each field must hold, as relatedSummary writes them,
-	// sorted; members is the documents of links, each at depth 1 with its via, by ref_key.
+	// sorted; members is the documents of links, each at depth 1 with its via and of kind artifact
+	// at its own address (documentMember), by ref_key.
 	links, linkedFrom []string
 	members           []Member
 	// own is every node of the issue and its own content as a graph node names it, which neither
@@ -177,8 +189,9 @@ type oneHopFixture struct {
 // requirement blocks, and 200 others write two links each. The outside graph: 10,000 issues of
 // another project with their events, 3,000 of their documents citing the targets the issue's spec
 // cites and each other, 10,000 asks, comments and messages, each with a block citing a document of
-// the first layer or another of its kind, and 10,000 components with their facts, so that every
-// table a recorded statement reads holds oneHopMinimumRows or more.
+// the first layer or another of its kind, 10,000 components with their facts, and a retired
+// document, a deleted document and a deleted file of each of those issues, so that every table a
+// recorded statement reads holds oneHopMinimumRows or more.
 func newOneHopFixture(t *testing.T) oneHopFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -217,7 +230,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		doc := fixtureDocument{id: seededUUID(random), refKey: prefix + "/" + slug, name: name}
 		id := doc.id.String()
 		add("artifacts", id, nullable(owner), project, slug, name, "doc", edgesFixtureActor, doc.refKey)
-		add("artifact_versions", id, 1, fixtureAuthors)
+		add("artifact_versions", fixtureVersionID(doc.id).String(), id, 1, fixtureAuthors)
 		add("document_indexed_versions", id, 1)
 		for _, block := range blocks {
 			add("document_blocks", id, block.id, doc.refKey+"#"+block.id, block.kind, "sha", name, 1, at)
@@ -505,6 +518,37 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		}
 		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
 		add("component_facts", "OPS", id, at, at)
+		// Each component a node of the store, everyone in the project's to read, so that
+		// graph_nodes, which every visibility predicate of the read reads (VisibleKind), holds
+		// oneHopMinimumRows too.
+		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+	}
+	// A retired document of each issue of the other project, with no blocks, which no link and no
+	// read of the issue reaches, so that artifact_retirements, which every read of a document
+	// probes for its retirement, holds oneHopMinimumRows too.
+	for number := 1; number <= oneHopMinimumRows; number++ {
+		owner := "OPS-" + strconv.Itoa(number)
+		retired := document(owner, "OPS", "retired", "The retired document of "+owner)
+		add("artifact_retirements", retired.id.String())
+	}
+	// A deleted document of each issue of the other project, with no blocks, which no link and no
+	// read of the issue reaches, so that artifact_deletions, which every read of a document probes
+	// for its deleted mark, holds oneHopMinimumRows too.
+	for number := 1; number <= oneHopMinimumRows; number++ {
+		owner := "OPS-" + strconv.Itoa(number)
+		deleted := document(owner, "OPS", "deleted", "The deleted document of "+owner)
+		add("artifact_deletions", deleted.id.String(), at, edgesFixtureActor, 1)
+	}
+	// A deleted file of each issue of the other project, whose one version holds its mark, which no
+	// link and no read of the issue reaches, so that artifact_version_deletions, which every read of
+	// a file probes for its newest version's mark, holds oneHopMinimumRows too.
+	for number := 1; number <= oneHopMinimumRows; number++ {
+		owner := "OPS-" + strconv.Itoa(number)
+		file := seededUUID(random)
+		version := fixtureVersionID(file)
+		add("artifacts", file.String(), owner, "OPS", "deleted-file", "deleted-file.pdf", "file", edgesFixtureActor, owner+"/deleted-file")
+		add("artifact_versions", version.String(), file.String(), 1, fixtureAuthors)
+		add("artifact_version_deletions", version.String(), at, edgesFixtureActor)
 	}
 
 	loadFixture(t, database.Pool, oneHopTables, rows)
@@ -524,7 +568,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		if key[0] == "artifact" {
 			for _, doc := range first {
 				if doc.id.String() == key[1] {
-					fixture.members = append(fixture.members, Member{RefKey: doc.refKey, Depth: 1, Via: row.via})
+					fixture.members = append(fixture.members, documentMember(t, database.Pool, doc.refKey, row.via))
 				}
 			}
 		}

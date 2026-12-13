@@ -19,12 +19,12 @@ import (
 )
 
 // A process with no file store runs no removal pass: fileRemovalLoop answers no loop for it, with
-// no wake and no pass. For a process with a store it answers the loop main runs: one that takes no
-// lease and keeps no least gap between passes, woken on the process's shared listener by the
-// notification of an owed removal (files.RemovalsOwedChannel), whose pass is the removal pass on
-// that store behind the fleet gate. So its pass deletes nothing while a process of an earlier
-// build is in the fleet, deletes the object of an owed hash no version holds once that process is
-// gone, and asks for the next pass files.RemovalPeriod on.
+// no wake and no pass. For a process with a store it answers the loop startStoreLoops runs: one
+// that takes no lease and keeps no least gap between passes, woken on the process's shared
+// listener by the notification of an owed removal (files.RemovalsOwedChannel), whose pass is the
+// removal pass on that store behind the fleet gate. So its pass deletes nothing while a process
+// of an earlier build is in the fleet, deletes the object of an owed hash no version holds once
+// that process is gone, and asks for the next pass files.RemovalPeriod on.
 func TestFileRemovalLoopRunsOnlyWithAFileStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

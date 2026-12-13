@@ -108,9 +108,8 @@ func postedID(t *testing.T, handler http.Handler, path string, body map[string]a
 // alice, its screenshots those given.
 func recordScreenshotResult(t *testing.T, handler http.Handler, version, issue string, screenshots ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	return dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue+"/results", map[string]any{
-		"check": "k1", "verdict": "pass", "commit": headCommit, "screenshots": screenshots,
-	}, "alice")
+	return dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue+"/results",
+		resultBody("k1", "pass", headCommit, map[string]any{"screenshots": screenshots}), "alice")
 }
 
 // recordedScreenshotResult is recordScreenshotResult that must be recorded, answering the result's
@@ -511,9 +510,8 @@ func TestFileDeleteLinkedItemsOfAPrivateIssue(t *testing.T) {
 	// the result's id.
 	record := func(issue, check string) string {
 		t.Helper()
-		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
-			"check": check, "verdict": "pass", "commit": headCommit, "screenshots": []string{ref},
-		}, "alice")
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/results",
+			resultBody(check, "pass", headCommit, map[string]any{"screenshots": []string{ref}}), "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record a result of %s on %s naming %s: status=%d body=%s", check, issue, ref, response.Code, response.Body.String())
 		}
@@ -742,7 +740,7 @@ func TestFileDeleteProjectFile(t *testing.T) {
 	before := map[string]deletedReadAnswer{}
 	for _, version := range []string{"v1", "v2"} {
 		for _, list := range lists {
-			before[version+" "+list] = answerOf(dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/artifacts/"+file.ID+"/"+list, nil, "alice"))
+			before[version+" "+list] = deletedAnswerOf(dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/artifacts/"+file.ID+"/"+list, nil, "alice"))
 		}
 	}
 	asksBefore := openAsks()
@@ -819,7 +817,7 @@ func TestFileDeleteProjectFile(t *testing.T) {
 		for _, version := range []string{"v1", "v2"} {
 			for _, list := range lists {
 				was := before[version+" "+list]
-				now := answerOf(dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/artifacts/"+file.ID+"/"+list, nil, "alice"))
+				now := deletedAnswerOf(dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/artifacts/"+file.ID+"/"+list, nil, "alice"))
 				if now.status != http.StatusOK || was.status != http.StatusOK {
 					t.Errorf("GET /api/%s/artifacts/{id}/%s of the deleted file: status=%d body=%s, want 200 as before (%d)",
 						version, list, now.status, now.body, was.status)

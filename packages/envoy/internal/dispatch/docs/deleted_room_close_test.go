@@ -73,7 +73,10 @@ func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifa
 	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return fmt.Errorf("take the room's lock of %s for the delete: %w", artifactID, err)
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}', delete_count = delete_count + 1 where id = $1`,
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+		on conflict (artifact_id) do update
+			set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = artifact_deletions.delete_count + 1`,
 		artifactID); err != nil {
 		return fmt.Errorf("mark %s deleted: %w", artifactID, err)
 	}
@@ -105,7 +108,7 @@ func restoreDocumentIn(ctx context.Context, tx pgx.Tx, issueKey, artifactID stri
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
 		return fmt.Errorf("take %s's owner lock for the restore: %w", issueKey, err)
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set deleted_at = null, deleted_by = null where id = $1`, artifactID); err != nil {
+	if _, err := tx.Exec(ctx, `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("clear the mark of %s: %w", artifactID, err)
 	}
 	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
@@ -392,8 +395,8 @@ type parkedRefusal struct {
 	refused *roomInstance
 	// let lets the parked close go.
 	let func()
-	// begun is closed once the close the refusal started has begun: its goroutine is registered
-	// with evictWG and has reached beforeRefusedAppendClose. The close of parkRefusal is parked in
+	// begun is closed once the close the refusal started has begun: its goroutine is counted
+	// in evictions and has reached beforeRefusedAppendClose. The close of parkRefusal is parked in
 	// that hook, so it has; the close of holdRefusal begins only once let has let the worker's
 	// append return.
 	begun <-chan struct{}
@@ -442,10 +445,9 @@ func (r parkedRefusal) lift(t *testing.T) {
 
 // waitForClose waits, once let has been called, for the close the refusal started to have run
 // (waitForRefusedAppendClose). It waits for the close to have begun first (begun): the service
-// registers the close with evictWG on the goroutine that took the refusal, and sync.WaitGroup
-// requires an Add that raises the group from zero to happen before a Wait. A Wait that begins
-// while the worker's append is still returning from let races that Add, which the race detector
-// reports, whichever of the two runs first.
+// counts the close in evictions on the goroutine that took the refusal. A wait begun before that
+// admission could find the counter empty and return while the worker's append is still returning
+// from let, with the close unwaited for.
 func (r parkedRefusal) waitForClose(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the close the refusal started to begin", r.begun)
@@ -678,7 +680,7 @@ func restoreInRouteOrder(service *Service, issueKey, artifactID string, ask mode
 		return fmt.Errorf("take %s's owner lock for the restore: %w", issueKey, err)
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		b.Queue("", `update artifacts set deleted_at = null, deleted_by = null where id = $1`, artifactID)
+		b.Queue("", `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`, artifactID)
 		return nil
 	}); err != nil {
 		return fmt.Errorf("queue the clear of the mark of %s: %w", artifactID, err)

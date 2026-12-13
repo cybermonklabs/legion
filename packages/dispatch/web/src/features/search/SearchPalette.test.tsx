@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -21,7 +22,9 @@ import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   COMPOSING,
@@ -275,6 +278,28 @@ test("says how many matches a query has when the page holds fewer", async () => 
   }
 });
 
+test("says a count that stopped at its cap is the cap and more", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    reachable: 300,
+    total: 1000,
+    total_capped: true,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByText("Showing the best 3 of 1000+ matches")).toBeDefined();
+    expect(screen.queryByText("Showing the best 3 of 1000 matches")).not.toBeInTheDocument();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A comment or a message hit prints the post, so one its author edited says so beside its kind,
 // as its byline does; one nobody edited carries no mark.
 test("an edited post's hit carries the edited mark, and a post nobody edited does not", async () => {
@@ -340,6 +365,59 @@ test("a deleted post's hit draws the deleted line where its snippet would be", a
     expect(option(standing)?.querySelector("[data-post-deleted]")).toBeNull();
     expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
   } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The server spells a snippet to be read whole: one that starts at its source's start keeps the
+// U+FEFF the source opens with, its byte order mark, and one cut from later that opens with the
+// character has a line feed in front of it (`pieceSpelled` in `pmdoc`). It reads the snippet's
+// tree as a whole text (`DisplaySnippetJSON`), past the mark. So the key right after the mark of
+// a snippet from its source's start starts the text and is cited.
+test("a hit's snippet that opens with its source's byte order mark links the key after it", async () => {
+  // The snippet is Markdown (`MarkdownPreview`), empty until the lazy engine loads, and a wait on
+  // this row's held clock can spend its budget in fake time before the engine has loaded.
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const keyed: SearchResult = {
+    href: "/issues/LEGION-2/comments/comment-5",
+    id: "comment-5",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 1,
+    snippet: "\ufeffCORE-1 needs <mark>review</mark>",
+    // The server's reading of the snippet, read whole, starts past the mark.
+    snippet_tree: snippetTree("CORE-1 needs <mark>review</mark>"),
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([keyed]));
+  // The palette reads the projects for its filters, and a key whose prefix is no project the
+  // page holds names nothing (`keyMayNameIssue`), so CORE is one of them.
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "review");
+    await waitFor(() =>
+      expect(
+        [
+          ...(document.getElementById(optionId(keyed))?.querySelectorAll("[data-dispatch-ref]") ??
+            []),
+        ].map((reference) => reference.getAttribute("data-dispatch-ref"))
+      ).toEqual(["dispatch://CORE-1"])
+    );
+  } finally {
+    listProjects.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -715,6 +793,25 @@ test("arrow keys move aria-activedescendant and Enter navigates to the active hr
   }
 });
 
+// The list of hits scrolls once they run past 60% of the screen, its options are out of the tab
+// order, and Firefox makes a box that scrolls a Tab stop of its own: the list is a listbox with a
+// name, and the one the search box says it controls.
+test("the list of hits is a listbox named for what it lists, the one the search box controls", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const list = screen.getByRole("listbox", { name: "Search results" });
+    expect(input).toHaveAttribute("aria-controls", list.id);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A key that is part of an input method's composition is the composition's, and its default
 // stays the browser's: the arrows move no highlight, Enter opens no row, and Backspace on the
 // empty box widens no chip. The bar is opened over an issue page, where the plain Backspace on
@@ -852,21 +949,22 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
     const author = screen.getByRole("searchbox", { name: "Author" });
     await user.click(author);
     await user.paste("alice");
+    // A chip stands in the bar and at the top of the Filter panel; these reads count both.
     pressInputMethodKey(author, "Enter", COMPOSING);
     expect(
-      screen.queryByRole("button", { name: "Remove Author alice filter" }),
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
       "an Enter marked composing took the author"
-    ).toBeNull();
+    ).toEqual([]);
     pressInputMethodKey(author, "Enter", KEY_CODE_229);
     expect(
-      screen.queryByRole("button", { name: "Remove Author alice filter" }),
+      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
       "an Enter at keyCode 229 took the author"
-    ).toBeNull();
+    ).toEqual([]);
 
     await user.keyboard("{Enter}");
     expect(
-      await screen.findByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
+      await screen.findAllByRole("button", { name: "Remove Author alice filter" })
+    ).toHaveLength(2);
   } finally {
     search.mockRestore();
     view.unmount();
@@ -1617,7 +1715,7 @@ function searchTimedOut(): Promise<SearchResponse> {
     new ApiError(503, {
       code: "SEARCH_TIMEOUT",
       error:
-        "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     })
   );
 }
@@ -2013,14 +2111,45 @@ test.each([
   }
 });
 
-/** Opens the one panel of the bar's control row, which all four narrowings are added from. A
- *  narrowing already on is a chip in the row instead, so its control is not in the panel. */
+// A search of the present that ran while a search index was still being built after a deploy
+// answers from the indexes that are built, and its meaning half ran: the notice says the keyword
+// half may miss or misrank a hit, not that the search ran on words alone.
+test("shows hits with a notice while the search indexes are still being built", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_INDEXES_BUILDING,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+/** Opens the one panel of the bar's control bar, which all four narrowings are added from. A
+ *  narrowing already on is a chip in the bar instead, so its control is not in the panel. */
 async function openFilters(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Filter" }));
+  await user.click(screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }));
 }
 
-// The dialog's own strip of controls is the control row itself, so the bar's box, the panel the
-// narrowings are added from and the chips of what is on are one row and not two.
+/** The bar's control bar itself: a chip is drawn there and, while the Filter panel is open, again
+ *  at the panel's top, which is portalled outside the bar. */
+function bar(): HTMLElement {
+  return controlBar("the search bar");
+}
+
+// The dialog's strip holds one control row and one search box, which is inside that row.
 test("the bar's controls are one control row, and nothing above the hits draws a second box", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
@@ -2068,9 +2197,11 @@ test("a chip narrows the search, reads back in the person's words, and comes off
       )
     );
 
-    const chip = screen.getByRole("button", { name: "Remove Status In progress filter" });
+    const chip = within(bar()).getByRole("button", { name: "Remove Status In progress filter" });
     expect(chip.textContent).toContain("Status In progress");
     expect(chip.textContent).not.toContain("status:in_progress");
+    // Filter counts what is on, as every control bar's trigger does (R8).
+    expect(within(bar()).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
     // The chip is the shared one, in the shared row: what the bar narrows by is said where
     // every other page says it.
     expect(chip.getAttribute("data-control")).toBe(CONTROL.chip);
@@ -2106,7 +2237,7 @@ test("a date typed in Updated since narrows the search only once its year is who
     // The same box once the year's last digit is typed.
     fireEvent.change(box, { target: { value: "2026-11-22" } });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
+      expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
     );
     expect(screen.queryByLabelText("Updated since")).toBeNull();
   } finally {
@@ -2144,7 +2275,9 @@ test("a project picked in the panel narrows the search and reads back as its chi
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Project INFRA filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Project INFRA filter" })
+    ).not.toBeNull();
   } finally {
     listProjects.mockRestore();
     search.mockRestore();
@@ -2313,7 +2446,7 @@ test("an author typed in the panel is taken on Enter, narrows the search, and co
       )
     );
 
-    const chip = screen.getByRole("button", { name: "Remove Author alice filter" });
+    const chip = within(bar()).getByRole("button", { name: "Remove Author alice filter" });
     expect(chip.textContent).toContain("Author alice");
 
     await user.click(chip);
@@ -2348,7 +2481,9 @@ test("an author left in the box is taken when the panel shuts", async () => {
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Author alice filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2392,7 +2527,9 @@ test("Escape in the Author box drops the typed author, and Enter takes one", asy
         aborts
       )
     );
-    expect(screen.getByRole("button", { name: "Remove Author alice filter" })).not.toBeNull();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
+    ).not.toBeNull();
   } finally {
     search.mockRestore();
     view.unmount();

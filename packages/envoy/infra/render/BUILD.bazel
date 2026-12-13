@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "render",
+    srcs = ["render.go"],
+    importpath = "github.com/sjawhar/envoy/infra/render",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/internal/bus",
+    ],
+)
+
+go_test(
+    name = "render_test",
+    srcs = ["render_test.go"],
+    deps = [
+        ":render",
+        "//packages/envoy/infra/aws",
+        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/infra/nats",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cards": {
+      "items": {
+        "$ref": "#/components/schemas/LegionBoardCard"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "id": {
+      "enum": [
+        "queue",
+        "design",
+        "planning",
+        "implementing",
+        "testing",
+        "reviewing",
+        "step",
+        "accepting",
+        "retro",
+        "merging",
+        "verifying",
+        "awaiting_children",
+        "awaiting_person",
+        "held"
+      ],
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "label",
+    "cards"
+  ],
+  "type": "object"
+}

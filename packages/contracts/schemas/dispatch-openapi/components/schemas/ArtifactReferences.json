@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "outgoing": {
+      "items": {
+        "$ref": "#/components/schemas/OutgoingReference"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "referenced_by": {
+      "items": {
+        "$ref": "#/components/schemas/ReferencedBy"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "screenshots": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactScreenshot"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "outgoing",
+    "referenced_by"
+  ],
+  "type": "object"
+}

@@ -16,9 +16,11 @@ body: |-
   file. A removal pass, in each process with a file store, deletes the object of each hash a
   delete owes once no version holds the hash, after each delete's commit and every 5 minutes, and
   deletes nothing while a process of an earlier build is in the fleet; the bucket's principal needs
-  `storage.objects.delete`, or `s3:DeleteObject` on S3. Migrations `20261201174845` to
-  `20261201174959` add the versions' mark, the table of owed removals, a concurrent index on
-  `artifact_versions.sha256` and `server_processes.file_removal`. `backfill-files` counts a row a
+  `storage.objects.delete`, or `s3:DeleteObject` on S3. Migrations `20261201174912` to
+  `20261201174959` add the table of owed removals, a concurrent index on `artifact_versions.sha256`
+  and `server_processes.file_removal`, and `20261213072232` adds the versions' marks in a table of
+  their own, with a trigger that refuses bytes or a hash written into a marked version from any
+  build. `backfill-files` counts a row a
   delete took during its run as no failure. A file's page shows Delete, and an earlier version's
   page Delete version N, each with one confirmation that lists what links to the file, and each
   link and picture of a deleted file or version shows Deleted.

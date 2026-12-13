@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The Dispatch `/api/v2` OpenAPI document describes `GET /api/v2/comments/{id}/body` and
+  `PUT /api/v2/comments/{id}/body`: the `{id, body, indexed, blocks}` both answer, each block
+  `{id, from, to, text}`, and the `PUT` body `{body, actor, blocks}`. Each operation's description
+  says that the answer carries a strong `ETag` of the whole answer, block ids included, and of the
+  comment's revision it was read at, which the `PUT` requires in `If-Match` and an
+  `If-None-Match` on the `GET` answers `304` to. The `PUT` lists
+  `PRECONDITION_REQUIRED` at 400
+  and `PRECONDITION_FAILED` at 409 in its `x-refusal-codes`, and `components.x-refusal-codes`
+  lists `PRECONDITION_REQUIRED` at 400.
+time: 2026-12-05T17:15:14Z
+custom:
+    Issue: pr7010

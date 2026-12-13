@@ -6,8 +6,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "session-title-hook.ts")
 
-/** Runs the session-title hook as Claude Code does, with `env` as its whole environment and `raw`
- * on its stdin, so a payload that is not JSON can be sent as it stands. */
 async function runHook(
   raw: string,
   env: Record<string, string>,

@@ -160,10 +160,10 @@ func (o PassOptions) betweenReadAndWrite(ctx context.Context, versionID string) 
 }
 
 // rowHoldsHash reads whether the version $1 is live and still holds the hash $2. A version a
-// delete took since a pass read it is marked deleted and holds no hash, its tombstone having
-// cleared it (migration 20261201174845_artifact_versions_deleted), and a row that is gone holds
-// nothing.
-const rowHoldsHash = `select exists (select from artifact_versions where id = $1 and sha256 = $2 and deleted_at is null)`
+// delete took since a pass read it has a row of artifact_version_deletions and holds no hash,
+// its tombstone having cleared it; a row that is gone holds nothing.
+const rowHoldsHash = `select exists (select from artifact_versions v where v.id = $1 and v.sha256 = $2
+	and not exists (select from artifact_version_deletions d where d.version_id = v.id))`
 
 // rowReader is what rowStillHoldsHash reads through: the pool, or the move's transaction.
 type rowReader interface {

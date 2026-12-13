@@ -1,12 +1,14 @@
-/** The Inbox's search box (INFRA-963): one field beside the assignee filter that keeps the rows
+/** @stack stub
+ *  The Inbox's search box (INFRA-963): one field beside the assignee filter that keeps the rows
  *  holding every word a reader types and drops the rest, matching an ask's issue key, its issue
  *  title, the name of the document it stands on where it has no issue, its question and its
  *  author, whatever the case.
  *
  *  Every row here reads what the page draws over one answer - which rows are left, what the
  *  counts say, where the focus is and what the address holds - so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The one row
- *  of the family that holds a write open and lets it through stayed in `inbox-search.e2e.ts`.
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The one row of the family that holds a write open and lets it through stayed in
+ *  `inbox-search.e2e.ts`.
  *
  *  Two seeds: the file's own eight questions, and the three the last row needs, which must have
  *  the kept question standing above both rows the text leaves.
@@ -50,7 +52,7 @@ test.describe("inbox search", () => {
     const box = inboxSearchBox(page);
     await expect(box).toHaveCount(1);
     await expect(box).toHaveValue("");
-    await expect(box).toHaveAttribute("placeholder", "Issue, title, question or author");
+    await expect(box).toHaveAttribute("placeholder", "Search");
     // The cap is the shared box's own (`SearchBox`'s `maxLength`), so no reader types a query
     // the server would refuse; the change handler cuts a paste the field takes whole as well
     // (proved by the address row below).
@@ -468,11 +470,13 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const clear = page.getByRole("button", { name: "Clear agent filter" });
+    const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
     await expect(clear).toHaveText("Asks from Morning auditor×");
     await clear.click();
 
-    await expect(page.getByRole("button", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Remove Asks from Morning auditor filter" })
+    ).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("lease");
     await expect(rows(page)).toHaveCount(2);
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();

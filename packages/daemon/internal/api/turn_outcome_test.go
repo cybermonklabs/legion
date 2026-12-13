@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -25,7 +24,7 @@ func (h *harness) turnOutcome(req claim.TurnOutcomeRequest) (*httptest.ResponseR
 // A session that holds its registration's secret reports each turn it ends on the claim's own
 // route, and the answer says what the daemon derived: the run of refused turns the reports now
 // end with, counted up to the launch failure limit. A run of refusals fails no claim, however long
-// it is (dispatch://INFRA-4508), so the answer's `failed` is false at the limit and past it, and
+// it is, so the answer's `failed` is false at the limit and past it, and
 // the claim keeps the provider's words for the newest refusal.
 func TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim(t *testing.T) {
 	h := newHarness(t)
@@ -85,8 +84,8 @@ func TestTheLaunchsBootTokenReportsTheSameClaimsTurns(t *testing.T) {
 // A pane left running from a launch the claim has replaced still holds that launch's boot token,
 // and its provider's refusals are not the current pane's: the route refuses the token a relaunch
 // left behind, exactly as the shim's hello on that token is refused, and refuses a report for any
-// generation but the one its launch was minted for. Either would otherwise walk a working claim
-// to the launch failure limit and abandon the session it is working in.
+// generation but the one its launch was minted for. Neither report belongs to the current
+// launch, so neither may change its recorded outcomes.
 func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T) {
 	h := newHarness(t)
 	token, first := h.launch("LEGION-209", claim.RoleImplementer)
@@ -264,12 +263,12 @@ func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *tes
 
 // A report of a turn that ran no prompt of the daemon's can carry the class pi-legion gave the
 // refusal with Oh My Pi's own classifier: `code: "cyber_policy"`, OpenAI's refusal of the
-// session's content. It fails the claim under cause cyber_policy whatever the status says — here
-// none, and a gateway's 503 — and the answer's `failed` says so: without it, the daemon reads a
-// refusal with no status or a 503 as one that can clear and fails nothing, and the claim's next
-// prompt sends the refused content to OpenAI again.
-func TestAnUnpromptedTurnsCyberPolicyCodeFailsTheClaimUnderItsOwnCause(t *testing.T) {
-	for _, status := range []int{0, http.StatusServiceUnavailable} {
+// session's content. It fails nothing, whatever the status says — here none, a gateway's 503, and
+// a 400, which without the class fails the claim — and the answer's `failed` says so: the plugin
+// has moved the session to the next model of its chain. The turn counts in the claim's run of
+// provider-error turns. A daemon before this one failed the claim under cause cyber_policy here.
+func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testing.T) {
+	for _, status := range []int{0, http.StatusBadRequest, http.StatusServiceUnavailable} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := newHarness(t)
 			token, boot := h.launch("LEGION-208", claim.RoleArchitect)
@@ -281,12 +280,11 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsTheClaimUnderItsOwnCause(t *testin
 				HTTPStatus: status, Unprompted: true, Code: claim.TurnCodeCyberPolicy,
 			})
 
-			if recorder.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 1, Failed: true}) {
-				t.Fatalf("the report = %d %+v, want 200 with a run of 1 and the claim failed", recorder.Code, answer)
+			if recorder.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 1}) {
+				t.Fatalf("the report = %d %+v, want 200 with a run of 1 and no failure", recorder.Code, answer)
 			}
-			if stored := h.stored(token); stored.State != supervise.StateFailed || stored.FailureCause != supervise.CauseCyberPolicy ||
-				!strings.Contains(stored.Failure, "cyber_policy") {
-				t.Fatalf("the claim is %s (%q, %q), want it failed under cause cyber_policy", stored.State, stored.FailureCause, stored.Failure)
+			if stored := h.stored(token); stored.State == supervise.StateFailed || stored.FailureCause != "" || stored.ProviderErrorRun != 1 {
+				t.Fatalf("the claim is %s (%q) with a run of %d provider errors, want it live with 1", stored.State, stored.FailureCause, stored.ProviderErrorRun)
 			}
 		})
 	}

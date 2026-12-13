@@ -12,6 +12,9 @@
  *
  * It runs in two-process mode alone (`bun run e2e:multiprocess`), as every
  * `*.multiprocess.e2e.ts` does (e2e/playwright.config.ts).
+ *
+ * @stack real two Dispatch processes, one stopped with SIGSTOP while the other deletes and
+ * restores the document, and the append gate that refuses what the stopped one's room was sent
  */
 import { setTimeout as sleep } from "node:timers/promises";
 

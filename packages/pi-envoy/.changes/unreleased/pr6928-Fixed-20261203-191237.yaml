@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Envoy skill identifies cybermonklabs/legion when it cites the product source, so agents know where to find that source from any repository.
+time: 2026-12-03T19:12:37.26545737Z
+custom:
+    Issue: pr6928

@@ -1,3 +1,4 @@
+/** @stack real idempotency keys and one delivery proved against the server */
 import {
   agentRow,
   getSentMessages,

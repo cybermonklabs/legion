@@ -107,7 +107,7 @@ type roomLoad struct {
 	// once it loads (onLoadDocument). rendered is what a document socket's admission made of the
 	// state the load took (takePreload, admissionRendering): the tree it read from it and what it
 	// rendered of that tree, which the room's load takes rather than reading and rendering the
-	// room again (takeLoaded) and hands the room's replica (keepReplica); zero when the load read
+	// room again (takeLoaded) and keeps as its first rendering (keepRendering); zero when the load read
 	// the store itself.
 	size     int
 	rendered admissionRendering
@@ -310,7 +310,7 @@ type roomCursor struct {
 	// the gate refuses every run of it (gateAppend, errRoomDroppedRefusal), whichever path stores
 	// the run - its persistence's batch, the bytes it parks, a writer's flush, the update a
 	// write derives, a repair - since each reaches the gate with this cursor. A read of it that
-	// comes before the gate only spares the gate its connection and lock (StoreUpdateContext,
+	// comes before the gate only spares the gate its connection and lock (StoreUpdateStored,
 	// storeParked), or chooses what a writer renders from, which the gate does not judge
 	// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate). The call whose append
 	// set it starts the instance's close once it returns, not before (refuseDeletedDocumentAppend,
@@ -337,7 +337,7 @@ type roomCursor struct {
 	// delete sets the mark itself where it chooses what to render from (dropOutlivedInstance), and
 	// the choosers and the settlement's reads then treat it as one that dropped an update.
 	refusalDropped atomic.Bool
-	// deletes is the count of the document's deletes (artifacts.delete_count) as of the read the
+	// deletes is the count of the document's deletes (artifact_deletions.delete_count) as of the read the
 	// instance's room load made of a live document (readLiveDeletes), set once when the instance
 	// starts (roomLoad.start) and never changed. The document's count is raised by each delete
 	// in the transaction that sets the mark and by nothing else, so a count in the row above this

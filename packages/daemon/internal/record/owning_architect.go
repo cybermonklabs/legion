@@ -137,10 +137,10 @@ func TreeByKey(members []Issue) map[string]Issue {
 
 // ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
 // supervise it (""), or it failed or retired. A child's own architect that failed does start again,
-// at its child's next phase start (workflow's reviveArchitect), but that launch's ready queues a
-// catch-up of its own, so nothing held for the failed claim waits for it. A suspended claim has
-// not ended: a resume starts its agent again — the operator's resume or deliver whoever suspended
-// it (`legion claims resume`), and the controller's any suspension but the operator's
+// at its child's next phase start (workflow's reviveArchitect); a notice for an ended claim waits
+// while a start that brings it work is queued (internal/daemon's architectComing). A suspended
+// claim has not ended: a resume starts its agent again — the operator's resume or deliver whoever
+// suspended it (`legion claims resume`), and the controller's any suspension but the operator's
 // (supervise.Claim.HeldAgainst) — and so does the workflow's
 // next start of its role for a claim the workflow suspended, which for a child's own architect is
 // the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,

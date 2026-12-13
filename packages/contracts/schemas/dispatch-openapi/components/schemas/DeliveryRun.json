@@ -1,0 +1,87 @@
+{
+  "properties": {
+    "completed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "conclusion": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "failed_jobs": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryRunJob"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "head_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "production": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DeliveryRunProduction"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "prs": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryShippedPRView"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "root_failing_job": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DeliveryRunJob"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "url",
+    "head_sha",
+    "head_at",
+    "started_at",
+    "completed_at",
+    "conclusion",
+    "production",
+    "failed_jobs",
+    "root_failing_job",
+    "prs"
+  ],
+  "type": "object"
+}

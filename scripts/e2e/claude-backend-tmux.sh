@@ -101,6 +101,9 @@
 # LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
 # installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
 # of .omp-pin (resolve_omp).
+# The NATS container publishes its port, and the `go run` of nats-server binds, on a loopback
+# address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
+# Linux).
 # Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
 # that role's own environment, which every process the run starts would inherit: its Oh My Pi
 # session and profile, among them the deployment's live session store and the role's own agent
@@ -112,6 +115,10 @@
 # smoke repository; the daemon, its panes, the listener and Dispatch run on the PATH from before
 # (route_proof_human_gh).
 set -Eeuo pipefail
+# The run's shell is a child subreaper, so every process the run starts stays below it
+# (lib/subreaper.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
 
 # drop_role_environment takes a Legion role's own environment out of this shell before anything else
 # runs, when LEGION_ROLE says the script runs inside a role's process, as in an issue pod: every
@@ -176,15 +183,9 @@ state="$work/state"
 omp_home="$work/omp-home"
 profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo="sjawhar/legion-smoke"
-# The model the Claude Code implementer runs, set in its claim directory's settings.json.
 claude_model=claude-sonnet-5
 pg_container="legion-e2ecc-pg-$$"
 nats_container="legion-e2ecc-nats-$$"
-# What start_postgres and start_nats started, whichever of their two ways ran: pg_url is the
-# Postgres server's URL with no database, the one place both DSNs the run writes are built from
-# (write_legion_config, start_dispatch); testpg_dir is legion-testpg's data directory and nats_pid
-# the `go run` of nats-server, each set only when this run started it; rig_postgres and rig_nats
-# say in the rig's note which ran.
 pg_url=
 testpg_dir=
 nats_pid=
@@ -241,6 +242,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/claude-transcript.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 # Nothing the run starts inherits the operator's production Dispatch bearer.
 unset DISPATCH_TOKEN
 
@@ -256,10 +259,6 @@ collect_transcripts() {
   done
 }
 
-# remove_run_branch closes any pull request of the run's project on the smoke repository and deletes
-# the issue's branch, which the implementer pushed: the pull request the implementer opens for its
-# completion is closed here, so neither outlives the run. It makes no gh call before the proof human
-# is established.
 remove_run_branch() {
   [ -n "$proof_human" ] && [ -n "$issue" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
@@ -272,10 +271,10 @@ remove_run_branch() {
 }
 
 cleanup() {
-  local status=$? p
+  local status=$? p swept=0
   set +e
-  # Teardown is best effort: a failing command here is a warning about the teardown, never a check's
-  # FAIL line, and the run's exit status stays the one the checks set.
+  # Teardown is best effort except for the process sweep: other failing commands warn without
+  # changing the checks' status, while an unread sweep makes a passed run fail.
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   # First, before anything slower (stopping panes, docker, the gh calls in remove_run_branch) can
   # hang or be ended by a second signal: the key copies and their header files, and the key-file
@@ -298,7 +297,13 @@ cleanup() {
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
-  stop_marked_processes "$work" || true
+  # The sweep's 2 (a walk that could not read the machine, or a process of the run it could not
+  # check, left running) is no clean teardown: the run exits non-zero at the end of this trap.
+  stop_marked_processes "$work" || {
+    swept=$?
+    echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
+  }
+  release_nats_host
   collect_transcripts
   remove_run_branch
   rm -rf "$work/model-gateway-cache" || true
@@ -313,6 +318,11 @@ cleanup() {
   # The review App's private key must be gone, whatever else the teardown did: the lib's own check
   # of the directory the removals above were to take (lib/github-apps.sh, app_key_left).
   app_key_left "$work/app-key" || exit 1
+  # A run that passed and whose sweep failed ends on a FAIL line naming the sweep, not on its PASS.
+  if [ "$swept" != 0 ]; then
+    [ -z "${ok:-}" ] || echo "claude backend e2e: FAIL (check process-sweep)" >&2
+    exit "$((status == 0 ? 1 : status))"
+  fi
   return 0
 }
 trap cleanup EXIT
@@ -329,9 +339,13 @@ trap 'exit 143' TERM
 # pg_url, from which write_legion_config and start_dispatch build their DSNs.
 start_postgres() {
   if command -v docker >/dev/null; then
+    # The password reaches the container through a file of the run's own that only its user reads
+    # (--env-file), not through docker's arguments, which every user of the machine can read until
+    # the container starts.
+    (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
     docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
-      -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/postgres-password")" -e POSTGRES_DB=dispatch \
-      -p "127.0.0.1::5432" mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 >/dev/null
+      --env-file "$work/postgres.env" \
+      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c pg_textsearch.compress_segments=off >/dev/null
     port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
     until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
@@ -361,10 +375,11 @@ start_postgres() {
 
 start_nats() {
   local nats_version
+  claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
   if command -v docker >/dev/null; then
     # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
-    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "127.0.0.1::4222" "$nats_image" -js >/dev/null
+    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
     port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
     until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
@@ -381,15 +396,13 @@ start_nats() {
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
   mkdir -p "$work/nats-store" "$work/go-tmp"
-  GOTMPDIR="$work/go-tmp" start_process nats go run "github.com/nats-io/nats-server/v2@$nats_version" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
+  GOTMPDIR="$work/go-tmp" start_process nats go run "github.com/nats-io/nats-server/v2@$nats_version" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
   await_start nats "$nats_pid" 300 "NATS (go run of nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
   port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
     fail "the nats-server logged no client port; see $evidence/logs/nats.log"
   rig_nats="go run of nats-server $nats_version"
 }
 
-# stop_rig_services is the teardown's stop of what start_postgres and start_nats started, best
-# effort as the rest of cleanup is.
 stop_rig_services() {
   if command -v docker >/dev/null; then
     docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
@@ -577,7 +590,7 @@ start_listener() {
   local token
   token=$(cat "$work/envoy-token")
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="legion-e2ecc-$$" NATS_URLS="nats://127.0.0.1:$port_nats" \
+    ENVOY_MACHINE_ID="legion-e2ecc-$$" NATS_URLS="nats://$nats_host:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
@@ -596,7 +609,7 @@ start_dispatch() {
   DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
     DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://127.0.0.1:$port_nats" \
+    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
     ENVOY_URL="http://127.0.0.1:$port_listener" \
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
@@ -628,7 +641,7 @@ omp_invocation: mise x $pin -- omp
 envoy_url: http://127.0.0.1:$port_listener
 envoy_token_file: $work/envoy-token
 nats_urls:
-  - nats://127.0.0.1:$port_nats
+  - nats://$nats_host:$port_nats
 dispatch_url: http://127.0.0.1:$port_dispatch
 dispatch_token_file: $work/dispatch-token
 # The project's repository is no key of legion.yaml: the PUT below sets $repo as the project's
@@ -797,7 +810,7 @@ endpoint_mismatch() {
       DISPATCH_URL) want="http://127.0.0.1:$port_dispatch" ;;
       DISPATCH_TOKEN_FILE) want="$state/secrets/dispatch-token" ;;
       ENVOY_URL) want="http://127.0.0.1:$port_listener" ;;
-      ENVOY_NATS_URL) want="nats://127.0.0.1:$port_nats" ;;
+      ENVOY_NATS_URL) want="nats://$nats_host:$port_nats" ;;
     esac
     if [ -z "${env[$name]+set}" ] || [ "${env[$name]}" != "$want" ]; then
       printf '%s=%s, want %s\n' "$name" "${env[$name]-<unset>}" "$want"
@@ -1035,7 +1048,7 @@ implementer_start_read() {
     "$evidence/logs/daemon.log"
 }
 # write_step_models_agents DIR writes DIR/agents.json, the agents file step-models-check.sh reads
-# (its README section, and stepModelsAgent in
+# (scripts/e2e/docs/step-models-check.md, and stepModelsAgent in
 # packages/daemon/internal/daemon/step_models_live_test.go): a JSON object keyed by claim token,
 # each {"harness", "transcript", "setModel"}, for every claim `legion claims list` records with a
 # session file. Each transcript is copied into DIR as transcript-<token>.jsonl, which the file names
@@ -1077,7 +1090,7 @@ write_step_models_agents() {
 }
 
 # read_step_models DIR reads the issue's step records as an operator does by hand
-# (scripts/e2e/step-models-check.sh, its README section), with DIR/agents.json and the daemon's
+# (scripts/e2e/step-models-check.sh, scripts/e2e/docs/step-models-check.md), with DIR/agents.json and the daemon's
 # log, twice: as it is, into $evidence/step-models-check.txt, and with --lower-one, its negative
 # control, into $evidence/step-models-check-lower-one.txt. Its Dispatch is the run's own, in the
 # shape the Go live proofs run the comparator in (handoff_records_live_test.go's cliShell and
@@ -1257,13 +1270,13 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
-note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on 127.0.0.1:$port_nats"
+note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
 dispatch_identity_start
 start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
-(cd "$root" && bun install --frozen-lockfile >/dev/null)
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
@@ -1356,7 +1369,8 @@ pass
 # The endless phase reminder on the Claude Code backend (INFRA-220). The implementer holds its phase
 # and has not completed it, so a turn of its that ends settles the pane's `Stop` hook: the `legion`
 # MCP server answers `{"decision":"block","reason":<the reminder>}` (legion_phase_hook, whose hook
-# entries are legion/hooks/hooks.json in the run's own build of the plugin, $work/claude-envoy), and
+# entries are legion/roles/implementer/legion/hooks/hooks.json in the run's own build of the plugin,
+# $work/claude-envoy), and
 # Claude Code carries that reason into the session as `Stop hook feedback` and one more turn of the
 # same session. The instruction is
 # what makes the turn settle that way: it arrives as a delivery, which puts the run of reminders back
@@ -1429,8 +1443,6 @@ note "the implementer started a background Bash job and a background subagent an
 # which only an agent_start the bridge sent for a turn the daemon never prompted can make.
 until_true 600 "a turn the daemon handed no task, which the first background result started" unprompted_turn
 note "the daemon has the implementer working on no delivery of its own: the turn a background result started, reported by the bridge as agent_start…agent_end"
-# Each result is read in the turn it starts: the reply naming it is written after the turn that
-# started the work ended, so neither line can be the first turn's own prose.
 until_true 900 "the bash job's result to reach the implementer in a turn of its own" \
   resumed_reply_names "$turn_ended_offset" "BASH-RESULT $bash_marker"
 until_true 900 "the subagent's result to reach the implementer in a turn of its own" \
@@ -1531,9 +1543,6 @@ until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
 note "$(wc -l <"$evidence/pane-endpoints-checked.txt") launched panes endpoint-checked before registration"
 pass
 
-# The run's own reading of its Claude Code step's record, before the teardown: the agents file from
-# the run's claims, transcripts and settings (write_step_models_agents), then step-models-check.sh
-# and its negative control against the run's own Dispatch (read_step_models).
 begin step-models-c-real
 timeout_hook=
 write_step_models_agents "$evidence/step-models"

@@ -7,11 +7,10 @@ import { api } from "../../api/client";
 import type { HandoffBodies } from "../../api/types";
 import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-body-loader";
 
-// The bodies' loader of the issue's history (the plan's D13): told which handoff entries are in
-// the band (within one screen of Details' view), that the reader scrolled, that an answer was
-// drawn, that the history landed and that a Retry was pressed, it asks for the bodies by
-// `GET /api/v1/issues/{key}/handoffs/bodies`, one request out at a time. Table B is its whole
-// behaviour, one row each, on a clock the row moves.
+// The history tells the loader its observer band, scrolls, drawn answers, landing and Retry.
+// Table B covers the original behavior. Q/O/W/R rows cover queued/out/waiting/requeued ids
+// across those events; some cells reuse the B rows. Each row moves its own fake clock.
+// Layout eligibility filters re-requests without changing the observer's band.
 
 const KEY = "ACME-1";
 
@@ -42,7 +41,12 @@ interface Loading {
   readonly held: (id: string) => boolean;
 }
 
-async function withLoader(body: (loading: Loading) => Promise<void>): Promise<void> {
+/** Runs `body` on the fake clock with a loader of `KEY`; `eligibleLeft`, where given, filters
+ *  previously waiting ids by current layout without changing band membership or sending reads. */
+async function withLoader(
+  body: (loading: Loading) => Promise<void>,
+  eligibleLeft?: (ids: readonly string[]) => readonly string[]
+): Promise<void> {
   const asked: Asked[] = [];
   const read = spyOn(api, "getHandoffBodies").mockImplementation((key, ids) => {
     const { promise, reject, resolve } = Promise.withResolvers<HandoffBodies>();
@@ -66,7 +70,7 @@ async function withLoader(body: (loading: Loading) => Promise<void>): Promise<vo
     return promise;
   });
   const client = new QueryClient();
-  const loader = new HandoffBodyLoader(KEY, client);
+  const loader = new HandoffBodyLoader(KEY, client, eligibleLeft);
   await onFakeClock(async () => {
     try {
       await body({
@@ -367,5 +371,661 @@ describe("the loader asks as its table says", () => {
       loader.band(["h1", "h2"]);
       expect(idsOf(1)).toEqual(["h1", "h2"]);
     });
+  });
+
+  // A commit can push entries out of one screen of the view, and the 2 s wait can end before the
+  // browser's observer reports it. A pure layout filter excludes those ids from this request,
+  // while leaving the observer's band and the excluded ids' waiting work intact.
+  test("a commit pushes 2 left ids' entries out of the band before the observer reports it: layout is checked as the wait ends, and only the eligible left id is sent", async () => {
+    let checked = 0;
+    await withLoader(
+      async ({ asked, idsOf, loader }) => {
+        loader.band(handoffIds(6));
+        loader.landed();
+        await asked[0]?.answer(["h4", "h5", "h6"]);
+        loader.drawn();
+        await tick(1_900);
+        expect(checked, "layout was checked before the wait ended").toBe(0);
+        expect(asked, "the ids left were asked for sooner than 2 s").toHaveLength(1);
+        await tick(200);
+        expect(
+          idsOf(1),
+          "an id whose entry the commit pushed out of the band was asked for"
+        ).toEqual(["h4"]);
+        expect(checked, "layout was not checked as the wait ended").toBe(1);
+      },
+      (ids) => {
+        checked += 1;
+        return ids.filter((id) => id === "h4");
+      }
+    );
+    // Without a layout filter, the same answer and wait request every left id, h5 and h6 included.
+    await withLoader(async ({ asked, idsOf, loader }) => {
+      loader.band(handoffIds(6));
+      loader.landed();
+      await asked[0]?.answer(["h4", "h5", "h6"]);
+      loader.drawn();
+      await tick(2_100);
+      expect(idsOf(1)).toEqual(["h4", "h5", "h6"]);
+    });
+  });
+
+  test("layout-disqualified left ids stay waiting and are requested after layout returns without another band report", async () => {
+    let near = false;
+    await withLoader(
+      async ({ asked, held, idsOf, loader }) => {
+        loader.band(["h1", "h2"]);
+        loader.landed();
+        await asked[0]?.answer(["h2"]);
+        loader.drawn();
+        await tick(2_100);
+        expect(asked, "a layout-disqualified id was requested as the wait ended").toHaveLength(1);
+        loader.scrolled();
+        expect(asked, "a layout-disqualified id was requested at a scroll").toHaveLength(1);
+
+        near = true;
+        loader.scrolled();
+        expect(idsOf(1), "layout exclusion lost the waiting id").toEqual(["h2"]);
+        expect(asked).toHaveLength(2);
+        await asked[1]?.answer();
+        expect(held("h1") && held("h2")).toBe(true);
+      },
+      (ids) => (near ? ids : [])
+    );
+  });
+
+  test("left ids are checked when their request can send, not while another request is out", async () => {
+    let near = true;
+    await withLoader(
+      async ({ asked, idsOf, loader }) => {
+        loader.band(["h1", "h2"]);
+        loader.landed();
+        await asked[0]?.answer(["h2"]);
+        loader.band(["h1", "h2", "h3"]);
+        expect(idsOf(1)).toEqual(["h3"]);
+        loader.scrolled();
+        expect(asked, "waiting work sent while another request was out").toHaveLength(2);
+
+        near = false;
+        await asked[1]?.answer();
+        expect(asked, "the request used layout from the earlier scroll").toHaveLength(2);
+        near = true;
+        loader.scrolled();
+        expect(idsOf(2)).toEqual(["h2"]);
+        expect(asked).toHaveLength(3);
+      },
+      (ids) => (near ? ids : [])
+    );
+  });
+
+  test("a failed id retried then left stays reading when requeued while another request is out", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      await asked[0]?.fail();
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+      loader.retry("h1");
+      expect(idsOf(1)).toEqual(["h1"]);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      await asked[1]?.answer(["h1"]);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+
+      loader.band(["h1", "h2"]);
+      expect(idsOf(2)).toEqual(["h2"]);
+      loader.scrolled();
+      expect(asked, "the requeued retry sent while another request was out").toHaveLength(3);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      loader.retry("h1");
+      expect(asked, "Retry sent a duplicate of the requeued retry").toHaveLength(3);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      await asked[2]?.answer();
+      expect(idsOf(3)).toEqual(["h1"]);
+      expect(asked).toHaveLength(4);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      await asked[3]?.answer();
+      expect(held("h1")).toBe(true);
+      expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+    });
+  });
+
+  test("a layout-disqualified retried id returns to idle and stays waiting for a later eligible scroll", async () => {
+    let near = false;
+    await withLoader(
+      async ({ asked, idsOf, loader }) => {
+        loader.band(["h1"]);
+        loader.landed();
+        await asked[0]?.fail();
+        loader.retry("h1");
+        await asked[1]?.answer(["h1"]);
+        loader.scrolled();
+        expect(asked, "layout-disqualified retry work was requested").toHaveLength(2);
+        expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+
+        near = true;
+        loader.scrolled();
+        expect(idsOf(2)).toEqual(["h1"]);
+        expect(asked).toHaveLength(3);
+        expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+        await asked[2]?.answer();
+        expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+      },
+      (ids) => (near ? ids : [])
+    );
+  });
+
+  test("Q.band: observer removes a queued non-first id before it can send, and re-entry requests it once", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      loader.band(["h1", "h2", "h3"]);
+      loader.band(["h1", "h2"]);
+      expect(asked).toHaveLength(1);
+      await asked[0]?.answer();
+      expect(idsOf(1), "a queued id removed from the band was still requested").toEqual(["h2"]);
+      expect(asked).toHaveLength(2);
+      await asked[1]?.answer();
+      expect(held("h1") && held("h2")).toBe(true);
+      expect(held("h3")).toBe(false);
+
+      loader.band(["h1", "h2", "h3"]);
+      expect(idsOf(2), "a re-entered id was not requested once").toEqual(["h3"]);
+      expect(asked).toHaveLength(3);
+      await asked[2]?.answer();
+      expect(held("h3")).toBe(true);
+      expect(asked).toHaveLength(3);
+    });
+  });
+
+  test("Q.drawn: drawn-answer timer does not bypass an outstanding request while ids are queued", async () => {
+    await withLoader(async ({ asked, idsOf, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      await asked[0]?.answer(["h2"]);
+      loader.band(["h1", "h2", "h3"]);
+      expect(idsOf(1)).toEqual(["h3"]);
+      loader.band(["h1", "h2", "h3", "h4"]);
+      loader.drawn();
+      await tick(2_100);
+      expect(asked, "drawn-answer timer bypassed an outstanding request").toHaveLength(2);
+      await asked[1]?.answer();
+      expect(idsOf(2)).toEqual(["h2", "h4"]);
+      expect(asked).toHaveLength(3);
+    });
+  });
+
+  test("Q.landed: queued ids wait for the landing, the named address leads, and repeated landing starts no second read", async () => {
+    await withLoader(async ({ asked, idsOf, loader }) => {
+      loader.band(["h1", "h2", "h3"]);
+      loader.scrolled();
+      await tick(3_000);
+      expect(asked, "queued ids were sent before the history landed").toHaveLength(0);
+      loader.landed("h3");
+      expect(idsOf(0)).toEqual(["h3", "h1", "h2"]);
+      loader.band(["h1", "h2", "h3", "h4", "h5"]);
+      loader.landed("h5");
+      loader.landed();
+      expect(asked, "repeated landing started a second read").toHaveLength(1);
+      await asked[0]?.answer();
+      expect(idsOf(1), "repeated landing moved a queued id").toEqual(["h4", "h5"]);
+      expect(asked).toHaveLength(2);
+    });
+  });
+
+  test("Q.retry: repeated Retry on already queued failed work does not duplicate requests", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.band(["h1", "h2", "h3"]);
+      expect(idsOf(1)).toEqual(["h3"]);
+      loader.retry("h1");
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      expect(loader.state("h2")).toEqual({ failures: 1, reading: true });
+      loader.retry("h1");
+      loader.retry("h2");
+      expect(asked, "repeated Retry on queued work started a second request").toHaveLength(2);
+      await asked[1]?.answer();
+      expect(idsOf(2)).toEqual(["h1", "h2"]);
+      expect(asked).toHaveLength(3);
+      await asked[2]?.answer();
+      expect(held("h1") && held("h2") && held("h3")).toBe(true);
+      expect(asked).toHaveLength(3);
+    });
+  });
+
+  test("Q.answered: blocking answer sends queued ids in drawn order within MAX_IDS", async () => {
+    await withLoader(async ({ asked, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      const queued = handoffIds(23, 2);
+      loader.band(["h1", ...queued]);
+      expect(asked).toHaveLength(1);
+      await asked[0]?.answer();
+      expect(idsOf(1)).toEqual(handoffIds(HANDOFF_BODIES_MAX_IDS, 2));
+      expect(asked).toHaveLength(2);
+      await asked[1]?.answer();
+      expect(asked, "overflow past MAX_IDS sent before scroll or drawn wait").toHaveLength(2);
+      loader.scrolled();
+      expect(idsOf(2)).toEqual(["h22", "h23", "h24"]);
+    });
+  });
+
+  test("Q.refused: blocking refusal still progresses queued ids once without failing them", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      loader.band(["h1", "h2", "h3"]);
+      await asked[0]?.fail();
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+      expect(idsOf(1)).toEqual(["h2", "h3"]);
+      expect(loader.state("h2")).toEqual({ failures: 0, reading: true });
+      expect(loader.state("h3")).toEqual({ failures: 0, reading: true });
+      await asked[1]?.answer();
+      expect(held("h2") && held("h3")).toBe(true);
+      expect(held("h1")).toBe(false);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+      expect(asked).toHaveLength(2);
+    });
+  });
+
+  test("Q.close: closing while ids are queued prevents sending them while caching the in-flight answer", async () => {
+    await withLoader(async ({ asked, held, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      loader.band(["h1", "h2", "h3"]);
+      loader.close();
+      await asked[0]?.answer();
+      expect(held("h1")).toBe(true);
+      expect(held("h2") || held("h3")).toBe(false);
+      expect(asked, "queued ids were sent after close").toHaveLength(1);
+    });
+  });
+
+  test("Q.eligibility: newly queued ids follow the observer band and are not filtered by eligibleLeft", async () => {
+    await withLoader(
+      async ({ asked, idsOf, loader }) => {
+        loader.band(["h1"]);
+        loader.landed();
+        loader.band(["h1", "h2", "h3"]);
+        await asked[0]?.answer();
+        expect(idsOf(1)).toEqual(["h2", "h3"]);
+      },
+      () => []
+    );
+  });
+
+  test("O.band: leaving the band while a request is out neither repeats nor cancels it and its answer is kept", async () => {
+    await withLoader(async ({ asked, held, loader }) => {
+      loader.band(["h1", "h2", "h3"]);
+      loader.landed();
+      loader.band(["h1"]);
+      expect(asked).toHaveLength(1);
+      expect(loader.state("h2")).toEqual({ failures: 0, reading: true });
+      loader.band(["h1", "h2"]);
+      expect(asked, "a request out was repeated when its entry came back").toHaveLength(1);
+      await asked[0]?.answer(["h3"]);
+      expect(held("h1") && held("h2"), "a body of a departed entry was not kept").toBe(true);
+      expect(held("h3")).toBe(false);
+      expect(loader.state("h3")).toEqual({ failures: 0, reading: false });
+      loader.scrolled();
+      loader.drawn();
+      await tick(2_100);
+      expect(asked, "a left id whose entry left the band was asked for").toHaveLength(1);
+    });
+  });
+
+  test("O.drawn: drawn-answer timer does not start a parallel read while a request is unresolved", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      await asked[0]?.answer(["h2"]);
+      loader.band(["h1", "h2", "h3"]);
+      expect(idsOf(1)).toEqual(["h3"]);
+      loader.drawn();
+      await tick(2_100);
+      expect(asked, "drawn-answer timer started a parallel read while h3 was out").toHaveLength(2);
+      await asked[1]?.answer();
+      expect(held("h3")).toBe(true);
+      expect(idsOf(2)).toEqual(["h2"]);
+      expect(asked).toHaveLength(3);
+    });
+  });
+
+  test("O.landed: repeated landing while a request is out neither reorders nor repeats it", async () => {
+    await withLoader(async ({ asked, held, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      loader.landed("h2");
+      loader.landed("h3");
+      expect(asked).toHaveLength(1);
+      await asked[0]?.answer();
+      expect(held("h1") && held("h2")).toBe(true);
+      expect(held("h3")).toBe(false);
+      expect(asked, "repeated landing while out queued another request").toHaveLength(1);
+    });
+  });
+
+  test("O.retry: repeated Retry during the active request queues no follow-up after it answers", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.retry("h1");
+      expect(idsOf(1)).toEqual(["h1"]);
+      loader.retry("h1");
+      loader.retry("h1");
+      expect(asked).toHaveLength(2);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      await asked[1]?.answer();
+      expect(held("h1")).toBe(true);
+      expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+      expect(asked, "repeated Retry while out queued a follow-up request").toHaveLength(2);
+    });
+  });
+
+  test("O.eligibility: layout changes while a request is out neither start another read nor discard its cached body", async () => {
+    let near = true;
+    await withLoader(
+      async ({ asked, held, idsOf, loader }) => {
+        loader.band(["h1", "h2"]);
+        loader.landed();
+        await asked[0]?.answer(["h2"]);
+        loader.band(["h1", "h2", "h3"]);
+        expect(idsOf(1)).toEqual(["h3"]);
+        near = false;
+        loader.scrolled();
+        expect(asked).toHaveLength(2);
+        await asked[1]?.answer();
+        expect(held("h3"), "layout change while out discarded the response").toBe(true);
+        expect(asked, "layout-ineligible left id sent after h3 answered").toHaveLength(2);
+      },
+      (ids) => (near ? ids : [])
+    );
+  });
+
+  test("W.landed: repeated landing does not flush waiting left ids", async () => {
+    await withLoader(async ({ asked, idsOf, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      await asked[0]?.answer(["h2"]);
+      loader.landed();
+      loader.landed("h2");
+      expect(asked, "repeated landing flushed a waiting left id").toHaveLength(1);
+      loader.scrolled();
+      expect(idsOf(1)).toEqual(["h2"]);
+      expect(asked).toHaveLength(2);
+    });
+  });
+
+  test("W.retry: Retry on a failed group does not drop waiting left work or duplicate requests", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1", "h2", "h3"]);
+      loader.landed();
+      await asked[0]?.answer(["h3"], ["h1"]);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+      expect(held("h2")).toBe(true);
+      loader.retry("h1");
+      expect(idsOf(1)).toEqual(["h1"]);
+      expect(asked).toHaveLength(2);
+      await asked[1]?.answer();
+      expect(held("h1")).toBe(true);
+      expect(asked, "Retry flushed or duplicated waiting work").toHaveLength(2);
+      loader.scrolled();
+      expect(idsOf(2), "Retry lost the waiting left id").toEqual(["h3"]);
+      expect(asked).toHaveLength(3);
+    });
+  });
+
+  test("W.answered: another answer does not bypass the scroll or drawn wait for an already-left id", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      await asked[0]?.answer(["h2"]);
+      loader.band(["h1", "h2", "h3"]);
+      expect(idsOf(1)).toEqual(["h3"]);
+      await asked[1]?.answer();
+      expect(held("h3")).toBe(true);
+      await tick(3_000);
+      expect(asked, "another answer bypassed the scroll/drawn wait for h2").toHaveLength(2);
+      loader.drawn();
+      await tick(1_900);
+      expect(asked).toHaveLength(2);
+      await tick(200);
+      expect(idsOf(2)).toEqual(["h2"]);
+    });
+  });
+
+  test("W.refused: another refusal fails only its own ids and leaves waiting ids unfailed", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      await asked[0]?.answer(["h2"]);
+      loader.band(["h1", "h2", "h3"]);
+      expect(idsOf(1)).toEqual(["h3"]);
+      await asked[1]?.fail();
+      expect(loader.state("h3")).toEqual({ failures: 1, reading: false });
+      expect(loader.state("h2")).toEqual({ failures: 0, reading: false });
+      expect(asked).toHaveLength(2);
+      loader.scrolled();
+      expect(idsOf(2)).toEqual(["h2"]);
+      await asked[2]?.answer();
+      expect(held("h2")).toBe(true);
+      expect(loader.state("h3")).toEqual({ failures: 1, reading: false });
+    });
+  });
+
+  test("R.band: band exit drops requeued non-first work and its reading state with no request after blocking answer", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.retry("h1");
+      await asked[1]?.answer(["h1"]);
+      loader.band(["h1", "h2"]);
+      expect(idsOf(2)).toEqual(["h2"]);
+      loader.scrolled();
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+
+      loader.band(["h2"]);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+      await asked[2]?.answer();
+      expect(held("h2")).toBe(true);
+      expect(held("h1")).toBe(false);
+      expect(asked, "requeued id removed from band was still requested").toHaveLength(3);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+    });
+  });
+
+  test("R.scroll: additional scrolls while requeued neither duplicate work nor bypass the active request", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.retry("h1");
+      await asked[1]?.answer(["h1"]);
+      loader.band(["h1", "h2"]);
+      expect(idsOf(2)).toEqual(["h2"]);
+      loader.scrolled();
+      loader.scrolled();
+      loader.scrolled();
+      expect(asked, "additional scrolls sent while blocking request was out").toHaveLength(3);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      await asked[2]?.answer();
+      expect(idsOf(3)).toEqual(["h1"]);
+      expect(asked).toHaveLength(4);
+      await asked[3]?.answer();
+      expect(held("h1")).toBe(true);
+      expect(asked).toHaveLength(4);
+    });
+  });
+
+  test("R.drawn: drawn-answer timer firing while blocked preserves reading and the single-request limit", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.retry("h1");
+      await asked[1]?.answer(["h1"]);
+      loader.drawn();
+      loader.band(["h1", "h2"]);
+      expect(idsOf(2)).toEqual(["h2"]);
+      await tick(2_100);
+      expect(asked, "timer while blocked sent a second concurrent request").toHaveLength(3);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      await asked[2]?.answer();
+      expect(idsOf(3)).toEqual(["h1"]);
+      expect(asked).toHaveLength(4);
+      await asked[3]?.answer();
+      expect(held("h1")).toBe(true);
+      expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+    });
+  });
+
+  test("R.landed: repeated landing while requeued is inert and preserves drawn order on send", async () => {
+    await withLoader(async ({ asked, idsOf, loader }) => {
+      loader.band(["h1", "h2", "h3"]);
+      loader.landed();
+      await asked[0]?.answer(["h2", "h3"]);
+      loader.band(["h1", "h2", "h3", "h4"]);
+      expect(idsOf(1)).toEqual(["h4"]);
+      loader.scrolled();
+      loader.landed("h3");
+      expect(asked).toHaveLength(2);
+      await asked[1]?.answer();
+      expect(idsOf(2), "repeated landing reordered requeued ids").toEqual(["h2", "h3"]);
+      expect(asked).toHaveLength(3);
+    });
+  });
+
+  test("R.retry: repeated explicit Retry while requeued cannot enqueue or send the failed id twice", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1", "h2"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.band(["h1"]);
+      loader.retry("h1");
+      await asked[1]?.answer(["h1"]);
+      loader.band(["h1", "h2", "h3"]);
+      expect(idsOf(2)).toEqual(["h3"]);
+      loader.scrolled();
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      expect(loader.state("h2")).toEqual({ failures: 1, reading: false });
+      loader.retry("h1");
+      loader.retry("h2");
+      loader.retry("h2");
+      expect(asked).toHaveLength(3);
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      expect(loader.state("h2")).toEqual({ failures: 1, reading: true });
+      await asked[2]?.answer();
+      expect(idsOf(3)).toEqual(["h2", "h1"]);
+      expect(asked).toHaveLength(4);
+      await asked[3]?.answer();
+      expect(held("h1") && held("h2") && held("h3")).toBe(true);
+      expect(asked).toHaveLength(4);
+    });
+  });
+
+  test("R.answered: blocking answer sends only currently eligible requeued ids while failed ones stay reading", async () => {
+    await withLoader(
+      async ({ asked, held, idsOf, loader }) => {
+        loader.band(["h1", "h2"]);
+        loader.landed();
+        await asked[0]?.fail();
+        loader.retry("h1");
+        await asked[1]?.answer(["h1", "h2"]);
+        loader.band(["h1", "h2", "h3"]);
+        expect(idsOf(2)).toEqual(["h3"]);
+        loader.scrolled();
+        expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+        expect(loader.state("h2")).toEqual({ failures: 1, reading: true });
+        await asked[2]?.answer();
+        expect(idsOf(3)).toEqual(["h1"]);
+        expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+        expect(loader.state("h2")).toEqual({ failures: 1, reading: false });
+        await asked[3]?.answer();
+        expect(held("h1") && held("h3")).toBe(true);
+        expect(held("h2")).toBe(false);
+        expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+      },
+      (ids) => ids.filter((id) => id === "h1")
+    );
+  });
+
+  test("R.refused: blocking refusal still permits the eligible requeued retry without incrementing its failures", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.retry("h1");
+      await asked[1]?.answer(["h1"]);
+      loader.band(["h1", "h2"]);
+      expect(idsOf(2)).toEqual(["h2"]);
+      loader.scrolled();
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      await asked[2]?.fail();
+      expect(loader.state("h2")).toEqual({ failures: 1, reading: false });
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      expect(idsOf(3)).toEqual(["h1"]);
+      expect(asked).toHaveLength(4);
+      await asked[3]?.answer();
+      expect(held("h1")).toBe(true);
+      expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+      expect(loader.state("h2")).toEqual({ failures: 1, reading: false });
+    });
+  });
+
+  test("R.close: closing while requeued prevents later send while caching the blocking answer", async () => {
+    await withLoader(async ({ asked, held, idsOf, loader }) => {
+      loader.band(["h1"]);
+      loader.landed();
+      await asked[0]?.fail();
+      loader.retry("h1");
+      await asked[1]?.answer(["h1"]);
+      loader.band(["h1", "h2"]);
+      expect(idsOf(2)).toEqual(["h2"]);
+      loader.scrolled();
+      expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+      loader.close();
+      await asked[2]?.answer();
+      expect(held("h2")).toBe(true);
+      expect(held("h1")).toBe(false);
+      expect(asked, "requeued id was sent after close").toHaveLength(3);
+      loader.scrolled();
+      loader.drawn();
+      await tick(3_000);
+      loader.retry("h1");
+      expect(asked).toHaveLength(3);
+    });
+  });
+
+  test("R.eligibility: send-time rejection of a blocked requeued retry drops reading until a later eligible scroll", async () => {
+    let near = false;
+    await withLoader(
+      async ({ asked, held, idsOf, loader }) => {
+        loader.band(["h1"]);
+        loader.landed();
+        await asked[0]?.fail();
+        loader.retry("h1");
+        await asked[1]?.answer(["h1"]);
+        loader.band(["h1", "h2"]);
+        expect(idsOf(2)).toEqual(["h2"]);
+        loader.scrolled();
+        expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+        await asked[2]?.answer();
+        expect(held("h2")).toBe(true);
+        expect(asked, "ineligible requeued retry sent on blocking answer").toHaveLength(3);
+        expect(loader.state("h1")).toEqual({ failures: 1, reading: false });
+
+        near = true;
+        loader.scrolled();
+        expect(idsOf(3)).toEqual(["h1"]);
+        expect(asked).toHaveLength(4);
+        expect(loader.state("h1")).toEqual({ failures: 1, reading: true });
+        await asked[3]?.answer();
+        expect(held("h1")).toBe(true);
+        expect(loader.state("h1")).toEqual({ failures: 0, reading: false });
+      },
+      (ids) => (near ? ids : [])
+    );
   });
 });
