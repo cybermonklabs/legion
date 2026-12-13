@@ -38,7 +38,7 @@ jobs:
             flags=(--config=ci)
             [ "$config" = default ] || flags+=(--config=pulumilive)
             bazel cquery "${flags[@]}" --output=label 'deps(//packages/envoy/infra/host:host_test)' > "$out/host-$config.cquery" 2> "$out/host-$config.cquery.stderr"
-            grep -E 'heldport-image\.|smoke-image\.|_image_archive|heldport_image |smoke_image ' "$out/host-$config.cquery" > "$out/host-$config.edges" || true
+            grep -E 'heldport-image\.|smoke-image\.|_image_archive|:heldport_image |:smoke_image ' "$out/host-$config.cquery" > "$out/host-$config.edges" || true
             echo "== $config"; cat "$out/host-$config.edges"
           done
           test ! -s "$out/host-default.edges"
@@ -47,11 +47,12 @@ jobs:
           grep -q 'heldport-image.metadata.json' "$out/host-pulumilive.edges"
           grep -q 'heldport_image_archive' "$out/host-pulumilive.edges"
           grep -q 'smoke_image_archive' "$out/host-pulumilive.edges"
-          if grep -q 'heldport_image ' "$out/host-pulumilive.edges"; then exit 1; fi
+          if grep -q ':heldport_image ' "$out/host-pulumilive.edges"; then exit 1; fi
           bazel cquery --config=ci --output=label 'deps(//packages/envoy/internal/smoke:smoke_test)' 2>/dev/null \
             | grep -E 'smoke-image|smoke_image' | tee "$out/smoke-test.edges"
-          if grep -q 'smoke_image ' "$out/smoke-test.edges"; then exit 1; fi
+          if grep -q ':smoke_image ' "$out/smoke-test.edges"; then exit 1; fi
       - name: Analyse the producers with no, one and another set of build values
+        if: ${{ !cancelled() }}
         working-directory: head
         run: |
           set -euo pipefail
@@ -86,15 +87,18 @@ jobs:
           if cmp -s "$out/first.archives.keys" "$out/second.archives.keys"; then echo "::error::the archive keys did not move with the build values"; exit 1; fi
           if cmp -s "$out/empty.archives.keys" "$out/first.archives.keys"; then echo "::error::the archive keys did not move with the build values"; exit 1; fi
       - name: Run the archive tools' Go tests
+        if: ${{ !cancelled() }}
         working-directory: head
         run: |
           bazel test --config=ci //tools/oci/cmd/build-oci-archive:build-oci-archive_test \
             //tools/oci/cmd/load-oci-archive:load-oci-archive_test //packages/envoy/internal/testimage:testimage_test \
             2>&1 | tee "$RUNNER_TEMP/capture/go-tests.log"
       - name: Install the workspace
+        if: ${{ !cancelled() }}
         working-directory: head
         run: bun install --frozen-lockfile
       - name: Check image triggers against the image targets
+        if: ${{ !cancelled() }}
         working-directory: head
         run: .github/scripts/check-image-trigger-paths.sh 2>&1 | tee "$RUNNER_TEMP/capture/check-image-trigger-paths.log"
       - name: Generate the Bazel declarations
@@ -141,7 +145,7 @@ jobs:
           mkdir -p "$out"
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           bazel cquery --config=ci --config=race --output=label 'deps(//packages/envoy/infra/host:host_test)' > "$out/host-race.cquery" 2> "$out/host-race.cquery.stderr"
-          grep -E 'heldport-image\.|smoke-image\.|_image_archive|heldport_image |smoke_image ' "$out/host-race.cquery" > "$out/host-race.edges" || true
+          grep -E 'heldport-image\.|smoke-image\.|_image_archive|:heldport_image |:smoke_image ' "$out/host-race.cquery" > "$out/host-race.edges" || true
           cat "$out/host-race.edges"
           test -s "$out/host-race.cquery"
           test ! -s "$out/host-race.edges"
