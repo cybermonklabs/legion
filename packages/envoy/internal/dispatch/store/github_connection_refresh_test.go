@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store/commitfault"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -208,7 +208,7 @@ func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 // statement with its text; each case shows the fault met the write.
 func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
-	fault := commitfault.New()
+	fault := commitfaulttest.New()
 	const write = "token_generation = token_generation + 1"
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(nil)
@@ -224,7 +224,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	// mode on its write, and answers the connection it began from, its answer, its GitHub and its
 	// error. The refresh runs on a tracked context, as a request's does, so a transaction of its
 	// still open when it next asks the pool for a connection is refused.
-	refresh := func(t *testing.T, mode commitfault.Mode) (GitHubConnection, GitHubConnection, *heldProvider, error) {
+	refresh := func(t *testing.T, mode commitfaulttest.Mode) (GitHubConnection, GitHubConnection, *heldProvider, error) {
 		t.Helper()
 		refreshing, c := expiredConnection(t, database)
 		provider := &heldProvider{answer: rotatedPair}
@@ -257,7 +257,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	}
 
 	t.Run("lost answer", func(t *testing.T) {
-		c, next, provider, err := refresh(t, commitfault.LostAnswer)
+		c, next, provider, err := refresh(t, commitfaulttest.LostAnswer)
 		if !committed.Load() {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
@@ -274,7 +274,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	})
 
 	t.Run("unsent", func(t *testing.T) {
-		c, next, provider, err := refresh(t, commitfault.Unsent)
+		c, next, provider, err := refresh(t, commitfaulttest.Unsent)
 		held, _, claimed := stored(t)
 		if held.State != GitHubReconnectRequired || held.TokenGeneration != c.TokenGeneration || claimed {
 			t.Errorf("the database holds %+v, claim held %t; want it reconnect_required at token generation %d and no claim", held, claimed, c.TokenGeneration)
@@ -292,7 +292,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		provider := &heldProvider{answer: rotatedPair}
 		answered := make(chan error, 1)
 		ctx, call := heldCallContext(WithTransactionTracking(t.Context()))
-		fault.Arm(commitfault.Held, write)
+		fault.Arm(commitfaulttest.Held, write)
 		go func() {
 			_, err := refreshing.Refresh(ctx, c, provider)
 			answered <- err
@@ -330,7 +330,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			}
 		}
 		defer func() { fault.AfterCommit = func() { committed.Store(true) } }()
-		c, next, provider, err := refresh(t, commitfault.LostAnswer)
+		c, next, provider, err := refresh(t, commitfaulttest.LostAnswer)
 		if !committed.Load() {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
@@ -369,7 +369,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			}
 		}
 		defer func() { fault.AfterCommit = func() { committed.Store(true) } }()
-		_, next, provider, err := refresh(t, commitfault.LostAnswer)
+		_, next, provider, err := refresh(t, commitfaulttest.LostAnswer)
 		if !committed.Load() {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
@@ -408,7 +408,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			}
 		}
 		defer func() { fault.AfterCommit = func() { committed.Store(true) } }()
-		c, next, provider, err := refresh(t, commitfault.LostAnswer)
+		c, next, provider, err := refresh(t, commitfaulttest.LostAnswer)
 		if !committed.Load() {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
@@ -426,7 +426,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 
 	// Last: a cut fault leaves the pool unable to reach the database.
 	t.Run("unknown", func(t *testing.T) {
-		_, next, provider, err := refresh(t, commitfault.Cut)
+		_, next, provider, err := refresh(t, commitfaulttest.Cut)
 		if !committed.Load() {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}

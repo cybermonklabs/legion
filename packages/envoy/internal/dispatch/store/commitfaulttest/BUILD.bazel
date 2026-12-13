@@ -1,8 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
-    name = "commitfault",
+    name = "commitfaulttest",
     srcs = ["commitfault.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/commitfault",
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest",
     visibility = ["//packages/envoy:__subpackages__"],
 )

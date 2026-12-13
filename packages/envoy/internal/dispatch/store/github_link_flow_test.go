@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store/commitfault"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -197,7 +197,7 @@ func TestAGitHubRelinkRevokesTheTokenItReplacesUnderTheAccountItWasSealedFor(t *
 // insert, so no row a nonlocking read could see stands before it commits.
 func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
-	fault := commitfault.New()
+	fault := commitfaulttest.New()
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(nil)
 		config.ConnConfig.Tracer = heldCallWatch{}
@@ -217,7 +217,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		}
 		return claim, githuboauth.Tokens{AccessToken: subject + "_access_not_a_secret", RefreshToken: subject + "_refresh_not_a_secret"}
 	}
-	complete := func(t *testing.T, subject string, mode commitfault.Mode, ctx context.Context) (auth.Principal, githuboauth.Tokens, error) {
+	complete := func(t *testing.T, subject string, mode commitfaulttest.Mode, ctx context.Context) (auth.Principal, githuboauth.Tokens, error) {
 		t.Helper()
 		claim, tokens := claimed(t, subject)
 		fault.Arm(mode, "")
@@ -240,7 +240,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 	}
 
 	t.Run("lost answer", func(t *testing.T) {
-		principal, tokens, err := complete(t, "lost", commitfault.LostAnswer, t.Context())
+		principal, tokens, err := complete(t, "lost", commitfaulttest.LostAnswer, t.Context())
 		if err != nil {
 			t.Fatalf("a completion whose COMMIT answer was lost after Postgres committed: %v, want nil", err)
 		}
@@ -254,7 +254,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 	})
 
 	t.Run("unsent", func(t *testing.T) {
-		principal, _, err := complete(t, "unsent", commitfault.Unsent, t.Context())
+		principal, _, err := complete(t, "unsent", commitfaulttest.Unsent, t.Context())
 		if err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
 			t.Fatalf("a completion whose COMMIT never reached Postgres: %v, want its commit error", err)
 		}
@@ -268,7 +268,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		principal := claim.Principal
 		answered := make(chan error, 1)
 		ctx, call := heldCallContext(t.Context())
-		fault.Arm(commitfault.Held, "")
+		fault.Arm(commitfaulttest.Held, "")
 		go func() { answered <- connections.CompleteLink(ctx, claim, user, tokens, nil) }()
 		held := testwait.Receive(t, "the completion's held COMMIT", fault.Held)
 		// A read that does not wait on the fence answers at once, before the COMMIT it reads the
@@ -300,7 +300,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 			}
 		}
 		defer func() { fault.AfterCommit = nil }()
-		_, tokens, err := complete(t, "unlinked", commitfault.LostAnswer, t.Context())
+		_, tokens, err := complete(t, "unlinked", commitfaulttest.LostAnswer, t.Context())
 		if err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
 			t.Fatalf("a completion an unlink overtook after its commit: %v, want its commit error", err)
 		}
@@ -331,7 +331,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 			}
 		}
 		defer func() { fault.AfterCommit = nil }()
-		_, tokens, err := complete(t, "relinked", commitfault.LostAnswer, t.Context())
+		_, tokens, err := complete(t, "relinked", commitfaulttest.LostAnswer, t.Context())
 		if err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
 			t.Fatalf("a completion a relink overtook after its commit: %v, want its commit error", err)
 		}
@@ -349,7 +349,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		claim, tokens := claimed(t, "unknown")
 		principal := claim.Principal
 		answered := make(chan error, 1)
-		fault.Arm(commitfault.Held, "")
+		fault.Arm(commitfaulttest.Held, "")
 		go func() { answered <- connections.CompleteLink(ctx, claim, user, tokens, nil) }()
 		held := testwait.Receive(t, "the completion's held COMMIT", fault.Held)
 		if err := testwait.Receive(t, "the completion's answer past its deadline", answered); !errors.Is(err, ErrGitHubLinkOutcomeUnknown) {

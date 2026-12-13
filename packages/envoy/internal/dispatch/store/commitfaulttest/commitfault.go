@@ -1,9 +1,9 @@
-// Package commitfault sits on the wire between a test's Postgres pool and Postgres and acts on the
-// first commit a connection sends once armed: the way a commit's answer, or the commit itself, is
-// lost in the network. A commit is a transaction's COMMIT, which pgx sends as the simple query
+// Package commitfaulttest sits on the wire between a test's Postgres pool and Postgres and acts on
+// the first commit a connection sends once armed: the way a commit's answer, or the commit itself,
+// is lost in the network. A commit is a transaction's COMMIT, which pgx sends as the simple query
 // "commit", or, under a marker, a marked statement sent outside a transaction block, which Postgres
 // commits at the Sync that ends it.
-package commitfault
+package commitfaulttest
 
 import (
 	"context"

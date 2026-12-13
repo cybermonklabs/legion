@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/commitfault"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -380,13 +380,13 @@ func TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld(t *testing.T) {
 // completion that revoked would be seen doing it.
 func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	t.Parallel()
-	fault := commitfault.New()
+	fault := commitfaulttest.New()
 	github := &linkGitHub{}
 	rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
 	})
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
-	fault.Arm(commitfault.Cut, "insert into github_connections")
+	fault.Arm(commitfaulttest.Cut, "insert into github_connections")
 	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
 	if completed.Code != http.StatusInternalServerError || errorCodeOf(t, completed) != codeGitHubLinkOutcomeUnknown {
 		t.Fatalf("a completion whose outcome is unknown: %d %s, want 500 %s", completed.Code, completed.Body.String(), codeGitHubLinkOutcomeUnknown)
