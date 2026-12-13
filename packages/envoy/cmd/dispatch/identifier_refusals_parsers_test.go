@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -608,6 +609,215 @@ func parseRouteRosterResponse(body []byte) (parsedRouteRoster, error) {
 	return out, nil
 }
 
+type identifierInventoryControl struct {
+	Form          string   `json:"form"`
+	Forms         []string `json:"forms"`
+	WarningStatus int      `json:"warningStatus"`
+	Dependency    string   `json:"dependency"`
+	NeedsCapture  bool     `json:"needsCapture"`
+}
+
+type identifierInventoryCompat struct {
+	Form            string   `json:"form"`
+	Status          int      `json:"status"`
+	Code            string   `json:"code"`
+	Effects         []string `json:"effects"`
+	KeyStoresAnswer bool     `json:"keyStoresAnswer"`
+}
+
+type identifierInventoryOrdinary struct {
+	Status int `json:"status"`
+}
+
+type identifierInventoryEntry struct {
+	ID           string                      `json:"id"`
+	Row          int                         `json:"row"`
+	Method       string                      `json:"method"`
+	Pattern      string                      `json:"pattern"`
+	Version      int                         `json:"version"`
+	Field        string                      `json:"field"`
+	Branch       string                      `json:"branch"`
+	Class        string                      `json:"class"`
+	Code         string                      `json:"code"`
+	Status       int                         `json:"status"`
+	Keyed        bool                        `json:"keyed"`
+	TestHook     bool                        `json:"testHook"`
+	Effects      []string                    `json:"effects"`
+	Control      *identifierInventoryControl `json:"control"`
+	NoControl    string                      `json:"noControl"`
+	AnsweredBy   map[string]string           `json:"answeredBy"`
+	Compat       []identifierInventoryCompat `json:"compat"`
+	Ordinary     identifierInventoryOrdinary `json:"ordinary"`
+	WarningBuild string                      `json:"warningBuild"`
+	WarningSince string                      `json:"warningSince"`
+	Boundary     string                      `json:"boundary"`
+	Notes        string                      `json:"notes"`
+}
+
+func (e identifierInventoryEntry) warningBuildMode() string {
+	if e.WarningBuild == "" {
+		return "reads"
+	}
+	return e.WarningBuild
+}
+
+type identifierInventoryFile struct {
+	Version int                        `json:"version"`
+	Entries []identifierInventoryEntry `json:"entries"`
+}
+
+type identifierFormClass string
+
+const (
+	formClassControl     identifierFormClass = "control"
+	formClassCompat      identifierFormClass = "compat"
+	formClassAnsweredBy  identifierFormClass = "answered-by"
+	formClassOrdinary    identifierFormClass = "ordinary"
+	formClassLineEndings identifierFormClass = "line-endings"
+)
+
+type identifierFormSpec struct {
+	Form           string
+	CanonicalForm  string
+	Class          identifierFormClass
+	WarningStatus  int
+	HeadStatus     int
+	HeadCode       string
+	RefusalField   string
+	Compat         *identifierInventoryCompat
+	AnsweredTarget string
+}
+
+var knownIdentifierForms = []string{
+	"leading",
+	"interior",
+	"trailing",
+	"only",
+	"after-ref",
+	"after-ref-tail",
+	"ordinary",
+	"lf",
+	"crlf",
+	"lone-cr",
+}
+
+func isKnownIdentifierForm(form string) bool {
+	return slices.Contains(knownIdentifierForms, form)
+}
+
+func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]identifierInventoryEntry, form string) (identifierFormSpec, error) {
+	canonical := form
+	if form == "lone-cr" {
+		if entry.Control == nil || entry.Control.Form == "" {
+			return identifierFormSpec{}, fmt.Errorf("entry %s has no control.form for legacy alias %q", entry.ID, form)
+		}
+		canonical = entry.Control.Form
+	}
+
+	if entry.Control != nil && (slices.Contains(entry.Control.Forms, canonical) || (len(entry.Control.Forms) == 0 && entry.Control.Form == canonical)) {
+		return identifierFormSpec{
+			Form:          form,
+			CanonicalForm: canonical,
+			Class:         formClassControl,
+			WarningStatus: entry.Control.WarningStatus,
+			HeadStatus:    entry.Status,
+			HeadCode:      entry.Code,
+			RefusalField:  entry.Field,
+		}, nil
+	}
+
+	for i := range entry.Compat {
+		if entry.Compat[i].Form == canonical {
+			c := entry.Compat[i]
+			return identifierFormSpec{
+				Form:          form,
+				CanonicalForm: canonical,
+				Class:         formClassCompat,
+				WarningStatus: c.Status,
+				HeadStatus:    c.Status,
+				HeadCode:      c.Code,
+				RefusalField:  entry.Field,
+				Compat:        &c,
+			}, nil
+		}
+	}
+
+	if targetID, ok := entry.AnsweredBy[canonical]; ok {
+		target, exists := byID[targetID]
+		if !exists {
+			return identifierFormSpec{}, fmt.Errorf("entry %s answeredBy[%q] references unknown entry %q", entry.ID, canonical, targetID)
+		}
+		if target.Control == nil {
+			return identifierFormSpec{}, fmt.Errorf("entry %s answeredBy[%q] target %q has nil control", entry.ID, canonical, targetID)
+		}
+		return identifierFormSpec{
+			Form:           form,
+			CanonicalForm:  canonical,
+			Class:          formClassAnsweredBy,
+			WarningStatus:  target.Control.WarningStatus,
+			HeadStatus:     target.Status,
+			HeadCode:       target.Code,
+			RefusalField:   target.Field,
+			AnsweredTarget: targetID,
+		}, nil
+	}
+
+	if canonical == "ordinary" {
+		return identifierFormSpec{
+			Form:          form,
+			CanonicalForm: canonical,
+			Class:         formClassOrdinary,
+			WarningStatus: entry.Ordinary.Status,
+			HeadStatus:    entry.Ordinary.Status,
+		}, nil
+	}
+	if canonical == "lf" || canonical == "crlf" {
+		return identifierFormSpec{
+			Form:          form,
+			CanonicalForm: canonical,
+			Class:         formClassLineEndings,
+		}, nil
+	}
+
+	return identifierFormSpec{}, fmt.Errorf("entry %s: form %q is not in control.forms, compat, answeredBy, ordinary, lf or crlf; allowed=%v",
+		entry.ID, form, requiredFormsForEntry(entry))
+}
+
+func requiredFormsForEntry(entry identifierInventoryEntry) []string {
+	var forms []string
+	add := func(f string) {
+		if f != "" && !slices.Contains(forms, f) {
+			forms = append(forms, f)
+		}
+	}
+	if entry.Control != nil {
+		if len(entry.Control.Forms) > 0 {
+			for _, f := range entry.Control.Forms {
+				add(f)
+			}
+		} else {
+			add(entry.Control.Form)
+		}
+	}
+	for _, c := range entry.Compat {
+		add(c.Form)
+	}
+	if len(entry.AnsweredBy) > 0 {
+		keys := make([]string, 0, len(entry.AnsweredBy))
+		for k := range entry.AnsweredBy {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			add(k)
+		}
+	}
+	add("ordinary")
+	add("lf")
+	add("crlf")
+	return forms
+}
+
 func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 	t.Parallel()
 
@@ -951,6 +1161,66 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 			if err != nil || roster.Answered || roster.Reason != "unreachable" {
 				t.Fatalf("retry-after-bound-%s-route-roster: err=%v parsed=%+v", role, err, roster)
 			}
+		}
+	})
+
+	t.Run("inventory-form-classification", func(t *testing.T) {
+		target := identifierInventoryEntry{
+			ID:       "r03-target",
+			Field:    "path:session_id",
+			Class:    "refuses",
+			Status:   http.StatusBadRequest,
+			Code:     "FOLLOWER_INPUT",
+			Control:  &identifierInventoryControl{Form: "interior", Forms: []string{"leading", "interior", "trailing"}, WarningStatus: http.StatusNoContent},
+			Ordinary: identifierInventoryOrdinary{Status: http.StatusNoContent},
+		}
+		entry := identifierInventoryEntry{
+			ID:         "r01-sample",
+			Field:      "actor.id",
+			Class:      "refuses",
+			Status:     http.StatusBadRequest,
+			Code:       "ACTOR_KIND",
+			Control:    &identifierInventoryControl{Form: "trailing", Forms: []string{"leading", "trailing"}, WarningStatus: http.StatusOK},
+			Compat:     []identifierInventoryCompat{{Form: "only", Status: http.StatusBadRequest, Code: "ACTOR_KIND", Effects: []string{}, KeyStoresAnswer: true}},
+			AnsweredBy: map[string]string{"interior": target.ID},
+			Ordinary:   identifierInventoryOrdinary{Status: http.StatusOK},
+		}
+		byID := map[string]identifierInventoryEntry{target.ID: target, entry.ID: entry}
+
+		cSpec, err := classifyIdentifierForm(entry, byID, "leading")
+		if err != nil || cSpec.Class != formClassControl || cSpec.WarningStatus != http.StatusOK || cSpec.HeadStatus != http.StatusBadRequest || cSpec.HeadCode != "ACTOR_KIND" {
+			t.Fatalf("control classification failed: err=%v spec=%+v", err, cSpec)
+		}
+		aliasSpec, err := classifyIdentifierForm(entry, byID, "lone-cr")
+		if err != nil || aliasSpec.Class != formClassControl || aliasSpec.CanonicalForm != "trailing" {
+			t.Fatalf("lone-cr alias classification failed: err=%v spec=%+v", err, aliasSpec)
+		}
+		kSpec, err := classifyIdentifierForm(entry, byID, "only")
+		if err != nil || kSpec.Class != formClassCompat || kSpec.Compat == nil || !kSpec.Compat.KeyStoresAnswer || kSpec.HeadCode != "ACTOR_KIND" {
+			t.Fatalf("compat classification failed: err=%v spec=%+v", err, kSpec)
+		}
+		aSpec, err := classifyIdentifierForm(entry, byID, "interior")
+		if err != nil || aSpec.Class != formClassAnsweredBy || aSpec.WarningStatus != http.StatusNoContent || aSpec.HeadCode != "FOLLOWER_INPUT" || aSpec.RefusalField != "path:session_id" {
+			t.Fatalf("answeredBy classification failed: err=%v spec=%+v", err, aSpec)
+		}
+		oSpec, err := classifyIdentifierForm(entry, byID, "ordinary")
+		if err != nil || oSpec.Class != formClassOrdinary || oSpec.WarningStatus != http.StatusOK || oSpec.HeadStatus != http.StatusOK {
+			t.Fatalf("ordinary classification failed: err=%v spec=%+v", err, oSpec)
+		}
+		leSpec, err := classifyIdentifierForm(entry, byID, "crlf")
+		if err != nil || leSpec.Class != formClassLineEndings || leSpec.WarningStatus != 0 || leSpec.HeadStatus != 0 {
+			t.Fatalf("line-endings classification failed: err=%v spec=%+v", err, leSpec)
+		}
+		if _, err := classifyIdentifierForm(entry, byID, "after-ref"); err == nil {
+			t.Fatal("form not in entry's control/compat/answeredBy/ordinary/lf/crlf sets must fail classification")
+		}
+		if entry.warningBuildMode() != "reads" {
+			t.Fatalf("empty warningBuild must default to reads, got %q", entry.warningBuildMode())
+		}
+		gotReq := requiredFormsForEntry(entry)
+		wantReq := []string{"leading", "trailing", "only", "interior", "ordinary", "lf", "crlf"}
+		if !slices.Equal(gotReq, wantReq) {
+			t.Fatalf("requiredFormsForEntry=%v, want %v", gotReq, wantReq)
 		}
 	})
 }

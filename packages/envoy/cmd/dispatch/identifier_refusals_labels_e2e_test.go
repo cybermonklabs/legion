@@ -9,11 +9,10 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
-
-const idRefOrdinaryProjectKey = "IDRO"
 
 func init() {
 	registerIdentifierEntryBuilder(
@@ -24,7 +23,7 @@ func init() {
 			Field:   "labels[]",
 			Branch:  "default",
 		},
-		[]string{"lone-cr", "ordinary"},
+		[]string{"leading", "interior", "trailing", "only", "ordinary", "lf", "crlf"},
 		buildIssueLabelsCreateV1,
 	)
 }
@@ -35,18 +34,46 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		leftTok  = "LBLCRLEFTA"
 		rightTok = "LBLCRRIGHTB"
 	)
+
 	project := env.Project
-	label := leftTok + "-clean-" + rightTok
+	var label string
+	var sideTokens []identifierSideTokenPair
 	expectWarn := false
-	if form == "lone-cr" {
-		label = leftTok + "\r" + rightTok
+	idemKey := ""
+
+	switch form {
+	case "leading":
+		label = "\r" + leftTok + "-" + rightTok
+		sideTokens = []identifierSideTokenPair{{FieldID: "labels[]", Left: leftTok, Right: rightTok}}
 		expectWarn = true
-	} else {
-		// Isolate ordinary twins in their own project so an accepted tests-only lone-cr
-		// write on H does not shift issue numbers or near-copy suggestions on ordinary.
-		project = idRefOrdinaryProjectKey
+	case "interior":
+		label = leftTok + "\r" + rightTok
+		sideTokens = []identifierSideTokenPair{{FieldID: "labels[]", Left: leftTok, Right: rightTok}}
+		expectWarn = true
+	case "trailing":
+		label = leftTok + "-" + rightTok + "\r"
+		sideTokens = []identifierSideTokenPair{{FieldID: "labels[]", Left: leftTok, Right: rightTok}}
+		expectWarn = true
+	case "only":
+		label = "\r"
+		expectWarn = true
+		idemKey = fmt.Sprintf("idref-labels-v1-only-%d", env.Seq)
+	case "ordinary":
+		label = leftTok + "-clean-" + rightTok
+		project = "IDRO"
 		env.Stack.ensureSeedProject(t, project)
+	case "lf":
+		label = leftTok + "\n" + rightTok
+		project = "IDRL"
+		env.Stack.ensureSeedProject(t, project)
+	case "crlf":
+		label = leftTok + "\r\n" + rightTok
+		project = "IDRC"
+		env.Stack.ensureSeedProject(t, project)
+	default:
+		t.Fatalf("buildIssueLabelsCreateV1: unsupported form %q", form)
 	}
+
 	payload, err := json.Marshal(map[string]any{
 		"project": project,
 		"title":   fmt.Sprintf("Identifier label create %s %d", form, env.Seq),
@@ -62,7 +89,8 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		Path:                 "/api/v1/issues",
 		Body:                 string(payload),
 		Credential:           credPersonalPerson,
-		SideTokens:           []identifierSideTokenPair{{FieldID: "labels[]", Left: leftTok, Right: rightTok}},
+		IdempotencyKey:       idemKey,
+		SideTokens:           sideTokens,
 		ExtraTables:          []string{"issues", "artifacts", "near_copy_checks"},
 		ExpectWarning:        expectWarn,
 		ExpectedWarningRoute: "POST /api/v1/issues",
@@ -76,7 +104,9 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		},
 	}
 
-	if form == "lone-cr" {
+	switch form {
+	case "leading", "interior", "trailing":
+		wantStored := strings.TrimSpace(label)
 		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
 			t.Helper()
 			var created struct {
@@ -89,20 +119,19 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 			if created.Key == "" {
 				t.Fatalf("W created issue missing key: %s", string(ans.body))
 			}
-			if !slices.Contains(created.Labels, label) {
-				t.Fatalf("W response did not retain exact lone-CR label")
+			if !slices.Contains(created.Labels, wantStored) {
+				t.Fatalf("W response did not retain expected label for form %s", form)
 			}
 			var stored []string
 			if err := stack.Pool.QueryRow(context.Background(), `SELECT labels FROM issues WHERE key = $1`, created.Key).Scan(&stored); err != nil {
 				t.Fatalf("query W stored labels for %s: %v", created.Key, err)
 			}
-			if !slices.Contains(stored, label) {
-				t.Fatalf("W database did not store exact lone-CR label for %s", created.Key)
+			if !slices.Contains(stored, wantStored) {
+				t.Fatalf("W database did not store expected label for %s (%s)", created.Key, form)
 			}
 		}
-	}
 
-	if form == "ordinary" {
+	case "ordinary", "lf", "crlf":
 		req.AfterComparison = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 			t.Helper()
 			type createdResp struct {
