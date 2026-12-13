@@ -804,9 +804,27 @@ const fixedPrefix = "Fixed words and **steady**.\n\n";
 const fixedPrefixHtml = "<p>Fixed words and <strong>steady</strong>.</p>\n";
 
 /**
+ * One-word changes of a sentinel's reading that each comparison must refuse, wherever the word
+ * stands in that reading: in the fixed prefix, inside the tag, and in the text after the tag or
+ * after the block it opens.
+ */
+const sentinelMutations = [
+  ["Fixed words", "Fixed wards"],
+  ["img/a.png", "img/a.jpg"],
+  ["c=d/e", "c=d/f"],
+  ["/docs/x", "/docs/y"],
+  ["following", "followed"],
+  ["lazy", "lazily"],
+  ["After", "Later"],
+] as const;
+
+/**
  * The constructions each domain must reach, with their whole HTML written out by hand after the
  * fixed prefix: `dependency` keeps upstream block selection and corrects the inline tag,
  * `corrected` is the effective engine at the head, and `uncorrected` is it before the correction.
+ * The last four hold the first-character and type-6 controls, which a prediction made with the
+ * runtime's own construct could not catch: a value that opens with `/` opens no block, with or
+ * without a later `/`, save `<kbd a=/>` on its `/>`, and a type-6 block opens on its name.
  */
 const slashSentinels = [
   {
@@ -844,6 +862,34 @@ const slashSentinels = [
     corrected: "<img src=img/a.png>\n```\n<p>After <strong>marked</strong>.</p>",
     uncorrected:
       "<p>&lt;img src=img/a.png&gt;</p>\n<pre><code>\nAfter **marked**.\n</code></pre>\n",
+  },
+  {
+    label: "slash-sentinel/slash-first-later",
+    body: "<a href=/docs/x>\nfollowing\n",
+    dependency: "<p><a href=/docs/x>\nfollowing</p>\n",
+    corrected: "<p><a href=/docs/x>\nfollowing</p>\n",
+    uncorrected: "<p>&lt;a href=/docs/x&gt;\nfollowing</p>\n",
+  },
+  {
+    label: "slash-sentinel/slash-first",
+    body: "<a href=/about>\nfollowing\n",
+    dependency: "<p><a href=/about>\nfollowing</p>\n",
+    corrected: "<p><a href=/about>\nfollowing</p>\n",
+    uncorrected: "<p><a href=/about>\nfollowing</p>\n",
+  },
+  {
+    label: "slash-sentinel/slash-only",
+    body: "<kbd a=/>\nfollowing\n",
+    dependency: "<kbd a=/>\nfollowing\n",
+    corrected: "<kbd a=/>\nfollowing\n",
+    uncorrected: "<kbd a=/>\nfollowing\n",
+  },
+  {
+    label: "slash-sentinel/type-6",
+    body: "<div class=a/b>\nfollowing\n",
+    dependency: "<div class=a/b>\nfollowing\n",
+    corrected: "<div class=a/b>\nfollowing\n",
+    uncorrected: "<div class=a/b>\nfollowing\n",
   },
 ] as const;
 
@@ -1238,7 +1284,7 @@ for (const line of shown) console.log(`----\n${line}`);
 
 let failed = differences > 0;
 // Each sentinel's patched reading and its prediction must both be the HTML written out by hand,
-// and a changed word of the fixed prefix must fail against the prediction in each reading.
+// and each one-word change of its reading must fail against the prediction in each reading.
 let mutationsRefused = 0;
 for (const sentinel of slashSentinels) {
   const body = fixedPrefix + sentinel.body;
@@ -1257,15 +1303,19 @@ for (const sentinel of slashSentinels) {
       failed = true;
     }
     for (const key of ["html", "tree"] as const) {
-      if (answer(reading, key, body).replace("Fixed words", "Fixed wards") === expected(key)) {
-        console.log(`\nthe dependency domain accepted a changed fixed prefix: ${sentinel.label}`);
-        failed = true;
-      } else mutationsRefused++;
+      const actual = answer(reading, key, body);
+      for (const [from, to] of sentinelMutations) {
+        if (!actual.includes(from)) continue;
+        if (actual.replace(from, to) === expected(key)) {
+          console.log(`\nthe dependency domain accepted ${to} for ${from}: ${sentinel.label}`);
+          failed = true;
+        } else mutationsRefused++;
+      }
     }
   }
 }
 console.log(
-  `  ${slashSentinels.length} dependency sentinels reached, ${mutationsRefused} fixed-prefix mutations refused`
+  `  ${slashSentinels.length} dependency sentinels reached, ${mutationsRefused} one-word mutations refused`
 );
 if (elementsCounted === 0) {
   console.log("\nno patched hunk called the element count's hook: it counted nothing");
@@ -1406,13 +1456,15 @@ if (settings.phase !== "patches") {
       compare("N sentinel/html", label, body, fixedPrefixHtml + sentinel.uncorrected, old);
     }
     for (const key of ["html", "tree"] as const) {
-      const mutated = answer(effective, key, body).replace("Fixed words", "Fixed wards");
-      if (mutated === spelling.restore(answer(expectedEffective, key, spelling.body))) {
-        console.log(
-          `the effective-engine domain accepted a changed fixed prefix: ${label} [${key}]`
-        );
-        failed = true;
-      } else effectiveMutationsRefused++;
+      const actual = answer(effective, key, body);
+      const predicted = spelling.restore(answer(expectedEffective, key, spelling.body));
+      for (const [from, to] of sentinelMutations) {
+        if (!actual.includes(from)) continue;
+        if (actual.replace(from, to) === predicted) {
+          console.log(`the effective-engine domain accepted ${to} for ${from}: ${label} [${key}]`);
+          failed = true;
+        } else effectiveMutationsRefused++;
+      }
     }
   }
   console.log(
@@ -1423,7 +1475,7 @@ if (settings.phase !== "patches") {
     `  ${effectiveComparisons} comparisons, ${effectiveDifferences} differences, ` +
       `${reachedEffective.size} of ${slashSentinels.length} sentinels, ` +
       `${placementsReached.size} of ${slashPlacements.length} placements reached, ` +
-      `${effectiveMutationsRefused} fixed-prefix mutations refused`
+      `${effectiveMutationsRefused} one-word mutations refused`
   );
   for (const line of effectiveShown) console.log(`----\n${line}`);
   failed ||=
