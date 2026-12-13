@@ -178,9 +178,9 @@ func (r liveRun) maxBirthLag() time.Duration {
 }
 
 // setupMissing names each backend a client ran on at the end of setup that has no connection
-// authorized record inside setup. Such a backend was in the pool before setup, so the run stops.
-// A client whose opening or first transaction erred has no backend here: its error is the run's
-// outcome.
+// authorized record inside setup, give or take liveSkew for the instance's clock, which nothing of
+// the run reaches within liveSkew before setup. Such a backend was in the pool before setup, so
+// the run stops. A client whose opening or first transaction erred has no backend here.
 func (r liveRun) setupMissing() []int32 {
 	var missing []int32
 	for _, c := range r.clients {
@@ -189,7 +189,7 @@ func (r liveRun) setupMissing() []int32 {
 		}
 		pid := c.samples[0].pid
 		born, ok := r.birthOf(pid, r.setupEnd)
-		if (!ok || born.Before(r.setupStart)) && !slices.Contains(missing, pid) {
+		if (!ok || born.Before(r.setupStart.Add(-liveSkew))) && !slices.Contains(missing, pid) {
 			missing = append(missing, pid)
 		}
 	}
@@ -219,7 +219,7 @@ func (r liveRun) phase(born time.Time, ok bool) string {
 	switch {
 	case !ok:
 		return "no-record"
-	case born.Before(r.setupStart):
+	case born.Before(r.setupStart.Add(-liveSkew)):
 		return "before-setup"
 	case !born.After(r.setupEnd.Add(liveSkew)):
 		return "setup"
@@ -403,12 +403,6 @@ func (r liveRun) roundsLogged(fail func(string, ...any)) {
 	if first.IsZero() || later < 2 {
 		fail("%d sign-in rounds with %d at a token later than the first round's, want the first and at least 2 later", len(r.roundLines), later)
 	}
-}
-
-// setupErred tells whether a client erred at its opening or in its first transaction: that error
-// is the run's outcome, so the run does not stop in setup.
-func (r liveRun) setupErred() bool {
-	return slices.ContainsFunc(r.clients, func(c liveClient) bool { return c.samples[0].err != "" })
 }
 
 func TestLiveEvidenceDatesEachLineByItsOwnTimeForTheLoginAlone(t *testing.T) {
@@ -624,7 +618,7 @@ func TestLiveVerdictValidatesTheControlOnlyByARefusalInTheFirstWindow(t *testing
 		"no refusal in the log":       func(r *liveRun) { r.refusals = nil },
 		"a log refusal at minute 60":  func(r *liveRun) { r.refusals = []time.Time{r.start.Add(60 * time.Minute)} },
 		"a sign-in round":             func(r *liveRun) { r.roundLines = []string{"sessionproxy: sign-in round"} },
-		"a setup backend born before": func(r *liveRun) { r.births[1001] = []time.Time{r.setupStart.Add(-time.Second)} },
+		"a setup backend born before": func(r *liveRun) { r.births[1001] = []time.Time{r.setupStart.Add(-time.Minute)} },
 	} {
 		r := liveTestRun(t, "control")
 		mutate(&r)
@@ -656,6 +650,15 @@ func TestLiveSetupCheckNamesEachBackendNotBornInSetup(t *testing.T) {
 	r.clients[63].samples[66].pid = 1063
 	if failures := r.verdict(); len(failures) == 0 {
 		t.Error("accepted a sample after window 1 on a backend recorded a second after setup's end")
+	}
+
+	// Or behind it: a first client's backend recorded a second before setup's start was born in
+	// setup, where one recorded three seconds before was in the pool already.
+	r = liveTestRun(t, "rounds")
+	r.births[1000] = []time.Time{r.setupStart.Add(-time.Second)}
+	r.births[1001] = []time.Time{r.setupStart.Add(-3 * time.Second)}
+	if missing := r.setupMissing(); !slices.Equal(missing, []int32{1001}) {
+		t.Errorf("missing = %v, want only the backend recorded three seconds before setup", missing)
 	}
 }
 

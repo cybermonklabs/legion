@@ -174,6 +174,30 @@ func TestSessionProxyLive(t *testing.T) {
 		if err := liveWaitUntil(ctx, run.at(offset)); err != nil {
 			t.Fatalf("minute %d: %v", int(offset/time.Minute), err)
 		}
+		// The setup check comes first in its minute, so its reads have the minute whatever the
+		// minute's transactions take, and a stop comes before any of them.
+		if offset == schedule.setupCheck {
+			missing, reason := logs.checkSetup(ctx, &run, run.at(schedule.setupCheck+50*time.Second))
+			for i, c := range run.clients {
+				if c.samples[0].err != "" {
+					fmt.Printf("setup_client_error client=%d error=%q\n", i, c.samples[0].err)
+				} else if !c.opened.IsZero() {
+					born, ok := run.birthOf(c.samples[0].pid, run.setupEnd)
+					fmt.Printf("setup_backend client=%d pid=%d record=%s phase=%s\n", i, c.samples[0].pid, liveStamp(born), run.phase(born, ok))
+				}
+			}
+			fmt.Printf("setup_check missing_pids=%v reason=%q\n", missing, reason)
+			if len(missing) > 0 {
+				run.setupCheck = fmt.Sprintf("backends %v: %s", missing, reason)
+			}
+			// A stop in setup is a failed precondition and comes before any outcome, a setup
+			// client's error included.
+			if run.setupCheck != "" && mode != "preflight" {
+				closeAll()
+				fmt.Println("outcome=setup-stop")
+				t.Fatalf("setup stop: %s", run.setupCheck)
+			}
+		}
 		label := fmt.Sprintf("minute=%d", int(offset/time.Minute))
 		for i, conn := range conns {
 			// A client that never signed in is not opened again; one whose connection closed
@@ -184,26 +208,6 @@ func TestSessionProxyLive(t *testing.T) {
 			sample := liveSampleOf(ctx, conn)
 			run.clients[i].samples = append(run.clients[i].samples, sample)
 			fmt.Printf("%s client=%d %s\n", liveStamp(sample.ended), i, liveAnswer(label, sample))
-		}
-		if offset == schedule.setupCheck {
-			missing, reason := logs.checkSetup(ctx, &run, run.at(schedule.setupCheck+time.Minute-5*time.Second))
-			for i, c := range run.clients {
-				if !c.opened.IsZero() && c.samples[0].err == "" {
-					born, ok := run.birthOf(c.samples[0].pid, run.setupEnd)
-					fmt.Printf("setup_backend client=%d pid=%d record=%s phase=%s\n", i, c.samples[0].pid, liveStamp(born), run.phase(born, ok))
-				}
-			}
-			fmt.Printf("setup_check missing_pids=%v reason=%q\n", missing, reason)
-			if len(missing) > 0 {
-				run.setupCheck = fmt.Sprintf("backends %v: %s", missing, reason)
-			}
-			// A client's error at opening or in its first transaction is the run's outcome, which
-			// no restart may replace, so then a missing record fails the run at its end instead.
-			if run.setupCheck != "" && mode != "preflight" && !run.setupErred() {
-				closeAll()
-				fmt.Println("outcome=setup-stop")
-				t.Fatalf("setup stop: %s", run.setupCheck)
-			}
 		}
 	}
 	ended := time.Now()
@@ -477,16 +481,16 @@ func (l liveLogReader) lastSignIn(ctx context.Context, now time.Time) (time.Time
 
 // checkSetup reads setup's records until every setup backend has one or until is reached, and
 // names the backends still without one, with why. A log that cannot be read by then, or a line of
-// it this cannot read, shows no setup backend's record, so it names them all. A record up to
-// liveSkew after the end of setup is inside it, as the instance's clock may run ahead of the pod's.
+// it this cannot read, shows no setup backend's record, so it names them all. Setup reaches
+// liveSkew past each end, as the instance's clock is not the pod's.
 func (l liveLogReader) checkSetup(ctx context.Context, run *liveRun, until time.Time) ([]int32, string) {
 	var failure error
 	for {
 		read, stop := context.WithDeadline(ctx, until)
-		entries, err := l.list(read, l.filter(run.setupStart, run.setupEnd.Add(liveIngestion), ""), "timestamp asc")
+		entries, err := l.list(read, l.filter(run.setupStart.Add(-liveSkew), run.setupEnd.Add(liveIngestion), ""), "timestamp asc")
 		stop()
 		if err == nil {
-			births, _, err := liveEvidence(entries, l.login, l.database, run.setupStart, run.setupEnd.Add(liveSkew))
+			births, _, err := liveEvidence(entries, l.login, l.database, run.setupStart.Add(-liveSkew), run.setupEnd.Add(liveSkew))
 			if err != nil {
 				failure = err
 				break

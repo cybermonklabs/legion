@@ -81,19 +81,19 @@ The `start=` line gives that moment and the token's expiry, and each later `logi
 
   A client whose connection closed is asked again on it each minute.
 
-- In minute 15 the run reads the instance's log for setup and prints each setup backend's record.
+- At the start of minute 15, before that minute's transactions, the run reads the instance's log for setup and prints each setup backend's record and each setup client's error.
   Each backend the clients run on at the end of setup needs a `connection authorized` record of the login, with its PID, inside setup.
-  A record up to 2 seconds after a transaction that it served ended, or after setup's end, counts as before it, since the instance's clock may run ahead of the pod's; a backend so recorded is also not born after setup.
+  Since the instance's clock is not the pod's, setup reaches 2 seconds before its start and after its end, and a record up to 2 seconds after a transaction that it served ended dates that transaction's backend; a backend recorded in setup so reached is not born after setup.
   Otherwise the run prints `outcome=setup-stop` with the missing PIDs and why, and exits.
-  A log that the run cannot read before the end of minute 15 shows no record, so it stops the run the same way.
-  A client's error at its opening or in its first transaction is the run's outcome, which no restart replaces: then the run does not stop, and a missing record fails it at its end.
+  A log that the run cannot read in the first 50 seconds of minute 15 shows no record, so it stops the run the same way.
+  The stop is a failed precondition and comes before any outcome, so it is taken even when a client erred at its opening or in its first transaction.
 
 - The boundary windows are minutes 70 to 80 and 130 to 140 after `Start`.
   The control's last transaction is at minute 82 and the run with rounds' at minute 142.
 
 At its end the run closes its clients and the proxy, prints `closed` and `run_end`, waits 2 minutes, then reads the instance's log over `Start` to the end.
 It prints every `connection authorized` and `Credentials authentication failed` line of the login, the count of the second, each backend each client ran on with its birth set against setup and the windows, each client's first backend after each window, the distinct backends at the end of setup, which gate nothing, and the largest gap between a transaction's end and its backend's later record.
-A log that the run cannot read after its end prints `outcome=log-unreadable`: the run ended normally, and its log conditions are decided from the independent read below by the same rules.
+A log that the run cannot read after its end prints `outcome=log-unreadable`: the run ended normally, its log conditions are decided from the independent read below, and its other conditions from its printed lines, each by the binary's rules.
 
 ## The procedure
 
@@ -119,7 +119,7 @@ LEGION_SESSIONPROXY_MODE=rounds LEGION_SESSIONPROXY_QUIET_SINCE='<time>' \
    A control that refuses no client fails the check.
 
 3. At least 15 minutes after the control's `closed` line, the run with rounds runs.
-   It passes when all 64 clients open on schedule with every setup backend's record inside setup and answer every transaction as the login to minute 142; after minute 80 each client runs on a backend born after setup, and after minute 140 on one born after minute 80; the first round and at least two at later tokens each log 32 completed sign-ins with at least 50 minutes of token life at their start and end before the token they replace expires; and the log holds no `Credentials authentication failed` for the login.
+   It passes when all 64 clients open on schedule with every setup backend's record inside setup and answer every transaction as the login to minute 142; after minute 80 each client runs on a backend born after setup, and after minute 140 on one born after minute 80; the first round and at least two at later tokens run, and every round logs 32 completed sign-ins with at least 50 minutes of token life at its start and ends before the token it replaces expires; and the log holds no `Credentials authentication failed` for the login.
 
 Each run runs once, whatever its outcome.
 A setup stop may start that run again once, after another 15 quiet minutes; a second stop ends the attempt, which goes to the check's owner.
