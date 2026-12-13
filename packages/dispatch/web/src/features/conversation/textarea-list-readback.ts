@@ -312,7 +312,7 @@ export function keepsTypedBlocks(text: string, typing: SourceEdit, wordsAt: numb
     if (block.holder !== undefined && holder === undefined) return false;
     const at = place(block.at);
     if (
-      !joined &&
+      joined &&
       typed !== undefined &&
       block.paragraph &&
       typed.holder === holder &&
