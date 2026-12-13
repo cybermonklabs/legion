@@ -3,7 +3,7 @@ on:
   push:
     branches: [scratch/capture]
 env:
-  HEAD_SHA: e047bb5608299f8702f411bbf6658835ccea331e
+  HEAD_SHA: 49acf69753bac4b18b4e098d0695e5a965cd79d2
   ARCHIVES: //packages/envoy:smoke_image_archive //packages/envoy/infra/host/heldportwrapper:heldport_image_archive
   CANARY: //tools/runtimeids:runtimeids_lib
 jobs:
@@ -38,10 +38,11 @@ jobs:
             flags=(--config=ci)
             [ "$config" = default ] || flags+=(--config=pulumilive)
             bazel cquery "${flags[@]}" --output=label 'deps(//packages/envoy/infra/host:host_test)' > "$out/host-$config.cquery" 2> "$out/host-$config.cquery.stderr"
-            grep -E 'heldport-image|smoke-image|heldport_image|smoke_image' "$out/host-$config.cquery" > "$out/host-$config.edges" || true
+            grep -E 'heldport-image\.|smoke-image\.|_image_archive|heldport_image |smoke_image ' "$out/host-$config.cquery" > "$out/host-$config.edges" || true
             echo "== $config"; cat "$out/host-$config.edges"
           done
           test ! -s "$out/host-default.edges"
+          grep -q '^//packages/envoy/infra/host:live_heldport_image ' "$out/host-default.cquery"
           grep -q 'heldport-image.oci.tar' "$out/host-pulumilive.edges"
           grep -q 'heldport-image.metadata.json' "$out/host-pulumilive.edges"
           grep -q 'heldport_image_archive' "$out/host-pulumilive.edges"
@@ -140,10 +141,11 @@ jobs:
           mkdir -p "$out"
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           bazel cquery --config=ci --config=race --output=label 'deps(//packages/envoy/infra/host:host_test)' > "$out/host-race.cquery" 2> "$out/host-race.cquery.stderr"
-          grep -E 'heldport-image|smoke-image|heldport_image|smoke_image' "$out/host-race.cquery" > "$out/host-race.edges" || true
+          grep -E 'heldport-image\.|smoke-image\.|_image_archive|heldport_image |smoke_image ' "$out/host-race.cquery" > "$out/host-race.edges" || true
           cat "$out/host-race.edges"
           test -s "$out/host-race.cquery"
           test ! -s "$out/host-race.edges"
+          grep -q '^//packages/envoy/infra/host:live_heldport_image ' "$out/host-race.cquery"
       - name: Keep the capture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
