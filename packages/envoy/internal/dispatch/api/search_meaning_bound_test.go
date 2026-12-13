@@ -95,10 +95,9 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 // statements it precedes instead, beginSearchScan would fail with that same cancellation, and
 // each caller below reports it the same way. A search of the present also runs its bm25 read
 // (readBM25) under the same bound, and no hold holds that read; a bound that ends the read falls
-// back the same way. So no test here depends on which statement the bound ends, except the two
-// rows that read in the trace that the bound ended the meaning statement
-// (TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound and
-// TestASearchWithNoHedgeFallsBackAfterTheBound): they set the bound to 2 s, which the read fits in.
+// back the same way. Tests that require the meaning statement to start set the bound to 2 s,
+// which the read fits in: TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound,
+// TestASearchWithNoHedgeFallsBackAfterTheBound and TestEachV2OnlyStatementLogsAShapeOfItsOwn.
 func endSearchStatementsAt(t *testing.T, at time.Duration) {
 	t.Helper()
 	bound := searchStatementBound
