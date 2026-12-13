@@ -523,13 +523,14 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
 // and the merge a result there must hold. The memo is per issue, when and repository.
-// With a known merge, only this repository's discovery can leave its
-// requirements unread (branchesIn); with none, the outer comparison's mergeUnread (branchBases)
-// answers every result before a walk reads this one. Where it names no branch and branchesIn
-// gives no reason, as for a linked repository no read named a default branch for, the reason is
-// that repository's own read (defaultBranchIn): model.ReasonReadFailed where that read failed for
-// a reason other than the App not seeing the repository (delivery.RepositoryReadFailed), and
-// model.ReasonRepositoryUnreadable otherwise.
+// With a known merge, only this repository's discovery can leave its requirements unread
+// (branchesIn). With none, a failed discovery in any repository marks mergeUnread, as the outer
+// comparison does (branchBases), because a check scoped to this repository uses this comparison
+// directly. An `after_merge` check then reads read_failed in place of not_merged. Where it names
+// no branch and branchesIn gives no reason, as for a linked repository no read named a default
+// branch for, the reason is that repository's own read (defaultBranchIn):
+// model.ReasonReadFailed where that read failed for a reason other than the App not seeing the
+// repository (delivery.RepositoryReadFailed), and model.ReasonRepositoryUnreadable otherwise.
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
@@ -544,8 +545,18 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
+	merged := len(own.pulls) > 0 || len(linked.repos) > 0
+	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
 	walked := c.spelledOnce(repo)
-	compared := c.branchesIn(ctx, check, walked, true, len(own.pulls) > 0 || len(linked.repos) > 0)
+	var compared comparison
+	switch {
+	case !merged && check.When == checkWhenAfterMerge && missed:
+		compared = noBases(model.ReasonReadFailed)
+	case !merged && check.When == checkWhenAfterMerge:
+		compared = noBases(model.ReasonNotMerged)
+	default:
+		compared = c.branchesIn(ctx, check, walked, true, merged)
+	}
 	for index := range compared.bases {
 		compared.bases[index].Repo = repo
 	}
@@ -554,6 +565,9 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 		if _, read := c.defaultBranchIn(ctx, walked); read == delivery.RepositoryReadFailed {
 			compared = noBases(model.ReasonReadFailed)
 		}
+	}
+	if missed {
+		compared.mergeUnread = model.ReasonReadFailed
 	}
 	c.linkedBases[key] = compared
 	return compared

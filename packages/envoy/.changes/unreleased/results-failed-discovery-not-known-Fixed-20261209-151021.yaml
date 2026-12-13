@@ -17,6 +17,8 @@ body: |-
   also where the check holds no result, except a result of an unreadable linked repository keeps
   `repository_unreadable`; the check keeps every basis it would name, and an `after_merge` check,
   which names none then, compares with nothing for `read_failed` in place of `not_merged`.
+  A branch check whose `ci_repo` names the issue's own repository counts only that repository's
+  merges and failed discoveries.
   With a known merge, only results of a repository whose discovery failed become `unknown` for
   `read_failed`, while other repositories' results and checks with none in the failed repository
   keep their answers, and `pass_stands` follows the newest deciding result unless a newer unknown

@@ -62,8 +62,8 @@ export function issuePath(key: string, rest = ""): string {
 /** Publishes the session that holds each Legion role of `key`, the issue's whole set, as the
  *  Legion daemon of its project publishes it: `PUT /api/v1/issues/{key}/role-holders` over the
  *  agent token, naming the session `legion-daemon:<PROJECT>`, `<PROJECT>` the key up to its first
- *  `-`. A server run without DISPATCH_LEGION_STATUS_SCOPE, whose projects record no proven
- *  sessions, takes it from that token. Dispatch stores, as a result's role, the role its recording
+ *  `-`. A server takes it from that token because the token names the daemon's session and its
+ *  projects record no proven sessions. Dispatch stores, as a result's role, the role its recording
  *  session holds on the issue it is recorded on. */
 export async function publishRoleHolders(
   base: string,

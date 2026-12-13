@@ -10,9 +10,11 @@
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the page admission does while the previous build's process
 // is live and once it has left the registry (twobuild_transition_test.go), what the previous
-// build does with a read-only personal token this tree mints (twobuild_read_token_test.go), and
-// the routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go). This
-// file is the harness every twobuild_*_test.go starts its builds with.
+// build does with a read-only personal token this tree mints (twobuild_read_token_test.go), the
+// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), and the
+// block rows each build writes for a comment or a message whose body starts with U+FEFF
+// (twobuild_item_blocks_test.go). This file is the harness every twobuild_*_test.go starts its
+// builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names

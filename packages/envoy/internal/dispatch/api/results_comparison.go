@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,8 +64,8 @@ func (s *server) resultsNow() time.Time {
 // A `before_merge` check is compared with every pull request head Dispatch holds for the
 // check's own issue (delivery.Attributor.HeadsAttributedTo), open or merged: the pull requests
 // attributed to it, and those its external links name in a repository it does not resolve to,
-// which the attribution can never give it. A check CI proves that names its repository in
-// `ci_repo` is compared with the heads of that repository alone (headBases, R3). The issue a
+// which the attribution can never give it. A check that names its repository in
+// `ci_repo` is compared with the heads of that repository alone (headBases). The issue a
 // result was recorded on counts for nothing here, so a child's pull request never answers for a
 // check of its parent. A child carrying part of a parent's requirement proves it with a check of
 // its own whose `serves` names that requirement.
@@ -257,6 +258,9 @@ const noCommitNamed = ""
 // answer apart: unread leaves another repository's results and the newest-result order as they
 // are, and mergeUnread leaves no result and no aggregate known.
 //
+// A check scoped to the issue's own repository reads that repository's merges alone, so the
+// absence of a known merge and the discovery that could have missed one are scoped there too.
+//
 // merges is set for a check compared with branches (branchesIn): the merge of the work on each
 // branch of bases, at the same index, which a result's commit there must hold (onNamedBranch).
 // linked is the branches of each linked repository where the issue has a merged linked pull
@@ -416,9 +420,10 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 }
 
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,
-// already resolved as this repository's default branch. Multiple bases and linked results stay
-// serial, so no comparison is speculated past an early exit or a non-default branch's unseen
-// hold. Workers write indexed outcomes only; all reader maps and delivery state stay serial.
+// already resolved as this repository's default branch. Multiple bases, a basis of a linked
+// repository (a check `ci_repo` scopes to one) and linked results stay serial, so no comparison
+// is speculated past an early exit or a non-default branch's unseen hold. Workers write indexed
+// outcomes only; all reader maps and delivery state stay serial.
 func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
 	c.branchFetches = nil
 	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
@@ -432,7 +437,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	}
 	repo := *own.repo
 	basis := compared.bases[0]
-	if named := c.defaults[repo]; named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
+	if named := c.defaults[repo]; basis.Repo != "" || named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
 		return
 	}
 	var keys [][3]string
@@ -502,15 +507,8 @@ func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckR
 // with the same branch. Every head GitHub had to be asked for is in that memo before the first
 // check is answered (learn), so the two checks name one list and not two.
 //
-// The scope is the repository a check CI proves names in `ci_repo`, under its canonical name and
-// lower-cased (ciRepoScope), and "" for every other check: such a check compares with that
-// repository's heads alone (headBases), so two checks naming one repository share one list, and
-// neither shares the list of a check that names none. The read sets check.CI for exactly the
-// checks CI proves (deriveCIResults) before it answers any check (answer), so the scope is the
-// scope of the check it answers. learn reads the bases before that, unscoped for every
-// `before_merge` check; a check CI proves holds no recorded result for learn to place, so that
-// read places nothing of it, and the memo it leaves under the unscoped key is the one an ordinary
-// check reads.
+// The scope is the canonical repository a check names in `ci_repo` (ciRepoScope), or "" where
+// it names none. Ordinary and CI-derived checks share this applicability rule and memo.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -564,6 +562,36 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
 		return noBases(c.nothingReason(ctx, check.IssueKey))
+	}
+	if scope := c.server.ciRepoScope(check); scope != "" {
+		if _, _, err := refs.SplitGitHubRepo(scope); err != nil {
+			return noBases(model.ReasonNoPullRequestOrBranch)
+		}
+		if !strings.EqualFold(scope, *repo) {
+			return c.linkedBranchBases(ctx, check, scope)
+		}
+		set := c.mergesIn(ctx, check.IssueKey, *repo, false)
+		if !set.read {
+			return noBases(model.ReasonReadFailed)
+		}
+		merged := len(set.pulls) > 0
+		missed := !merged && c.discoveryFailedFor(check.IssueKey, scope)
+		var compared comparison
+		switch {
+		case !merged && check.When == checkWhenAfterMerge && missed:
+			compared = noBases(model.ReasonReadFailed)
+		case !merged && check.When == checkWhenAfterMerge:
+			compared = noBases(model.ReasonNotMerged)
+		default:
+			compared = c.branchesIn(ctx, check, *repo, false, merged)
+			if len(compared.bases) == 0 {
+				compared = noBases(c.nothingReason(ctx, check.IssueKey))
+			}
+		}
+		if missed {
+			compared.mergeUnread = model.ReasonReadFailed
+		}
+		return compared
 	}
 	own := c.mergesIn(ctx, check.IssueKey, *repo, false)
 	linked := c.linkedMerged(ctx, check.IssueKey)
@@ -894,6 +922,21 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
+	if scope := c.server.ciRepoScope(check); scope != "" {
+		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
+		if repo == "" {
+			own, answered := c.repositoryOf(ctx, check.IssueKey)
+			if !answered {
+				return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+			}
+			if own != nil {
+				repo = *own
+			}
+		}
+		if !strings.EqualFold(scope, repo) {
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		}
+	}
 	if basis := compared.derivedAt(result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
@@ -1010,7 +1053,7 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 // (commitRepository.linked), and its answer names the repository as the result's own row does
 // (commitRepository.named), as a read of that row alone names it: the repository an `unknown` or
 // `other_commit` answer names, and the branch it stands at where the check does not name that
-// branch's repository among its bases (comparison.linked) and only this walk asks about it. A
+// branch's repository among its bases (comparison.served) and only this walk asks about it. A
 // branch the check names keeps the name the check gives it, the spelling of the link it comes
 // from (branchBases), which a read of that row alone gives it too.
 func (c *comparisonReader) onNamedBranch(
@@ -1022,9 +1065,11 @@ func (c *comparisonReader) onNamedBranch(
 	}
 	walked, named, rowNamed := *repo, "", false
 	if owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo); owner.linked != "" {
-		rowNamed = !slices.ContainsFunc(compared.linked, func(basis model.CheckBasis) bool {
+		namesRepository := func(basis model.CheckBasis) bool {
 			return strings.EqualFold(basis.Repo, owner.named)
-		})
+		}
+		rowNamed = !slices.ContainsFunc(compared.bases, namesRepository) &&
+			!slices.ContainsFunc(compared.linked, namesRepository)
 		compared = c.linkedBranchBases(ctx, check, owner.linked)
 		if len(compared.bases) == 0 {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}
@@ -1394,7 +1439,8 @@ func (c *comparisonReader) discoveryFailed(issueKey, repo string) {
 
 // discoveryFailedFor reports whether a discovery failed in scope for issueKey: any repository
 // where scope is empty, and otherwise that repository, lowercased. A `before_merge` check reads
-// every repository unless ci_repo scopes it to one (headBases). A branch check with no known merge
+// every repository unless ci_repo scopes it to one (headBases). A branch check scoped to the
+// issue's own repository reads that repository alone. Every other branch check with no known merge
 // reads every repository; with a known merge, each repository's results read that repository alone
 // (branchBases, branchesIn). commitStands also uses it to decide whether an unknown names a linked
 // repository.
