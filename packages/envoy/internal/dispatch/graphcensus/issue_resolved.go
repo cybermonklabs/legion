@@ -38,7 +38,7 @@ type IssueResolvedReport = tableWalkReport[IssueResolvedRow]
 // side's digest writes a null field as \N and reads the rows in issue_key order under collate "C".
 var issueResolvedCensus = tableWalkCensus{
 	table: "issue_resolved",
-	terms: refs.IssueChainTerm("census_chain", "issues i") + `,
+	terms: refs.IssueChainTerm("census_chain", "issues i", false) + `,
 ` + refs.IssueRepoTermsOn("census_chain") + `,
 ` + refs.IssuePriorityTermsOn("census_chain") + `,
 ` + refs.IssueComponentOwnerTerms(refs.IssueComponentChainOn("census_chain"), false),

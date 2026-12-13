@@ -58,7 +58,7 @@ var statusEntry = `left join lateral (
 const entryTime = `coalesce(entry.created_at, case when i.status = 'done' then i.closed_at end, i.updated_at)`
 
 func priorityTerms(seed string) string {
-	return refs.IssueChainTerm("chain", seed) + ", " + prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf("chain"), prioritystore.AdvancesLiveJoin)
+	return refs.IssueChainTerm("chain", seed, false) + ", " + prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf("chain"), prioritystore.AdvancesLiveJoin)
 }
 
 const hasPriority = `(cardinality(a.ids) > 0 or cardinality(a.inherited) > 0)`
