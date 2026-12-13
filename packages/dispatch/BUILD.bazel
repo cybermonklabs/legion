@@ -578,15 +578,12 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The baseline library and the acceptance library it sources, which
+# The acceptance library that packages/envoy/scripts/lib-baseline.sh sources, which
 # packages/envoy/scripts/short-transactions.sh sources at its start, for the recipe's test that runs
 # the whole script (//packages/envoy/scripts:bun_test).
 filegroup(
     name = "reads_envoy_scripts",
-    srcs = [
-        "e2e/acceptance/lib.sh",
-        "e2e/acceptance/lib-baseline.sh",
-    ],
+    srcs = ["e2e/acceptance/lib.sh"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 

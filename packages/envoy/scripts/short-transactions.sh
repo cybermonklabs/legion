@@ -24,7 +24,7 @@
 #   restore         check an archive against the sha256 it is given and unpack it into a new,
 #                   empty directory, whose cluster postgres-start then starts for a drive
 #   drive           copy the fixture, start the named server on the copy through
-#                   packages/dispatch/e2e/acceptance/lib-baseline.sh, restart it at the window's
+#                   lib-baseline.sh beside this file, restart it at the window's
 #                   start, sample pg_stat_activity, drive the load, read pg_stat_statements and
 #                   shared_buffers at its load span's end, then (unless --lock-waits none) hold each
 #                   lock the head moves out of its transaction while the request or pass that takes
@@ -116,11 +116,11 @@ USAGE
 
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/loopback-dsn.sh
 . "$st_root/scripts/e2e/lib/loopback-dsn.sh"
-# The repository's e2e harness for a server of a given commit or binary. It sources the acceptance
+# The harness for a server of a given commit or binary, beside this file. It sources the acceptance
 # drivers' lib.sh and keeps this file's usage; every name this file defines starts with st_, so
 # none of lib.sh's names is replaced.
-# shellcheck source-path=SCRIPTDIR source=../../dispatch/e2e/acceptance/lib-baseline.sh
-. "$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh"
+# shellcheck source-path=SCRIPTDIR source=lib-baseline.sh
+. "$st_root/packages/envoy/scripts/lib-baseline.sh"
 
 # The connection settings that send libpq somewhere other than the DSN it is given
 # (require_loopback_dsn in scripts/e2e/lib/loopback-dsn.sh says why each goes).
@@ -861,7 +861,7 @@ st_docs_windowed() {
 st_recipe_sha256() {
   printf '%s\n' "$(st_sha256 "$st_root/packages/envoy/scripts/short-transactions.sh")" \
     "$(st_sha256 "$st_ts")" \
-    "$(st_sha256 "$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh")" | sha256sum | cut -d' ' -f1
+    "$(st_sha256 "$st_root/packages/envoy/scripts/lib-baseline.sh")" | sha256sum | cut -d' ' -f1
 }
 
 # st_statements CONNINFO DATABASE FILE: writes pg_stat_statements of DATABASE, as the statistics
@@ -2364,7 +2364,7 @@ st_drive_window() {
     local lock_arm=head
     [[ "$expect" != baseline ]] || lock_arm=base
     ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
-      ST_BOOT_LIB="$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh" \
+      ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
       ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
       ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
       ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
@@ -2500,12 +2500,12 @@ st_r3_drive_readings() {
 # (statements-cold-start.json) and nothing resets it, so the cold phase's statements are the
 # difference from that read to the one at the start.
 st_cold_window() {
-  local data="$st_case_dir/data" mode=fast
+  local case_data="$st_case_dir/data" mode=fast
   [[ "$st_case" == restart ]] || mode=immediate
   # st_postgres_setup_record read the served data directory on the same administrative DSN, and
   # nothing has restarted PostgreSQL since.
-  [[ "$(cd "$st_postgres_data" && pwd -P)" == "$(cd "$data" && pwd -P)" ]] ||
-    st_refuse "the administrative DSN's cluster serves $st_postgres_data, not --dir's $data"
+  [[ "$(cd "$st_postgres_data" && pwd -P)" == "$(cd "$case_data" && pwd -P)" ]] ||
+    st_refuse "the administrative DSN's cluster serves $st_postgres_data, not --dir's $case_data"
   st_cache_state "$admin_conninfo" cold-start
   st_statements "$stats_conninfo" "$database" "$st_out/statements-cold-start.json"
   window_start="$(st_now_us)"
@@ -2594,26 +2594,26 @@ SQL
   chmod 600 "$st_work/recovery-credentials"
   if [[ "$st_case" == failover ]]; then
     st_pg barrier "$st_work/recovery-credentials" --action prepare --database-env ST_RECOVERY_DATABASE \
-      --app-database-env ST_RECOVERY_APP --data "$data" --state "$st_barrier_state" \
+      --app-database-env ST_RECOVERY_APP --data "$case_data" --state "$st_barrier_state" \
       --out "$st_out/recovery-snapshot.json" >"$st_out/logs/recovery-barrier.log" 2>&1 ||
       st_die "the isolated recovery barrier could not be prepared"
   else
     st_pg barrier "$st_work/recovery-credentials" --kind restart --action prepare \
-      --database-env ST_RECOVERY_DATABASE --app-database-env ST_RECOVERY_APP --data "$data" \
+      --database-env ST_RECOVERY_DATABASE --app-database-env ST_RECOVERY_APP --data "$case_data" \
       --state "$st_barrier_state" --out "$st_out/restart-admission.json" \
       >"$st_out/logs/restart-admission.log" 2>&1 ||
       st_die "the restart's admission barrier could not be prepared: $(tail -n 5 "$st_out/logs/restart-admission.log")"
   fi
   st_log "PostgreSQL stops (pg_ctl stop -m $mode) under the load"
   stop_us="$(st_now_us)"
-  st_pg ctl "$st_case_pgbin" -D "$data" -m "$mode" -w -t 600 stop >"$st_out/logs/pg-stop.log" 2>&1 ||
+  st_pg ctl "$st_case_pgbin" -D "$case_data" -m "$mode" -w -t 600 stop >"$st_out/logs/pg-stop.log" 2>&1 ||
     st_die "PostgreSQL did not stop: $(tail -n 5 "$st_out/logs/pg-stop.log")"
   stopped_us="$(st_now_us)"
-  st_log "every file of $data dropped from the page cache, its residency read with mincore (residency.json)"
-  st_pg page-cache --data "$data" --database-oid "$oid" --relations "$st_work/relations.json" \
+  st_log "every file of $case_data dropped from the page cache, its residency read with mincore (residency.json)"
+  st_pg page-cache --data "$case_data" --database-oid "$oid" --relations "$st_work/relations.json" \
     --out "$st_out/residency.json" ||
     st_log "the page-cache write-back or hint failed on a file or found the database empty (residency.json): the analysis keeps the case incomplete"
-  st_pg ctl "$st_case_pgbin" -D "$data" -l "$st_case_dir/postmaster.log" -w -t 900 \
+  st_pg ctl "$st_case_pgbin" -D "$case_data" -l "$st_case_dir/postmaster.log" -w -t 900 \
     -o "-c shared_buffers=$shared_buffers -c maintenance_work_mem=$maintenance_work_mem $io_settings" start \
     >"$st_out/logs/pg-start.log" 2>&1 ||
     st_die "PostgreSQL did not start: $(tail -n 20 "$st_case_dir/postmaster.log")"
@@ -2785,10 +2785,10 @@ st_cold_case() {
 # --- analyze ---------------------------------------------------------------------------------------
 
 st_analyze() {
-  local run="" expect=none fixes="" production_io="" compared=""
+  local run_dir="" expect=none fixes="" production_io="" compared=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --run) run=${2:-}; st_value "$1" "$run"; shift 2 ;;
+      --run) run_dir=${2:-}; st_value "$1" "$run_dir"; shift 2 ;;
       --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
       --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
       --production-io) production_io=${2:-}; st_value "$1" "$production_io"; shift 2 ;;
@@ -2797,9 +2797,9 @@ st_analyze() {
       *) st_refuse "analyze does not take $1" ;;
     esac
   done
-  [[ -n "$run" ]] || st_refuse "analyze needs --run"
+  [[ -n "$run_dir" ]] || st_refuse "analyze needs --run"
   require_commands bun
-  local analyze_args=(--run "$run" --expect "$expect")
+  local analyze_args=(--run "$run_dir" --expect "$expect")
   [[ -z "$fixes" ]] || analyze_args+=(--historical-fixes "$fixes")
   [[ -z "$production_io" ]] || analyze_args+=(--production-io "$production_io")
   [[ -z "$compared" ]] || analyze_args+=(--compared-run "$compared")

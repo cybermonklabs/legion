@@ -3,7 +3,7 @@
 // The Bun half of scripts/short-transactions.sh, the recipe that reproduces the long database
 // transactions of Dispatch's server on a production-sized local fixture and measures every
 // transaction the server holds open. The shell half makes the fixture database, starts each server
-// through packages/dispatch/e2e/acceptance/lib-baseline.sh and runs the subcommands below; the
+// through lib-baseline.sh beside it and runs the subcommands below; the
 // recipe's section of packages/envoy/loadtest/README.md, "The transaction recipe", is its manual.
 //
 //   inputs     writes the canonical load inputs (rates, concurrency, length, sampling, the lock-wait

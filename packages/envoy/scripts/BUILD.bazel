@@ -295,6 +295,7 @@ bun_test(
     ],
     data = [
         "fixtures/meaning-catalog-generated.json",
+        "lib-baseline.sh",
         "short-transactions.sh",
         "short-transactions.ts",
         "//packages/dispatch:reads_envoy_scripts",

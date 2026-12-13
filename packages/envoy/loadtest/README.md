@@ -5313,8 +5313,8 @@ as a census that fails nothing, and every long transaction of the cold phase, on
 in a cold inventory of its own. Its Bun half,
 `short-transactions.ts` beside it, writes the editable documents, samples `pg_stat_activity`,
 sends the load, drives the lock waits and analyses a run. It does not use `stack.sh`: the server is
-the bare `envoy-dispatch` started by the repository's e2e harness,
-`packages/dispatch/e2e/acceptance/lib-baseline.sh`, on a PostgreSQL of the recipe's own.
+the bare `envoy-dispatch` started by the recipe's baseline library beside it,
+`packages/envoy/scripts/lib-baseline.sh`, on a PostgreSQL of the recipe's own.
 
 In this recipe, R1, R2 and R3 are the requirements of `dispatch://LINUX-2878/spec`:
 R1 names the groups of long transactions, R2 bounds each transaction at 5 s, and R3 records
