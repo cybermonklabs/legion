@@ -1456,7 +1456,7 @@ func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
 	registration, err := Register(t.Context(), database.Pool, Instance{
 		Commit: "print", SigningKeys: []string{"shared-test-key"}, MergeableReadSince: since,
 		Clock: clocktest.Held(),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
