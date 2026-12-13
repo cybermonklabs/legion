@@ -486,11 +486,10 @@ function browserExposure(): DOMExposure {
             text += child.textContent ?? "";
             rects.push(...boxes);
           }
-        } else if (
-          child instanceof Element &&
-          child.getAttribute("contenteditable") !== "false" &&
-          !child.classList.value.includes("collab-cursor")
-        ) {
+        } else if (child instanceof Element) {
+          // ProseMirror's chrome markers cannot change during this synchronous snapshot.
+          const nonEditable = child.getAttribute("contenteditable") === "false";
+          if (nonEditable || child.classList.value.includes("collab-cursor")) continue;
           const nested = content(child);
           drawn ||= nested.drawn;
           text += nested.text;

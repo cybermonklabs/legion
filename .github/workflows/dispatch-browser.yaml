@@ -448,7 +448,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    timeout-minutes: 29 # 600 + 4 × 120 + 507 + 27 + 62 + 60 = 1736 s, 28 min 56 s.
+    timeout-minutes: 29 # 600 + 4 × 120 + 508 + 27 + 62 + 60 = 1737 s, 28 min 57 s.
     env:
       CONFIGURED_GROUP: dispatch-browser/layout
     steps:

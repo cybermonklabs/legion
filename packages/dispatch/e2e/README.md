@@ -578,11 +578,15 @@ Their head comments name each step, and `e2e/nesting-layout.ts` holds their read
 They and `e2e/margin-ask-layout.e2e.ts` run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
-The deep rows compare drawn blocks and visible text, so hiding a required block fails step 0 even when `visibility: hidden` preserves its rectangle.
-One visibility-control row rejects hidden headings while retaining visible descendants of boxless wrappers and drawn empty or zero-width blocks.
-Room measurements omit undrawn text; shallow stored-tree and block-box comparisons retain those nodes and their visibility.
-After typing, the caret reading requires editor focus and a collapsed DOM selection synchronized with the model at the target's end.
-It measures that DOM range's own visible rectangle inside the column.
+Reading rectangles can force layout inside skipped content without making its text visible.
+The shared browser readers therefore distinguish native box occupancy, content exposure and each element's visibility; `contentVisibilityAuto` stays off so ordinary offscreen text is not missing.
+The visibility controls reject hidden headings while retaining boxless visible overrides and drawn empty or zero-width blocks.
+A separate control folds and unfolds a deep list through its real outline control, verifies the product's `hidden="until-found"` state, and keeps the model and stored document unchanged.
+Room measurements omit undrawn text, but line blockers keep hidden or transparent boxes that still consume space.
+Each level's widest-font calculation still includes every stored text block, including empty and undrawn descendants.
+Shallow stored-tree and block-box comparisons retain those nodes and compare their drawn bits, so hiding a base-drawn block at the head is a difference, never an eligibility exclusion.
+After typing, the caret reading requires editor focus and a collapsed DOM selection synchronized with the model at the required last/deepest target's end.
+It measures that DOM range's own exposed rectangle inside the column and does not substitute model coordinates or an earlier visible target.
 `e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.
 Both take their Markdown and expected parsed shape from the shared fixture table.
 The first reads `ask`, `ask-in-list-nested-8-deep` and `ask-in-list-nested-33-deep`; the second reads `ask-in-quotes-nested-60-deep`.
