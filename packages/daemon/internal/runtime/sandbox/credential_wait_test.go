@@ -130,7 +130,7 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 }
 
 // A plan agent's slot is named for the agent, `implementer-2`, a name no role has, and the build
-// gives it the App of the agent's first step (builtSlotApp), here the implementer's. So a launch of
+// gives it the App of the agent's first step (builtSlotBundle), here the implementer's. So a launch of
 // the agent's claim as the implementer into the kept pod the tree's architect's launch built, whose
 // launcher does not wait for a start's credential, starts the slot as the App its gh files hold:
 // launched first, the slot's Secret recording no launch, and launched again, the Secret recording
@@ -184,7 +184,7 @@ func TestALaunchIntoAPlanAgentsSlotOfItsFirstStepsAppStartsThoughItsLauncherDoes
 	}
 }
 
-// The App the build gave a plan agent's slot is read from the issue's plan (builtSlotApp over
+// The App the build gave a plan agent's slot is read from the issue's plan (builtSlotBundle over
 // l.agentRoles), which a launch reads at each try (issueSlots). So a launch of the agent's claim
 // as the implementer into the kept pod, whose launcher does not wait for a start's credential,
 // while the plan cannot be read, answers an error that is no runtime.PodRefusal and no wait for

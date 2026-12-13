@@ -226,6 +226,11 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	held := s.current.PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
 	s.currentHash = c.BootTokenHash
 	s.current = c
 	return nil
@@ -240,6 +245,28 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := &s.current
+	if c.Token != token || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	return true, nil
+}
+
+func (s *relaunchingStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := &s.current; c.Token == token && c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+	}
+	return nil
+}
 
 func (s *relaunchingStore) PutDelivery(context.Context, claim.Token, supervise.Delivery) error {
 	return nil

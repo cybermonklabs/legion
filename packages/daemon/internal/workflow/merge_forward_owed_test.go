@@ -62,6 +62,7 @@ func TestAPlannerStartedAfterAMergeableReadIsHeldWhileTheAskIsOwed(t *testing.T)
 func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
+	startsConflictImplementer(t, pool)
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
 		To: phase.Planning, Reason: "the plan misses a case"})
@@ -80,7 +81,7 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead); why == "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
 			t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
 		}
 		return nil
@@ -413,6 +414,7 @@ func TestAReadyAsksAgainOnlyWhileTheMergeIsOwed(t *testing.T) {
 		}, again: []record.MergeForwardMessage{sentAgain(implementerAsked(phase.Testing, why), 2)}},
 		{name: "the ask of implementing, withdrawn by the move back into planning", seed: func(t *testing.T) *pgxpool.Pool {
 			pool := seedConflictIssue(t, phase.Implementing, "in_progress", settledGreen("lint"))
+			startsConflictImplementer(t, pool)
 			confirmsConflict(t, pool, requiresCurrent)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer,
 				To: phase.Planning, Reason: "the plan misses a case"})
@@ -538,7 +540,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 			t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
 		}
 		return nil

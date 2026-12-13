@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -444,5 +445,35 @@ func TestAWorkBackHookPromptsEachRoleAtItsNextRunAfterTheReturn(t *testing.T) {
 					returnsTo, next, tc.to, ended.Ref, named)
 			}
 		})
+	}
+}
+
+// A hook names deployment roles, and a role the issue's plan defines takes none of that role's
+// settings, a hook's prompt among them. The plan defines prober; the hook naming the implementer
+// and prober reaches the implementer alone, and a hook naming prober alone writes nothing.
+func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	engine.cfg.Hooks = []Hook{
+		{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer, "prober"}, Prompt: saySoFar},
+		{Name: "probe-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{"prober"}, Prompt: readTheThreads},
+	}
+	root := stepRoot(t, pool, phase.Admitted)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim(t, root.Key)})
+	seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"prober": plan.TypeTesting}, "implementer", "tester", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+
+	testsFail(t, pool, engine, root.Key, 1)
+
+	if roles := promptRoles(hookPrompts(t, pool)); !sameStrings(roles, []string{"implementer"}) {
+		t.Fatalf("the firings addressed %v, want the implementer alone: the plan of %s defines prober", roles, root.Key)
+	}
+	posted := firingMessages(t, pool)
+	if len(posted) != 1 || !strings.HasPrefix(posted[0], "Legion hook work-back ") {
+		t.Fatalf("the firings posted %q on the issue, want one, of work-back: probe-back reached nobody", posted)
+	}
+	if _, said, _ := strings.Cut(posted[0], " Prompted: "); !strings.HasPrefix(said, "implementer.") {
+		t.Fatalf("the firing posted %q on the issue, want it to say it prompted the implementer alone", posted[0])
 	}
 }

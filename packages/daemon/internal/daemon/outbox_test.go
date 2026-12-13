@@ -4337,6 +4337,11 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
+	held := s.claims[c.Token].PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
 	s.claims[c.Token] = c
 	hook := s.onPut
 	s.mu.Unlock()
@@ -4355,6 +4360,37 @@ func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *outboxClaimStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused != nil {
+		return false, s.refused
+	}
+	c, found := s.claims[token]
+	if !found || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	s.claims[token] = c
+	return true, nil
+}
+
+func (s *outboxClaimStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused != nil {
+		return s.refused
+	}
+	c := s.claims[token]
+	if c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+		s.claims[token] = c
+	}
+	return nil
+}
 
 func (s *outboxClaimStore) PutDelivery(_ context.Context, token claim.Token, delivery supervise.Delivery) error {
 	s.mu.Lock()

@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -89,7 +90,7 @@ func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig 
 	r.specs = specs{
 		stateDir: r.t.TempDir(), project: leftPullRequestProject, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(claim.Role) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
 	}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: leftPullRequestKey, Tree: leftPullRequestKey, Project: "LEGION", Title: "the issue that moved",
 		Phase: from, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,

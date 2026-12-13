@@ -617,8 +617,9 @@ type startNews struct {
 // delivers its own text.
 //
 // A news-only start names its round from its selected stored run (workflow.RoundTask), after the
-// news. The built-in reviewer gets the commit and entry sentences; a custom review-type step gets
-// its previous reviewed commit when known. RoundNamed keeps the claim's send from adding them again.
+// news. The built-in reviewer gets the commit and entry sentences. A custom review-type step of
+// the deployment or plan gets its own previous reviewed commit, or another agent's review named
+// as such. RoundNamed keeps the claim's send from adding them again.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}

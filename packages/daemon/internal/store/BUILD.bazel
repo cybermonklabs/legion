@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "capabilities.go",
         "claim_agent.go",
+        "claim_pod_replacement_hold.go",
         "claim_sessions.go",
         "claims.go",
         "codecs.go",

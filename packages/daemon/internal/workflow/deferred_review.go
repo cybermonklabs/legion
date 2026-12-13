@@ -19,7 +19,7 @@ func (e *Engine) technicalReviewReadOwed(issue record.Issue, at phase.Phase, rev
 	if e.cfg.ReadMergeState == nil || at != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
-	_, owed := record.OwedMergeForward(*pr, at)
+	_, owed := record.OwedMergeForward(*pr, issue, nil, at)
 	return !owed
 }
 
@@ -91,7 +91,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if !record.InWorkflow(issue) {
 		return nil
 	}
-	if _, owed := record.OwedMergeForward(*pr, at); owed {
+	if _, owed := record.OwedMergeForward(*pr, issue, nil, at); owed {
 		return e.clearDeferredReview(ctx, tx, row)
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {

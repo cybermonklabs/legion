@@ -21,6 +21,7 @@ import {
   legionRoleClaimBridge,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
+import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import {
   clearStartupTurn,
@@ -80,7 +81,9 @@ export interface ControllerSession {
 const CLAIM_WIDGET = "legion-controller-claim";
 
 /** How many tries a person's controller claim makes while the listener answers it 503: four
- * waits of 1, 2, 4 and 8 seconds, then the command fails with the listener's answer. */
+ * waits of 1, 2, 4 and 8 seconds, then the command fails with the listener's answer. The first
+ * wait is the session's `roleClaimRetryFirstDelayMs` (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS,
+ * 1 s unless a test sets a shorter one), and each wait after it doubles. */
 export const CONTROLLER_CLAIM_BUSY_ATTEMPTS = 5;
 
 /**
@@ -152,6 +155,10 @@ export function createControllerSession(
   // Aborts as the session's stop begins (`stop`): the role claim's signal, and what tells a claim
   // the stop overtook to end quietly (`claimOnce`).
   const stopped = new AbortController();
+  // The first wait before a role claim the listener answered 503 is made again, read once from the
+  // session's own environment, so a bad value warns once per process: 1 s, the wait every
+  // deployment runs on, unless a test sets a shorter one.
+  const retryFirstDelayMs = roleClaimRetryFirstDelayMs(process.env, logger);
 
   const serialised = (task: () => Promise<void>): Promise<void> => {
     claimsQueued += 1;
@@ -521,6 +528,7 @@ export function createControllerSession(
                 logger.warn(`[legion] ${line}`);
                 showWaiting(line, error);
               },
+              firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
           : {
@@ -532,6 +540,7 @@ export function createControllerSession(
                 if (ui.setWidget !== undefined) showWaiting(line, error);
               },
               maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
+              firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
       );

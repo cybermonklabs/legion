@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -95,11 +96,44 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
 			r.inTx(func(tx pgx.Tx) error {
-				if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer, Claim: token, ReviewedHead: tc.reviewed}); err != nil {
+				at := time.Now().UTC().Add(-time.Minute)
+				run, err := recordtest.SeedEntry(r.ctx, tx, r.records, reconcileRoot, claim.RoleReviewer,
+					record.RunEntry{Entry: 2, Task: "Review the previous change."}, at)
+				if err != nil {
 					return err
 				}
-				_, err := recordtest.SeedEntry(r.ctx, tx, r.records, reconcileRoot, claim.RoleReviewer,
-					record.RunEntry{Entry: 3, Task: "Review the change."}, time.Time{})
+				if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref, tc.reviewed); err != nil {
+					return err
+				}
+				kept := run.Kept
+				row := record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer, Claim: token,
+					StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(), ReviewedHead: tc.reviewed}
+				if tc.reviewed != "" {
+					historical := kept
+					historical.EndedAt, historical.EndCommit = new(at.Add(time.Second)), new(tc.reviewed)
+					historical.Session, historical.Result = new("ses-reviewer"), new(string(workflow.ResultFailed))
+					body, err := json.Marshal(historical)
+					if err != nil {
+						return err
+					}
+					if _, err := tx.Exec(r.ctx, `update step_starts set record = $7
+						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+						run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
+						return err
+					}
+					row.Decision = &record.ReviewDecision{State: "changes_requested", Head: tc.reviewed,
+						Body: "Changes needed." + legionEntryFooter("ses-reviewer", tc.reviewed, 2)}
+				}
+				if err := r.records.PutPhase(r.ctx, tx, row); err != nil {
+					return err
+				}
+				at = at.Add(time.Minute)
+				_, err = r.records.StartRun(r.ctx, tx, run.Ref.Task(), run.Ref.Place().TaskPlace(),
+					record.RunStart{Claim: token, StartedAt: at, Entry: record.RunEntry{Entry: 3, Task: "Review the change."},
+						Record: func(ref record.StepRef) record.StepRecord {
+							kept.ID, kept.StartedAt = workflow.StepID(reconcileRoot, 1, ref.Place(), ref.Starts()), &at
+							return kept
+						}})
 				return err
 			})
 			if err := r.reconcile(0); err != nil {

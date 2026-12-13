@@ -234,6 +234,8 @@ type roleProfileRun struct {
 	dsn        string
 	st         *store.Store
 	natsURL    string
+	// fixturebuckets accepts only loopback; pods need natsURL's bridge address.
+	natsLocal  string
 	listener   string
 	envoyToken string
 	standin    *roleProfileStandin
@@ -362,6 +364,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
+		r.natsLocal = r.natsURL
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -428,6 +431,7 @@ func (r *roleProfileRun) startNATS() string {
 		time.Sleep(100 * time.Millisecond)
 	}
 	port := portIn(t, natsClientPort, output.String(), logPath)
+	r.natsLocal = "nats://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	address := net.JoinHostPort(r.host, strconv.Itoa(port))
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
@@ -455,6 +459,7 @@ func roleProfileDialable(address string, within time.Duration) bool {
 func (r *roleProfileRun) startListener() {
 	t := r.t
 	bin := roleProfileEnv(t, roleProfileListenerEnv)
+	testbuild.ProvisionFixtureBuckets(t, r.natsLocal)
 	held, port := heldPort(t, r.bind)
 	socket, err := held.File()
 	_ = held.Close()
@@ -1021,7 +1026,7 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 // of this proof push nothing, as a daemon with no GitHub Apps hands none.
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
-	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
+	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {

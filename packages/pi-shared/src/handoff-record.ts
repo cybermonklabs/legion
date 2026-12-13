@@ -53,8 +53,8 @@ import { staleGitLockNote } from "./git-lock";
  * when it is of an earlier phase entry, and
  * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
  * issue's pull request has landed, since a completion naming no commit says nothing about a head.
- * A role of the deployment writes no record and reports `@-`, which the daemon refuses
- * `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced.
+ * A role of the deployment or of the issue's plan writes no record and reports `@-`, which the
+ * daemon refuses `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced.
  *
  * While the step stands in implementing, the phase the implementer works, its round is the
  * commit its working copy stands on, `@-`, so its record and its branch are held to that commit:
@@ -94,9 +94,10 @@ import { staleGitLockNote } from "./git-lock";
  * daemon would not read, and the daemon never records a sibling's `@-` as the role's handoff
  * commit.
  *
- * Every other phase completion — retro, the merger's, a step of a role the deployment defines,
- * the architect's — reports the commit the workspace stands on, `@-`, and no record. A report with
- * `check_opened_at` resolves neither: `legion-phase-ops.ts` bypasses this module for it, and so
+ * Every other phase completion — retro, the merger's, a step of a role the deployment or the
+ * issue's plan defines, the architect's — reports the commit the workspace stands on, `@-`, and
+ * no record. A report with `check_opened_at` resolves neither: `legion-phase-ops.ts` bypasses this
+ * module for it, and so
  * does a completion with a rating and no verdict whose record says the claim serves a retro of no
  * phase (`completionRetroReport`). Without either, even a call on a done issue follows the phase
  * path and asks this module.
@@ -150,7 +151,7 @@ export interface HandoffReportInput {
   readonly completionPhase?: LegionIssue["completionPhase"];
   /** The claim's delivered step and its working copy, as the daemon's task state names them. */
   readonly step?: StepCopy;
-  /** The session's claim role: one of Legion's six, or a role of the deployment. */
+  /** The session's claim role: one of Legion's six, a role of the deployment or a role of the issue's plan. */
   readonly role: LegionStepRole;
   /** The pull request of the step's branch as the daemon's record holds it, absent where the
    * record holds none. A supplied `step` carries its own pull request instead. */

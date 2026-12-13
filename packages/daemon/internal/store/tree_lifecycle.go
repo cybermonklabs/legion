@@ -381,20 +381,22 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// PlanAgents supplies the pod slots' initial Apps, using a claim's current recorded role or
-// the first planned step before its claim exists (pods.AgentRolesSQL, pods.AgentRoleSQL). A
-// canonical role name gets no extra named slot: its role slot keeps its initial App until a launch
-// writes the credential of that claim's next step. Owner and unnamed migrated steps, issues without
-// a current plan and records from another project have none. Resolve each distinct agent once,
-// before checking its role's reserved identities.
+// PlanAgents supplies initial slot Apps from the stored claim's role or its first current step.
+// Canonical deployment slots already exist. A plan role needs a canonical slot only for an
+// unnamed migrated step; every named step, including a cross-role key, uses its stored slot.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
-		rows, err := tx.Query(ctx, `with role_steps as (
-			select s.issue, s.generation, s.agent, s.agent_key from plan_steps s
+		rows, err := tx.Query(ctx, (`with role_steps as materialized (
+			select s.issue, s.generation, s.role, s.agent, s.agent_key from plan_steps s
 			join issues i on i.key = s.issue and i.generation = s.generation
-			where i.key = $2 and lower(i.project) = $1)
-			select role, agent from (`+pods.AgentRolesSQL("role_steps")+`) agent_roles`, project, issue)
+			where i.key = $2 and lower(i.project) = $1), `+
+			`agent_roles as (`+pods.AgentRolesSQL("role_steps")+`)`)+
+			(` select role, agent from agent_roles
+			union
+			select s.role, s.role from role_steps s
+			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role
+			where s.agent_key <> 'owner' and s.agent = ''`), project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
@@ -406,7 +408,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
 			name := claim.Agent(stored)
-			// The canonical role slot already exists; its next launch writes its own credential.
+			// A canonical deployment slot keeps its initial App until its next launch changes it.
 			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
 				continue
 			}

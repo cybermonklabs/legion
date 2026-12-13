@@ -396,12 +396,22 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	// The reviewer names its own task's report row and stored entry here; the queue names a custom
-	// review step's round from its stored run (queuedRow, RoundTask).
-	named := role == claim.RoleReviewer
+	// The ready's rows and selected run keep review history and entry on this task.
+	named := NamesTheRound(role)
 	if named {
 		row := phaseRowIn(rows, issue, scope.walk, role)
-		resume = namingReviewRun(resume, role, at, row, entry)
+		if !e.keepsOneCommit(scope.walk, role) {
+			row, err = reviewHistoryRow(ctx, tx, e.store, issue, scope.walk.Task, row, []record.Run{entry})
+			if err != nil {
+				return err
+			}
+		}
+		row = reviewRunRow(row, entry)
+		other, err := otherReviewForRound(ctx, tx, e.store, issue, at, scope.plan, rows, row)
+		if err != nil {
+			return err
+		}
+		resume = namingReviewRun(resume, role, at, scope.plan, row, entry, other)
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

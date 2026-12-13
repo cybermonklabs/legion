@@ -153,8 +153,14 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewer2 := agentClaim(t, roundKey, "reviewer-2")
 	reviewer := func(task string, place int, entry int64, head string) record.PhaseRow {
-		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: task, StepPlace: place, Entry: entry,
-			EntryTask: "Review " + task + ".", ReviewedHead: head}
+		n := 1
+		if task == "b" {
+			n = 2
+		}
+		worker := agentClaim(t, roundKey, roundSteps(task, n)[2].Agent)
+		return record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, Claim: worker, StepTask: task, StepPlace: place, Entry: entry,
+			EntryTask: "Review " + task + ".", ReviewedHead: head,
+			Reviews: map[claim.Token]record.ReviewRead{worker: {Head: head, Entry: entry}}}
 	}
 	const wake = "Your pod came back."
 	own := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: wake}

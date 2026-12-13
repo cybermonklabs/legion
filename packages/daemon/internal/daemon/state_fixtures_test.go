@@ -177,7 +177,27 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSeeding(t)
-			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(tc.seed(s))), "daemon", "caller")
+			composed := tc.seed(s)
+			if tc.name == "populated" {
+				project, err := claim.ProjectToken(composed.cfg.Project)
+				s.must("the project token", err)
+				claims, err := s.st.EveryClaimOfProject(s.ctx, project)
+				s.must("the claims", err)
+				prepared := false
+				for _, c := range claims {
+					if c.Locator == nil || c.Locator.Sandbox == nil {
+						continue
+					}
+					hold := supervise.PodReplacementHold{Operation: "internal-preparation", Incarnation: c.Locator.Incarnation, PodUID: c.Locator.Sandbox.PodUID}
+					held, err := s.st.HoldPodReplacement(s.ctx, c.Token, supervise.PodRound(hold.PodUID), time.Time{}, hold)
+					s.must("the internal preparation", err)
+					prepared = prepared || held
+				}
+				if !prepared {
+					t.Fatal("the populated state has no prepared claim, so it cannot prove preparations stay off the wire")
+				}
+			}
+			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(composed)), "daemon", "caller")
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}

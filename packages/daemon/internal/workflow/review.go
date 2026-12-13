@@ -202,7 +202,7 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // base's rules for its required checks, which the confirming read carries
 // (intake.PullRequestMergeability.Rules), and on the head's checks the same read found
 // (record.PullRequest.HeadChecks, written on the record before the decision). A reason to act asks
-// the implementer, or in merging the merger, to merge the base forward, and the issue keeps its
+// the agent of the task's implementation step, or in merging the merger, to merge the base forward, and the issue keeps its
 // phase (mergeForward); the ask of a required check with no pass on the head
 // (record.ConflictCheckNotGreen) names each such check (classify.RequiredWithNoPass).
 // No reason leaves the conflict recorded and logged with the checks the
@@ -747,6 +747,8 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
+//
+// The settlement's reach and implementation worker share one read of the issue's plan.
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
@@ -757,8 +759,15 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil || recorded == nil {
 		return err
 	}
-	scope, steps, selected, err := e.settlementReach(ctx, tx, *recorded, *pr)
-	if err != nil || recorded.Phase == phase.AwaitingChildren {
+	if recorded.Phase == phase.AwaitingChildren {
+		return nil
+	}
+	stored, err := e.store.Plan(ctx, tx, recorded.Key, recorded.Generation)
+	if err != nil {
+		return err
+	}
+	scope, steps, selected, err := e.settlementReachOn(ctx, tx, *recorded, *pr, stored)
+	if err != nil {
 		return err
 	}
 	issue := *recorded
@@ -784,10 +793,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return err
@@ -836,8 +841,14 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	if working != phase.Merging {
-		if err := tell(task, claim.RoleImplementer); err != nil {
+		s, err := pullRequestScopeIn(issue, stored, *pr)
+		if err != nil {
 			return err
+		}
+		if role, named := implementationAgent(s.walk, s.standsAt()); named {
+			if err := tell(task, role); err != nil {
+				return err
+			}
 		}
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
@@ -1200,15 +1211,15 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	if ownDecided {
-		reviewer.Decision = &decision
 		if e.byReviewer(fact, reviewerSession) {
 			if why := reviewedCommitStays(fact, entry); why != "" {
 				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
 					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "footer_entry", fact.LegionEntry(), "entry", entry.Entry.Entry)
-			} else {
-				reviewer.ReviewedHead = decision.Head
+			} else if err := recordReview(ctx, tx, e.store, *issue, &reviewer, entry, decision.Head); err != nil {
+				return intake.Result{}, err
 			}
 		}
+		reviewer.Decision = &decision
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 			return intake.Result{}, err
 		}
@@ -1812,7 +1823,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				}
 			}
 			if classify.ReviewedConflictingHead(&row, stuckPR) {
-				if _, owed := record.OwedMergeForward(*stuckPR, at); owed {
+				if _, owed := record.OwedMergeForward(*stuckPR, issue, nil, at); owed {
 					return false, nil
 				}
 			}
@@ -2129,7 +2140,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	if !classify.ConflictRound(pr) && !classify.FirstConflictReadWaits(pr) {
 		return false
 	}
-	if _, owed := record.OwedMergeForward(pr, record.StandsAtOf(at, hold)); owed {
+	if _, owed := record.OwedMergeForward(pr, s.issue, nil, record.StandsAtOf(at, hold)); owed {
 		return false
 	}
 	return classify.ConflictReadsHeadChecks(at, hold, s.walk.Line, reviewer, pr)
@@ -2391,9 +2402,9 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // it (capPrompt).
 var capPromptTypes = []plan.Type{plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// capNamed names each of agents that works a step of one of types by its claim's agent
-// (factAgent), the role's own where the token names none, so two agents of one role stay
-// distinct: "the planner", in the order of agents.
+// capNamed names each of agents that works a step of one of types, a role of the deployment or of
+// the issue's plan included, by its claim's agent (factAgent), the role's own where the token
+// names none, so two agents of one role stay distinct: "the planner", in the order of agents.
 func capNamed(agents []capAgent, types ...plan.Type) []string {
 	var named []string
 	for _, to := range agents {

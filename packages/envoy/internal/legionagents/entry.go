@@ -27,12 +27,10 @@ import (
 )
 
 // Entry is one Legion session as the registry stores it, which the listener's wire package
-// declares (listenerwire.LegionAgentEntry). Its role is a role of an issue (legionclaim.IsRole: one
-// of legionclaim.Roles or a role the deployment defines), the role of the step its agent runs as
-// of the entry's latest write. Its role token is the stable claim token of that agent, not the
-// role of its current step. Readers ignore fields they do not know, so a later writer may add
-// some, and an entry an earlier writer stored with a field since dropped, such as the `released`
-// of an idle-released claim, reads as the entry without it.
+// declares (listenerwire.LegionAgentEntry). Its role is one of legionclaim.Roles or a deployment-
+// or plan-defined role, as of the latest write. Its role token is the stable claim token of its
+// agent, not its current step's role. Readers ignore fields they do not know, including fields
+// an earlier writer stored that have since been dropped.
 type Entry = listenerwire.LegionAgentEntry
 
 // Agent is an entry with what a read derives from the other sessions of its role token, ordered by
@@ -162,9 +160,8 @@ func ValidateRoleToken(token string) error {
 	return nil
 }
 
-// RoleTokenParts reads a role token, the claim token of an agent of an issue, back to the Legion
-// project token and the issue key it names (legionclaim.CutClaimToken). A token ValidateRoleToken
-// refuses reads as neither.
+// RoleTokenParts reads an agent's stable claim token back to its project and issue.
+// A token ValidateRoleToken refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""

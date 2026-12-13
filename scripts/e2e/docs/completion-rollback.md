@@ -63,7 +63,10 @@ JavaScript plugin identity is its source build, registered contract number and i
 The original session, launch generation and pane/shim/bridge/host PIDs and host start time are separate observations.
 `loadedBundleSha256` remains `null`, and the transcript keeps `loaded-bundle-sha256=unavailable`.
 
-The proof stops H alone and extracts the actual fenced command from [The ways back a rollback runs](../../../docs/kubernetes.md#the-ways-back-a-rollback-runs) in H's checkout.
+Before stopping H, the proof records unresolved pod-replacement preparations and requires that read to be empty.
+The current daemon must resolve a preparation before downgrade.
+An older daemon does not honor it.
+The proof then stops H alone and extracts the actual fenced command from [The ways back a rollback runs](../../../docs/kubernetes.md#the-ways-back-a-rollback-runs) in H's checkout.
 It substitutes the resolved target tag and private connection inputs, then executes that command against the isolated store.
 The command selects migrations by the store's recorded set minus the target tag's files, in reverse `applied_at` order with version as its tie-breaker.
 The driver does not compare version numbers to infer release membership.
@@ -105,6 +108,7 @@ That tester is R's own launch and remains held.
 The proof stops R and boots H on the same store, requiring H to reapply every removed migration.
 Discarded saved selections remain unknown and the discarded first-start marker remains false; no text reconstructs them.
 The retained runs keep their identities, records, timestamps and commit columns.
+Reapplication restores the pod-replacement preparation fields empty, without recreating an earlier preparation.
 `retained-support-turn-at-reapply` requires the tester's original R identity and selected package files while H serves its held turn.
 That tester writes its own Dispatch record and completes through the real tool under H, and H's next reviewer start must be queued and confirmed by its real turn.
 The implementation handoff retains its id, version and head.
