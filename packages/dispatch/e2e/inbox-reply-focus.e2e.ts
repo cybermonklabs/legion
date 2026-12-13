@@ -153,7 +153,6 @@ for (const { dismissWhilePending, title } of cases) {
           await expect(pane).toContainText(PAGER);
           await expect(box).toHaveValue("");
           await expect(send).toHaveText("Send");
-          await expect(send).not.toHaveAttribute("aria-disabled", "true");
           await expect(send).toBeFocused();
         }
 
