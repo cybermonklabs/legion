@@ -43,6 +43,8 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	ctx = treelock.WithFact(ctx, "", false)
 	began := scope.Kind
 	var fallbacks []treelock.Fallback
+	// start is the reason the write began exclusive where the spec gives one (treelock.SlotOwed).
+	var start treelock.Fallback
 	for attempt := 1; ; attempt++ {
 		taken, err := scopedAttempt(ctx, pool, what, scope, write)
 		if err == nil {
@@ -51,7 +53,7 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 					treelock.NoteExclusiveCommit(factName)
 				}
 				if census {
-					writeCensusLine(factName, began, fallbacks)
+					writeCensusLine(factName, began, fallbacks, start)
 				}
 			}
 			return nil
