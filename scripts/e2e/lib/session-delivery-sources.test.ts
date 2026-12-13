@@ -20,6 +20,7 @@ plugins_label=$1
 dispatch_label=$2
 prebuilt_natsd=$3
 prebuilt_natsd_sha256=abc123
+prebuilt_fixturebuckets= prebuilt_fixturebuckets_sha256=
 prebuilt_dispatch= prebuilt_dispatch_sha256=
 prebuilt_oidc_issuer= prebuilt_oidc_issuer_sha256=
 prebuilt_listener= prebuilt_listener_sha256=
