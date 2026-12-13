@@ -3166,8 +3166,29 @@ test.skipIf(skip || !dispatchStackEnabled)(
         },
       }
     );
-    const settles = async (what: string): Promise<void> => {
-      await session.until(what, async () => ((await session.state()).isSettled ? true : undefined));
+    const settles = async (what: string, assertWaiting?: () => void): Promise<void> => {
+      let pending = false;
+      let done = false;
+      let failure: { readonly error: unknown } | undefined;
+      await session.until(what, () => {
+        assertWaiting?.();
+        if (failure !== undefined) throw failure.error;
+        if (done) return true;
+        if (!pending) {
+          pending = true;
+          void session.state().then(
+            (state) => {
+              done = state.isSettled;
+              pending = false;
+            },
+            (error: unknown) => {
+              failure = { error };
+              pending = false;
+            }
+          );
+        }
+        return undefined;
+      });
     };
 
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
@@ -3335,10 +3356,10 @@ test.skipIf(skip || !dispatchStackEnabled)(
 
     // The host never attempts a tail open below 1 MiB.
     const generatedFile = z.string().parse((await session.state()).sessionFile);
-    const archiveParagraph =
-      "Archive the controller's completed evidence in this session. Keep the open records in Dispatch, " +
-      "preserve their outcomes, and read them again after a restart without repeating completed work.\n";
-    const archiveReply = archiveParagraph.repeat(Math.ceil((96 * 1024) / archiveParagraph.length));
+    const archiveReply = Array.from({ length: 1024 }, (_, index) => {
+      const receipt = createHash("sha256").update(`controller-archive-${index}`).digest("hex");
+      return `Completed archive record ${index}: ${receipt}. No action remains for this record.`;
+    }).join("\n");
     let generatedBytes = 0;
     let archiveTurns = 0;
     do {
@@ -3346,8 +3367,15 @@ test.skipIf(skip || !dispatchStackEnabled)(
       const archived = await session.nextTurn(
         "a real archive turn to grow the controller transcript"
       );
+      const providerRequests = session.turns.length;
       archived.reply(archiveReply);
-      await settles("the archive turn to settle");
+      await settles("the archive turn to settle", () => {
+        if (session.turns.length !== providerRequests) {
+          throw new Error(
+            `Archive turn ${archiveTurns} started an unexpected provider request before settling`
+          );
+        }
+      });
       await session.flush();
       generatedBytes = Buffer.byteLength(await readFile(generatedFile, "utf8"), "utf8");
     } while (generatedBytes < CONTROLLER_TRANSCRIPT_MIN_BYTES);
