@@ -34,9 +34,9 @@
  */
 
 import { expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import process from "node:process";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { Effects, Point, TokenizeContext } from "micromark-util-types";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
@@ -523,20 +523,22 @@ test.each([640, 2_560])(
   "micromark: finished tokenizer contexts release their effects for %i list items",
   async (items) => {
     const contexts = new Map<TokenizeContext, { effects: WeakRef<Effects>; start: Point }>();
-    const processor = unified().use(remarkParse).use(function () {
-      const data = this.data();
-      data.micromarkExtensions ??= [];
-      data.micromarkExtensions.push({
-        text: {
-          120: {
-            tokenize(effects, _ok, nok) {
-              contexts.set(this, { effects: new WeakRef(effects), start: this.now() });
-              return nok;
+    const processor = unified()
+      .use(remarkParse)
+      .use(function () {
+        const data = this.data();
+        data.micromarkExtensions ??= [];
+        data.micromarkExtensions.push({
+          text: {
+            120: {
+              tokenize(effects, _ok, nok) {
+                contexts.set(this, { effects: new WeakRef(effects), start: this.now() });
+                return nok;
+              },
             },
           },
-        },
+        });
       });
-    });
     const tree = processor.parse("- x\n".repeat(items));
     expect(tree.children).toHaveLength(1);
     expect(contexts.size).toBe(items);
