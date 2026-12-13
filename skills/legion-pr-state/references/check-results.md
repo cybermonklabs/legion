@@ -50,7 +50,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Use the diff from each check's own qualifying prior pass.
    With no qualifying prior pass, run the check.
    Carry only an unaffected pass to the new head.
-   In `--observed`, identify the earlier pass, its head and why the change cannot affect it.
+   In `--observed`, identify the earlier pass, its head and the diff range or search that shows the change cannot affect it.
    Preserve that pass's exact `negative_control` from the ordinary JSON read in `--negative-control`.
    Do not rerun an unaffected carried check, its control, or its work inside another run.
    A quick or sanity run is still a new run, not a carry.
@@ -76,7 +76,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
-   Keep each repository's workflow-file, protection and last-push-approval restrictions.
+   Keep each repository's protection and last-push-approval restrictions.
 
 6. **Mark live checks only where compatible.**
    For a live `after_merge` or `default_branch` check, use `subject=production`, or `subject=graph` for Dispatch's stored graph.

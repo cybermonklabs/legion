@@ -97,7 +97,7 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 		{
 			name: "the help read", seconds: "86397", check: passes, keepsNothing: true,
 			gh: func(pidFile, seconds string) string {
-				return "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n  cat '" + filepath.Join(help, "gh.txt") + "'\n" +
+				return "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n  cat " + shellprefix.Literal(filepath.Join(help, "gh.txt")) + "\n" +
 					ghroutetest.HoldsStandIn(pidFile, seconds) + "fi\nexit 0\n"
 			},
 		},

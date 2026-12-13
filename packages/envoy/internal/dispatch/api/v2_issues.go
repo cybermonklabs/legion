@@ -71,6 +71,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
+		{Condition: apicode.NeedsInvalid, Code: apicode.NeedsInput},
 		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
 		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
@@ -341,7 +342,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.waits.provided || fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
@@ -440,7 +441,7 @@ type referenceRowV2 struct {
 // from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
-	from artifacts
+	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
@@ -993,6 +994,8 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 // that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
 // dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
 // the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
+// A document its delete marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as the
+// /api/v1 keep refuses it by its id.
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -1010,6 +1013,10 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if refusal := artifactDeletedError(document); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if decision.TextSHA256 != body.TextSHA256 {
@@ -1155,13 +1162,11 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
-// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist first.
+// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held first to exist and to be of
+// a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssue(w, r, key) {
 		return
 	}
 	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
@@ -1172,16 +1177,27 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 }
 
 // unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
-// unsubscribe DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held to exist first; the {session_id} keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
+// removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
+// issue held first to exist for a caller that removes as a person (removesAsPerson,
+// requireIssueV2), and to exist and be of a project the caller sees for every other caller
+// (requireSeenIssue), by the writer subscriptionRemover resolves from the body the decoder read, a
+// body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	r = s.withResolvedCaller(r)
+	key := r.PathValue("key")
+	person, ok := s.removesAsPerson(w, r)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	held := s.requireSeenIssue
+	if person {
+		held = s.requireIssueV2
+	}
+	if !held(w, r, key) {
+		return
+	}
+	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	if !ok {
 		return
 	}
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
