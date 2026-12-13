@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -108,7 +109,9 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 // floor.
 func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{testnats.URL(t)}, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -211,7 +214,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	})
 
 	t.Run("a client that has not connected", func(t *testing.T) {
-		unconnected, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
+		unconnected, err := Connect([]string{"nats://" + testport.Refused(t)}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
 		if err != nil {
 			t.Fatalf("connect in the background: %v", err)
 		}

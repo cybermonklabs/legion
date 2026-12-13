@@ -218,6 +218,19 @@ A configured window clock also runs confirmation-flush timeouts through `flushWi
 Rows that assert a window or flush deadline keep their existing arm witnesses and clock movements.
 `TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject` keeps its real-clock caller exception: it supplies no window clock, and that exception covers no other permission row.
 
+`windowWithAnotherStream` configures only the clients of `TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged` and `TestAWindowRequestAnotherStreamWouldStoreAnswersAnError`.
+Each gets a stationary `WithClock` fake for its initial subjects read and a separate stationary `WithWindowClock` fake for its first pin, both wrapped by `MovedAtTheGiveUp`.
+In a bounded run, `Answered` supplies another stationary fake for the publish acknowledgement or Request timeout.
+`ConnectLettingRetries` bounds the constructor without moving any clock.
+The bus client takes `WithWriteDeadline(UntilGiveUp(t))`, and the raw admin takes `nats.FlusherTimeout(UntilGiveUp(t))` before connecting and `testnats.MaxWait(t)` on its JetStream context.
+Both forms still require the expected-stream mismatch naming `ENVOY_NOTIFICATIONS` and an answered read showing zero messages in the other stream.
+
+`TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt` gives its owning client `answered` options, a stationary `movedAtTheGiveUp` fake through `WithClock`, and `WithWriteDeadline(UntilGiveUp(t))` before construction through `ConnectLettingRetries`.
+The client clock holds both the outer Publish bound and the ended-context max-payload read's `ConnLockWait` grace; in a bounded run, `answered` holds the stored-publish bound on its separate acknowledgement fake.
+Neither clock moves to obtain a refusal.
+Its unconnected-client control uses `testport.Refused(t)`, which holds a port that never listens, so the client still never connects.
+`TestTooLargeToPublishRefusesNothingWithoutAnAnsweredLimitRead` keeps its own grace fake, arm witness and exact move, and its held-lock and free-lock assertions.
+
 `TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce` gives its stream owner and session-consumers client options through separate calls to `answered`.
 In a bounded run, the owner's stationary acknowledgement fake covers the later control write, and the session-consumers client's own fake covers the retried resume write and later resume record.
 The row advances neither acknowledgement clock.

@@ -262,15 +262,21 @@ const alternateWindowStream = "OTHER"
 func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.JetStreamContext) {
 	t.Helper()
 	_, url := testnats.Start(t)
-	admin := testnats.Connect(t, url)
+	admin, err := testnats.AwaitConnectSeed(t, url, "", natsgo.FlusherTimeout(bus.UntilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the admin: %v", err)
+	}
 	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{subject}})
-	client, err := bus.Connect([]string{url})
+	client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{url}, bus.Answered(t,
+		bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		bus.WithWriteDeadline(bus.UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect the window's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}
