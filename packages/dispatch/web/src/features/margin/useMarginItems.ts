@@ -397,15 +397,13 @@ export function useMarginItems(
 ) {
   const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
-  const commentsQueryKey = useMemo(
-    () =>
-      owner?.kind === "issue"
-        ? ["comments", owner.key]
-        : owner?.kind === "document"
-          ? ["artifact", owner.artifactId, "comments"]
-          : ["comments", undefined],
-    [owner]
-  );
+  const artifactId = owner?.kind === "document" ? owner.artifactId : undefined;
+  const commentsQueryKey =
+    owner?.kind === "issue"
+      ? ["comments", owner.key]
+      : owner?.kind === "document"
+        ? ["artifact", owner.artifactId, "comments"]
+        : ["comments", undefined];
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({
     enabled: owner !== undefined,
@@ -702,10 +700,16 @@ export function useMarginItems(
   const editComment = useCallback<SaveCommentEdit>(
     async (id, save) => {
       const saved = await save();
-      void readAfterOwnEdit(queryClient, commentsQueryKey, id);
+      const key =
+        issueKey !== undefined
+          ? ["comments", issueKey]
+          : artifactId !== undefined
+            ? ["artifact", artifactId, "comments"]
+            : ["comments", undefined];
+      void readAfterOwnEdit(queryClient, key, id);
       return saved;
     },
-    [commentsQueryKey, queryClient]
+    [artifactId, issueKey, queryClient]
   );
 
   return {
