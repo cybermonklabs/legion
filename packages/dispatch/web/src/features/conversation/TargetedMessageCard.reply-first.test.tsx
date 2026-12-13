@@ -130,3 +130,19 @@ test("the delivery card shows held reasons beside the pending receipt and remove
     view.unmount();
   }
 });
+
+test("a gone session's held card shows the late-resume warning without a held line or Retry", () => {
+  const held = row({
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "record_unsaved",
+  });
+  const view = render(card(deliveryAttempts([held], "planner", "session:planner", [])));
+  try {
+    expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});

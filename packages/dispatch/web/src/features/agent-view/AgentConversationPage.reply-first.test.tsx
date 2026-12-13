@@ -29,6 +29,7 @@ const agent: Agent = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
   host: "planner-host",
+  held_reason: null,
   last_activity: null,
   last_seen: Date.now(),
   machine_id: "planner-host",
@@ -247,7 +248,7 @@ test("the live view replays and clears the session held count for a Send behind 
     accepted_at: null,
     withdrawn_at: undefined,
   });
-  const held = { ...agent, held_count: 17, held_reason: "record_unsaved" };
+  const held: Agent = { ...agent, held_count: 17, held_reason: "record_unsaved" };
   try {
     openLiveView(read, [held]);
     expect(

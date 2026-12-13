@@ -53,13 +53,17 @@ export function withdrawnFromSession(
 export function deliveryAttempts(
   deliveries: readonly MessageDelivery[],
   targetName: AgentPart,
-  target: string | null
+  target: string | null,
+  liveAgents?: readonly { readonly session_id: string }[]
 ): TargetedMessageAttempt[] {
   return deliveries.map((attempt) => {
     const outcome = deliveryOutcome(attempt);
     return {
       ...outcome,
       attempt: attempt.attempt,
+      sessionGone:
+        liveAgents !== undefined &&
+        !liveAgents.some((agent) => agent.session_id === attempt.session_id),
       // A mode the route table leaves a plain string, narrowed to the closed list the picker
       // offers; Dispatch writes no other, and the card's own default for a missing mode is Send.
       delivery: deliveryMode(attempt.delivery) ?? "steer",

@@ -205,7 +205,12 @@ function AgentExchangeReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
+              attempts: deliveryAttempts(
+                reply.deliveries ?? [],
+                rowTarget(agent),
+                reply.target,
+                liveAgents
+              ),
               retry: replyRetry(capabilities, retry),
               targetName: rowTarget(agent),
             }
@@ -288,7 +293,8 @@ function AgentTargetedMessage({
       deliveries={deliveryAttempts(
         read.message.deliveries ?? [],
         rowTarget(agent),
-        read.message.target
+        read.message.target,
+        liveAgents
       )}
       header={null}
       onReply={() => onReply(agentReplyTo(agent, read, read.message))}

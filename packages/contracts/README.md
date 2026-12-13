@@ -77,7 +77,8 @@ Held reports are independent of receipt evidence and delivery outcomes.
 The same routes are served under `/api/v2`.
 Only the attempt's recipient session or the session named in the path may write its report; another session gets `403 HELD_FORBIDDEN` without a change.
 A hold needs `record_unsaved` or `behind_undecided`; `held: false` or `count: 0` clears it.
-Attempts and receipt events carry optional `held_reason` and `held_at`; both agent-list reads carry optional `held_count` and `held_reason`.
+Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
+Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
 The live view replays these fields on reload, hides ended holds, and replaces a gone session's held attempt with the late-resume warning.
 Older clients report nothing and keep their existing behavior.
 Deploy Dispatch before the reporting plugin, then the bridge; a plugin treats an older server's refusal as a failed report, not a failed delivery.

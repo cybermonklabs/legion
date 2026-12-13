@@ -13,15 +13,15 @@ import (
 )
 
 type deliveryHeldInput struct {
-	Actor  model.Actor `json:"actor"`
-	Held   *bool       `json:"held"`
-	Reason *string     `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
+	Actor  *model.Actor `json:"actor"`
+	Held   *bool        `json:"held"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
 }
 
 type sessionHeldInput struct {
-	Actor  model.Actor `json:"actor"`
-	Count  *int        `json:"count"`
-	Reason *string     `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
+	Actor  *model.Actor `json:"actor"`
+	Count  *int         `json:"count"`
+	Reason *string      `json:"reason,omitempty" enum:"record_unsaved,behind_undecided"`
 }
 
 type sessionHeldResponse struct {
