@@ -65,4 +65,36 @@ export const REQUIRED_TEXTS = [
     md: `## Summary\n\n${"é ".repeat(12000)}\n\n## Requirements\n\n${"é ".repeat(12000)}\n`,
   },
   { name: "spec-rune-bound-no-heading", md: "é ".repeat(12000) },
+  {
+    name: "check-program-empty-quoted",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" program=""}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  {
+    name: "check-program-empty-bare",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" program}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  {
+    name: "check-program-absent-control",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge"}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  {
+    name: "check-program-nonempty-control",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" program="dispatch"}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  {
+    name: "check-subject-program-empty-quoted",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" subject="production" program=""}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  {
+    name: "check-subject-program-empty-bare",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" subject="production" program}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  {
+    name: "check-subject-program-absent-control",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" subject="production"}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
+  {
+    name: "check-subject-program-nonempty-control",
+    md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" subject="production" program="dispatch"}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',
+  },
 ];
