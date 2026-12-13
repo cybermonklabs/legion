@@ -29,14 +29,8 @@ Runtime exclusion uses unit leg 1 on its separate runner.
 Forced order runs only when writer-hold is planned and keeps all three concurrent server profiles and their receipts.
 Each matrix leg counts as a physical job; this route makes no claim about an aggregate job-count bound or measured timing.
 
-`.github/scripts/writer_hold_proofs.py` reads `writer-hold`, `runtime-exclusion` or `streams-operator-made` with `--head <40hex>` and optional `--run <id>` and `--evidence <new-directory>`.
-Retained evidence contains `run.json`, the latest jobs API array in `jobs.json`, `artifacts.json`, `merge-commit.json` (GitHub's record of the run's test merge commit), `configured-plan/`, every selected unit-leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` and the forced-order producer's `go-test-events-<check-run-id>/` where required.
-The reader resolves each selected entry's matrix coordinate to its own successful producer, requires the artifact creation and native Bazel execution inside that producer's interval and matches its invocation attempt exactly.
-It binds the configured plan and each leg's `invocation.json` to the run's test merge commit once it proves that commit: online mode keeps GitHub's record of the commit (`repos/<repo>/commits/<sha>`) in `merge-commit.json`, and that record must name the plan's `head` with exactly two parents, the plan's `ci_base_sha` and then the run's `head_sha`.
-The run, its jobs, its artifacts and the forced-order manifest, whose step records the pull request's head, bind to the run's `head_sha`.
-Every producer job of a proof belongs to the run's current attempt; only `changes`, whose configured plan a later attempt of the same run reuses, may belong to an earlier one, so a rerun of failed jobs gives no proof while any producer of that proof stays at an earlier attempt.
-Every selected leg is evaluated; missing, repeated, skipped, cached or wrong-producer hold evidence refuses the proof.
-`--offline <retained-directory>` runs only the parser and never establishes live CI proof.
+`.github/scripts/writer_hold_proofs.py` reads the `writer-hold`, `runtime-exclusion` and `streams-operator-made` proofs from a pull-request run's retained evidence.
+Its header states what it reads, binds and refuses, and `packages/envoy/infra/writerhold/README.md`, "Reading the CI proofs", says how to run it.
 
 To read one Bazel leg's logs or one job's `go-test-events` artifact:
 

@@ -1,44 +1,81 @@
 #!/usr/bin/env python3
 """Read writer-hold CI evidence for one pull-request head, online or offline.
 
-The reader uses ci.yaml's configured plan, bound Bazel invocations, terminal BEP
-results, test.xml reports and test.log files. A runner manifest binds concurrent
-forced-order Go event files to their commands, hashes and execution intervals.
-Retained metadata is run.json, jobs.json (the latest jobs API array),
-artifacts.json and merge-commit.json (GitHub's record of the run's test merge
-commit). Each configured unit/leg binds to its own successful matrix job
-and attempt, artifact creation interval and native Bazel invocation interval.
-Every producer job of a proof, each Bazel leg and the forced-order leg, must
-belong to the run's current attempt. Only changes, whose configured plan a later
-attempt of the same run reuses, may belong to an earlier attempt.
-The configured-plan artifact belongs to changes; forced-order events belong only
-to the forced-order leg's check run.
+This docstring is the one statement of what the reader reads, binds and
+refuses; packages/envoy/infra/writerhold/README.md says how to run it.
+
+Online mode reads only a pull_request run of ci.yaml whose head_sha is --head
+and whose changes job's event-fields artifact (event-fields.json, the event
+ci.yaml recorded) names pull request PULL_REQUEST with head repository
+REPOSITORY: the newest such run, or the one --run names. It refuses every
+other run at that head, one whose artifact is missing or unreadable or names
+another event, pull request or head repository, and lists each, with why,
+under refused_runs. A head_sha alone does not name the pull request: another
+pull request whose head is the same commit runs ci.yaml on a test merge into
+its own base. Both modes refuse evidence whose event-fields names any other.
+
+Online mode keeps what it reads in the --evidence directory, or in a new
+writer-hold-proofs-* directory that tempfile makes: run.json, jobs.json (the
+latest jobs API array), artifacts.json, merge-commit.json (GitHub's record of
+the run's test merge commit), event-fields/, configured-plan/
+(configured-plan.json and its digest-bound label files), each selected leg's
+bazel-bep-envoy-infra-hold-<unit>-<leg>/ and, where the check requires it, the
+forced-order leg's go-test-events-<check-run-id>/. --offline reads that layout
+with no GitHub read; its result is a parser diagnostic, never live CI proof.
 
 On a pull_request run, GITHUB_SHA is GitHub's test merge of the pull request's
 head into its base, not the head. CI stamps that merge commit on the configured
-plan (its head, beside ci_base_sha) and on each Bazel leg's invocation.json, so
-the reader binds those receipts to it. Before it uses the commit, the reader
-proves it: online mode keeps GitHub's record of the commit in merge-commit.json,
-and both modes require that record to name the plan's head with exactly two
-parents, the plan's ci_base_sha and then the run's head_sha. The run, its jobs,
-its artifacts and the forced-order manifest, whose step records the pull
-request's head, bind to the run's head_sha. On any other event GITHUB_SHA is the
-head itself and every receipt would carry head_sha; the reader refuses every run
-that is not a pull_request run, so it needs no rule for that case.
+plan (its head) and on each Bazel leg's invocation.json, so the reader binds
+those receipts to it once merge-commit.json names the plan's head with exactly
+two parents, the second the run's head_sha. The first parent must equal the
+plan's ci_base_sha. That is a consistency check, not a proof of the base: the
+changes job takes ci_base_sha from this same merge's first parent
+(.github/scripts/edited-migrations-base.sh), so the check shows only that the
+plan and the record describe one merge; whose base it is follows from the run
+binding above. The run, its jobs, its artifacts and the forced-order manifest,
+whose step records the pull request's head, bind to the run's head_sha.
 
-writer-hold requires four executed Bazel targets, five error-path tests in both
-the native and 2.15.3 wrapper reports, and five forced-order rows on each server.
-runtime-exclusion requires the runtime parent and 26 version/case rows exactly
-once, with no unknown runtime rows, plus the five native error-path tests.
-streams-operator-made requires the writer-hold unit's executed race results and
-the linked server's census-barrier row. Both forced-order checks require all three
-profiles to succeed in one completed step, with no failed, skipped or cached events.
-Required Bazel targets must contain no testcase failure, error or skip, and no
-Go SKIP log line.
-Every planned Bazel result must be executed, not cached, with race=true and no
-test-name filter. The native writer and wrapper each require shards 1 through 4
-in one run and attempt. Exit 0 is the only pass.
-Offline results are parser-only diagnostics, never live CI proof.
+Each configured unit/leg binds to its own successful matrix job, that job's
+attempt and interval, and the leg's artifact creation and native Bazel
+invocation times. Every producer job of a proof, each Bazel leg and the
+forced-order leg, must belong to the run's current attempt. Only changes, whose
+configured plan a later attempt of the same run reuses, may belong to an
+earlier attempt. So a rerun of failed jobs alone gives no proof while a
+producer of that proof stays at an earlier attempt: rerun those producers with
+the failed ones, or the whole run. The configured-plan and event-fields
+artifacts belong to changes; forced-order events belong only to the
+forced-order leg's check run.
+
+Every planned Bazel result must be executed, not cached, with rules_go
+race=true and no test-name filter, and a required target must report no
+testcase failure, error or skip and no Go SKIP log line. The native writer and
+the 2.15.3 wrapper (REQUIRED_SHARDS) each need shards 1 through 4 in one run
+and attempt; every other target needs one unsharded result.
+writer-hold needs its four targets, the five ERROR_PATH_TESTS in both the
+native writer's test.xml and the wrapper's test.log, and the five
+FORCED_WRITER_TESTS rows on each forced-order profile.
+runtime-exclusion needs the driver's TestRuntimeExclusion parent and its 26
+version/case rows exactly once, with no other runtime row, plus the five
+ERROR_PATH_TESTS in the native writer's test.xml: a driver-only run is
+insufficient.
+streams-operator-made needs the writer-hold unit's executed race results and
+the linked profile's census-barrier row; it adds no target of its own and
+replaces no package's own suite.
+A head whose change reaches none of a check's required targets has no result.
+
+The forced-order leg's runner, .github/scripts/writer_hold_forced_order.py,
+records its three commands (FORCED_STEPS) in writer-hold-forced-order.json:
+the pull request's head, the run and attempt, and for each invocation its argv,
+child exit code, UTC start and completion, and one flat forced-order-XXXXXX.jsonl
+event file with its SHA256. Each forced-order check needs all three invocations
+inside the leg's one completed, successful step, each with exit 0 and its
+exact argv, every Go event inside its invocation and the step, no failed,
+skipped or cached event of any test, and each event file owned by one receipt.
+
+The verdict is one JSON object on standard output and a one-line summary on
+standard error. Exit 0 is the only pass: state proven with live_ci_proof true
+online, parser-passed offline. Any missing, duplicate, mixed, failed, skipped,
+cached or unbound result exits 1.
 """
 
 import argparse
@@ -46,7 +83,6 @@ from collections import Counter, defaultdict
 from datetime import datetime
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -57,12 +93,15 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 import ci_unit_results as ci  # noqa: E402
+from writer_hold_forced_order import FORCED_STEPS  # noqa: E402
 
 
 REPOSITORY = "cybermonklabs/legion"
+PULL_REQUEST = 6707
 WORKFLOW = ".github/workflows/ci.yaml"
 PLAN = Path("configured-plan", "configured-plan.json")
 MERGE_COMMIT = "merge-commit.json"
+EVENT_FIELDS = "event-fields"
 JOB_PREFIX = "envoy-infra-hold / envoy-infra-hold (leg "
 FORCED_JOB = JOB_PREFIX + "forced-order)"
 BAZEL_JOB = "envoy-infra-hold"
@@ -72,6 +111,8 @@ WRAPPER = "//packages/envoy/infra/writerhold:writerhold_buckets_2153_race_test"
 REQUIRED_SHARDS = {WRITER: 4, WRAPPER: 4}
 PROOF_POLICY = ci.Proof("writer hold reader", "writer hold checks", "", {}, True, [])
 DRIVER = "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test"
+# The shardCount each target's Bazel summary must report: the driver runs unsharded.
+SUMMARY_SHARDS = {**REQUIRED_SHARDS, DRIVER: 1}
 WRITER_PACKAGE = "github.com/sjawhar/envoy/infra/writerhold"
 STREAMS_PACKAGE = "github.com/sjawhar/envoy/infra/streams"
 ERROR_PATH_TESTS = (
@@ -95,13 +136,6 @@ FORCED_WRITER_TESTS = (
     "TestForcedOrderHoldBucketBarrierLeaderChange",
 )
 FORCED_STEP = "Forced-order tests of the writer hold on all hooked nats-server versions"
-# -noskip fails the run on any skipped forced-order test, so a green leg ran every one.
-FORCED_STEPS = {
-    profile: ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra", "-noskip"]
-    + ([] if profile == "linked" else ["-server", profile])
-    + ["./writerhold/", "./streams/"]
-    for profile in ("linked", "2.15.3", "2.10.29")
-}
 CHECKS = {
     "writer-hold": {
         "proof": "c-writer-hold-ci",
@@ -305,12 +339,36 @@ def fetch_merge_commit(evidence):
     (evidence / MERGE_COMMIT).write_text(gh("api", f"repos/{REPOSITORY}/commits/{commit}?per_page=1"))
 
 
+def event_fields_refusal(folder):
+    """None when folder's event-fields.json, the event ci.yaml's changes job recorded, names a
+    pull_request event of PULL_REQUEST with head repository REPOSITORY; otherwise what it names.
+
+    A run's head_sha does not name its pull request: another pull request whose head is the same
+    commit runs ci.yaml on a test merge into its own base, and every other receipt binds to that
+    run as well as to this pull request's."""
+    try:
+        fields = ci.read_json(folder / "event-fields.json")
+        event, pull = fields["event_name"], fields["pull_request"]
+        named = None if pull is None else (pull["number"], pull["head"]["repo"]["full_name"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return f"{EVENT_FIELDS} artifact is missing or unreadable: {type(error).__name__}: {error}"
+    if event == "pull_request" and named == (PULL_REQUEST, REPOSITORY):
+        return None
+    what = ("no pull request" if named is None
+            else f"pull request {named[0]!r} with head repository {named[1]!r}")
+    return (f"{EVENT_FIELDS} names a {event!r} event of {what}, not pull request {PULL_REQUEST} "
+            f"with head repository {REPOSITORY}")
+
+
 def prove_merge_commit(evidence, head):
     """Return the commit a pull_request run's configured plan and Bazel invocations carry, once
-    GitHub's record of it in MERGE_COMMIT proves it the test merge of head into the plan's base.
+    GitHub's record of it in MERGE_COMMIT names the plan's head with exactly two parents, the
+    second head, the run's head_sha.
 
-    The record must name the plan's head and exactly two parents: the plan's ci_base_sha, then
-    head, the run's head_sha."""
+    The first parent must equal the plan's ci_base_sha, a consistency check: the changes job
+    takes ci_base_sha from this same merge's first parent, so a difference means the plan and the
+    record describe two merges. It proves nothing about the base; the run's event-fields binding
+    says whose pull request, and so whose base, the merge is."""
     plan = ci.read_json(evidence / PLAN)
     commit, base = plan_commit(plan, "head"), plan_commit(plan, "ci_base_sha")
     try:
@@ -325,8 +383,9 @@ def prove_merge_commit(evidence, head):
         raise ci.Refused(f"merge commit {commit}: expected two parents, the configured plan's ci_base_sha "
                          f"then the run's head_sha, found {parents}")
     if parents[0] != base:
-        raise ci.Refused(f"merge commit {commit}: first parent {parents[0]!r} is not "
-                         f"the configured plan's ci_base_sha {base}")
+        raise ci.Refused(f"merge commit {commit}: first parent {parents[0]!r} differs from the configured "
+                         f"plan's ci_base_sha {base}, which the changes job took from this merge's first "
+                         f"parent, so the plan and the record describe two merges")
     if parents[1] != head:
         raise ci.Refused(f"merge commit {commit}: second parent {parents[1]!r} is not the run's head_sha {head}")
     return commit
@@ -420,11 +479,6 @@ def judge_leg_policy(events, results, required, report):
                 reason(report, f"{label}: expected run 1 attempt 1, found run {run} attempt {attempt}")
             if any(type(shard) is not int for shard in shards) or Counter(shards) != Counter(expected):
                 reason(report, f"{label} run {run} attempt {attempt}: expected shards {expected}, found {shards}")
-        for event in events:
-            if event.get("id", {}).get("testSummary", {}).get("label") == label:
-                count = event.get("testSummary", {}).get("shardCount")
-                if count is not None and count != REQUIRED_SHARDS[label]:
-                    reason(report, f"{label}: summary shardCount is {count}, expected {REQUIRED_SHARDS[label]}")
     for label in set(results) - set(REQUIRED_SHARDS):
         identities = [identity for identity, _ in results[label]]
         # Raw BEP result coordinates are one-based even for an unsharded target.
@@ -432,12 +486,12 @@ def judge_leg_policy(events, results, required, report):
                 type(identity.get(key)) is not int or identity[key] != 1
                 for identity in identities for key in ("run", "attempt", "shard")):
             reason(report, f"{label}: expected one unsharded result in run 1 attempt 1, found {identities}")
-    if DRIVER in results:
+    for label in set(results) & set(SUMMARY_SHARDS):
         for event in events:
-            if event.get("id", {}).get("testSummary", {}).get("label") == DRIVER:
+            if event.get("id", {}).get("testSummary", {}).get("label") == label:
                 count = event.get("testSummary", {}).get("shardCount")
-                if count is not None and (type(count) is not int or count != 1):
-                    reason(report, f"{DRIVER}: expected no Bazel sharding, found summary shardCount {count}")
+                if count is not None and (type(count) is not int or count != SUMMARY_SHARDS[label]):
+                    reason(report, f"{label}: summary shardCount is {count!r}, expected {SUMMARY_SHARDS[label]}")
     return {"race_options": race, "required_shards": coverage}
 
 
@@ -698,6 +752,10 @@ def judge(evidence, specification, report):
     validate_job(changes, "changes", report["head"], report["run_id"], report["current_run_attempt"])
     report["jobs"]["changes"] = changes
     artifact_binding(evidence, "configured-plan", changes, report["head"], report["run_id"], report)
+    refusal = event_fields_refusal(artifact_binding(evidence, EVENT_FIELDS, changes, report["head"],
+                                                    report["run_id"], report))
+    if refusal is not None:
+        raise ci.Refused(refusal)
     report["merge_commit"] = prove_merge_commit(evidence, report["head"])
     judge_units(evidence, jobs, specification, positive_id(changes["run_attempt"]), report)
     if specification["forced"]:
@@ -725,6 +783,16 @@ def api_list(endpoint, key):
     return [item for page in pages for item in page[key]]
 
 
+def run_refusal(identifier, scratch):
+    """event_fields_refusal of run identifier's event-fields artifact, downloaded under scratch."""
+    folder = scratch / identifier
+    try:
+        gh("run", "download", identifier, "-R", REPOSITORY, "-n", EVENT_FIELDS, "-D", str(folder))
+    except ci.Refused as error:
+        return f"{EVENT_FIELDS} artifact is missing or unreadable: {error}"
+    return event_fields_refusal(folder)
+
+
 def online(args, evidence, specification, report):
     runs = api_list(f"actions/workflows/ci.yaml/runs?head_sha={args.head}&event=pull_request&per_page=100", "workflow_runs")
     runs = [run for run in runs if run.get("head_sha") == args.head
@@ -734,7 +802,16 @@ def online(args, evidence, specification, report):
     if not runs:
         raise ci.Refused(f"no ci.yaml pull_request run for head {args.head}"
                          + (f" matching --run {args.run}" if args.run else ""))
-    identifier = positive_id(max(runs, key=lambda item: int(item["id"]))["id"])
+    with tempfile.TemporaryDirectory(prefix="candidate-runs-", dir=evidence) as scratch:
+        for candidate in sorted(runs, key=lambda item: int(item["id"]), reverse=True):
+            identifier = positive_id(candidate["id"])
+            refusal = run_refusal(identifier, Path(scratch))
+            if refusal is None:
+                break
+            report["refused_runs"].append(f"run {identifier}: {refusal}")
+        else:
+            raise ci.Refused(f"no ci.yaml pull_request run for head {args.head} is one of pull request "
+                             f"{PULL_REQUEST}: " + "; ".join(report["refused_runs"]))
     report["requested_run_id"] = identifier
     run = json.loads(gh("api", f"repos/{REPOSITORY}/actions/runs/{identifier}"))
     if (run.get("head_sha") != args.head or positive_id(run.get("id")) != identifier
@@ -755,6 +832,7 @@ def online(args, evidence, specification, report):
 
     changes = unique_job(jobs, "changes")
     download("configured-plan", changes, validate_job)
+    download(EVENT_FIELDS, changes, validate_job)
     fetch_merge_commit(evidence)
     report["merge_commit"] = prove_merge_commit(evidence, args.head)
     for unit in specification["units"]:
@@ -779,7 +857,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--head", help="40 lowercase hexadecimal digits of the pull-request head")
     mode.add_argument("--offline", type=Path, help="parse retained evidence only, never establish live CI proof")
-    parser.add_argument("--run", help="use this ci.yaml pull-request run instead of the newest matching run")
+    parser.add_argument("--run", help=f"use this ci.yaml run of pull request {PULL_REQUEST} instead of the newest one")
     parser.add_argument("--evidence", type=Path, help="keep downloads in this new or empty directory")
     args = parser.parse_args()
     if args.offline is not None and (args.run is not None or args.evidence is not None):
@@ -798,7 +876,7 @@ def main():
               "mode": "parser-only" if args.offline is not None else "live-ci",
               "live_ci_proof": False, "jobs": {}, "bindings": {}, "evidence_dir": None,
               "units": {}, "populations": [], "forced_order": {"steps": [], "bindings": []},
-              "state": "refused", "reasons": []}
+              "refused_runs": [], "state": "refused", "reasons": []}
     try:
         if args.offline is not None:
             evidence = args.offline.resolve()
@@ -807,8 +885,7 @@ def main():
         else:
             evidence = args.evidence
             if evidence is None:
-                evidence = Path(tempfile.mkdtemp(
-                    prefix="writer-hold-proofs-", dir=os.environ.get("TMPDIR") or "/legion/scratch/tmp"))
+                evidence = Path(tempfile.mkdtemp(prefix="writer-hold-proofs-"))
             evidence = evidence.resolve()
             report["evidence_dir"] = str(evidence)
             if evidence.exists() and (not evidence.is_dir() or any(evidence.iterdir())):

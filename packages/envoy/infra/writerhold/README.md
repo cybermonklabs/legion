@@ -144,8 +144,8 @@ A missing, changed, ambiguous or unavailable binding is UNKNOWN, as is any unpla
 Other observations are UNKNOWN.
 Evidence records each window's kind, connection and dial identities, row phase, before and after counters, deltas, and attributed replica or missing-attribution reason.
 Each PASS names its deciding detection path, and report evidence includes the nonsecret connz, process and socket facts that bind its connection.
-The command has a one-minute child deadline inside the unchanged four-minute case deadline, leaving time for the protected-state read, status and a retry.
-New stack attempts and rejected candidates still share one allowance of 20.
+The command has a one-minute child deadline inside the four-minute case deadline, leaving time for the protected-state read, status and a retry.
+New stack attempts and rejected candidates share one allowance of 20.
 
 ### The serving broker's read
 
@@ -446,7 +446,7 @@ The job runs a literal matrix of seven coordinates: writer-hold legs `1` to `5`,
 The planner divides the sorted writer-hold population into five contiguous shares before graph reach, and the `runtime-exclusion` coordinate runs that group's leg 1.
 Each producer job is named `envoy-infra-hold / envoy-infra-hold (leg <coordinate>)`.
 A coordinate with no planned work sets up no Go, cache, service read-back or Bazel and runs no proof step.
-Each coordinate is a runner of its own, with its own Postgres service and the unchanged 32-minute job timeout.
+Each coordinate is a runner of its own, with its own Postgres service and a 32-minute job timeout, the limit of the other envoy-infra jobs.
 That limit is not a measured timing or capacity result.
 `envoy-infra-build` retains its other tests, vets and component-input proof, excluding the hold-owned subtrees.
 `envoy-infra-go` retains its live-test group.
@@ -480,7 +480,7 @@ The commands retain every forced row and its control:
 - `TestForcedOrderCensusBarrier`.
 
 A head whose change reaches none of the required targets has no result for these proofs.
-Each proof leg refuses its planned share with missing or empty action labels or target lists.
+Each proof leg refuses its planned share when its target list is missing or empty.
 It also refuses missing test logs and skipped selected tests.
 
 ## Reading the CI proofs
@@ -501,64 +501,17 @@ python3 .github/scripts/writer_hold_proofs.py streams-operator-made --head <head
 | `runtime-exclusion` | `c-runtime-exclusion` |
 | `streams-operator-made` | `c-streams-operator-made-ci` |
 
-Each command finds that head's newest `ci.yaml` pull-request run and retains its downloaded evidence.
-Use `--run <id>` to select another pull-request run at that same head.
+Each command reads the newest `ci.yaml` pull-request run of pull request 6707 at that head and keeps the evidence it downloads.
+Use `--run <id>` to read another such run at that same head.
 
 Use `--evidence <directory>` to choose a new or empty evidence directory.
-Without it, online mode creates a `writer-hold-proofs-*` directory under nonempty `$TMPDIR`, or under `/legion/scratch/tmp` otherwise.
-On other hosts, use `--evidence` to select a suitable storage path.
+Without it, the command makes a `writer-hold-proofs-*` directory where Python's `tempfile` puts one: under `$TMPDIR` when it is set.
 
-Online proof requires the run's `configured-plan` artifact, which `ci.yaml` retains for seven days.
-Once that plan expires, Go-event artifacts alone cannot establish proof, even if they remain available.
-Retain the complete evidence directory before expiry for parser-only offline reads.
+Online proof requires the run's `configured-plan` and `event-fields` artifacts, which `ci.yaml` retains for seven days.
+Once they expire, Go-event artifacts alone cannot establish proof, even if they remain available.
+Retain the complete evidence directory before expiry for parser-only reads with `--offline <directory>`, which never establish live CI proof.
 
-The reader requires the named targets and rows, complete writer shard coverage, and executed race results with no skipped test.
-It reads `configured-plan/configured-plan.json` and its digest-bound label files.
-On a pull-request run, `GITHUB_SHA` is GitHub's test merge of the pull request's head into its base, not the head, and CI stamps that merge commit on the configured plan (its `head`, beside `ci_base_sha`) and on each leg's `invocation.json`.
-The reader binds the plan and each invocation to that merge commit once it proves the commit.
-Online mode keeps GitHub's record of the commit (`repos/<repo>/commits/<sha>`) in `merge-commit.json`, and that record must name the plan's `head` with exactly two parents: the plan's `ci_base_sha`, then the run's `head_sha`.
-The run, its jobs, its artifacts and the forced-order manifest bind to the run's `head_sha`.
-The reader reads only pull-request runs; on any other event `GITHUB_SHA` is the head itself.
-It binds each selected leg to its own successful producer job, that job's attempt and interval, and the leg's artifact and native Bazel invocation times.
-Every producer job of a proof belongs to the run's current attempt; only `changes`, whose configured plan a later attempt of the same run reuses, may belong to an earlier one.
-A rerun of failed jobs alone leaves the legs that passed at their earlier attempt, so the proof then needs those producer jobs rerun with the failed ones, or the whole run rerun.
-The runner records each forced-order invocation in `writer-hold-forced-order.json` of the forced-order leg's own `go-test-events-<check-run-id>/` artifact.
-That manifest binds the pull request's head, the run and the attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
-Each invocation owns exactly one flat `forced-order-XXXXXX.jsonl` file, with its original basename.
-The reader checks each invocation against the forced-order leg's step and every Go event against its invocation's time window.
-A missing, duplicate, mixed, failed, skipped or cached result exits nonzero.
-In online mode, exit 0 reports `state: "proven"` and `live_ci_proof: true`.
-Each command prints its verdict as one JSON object on standard output and a one-line summary on standard error.
-
-A job's success is insufficient when Bazel reaches only some required targets.
-`writer-hold` needs all four targets: `writerhold_test`, `writerhold_buckets_2153_race_test`, `buckets_test` and `holdnative_test`.
-The native writer and 2.15.3 wrapper each need all four shards.
-Both must pass the five error-path controls:
-
-- `TestHoldStopsWhenAnOrdinaryClientIsAdmittedDuringTheHold`;
-- `TestHoldStopsWhenAServerRestartIsSkipped`;
-- `TestHoldStopsWhenAStreamBarrierIsSkipped`;
-- `TestHoldRunsNoCallbackAfterAFailedProof`;
-- `TestHoldStopsOnAnAllowedServerOriginatedWrite`.
-
-`writer-hold` also requires the create, KV-write and three bucket-barrier forced rows on all three profiles.
-The meta-barrier row still runs in each profile.
-`runtime-exclusion` needs its parent and all 26 version/case rows exactly once, plus the five native error-path controls.
-A driver-only run is insufficient.
-`streams-operator-made` reads the writer-hold group's Bazel record and the linked census-barrier row.
-It adds no fixed target population and does not replace the owning packages' mandatory suite checks.
-Both forced-order modes require all three invocations of the forced-order leg's step.
-
-`--offline <directory>` judges retained evidence without a GitHub read.
-An offline exit 0 reports `mode: "parser-only"`, `state: "parser-passed"` and `live_ci_proof: false`.
-It does not establish live CI proof.
-Offline mode expects the layout written by online mode:
-
-- `run.json`, the run's latest jobs in `jobs.json`, `artifacts.json`, and `merge-commit.json`, GitHub's record of the run's test merge commit;
-- `configured-plan/`, containing `configured-plan.json` and its digest-bound label files;
-- each selected leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` artifact;
-- the forced-order leg's `go-test-events-<check-run-id>/` artifact, with its forced-order manifest, when the mode requires it.
-
+The header of `.github/scripts/writer_hold_proofs.py` states what the reader reads, binds and refuses, the evidence layout `--offline` expects and the verdict each command prints.
 An altered or synthetic evidence directory is a parser test, not CI proof.
 
 ## Stated residuals

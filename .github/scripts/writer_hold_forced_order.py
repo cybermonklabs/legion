@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the three existing writer-hold forced-order commands with separate evidence.
+"""Run the three writer-hold forced-order commands of FORCED_STEPS with separate evidence.
 
 WRITER_HOLD_HEAD identifies the PR head, or the checked commit for other events.
 RUNNER_TEMP, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT identify the evidence destination and run.
@@ -19,7 +19,15 @@ import sys
 import tempfile
 
 
-PROFILES = ("linked", "2.15.3", "2.10.29")
+# Each forced-order profile's command, which .github/scripts/writer_hold_proofs.py requires each
+# receipt's argv to equal. -noskip: a skipped forced-order test fails the leg, as a skipped test
+# fails each Bazel leg.
+FORCED_STEPS = {
+    profile: ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra", "-noskip"]
+    + ([] if profile == "linked" else ["-server", profile])
+    + ["./writerhold/", "./streams/"]
+    for profile in ("linked", "2.15.3", "2.10.29")
+}
 
 
 def timestamp():
@@ -32,11 +40,7 @@ def run_profile(profile, root, work, events):
     temporary = private / "work"
     temporary.mkdir()
     environment = dict(os.environ, RUNNER_TEMP=str(private), TMPDIR=str(temporary))
-    # -noskip: a skipped forced-order test fails the leg, as a skipped test fails each Bazel leg.
-    argv = ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra", "-noskip"]
-    if profile != "linked":
-        argv.extend(("-server", profile))
-    argv.extend(("./writerhold/", "./streams/"))
+    argv = FORCED_STEPS[profile]
     print(f"writer-hold forced-order {profile}: {shlex.join(argv)}", flush=True)
     started_at = timestamp()
     child = subprocess.run(argv, cwd=root, env=environment, check=False)
@@ -102,10 +106,10 @@ def main():
     # An existing manifest is not evidence from this invocation. Do not replace it or rerun its commands.
     with (events / "writer-hold-forced-order.json").open("x", encoding="utf-8") as receipt:
         with tempfile.TemporaryDirectory(prefix="writer-hold-forced-order-", dir=runner_temp) as directory:
-            with ThreadPoolExecutor(max_workers=len(PROFILES)) as pool:
+            with ThreadPoolExecutor(max_workers=len(FORCED_STEPS)) as pool:
                 pending = [
                     (profile, pool.submit(run_profile, profile, root, Path(directory), events))
-                    for profile in PROFILES
+                    for profile in FORCED_STEPS
                 ]
                 for profile, future in pending:
                     try:

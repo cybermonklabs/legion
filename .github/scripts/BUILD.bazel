@@ -624,6 +624,7 @@ harness_test(
     data = [
         "ci_unit_results.py",
         "test-lib.sh",
+        "writer_hold_forced_order.py",
         "writer_hold_proofs.py",
         "//bazel:bazel_patterns.py",
     ],

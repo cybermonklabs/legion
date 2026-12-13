@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Test writer_hold_proofs.py's policy and CLI with synthetic retained native evidence.
+# Test writer_hold_proofs.py's policy and CLI with synthetic retained native evidence, and its
+# online run selection through a stand-in for the gh CLI.
 # No case runs Go or Bazel, reads live CI artifacts or reaches the network.
 # Run from anywhere: bash .github/scripts/writer-hold-proofs.test.sh
 set -euo pipefail
@@ -14,7 +15,9 @@ trap 'rm -rf -- "$work"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 
 cases=$(python3 - "$script_dir" "$work" <<'PY'
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -26,10 +29,46 @@ sys.path.insert(0, sys.argv[1])
 import writer_hold_proofs as hold
 
 
-IDENTITY = {"label": hold.DRIVER, "configuration": {"id": "runtime-config"},
+# What each check requires, written out here rather than read from the reader's constants, so
+# that a row dropped from one of those constants fails a case below.
+CHECKS = ("writer-hold", "runtime-exclusion", "streams-operator-made")
+WRITER = "//packages/envoy/infra/writerhold:writerhold_test"
+WRAPPER = "//packages/envoy/infra/writerhold:writerhold_buckets_2153_race_test"
+DRIVER = "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test"
+WRITER_TARGETS = (WRITER, WRAPPER, "//packages/envoy/infra/buckets:buckets_test",
+                  "//packages/envoy/infra/writerhold/holdnative:holdnative_test")
+SHARDS = {WRITER: 4, WRAPPER: 4}
+ERROR_PATH_TESTS = (
+    "TestHoldStopsWhenAnOrdinaryClientIsAdmittedDuringTheHold",
+    "TestHoldStopsWhenAServerRestartIsSkipped",
+    "TestHoldStopsWhenAStreamBarrierIsSkipped",
+    "TestHoldRunsNoCallbackAfterAFailedProof",
+    "TestHoldStopsOnAnAllowedServerOriginatedWrite",
+)
+RUNTIME_ROWS = ("TestRuntimeExclusion",) + tuple(
+    f"TestRuntimeExclusion/{version}/{case}" for version in ("2.15.1", "2.15.3") for case in (
+        "existing-client", "new-client", "reconnect", "new-ordinary-credential",
+        "operator-auth-only", "queued-work", "server-originated-write", "unknown-row",
+        "unenforcing-replica", "incomplete-restart", "unsupported-topology", "release", "abort"))
+FORCED_WRITER_ROWS = (
+    "TestForcedOrderHoldACreateAcrossTheRestart",
+    "TestForcedOrderHoldAKVWriteAcrossTheRestart",
+    "TestForcedOrderHoldBucketBarrierAcrossTheRestart",
+    "TestForcedOrderHoldBucketBarrierWithinOneTerm",
+    "TestForcedOrderHoldBucketBarrierLeaderChange",
+)
+CENSUS_ROW = "TestForcedOrderCensusBarrier"
+FORCED = ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra", "-noskip"]
+FORCED_COMMANDS = {
+    "linked": FORCED + ["./writerhold/", "./streams/"],
+    "2.15.3": FORCED + ["-server", "2.15.3", "./writerhold/", "./streams/"],
+    "2.10.29": FORCED + ["-server", "2.10.29", "./writerhold/", "./streams/"],
+}
+
+IDENTITY = {"label": DRIVER, "configuration": {"id": "runtime-config"},
             "run": 1, "attempt": 1, "shard": 1}
-COORDINATES = f"{hold.DRIVER}: expected one unsharded result in run 1 attempt 1, found "
-SHARDING = f"{hold.DRIVER}: expected no Bazel sharding, found summary shardCount "
+COORDINATES = f"{DRIVER}: expected one unsharded result in run 1 attempt 1, found "
+SHARDING = f"{DRIVER}: summary shardCount is "
 RACE = "canonical Bazel command does not establish rules_go race=true:"
 
 
@@ -40,12 +79,12 @@ def judge_case(description, identities, *, shard_count=1, race="true", refusal=N
         {"structuredCommandLine": {"commandLineLabel": "canonical", "sections": [
             {"optionList": {"option": options}},
         ]}},
-        {"id": {"testSummary": {"label": hold.DRIVER}},
+        {"id": {"testSummary": {"label": DRIVER}},
          "testSummary": {"shardCount": shard_count}},
     ]
-    results = {hold.DRIVER: [(identity, {"status": "PASSED"}) for identity in identities]}
+    results = {DRIVER: [(identity, {"status": "PASSED"}) for identity in identities]}
     report = {"reasons": []}
-    policy = hold.judge_leg_policy(events, results, (hold.DRIVER,), report)
+    policy = hold.judge_leg_policy(events, results, (DRIVER,), report)
     reasons = report["reasons"]
     passed = (not reasons if refusal is None else
               len(reasons) == 1 and refusal in reasons[0])
@@ -95,8 +134,7 @@ WORKFLOW = ".github/workflows/ci-job-envoy-infra-go.yaml"
 NOW = "2026-12-12T00:00:20Z"
 START = "2026-12-12T00:00:00Z"
 END = "2026-12-12T00:01:00Z"
-WRITER_LABELS = sorted(hold.CHECKS["writer-hold"]["units"]["writer-hold"]
-                       + ("//.github/ci/jobs:envoy-infra-hold_steps",))
+WRITER_LABELS = sorted(WRITER_TARGETS + ("//.github/ci/jobs:envoy-infra-hold_steps",))
 WRITER_ARTIFACT = hold.ci.artifact_prefix(hold.BAZEL_JOB + "/writer-hold")
 RUNTIME_ARTIFACT = hold.ci.artifact_prefix(hold.BAZEL_JOB + "/" + hold.RUNTIME_UNIT) + "-1"
 
@@ -117,6 +155,17 @@ def job(name, identifier, attempt=2):
             "run_attempt": attempt, "status": "completed", "conclusion": "success",
             "started_at": START, "completed_at": END, "steps": [],
             "check_run_url": f"https://api.github.com/check-runs/{identifier + 1000}"}
+
+
+def event_fields(number=6707, repository="cybermonklabs/legion", event="pull_request"):
+    """ci.yaml's event-fields.json: the event, GITHUB_SHA and the event's pull request."""
+    pull = {"number": number, "draft": False,
+            "head": {"sha": HEAD, "repo": {"full_name": repository}},
+            "base": {"sha": BASE_SHA, "repo": {"full_name": "cybermonklabs/legion"}}}
+    return {"event_name": event, "ref": f"refs/pull/{number}/merge", "sha": MERGE,
+            "selects_as_pull_request": event == "pull_request",
+            "pull_request": pull if event == "pull_request" else None,
+            "merge_group": None, "inputs": None}
 
 
 def fixture(folder):
@@ -140,11 +189,12 @@ def fixture(folder):
         return directory
 
     configured = artifact("configured-plan")
+    dump(artifact("event-fields") / "event-fields.json", event_fields())
     plan = {"schema": 1, "head": MERGE, "ci_base_sha": BASE_SHA, "run_id": RUN, "run_attempt": "1",
             "selection_complete": True, "profile": "pull-request", "placement_error": "",
             "outputs": {"planner_failed": "false"}, "entries": [], "requested": {}}
     selections = [("writer-hold", leg, [label]) for leg, label in enumerate(WRITER_LABELS, 1)]
-    selections.append((hold.RUNTIME_UNIT, 1, [hold.DRIVER]))
+    selections.append((hold.RUNTIME_UNIT, 1, [DRIVER]))
     for unit, leg, labels in selections:
         configuration = hold.BAZEL_JOB + "-" + unit
         relative = f"configured-plan-labels/{configuration}-{leg}.txt"
@@ -171,9 +221,9 @@ def fixture(folder):
                 "commandLineLabel": "canonical", "sections": [{"optionList": {"option": [
                     {"optionName": "@rules_go//go/config:race", "optionValue": "true"}]}}]}}]
         for label in labels:
-            names = (hold.CHECKS["runtime-exclusion"]["xml"][hold.DRIVER] if label == hold.DRIVER else
-                     hold.ERROR_PATH_TESTS if label in (hold.WRITER, hold.WRAPPER) else ("TestOther",))
-            shards = hold.REQUIRED_SHARDS.get(label, 1)
+            names = (RUNTIME_ROWS if label == DRIVER else
+                     ERROR_PATH_TESTS if label in (WRITER, WRAPPER) else ("TestOther",))
+            shards = SHARDS.get(label, 1)
             for shard in range(1, shards + 1):
                 selected = [name for index, name in enumerate(names) if index % shards == shard - 1]
                 relative = Path("testlogs") / label[2:].replace(":", "/") / f"shard_{shard}_of_{shards}"
@@ -181,7 +231,7 @@ def fixture(folder):
                 target.mkdir(parents=True)
                 suites = ET.Element("testsuites")
                 suite = ET.SubElement(suites, "testsuite")
-                for name in (["wrapper_receipt"] if label == hold.WRAPPER else selected or ["TestOtherShard"]):
+                for name in (["wrapper_receipt"] if label == WRAPPER else selected or ["TestOtherShard"]):
                     ET.SubElement(suite, "testcase", name=name)
                 ET.ElementTree(suites).write(target / "test.xml", encoding="unicode")
                 (target / "test.log").write_text("".join(f"--- PASS: {name} (0.01s)\n" for name in selected) + "PASS\n")
@@ -198,11 +248,10 @@ def fixture(folder):
         (directory / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
     directory = artifact("go-test-events-1107")
     manifest = {"schema": 1, "head": HEAD, "run_id": RUN, "run_attempt": "2", "invocations": []}
-    for index, (profile, argv) in enumerate(hold.FORCED_STEPS.items()):
+    for index, (profile, argv) in enumerate(FORCED_COMMANDS.items()):
         filename = f"forced-order-TEST0{index}.jsonl"
         events = [{"Time": NOW, "Action": "output", "Package": hold.WRITER_PACKAGE, "Output": profile + "\n"}]
-        for package, names in ((hold.WRITER_PACKAGE, hold.FORCED_WRITER_TESTS),
-                               (hold.STREAMS_PACKAGE, ("TestForcedOrderCensusBarrier",))):
+        for package, names in ((hold.WRITER_PACKAGE, FORCED_WRITER_ROWS), (hold.STREAMS_PACKAGE, (CENSUS_ROW,))):
             events.append({"Time": NOW, "Action": "start", "Package": package})
             for name in names:
                 events.extend({"Time": NOW, "Action": action, "Package": package, "Test": name}
@@ -237,14 +286,129 @@ def cli_case(description, folder, check="writer-hold", refusal=None, only=False)
 
 BASE = WORK / "base"
 fixture(BASE)
-for check in hold.CHECKS:
+for check in CHECKS:
     cli_case(f"{check}: all five writer legs and separate producers pass only as parser evidence", BASE, check)
+
+
+def listed(identifier):
+    """A ci.yaml pull_request run at HEAD as the runs API lists it."""
+    return {"id": identifier, "head_sha": HEAD, "path": hold.WORKFLOW, "event": "pull_request"}
+
+
+def stand_in_gh(runs, artifacts):
+    """A gh CLI that lists runs at HEAD, serves BASE as run RUN, and serves any other run only the
+    artifact directories that artifacts maps (run id, artifact name) to."""
+    api = f"repos/{hold.REPOSITORY}/"
+    slurp = ("api", "--paginate", "--slurp")
+    responses = {
+        slurp + (api + f"actions/workflows/ci.yaml/runs?head_sha={HEAD}&event=pull_request&per_page=100",):
+            json.dumps([{"workflow_runs": runs}]),
+        ("api", api + f"actions/runs/{RUN}"): (BASE / "run.json").read_text(),
+        slurp + (api + f"actions/runs/{RUN}/jobs?filter=latest&per_page=100",):
+            json.dumps([{"jobs": json.loads((BASE / "jobs.json").read_text())}]),
+        slurp + (api + f"actions/runs/{RUN}/artifacts?per_page=100",):
+            json.dumps([{"artifacts": json.loads((BASE / "artifacts.json").read_text())}]),
+        ("api", api + f"commits/{MERGE}?per_page=1"): (BASE / "merge-commit.json").read_text(),
+    }
+
+    def gh(*arguments):
+        if arguments in responses:
+            return responses[arguments]
+        if arguments[:2] == ("run", "download") and arguments[3:5] == ("-R", hold.REPOSITORY):
+            identifier, name, destination = arguments[2], arguments[6], arguments[8]
+            source = BASE / name if identifier == RUN else artifacts.get((identifier, name))
+            if source is not None and source.is_dir():
+                shutil.copytree(source, destination)
+                return ""
+        raise hold.ci.Refused(f"gh {' '.join(arguments)} exited 1: no such run or artifact")
+    return gh
+
+
+def online_case(description, runs, artifacts=(), arguments=(), refusal=None, refused_runs=()):
+    """Run the reader's CLI online on the stand-in gh. A case passes when the reader proves
+    writer-hold from run RUN, or with refusal, refuses naming it; and its refused_runs holds one
+    entry for each of refused_runs, in order, that begins with it."""
+    hold.gh = stand_in_gh(runs, dict(artifacts))
+    evidence = WORK / f"online-{len(list(WORK.glob('online-*')))}"
+    sys.argv = [str(SCRIPT), "writer-hold", "--head", HEAD, "--evidence", str(evidence), *arguments]
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        code = hold.main()
+    try:
+        report = json.loads(stdout.getvalue())
+        listed_runs = report["refused_runs"]
+        passed = (len(listed_runs) == len(refused_runs)
+                  and all(entry.startswith(expected) for entry, expected in zip(listed_runs, refused_runs))
+                  and (code == 0 and report["state"] == "proven" and report["live_ci_proof"] is True
+                       and str(report["run_id"]) == RUN and not report["reasons"]
+                       if refusal is None else
+                       code == 1 and report["state"] == "refused"
+                       and any(refusal in reason for reason in report["reasons"])))
+    except (ValueError, KeyError, TypeError):
+        passed = False
+    if not passed:
+        print(f"    {description}: {code}\n{stdout.getvalue()}\n{stderr.getvalue()}", file=sys.stderr)
+    print(f"{description}\t{str(passed).lower()}")
+
+
+OTHER_PULL = WORK / "gh-event-fields-6708"
+dump(OTHER_PULL / "event-fields.json", event_fields(number=6708))
+FORK = WORK / "gh-event-fields-fork"
+dump(FORK / "event-fields.json", event_fields(repository="someone/legion"))
+
+online_case("online: pull request 6707's one run at the head is proven", [listed(9)])
+# Red first: the reader took the newest pull_request run at the head, whichever pull request ran it.
+online_case("online: a newer run at the head whose event-fields names pull request 6708 is refused, "
+            "and pull request 6707's run is proven", [listed(9), listed(10)],
+            [(("10", "event-fields"), OTHER_PULL)],
+            refused_runs=["run 10: event-fields names a 'pull_request' event of pull request 6708 "
+                          "with head repository 'cybermonklabs/legion', not pull request 6707"])
+online_case("online: --run naming pull request 6708's run refuses, naming that pull request",
+            [listed(9), listed(10)], [(("10", "event-fields"), OTHER_PULL)], ("--run", "10"),
+            refusal="is one of pull request 6707: run 10: event-fields names a 'pull_request' event "
+                    "of pull request 6708", refused_runs=["run 10: "])
+online_case("online: a newer run with no event-fields artifact is refused as missing, and pull "
+            "request 6707's run is proven", [listed(9), listed(11)],
+            refused_runs=["run 11: event-fields artifact is missing or unreadable"])
+online_case("online: the only run at the head, from another head repository, refuses", [listed(12)],
+            [(("12", "event-fields"), FORK)],
+            refusal="pull request 6707 with head repository 'someone/legion', not pull request 6707 "
+                    "with head repository cybermonklabs/legion", refused_runs=["run 12: "])
 
 
 def variant(name):
     folder = WORK / name
     shutil.copytree(BASE, folder)
     return folder
+
+
+# Every mode reads the run's own record of its event and refuses one of any other pull request.
+for slug, description, fields, refusal in (
+    ("event-fields-6708", "event-fields naming pull request 6708 refuses", event_fields(number=6708),
+     "event-fields names a 'pull_request' event of pull request 6708 with head repository "
+     "'cybermonklabs/legion', not pull request 6707 with head repository cybermonklabs/legion"),
+    ("event-fields-fork", "event-fields naming another head repository refuses",
+     event_fields(repository="someone/legion"),
+     "pull request 6707 with head repository 'someone/legion', not pull request 6707"),
+    ("event-fields-merge-group", "event-fields of a merge_group event refuses",
+     event_fields(event="merge_group"), "event-fields names a 'merge_group' event of no pull request"),
+):
+    folder = variant(slug)
+    dump(folder / "event-fields/event-fields.json", fields)
+    for check in CHECKS:
+        cli_case(f"{check}: {description}", folder, check, refusal, only=True)
+
+folder = variant("event-fields-unreadable")
+(folder / "event-fields/event-fields.json").write_text("{\n")
+cli_case("an event-fields.json that is not JSON refuses", folder,
+         refusal="event-fields artifact is missing or unreadable", only=True)
+
+folder = variant("event-fields-missing")
+shutil.rmtree(folder / "event-fields")
+change_json(folder / "artifacts.json", lambda artifacts: artifacts.remove(
+    next(artifact for artifact in artifacts if artifact["name"] == "event-fields")))
+cli_case("a run with no event-fields artifact refuses", folder,
+         refusal="needed artifact 'event-fields': expected one, found 0", only=True)
 
 
 def change_plan(folder, function):
@@ -271,22 +435,22 @@ def receipt_heads(folder):
 # commit, unlike its head_sha, and the forced-order manifest carries the head.
 print("the fixture's plan and invocations carry the test merge commit and its manifest the head_sha\t"
       + str(receipt_heads(BASE) == (MERGE, {MERGE}, HEAD)).lower())
-for check in hold.CHECKS:
+for check in CHECKS:
     cli_case(f"{check}: a plan and invocations at the run's test merge commit, unlike its head_sha, pass",
              BASE, check)
 
-# The reader proves the merge commit from GitHub's record of it in merge-commit.json: that record
-# names the plan's head and exactly two parents, the plan's ci_base_sha and then the run's head_sha.
+# GitHub's record of the merge commit in merge-commit.json names the plan's head and exactly two
+# parents, the run's head_sha second. Its first parent must be the plan's ci_base_sha, which the
+# changes job took from that same parent: a consistency check between two records of one merge.
+FIRST_PARENT = "differs from the configured plan's ci_base_sha"
 for slug, description, record, checks, refusal in (
     ("merge-second-parent", "a merge commit whose second parent is another commit refuses",
-     merge_record(parents=(BASE_SHA, OTHER)), hold.CHECKS,
+     merge_record(parents=(BASE_SHA, OTHER)), CHECKS,
      f"second parent '{OTHER}' is not the run's head_sha {HEAD}"),
     ("merge-first-parent", "a merge commit whose first parent is not the plan's ci_base_sha refuses",
-     merge_record(parents=(OTHER, HEAD)), hold.CHECKS,
-     f"first parent '{OTHER}' is not the configured plan's ci_base_sha {BASE_SHA}"),
+     merge_record(parents=(OTHER, HEAD)), CHECKS, f"first parent '{OTHER}' {FIRST_PARENT} {BASE_SHA}"),
     ("merge-swapped-parents", "a merge commit with the head as its first parent refuses",
-     merge_record(parents=(HEAD, BASE_SHA)), ("writer-hold",),
-     f"first parent '{HEAD}' is not the configured plan's ci_base_sha {BASE_SHA}"),
+     merge_record(parents=(HEAD, BASE_SHA)), ("writer-hold",), f"first parent '{HEAD}' {FIRST_PARENT} {BASE_SHA}"),
     ("merge-one-parent", "a commit with one parent refuses",
      merge_record(parents=(HEAD,)), ("writer-hold",), "expected two parents"),
     ("merge-three-parents", "a commit with three parents refuses",
@@ -314,9 +478,9 @@ cli_case("a merge commit record that is not JSON refuses", folder,
 
 folder = variant("plan-another-base")
 change_plan(folder, lambda plan: plan.update(ci_base_sha=OTHER))
-for check in hold.CHECKS:
+for check in CHECKS:
     cli_case(f"{check}: a plan whose ci_base_sha is not the merge commit's first parent refuses", folder, check,
-             refusal=f"first parent '{BASE_SHA}' is not the configured plan's ci_base_sha {OTHER}", only=True)
+             refusal=f"first parent '{BASE_SHA}' {FIRST_PARENT} {OTHER}", only=True)
 
 folder = variant("plan-without-base")
 change_plan(folder, lambda plan: plan.pop("ci_base_sha"))
@@ -330,13 +494,13 @@ change_plan(folder, lambda plan: plan.update(head=HEAD))
 for invocation in folder.glob("bazel-bep-*/invocation.json"):
     change_json(invocation, lambda item: item.update(head=HEAD))
 dump(folder / "merge-commit.json", merge_record(sha=HEAD, parents=(BASE_SHA,)))
-for check in hold.CHECKS:
+for check in CHECKS:
     cli_case(f"{check}: a plan and invocations at the run's head_sha refuse", folder, check,
              refusal="expected two parents", only=True)
 
 folder = variant("invocation-at-head")
 change_json(folder / f"{WRITER_ARTIFACT}-1/invocation.json", lambda item: item.update(head=HEAD))
-for check in hold.CHECKS:
+for check in CHECKS:
     cli_case(f"{check}: a leg invocation at the run's head_sha, not the test merge commit, refuses",
              folder, check, refusal="native evidence belongs to another run, head", only=True)
 
@@ -365,14 +529,14 @@ for defect, mutate, refusal in (
 # producers may not.
 folder = variant("producers-before-current-attempt")
 change_json(folder / "run.json", lambda run: run.update(run_attempt=3))
-for check in hold.CHECKS:
+for check in CHECKS:
     cli_case(f"{check}: producers of attempt 2 refuse when the run's current attempt is 3", folder, check,
              refusal="earlier than the current run attempt")
 
 folder = variant("leg-producer-two-attempts")
 change_json(folder / "jobs.json", lambda jobs: jobs[5].update(run_attempt=1))
 change_json(folder / f"{WRITER_ARTIFACT}-5/invocation.json", lambda item: item.update(run_attempt="1"))
-for check in hold.CHECKS:
+for check in CHECKS:
     cli_case(f"{check}: one leg's producer and invocation from attempt 1 beside attempt 2 refuse",
              folder, check, refusal="earlier than the current run attempt")
 
@@ -410,7 +574,7 @@ def duplicate_target(folder):
     entry = plan["entries"][0]
     group = entry["groups"][0]
     path = configured.parent / group["labels_file"]
-    labels = sorted(path.read_text().splitlines() + [hold.WRITER])
+    labels = sorted(path.read_text().splitlines() + [WRITER])
     path.write_text("\n".join(labels) + "\n")
     group.update(count=len(labels), labels_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     dump(configured, plan)
@@ -472,7 +636,7 @@ change_bep(folder, f"{WRITER_ARTIFACT}-5", lambda events:
            events[0]["started"].update(startTime="2026-12-11T00:00:00Z"))
 cli_case("an invocation from outside its actual producer refuses", folder, refusal="outside its exact producer interval")
 
-for check, label in (("writer-hold", hold.WRITER), ("runtime-exclusion", hold.DRIVER)):
+for check, label in (("writer-hold", WRITER), ("runtime-exclusion", DRIVER)):
     for defect in ("missing", "duplicate", "skipped", "failure"):
         folder = variant(check + "-row-" + defect)
         path = next(path for path in folder.glob("bazel-bep-*/testlogs/**/test.xml")
@@ -491,7 +655,54 @@ for check, label in (("writer-hold", hold.WRITER), ("runtime-exclusion", hold.DR
                  "repeated testcase" if defect == "duplicate" else
                  f"{defect} testcase" if defect in ("skipped", "failure") else "required xml row")
 
-for profile in hold.FORCED_STEPS:
+# Each pinned requirement on its own: evidence that lacks one target or row refuses, naming it.
+for leg, target in enumerate(WRITER_LABELS, 1):
+    if target not in WRITER_TARGETS:
+        continue
+
+    def unplan(plan):
+        next(entry for entry in plan["entries"]
+             if entry["unit"] == "writer-hold" and entry["leg"] == leg)["selected"] = False
+        plan["requested"][hold.BAZEL_JOB]["writer-hold"].remove(leg)
+
+    folder = variant(f"writer-hold-leg-{leg}-unplanned")
+    change_plan(folder, unplan)
+    cli_case(f"writer-hold: a plan that does not select {target} refuses", folder,
+             refusal=f"writer-hold: configured plan omits required targets: {target}")
+
+
+def report_holding(folder, label, kind, text):
+    """The test.xml or test.log of one of label's shards in folder whose text holds text."""
+    return next(path for path in folder.glob(f"bazel-bep-*/testlogs/{label[2:].replace(':', '/')}/*/{kind}")
+                if text in path.read_text())
+
+
+for name in ERROR_PATH_TESTS:
+    folder = variant("writer-xml-without-" + name)
+    path = report_holding(folder, WRITER, "test.xml", f'"{name}"')
+    tree = ET.parse(path)
+    next(case for case in tree.getroot().iter("testcase") if case.get("name") == name).set("name", "TestOtherShard")
+    tree.write(path, encoding="unicode")
+    for check in ("writer-hold", "runtime-exclusion"):
+        cli_case(f"{check}: the native writer's test.xml without {name} refuses", folder, check,
+                 refusal=f"{WRITER}: required xml row {name}:", only=True)
+    folder = variant("wrapper-log-without-" + name)
+    path = report_holding(folder, WRAPPER, "test.log", f"--- PASS: {name} ")
+    path.write_text(path.read_text().replace(f"--- PASS: {name} (0.01s)\n", ""))
+    cli_case(f"writer-hold: the 2.15.3 wrapper's test.log without {name} refuses", folder,
+             refusal=f"{WRAPPER}: required logs row {name}:", only=True)
+
+for index, required in enumerate(RUNTIME_ROWS):
+    folder = variant(f"runtime-required-{index}")
+    path = next((folder / RUNTIME_ARTIFACT).glob("testlogs/**/test.xml"))
+    tree = ET.parse(path)
+    suite = tree.getroot().find("testsuite")
+    suite.remove(next(row for row in suite if row.get("name") == required))
+    tree.write(path, encoding="unicode")
+    cli_case("every runtime version/case is mandatory: " + required, folder, "runtime-exclusion",
+             refusal="required xml row " + required + ":")
+
+for profile in FORCED_COMMANDS:
     folder = variant("missing-forced-" + profile)
     manifest = folder / "go-test-events-1107/writer-hold-forced-order.json"
     change_json(manifest, lambda item: item["invocations"].remove(
@@ -503,47 +714,55 @@ change_json(folder / "go-test-events-1107/writer-hold-forced-order.json", lambda
             item["invocations"][1].update(profile="linked"))
 cli_case("a duplicated forced profile refuses", folder, refusal="duplicate profile")
 
-for profile in hold.FORCED_STEPS:
+for profile in FORCED_COMMANDS:
     folder = variant("forced-exit-code-" + profile)
     change_json(folder / "go-test-events-1107/writer-hold-forced-order.json", lambda item: next(
         receipt for receipt in item["invocations"] if receipt["profile"] == profile).update(exit_code=1))
     cli_case("forced " + profile + ": a non-zero exit_code refuses", folder, refusal="child exit_code is not 0")
 
-for index, required in enumerate(hold.CHECKS["runtime-exclusion"]["xml"][hold.DRIVER]):
-    folder = variant(f"runtime-required-{index}")
-    path = next((folder / RUNTIME_ARTIFACT).glob("testlogs/**/test.xml"))
-    tree = ET.parse(path)
-    suite = tree.getroot().find("testsuite")
-    suite.remove(next(row for row in suite if row.get("name") == required))
-    tree.write(path, encoding="unicode")
-    cli_case("every runtime version/case is mandatory: " + required, folder, "runtime-exclusion",
-             refusal="required xml row " + required + ":")
 
-for index, profile in enumerate(hold.FORCED_STEPS):
-    for defect in ("missing-row", "duplicate-row", "skip", "fail", "cached"):
-        folder = variant("forced-" + profile + "-" + defect)
-        path = folder / f"go-test-events-1107/forced-order-TEST0{index}.jsonl"
-        events = [json.loads(line) for line in path.read_text().splitlines()]
-        terminal = next(event for event in events if event.get("Test") == hold.FORCED_WRITER_TESTS[0]
+def rewrite_forced(folder, profile, function):
+    """Replace profile's forced-order events with function's result and give its receipt the new digest."""
+    path = folder / f"go-test-events-1107/forced-order-TEST0{list(FORCED_COMMANDS).index(profile)}.jsonl"
+    events = function([json.loads(line) for line in path.read_text().splitlines()])
+    body = "".join(json.dumps(event) + "\n" for event in events).encode()
+    path.write_bytes(body)
+    change_json(path.parent / "writer-hold-forced-order.json", lambda item: next(
+        receipt for receipt in item["invocations"] if receipt["profile"] == profile
+    )["events"][0].update(sha256=hashlib.sha256(body).hexdigest()))
+
+
+def forced_defect(defect):
+    def mutate(events):
+        terminal = next(event for event in events if event.get("Test") == FORCED_WRITER_ROWS[0]
                         and event["Action"] == "pass")
         if defect == "missing-row":
-            events = [event for event in events if event.get("Test") != hold.FORCED_WRITER_TESTS[0]]
-            refusal = "expected one pass and no fail/skip"
-        elif defect == "duplicate-row":
-            events.append(dict(terminal))
-            refusal = "expected one run and pass"
-        elif defect in ("skip", "fail"):
+            return [event for event in events if event.get("Test") != FORCED_WRITER_ROWS[0]]
+        if defect == "duplicate-row":
+            return events + [dict(terminal)]
+        if defect in ("skip", "fail"):
             terminal["Action"] = defect
-            refusal = f"has a {defect} event"
         else:
             terminal["Cached"] = True
-            refusal = "cached Go events"
-        body = "".join(json.dumps(event) + "\n" for event in events).encode()
-        path.write_bytes(body)
-        change_json(path.parent / "writer-hold-forced-order.json", lambda item: next(
-            receipt for receipt in item["invocations"] if receipt["profile"] == profile
-        )["events"][0].update(sha256=hashlib.sha256(body).hexdigest()))
+        return events
+    return mutate
+
+
+for profile in FORCED_COMMANDS:
+    for defect, refusal in (("missing-row", "expected one pass and no fail/skip"),
+                            ("duplicate-row", "expected one run and pass"),
+                            ("skip", "has a skip event"), ("fail", "has a fail event"),
+                            ("cached", "cached Go events")):
+        folder = variant("forced-" + profile + "-" + defect)
+        rewrite_forced(folder, profile, forced_defect(defect))
         cli_case("forced " + profile + ": " + defect + " refuses", folder, refusal=refusal)
+
+for check, package, name in ([("writer-hold", hold.WRITER_PACKAGE, name) for name in FORCED_WRITER_ROWS]
+                             + [("streams-operator-made", hold.STREAMS_PACKAGE, CENSUS_ROW)]):
+    folder = variant("forced-linked-without-" + name)
+    rewrite_forced(folder, "linked", lambda events: [event for event in events if event.get("Test") != name])
+    cli_case(f"{check}: linked forced-order events without {name} refuse", folder, check,
+             refusal=f"forced-order linked {package}/{name}: expected one pass")
 PY
 )
 
@@ -551,4 +770,4 @@ while IFS=$'\t' read -r description result; do
   check "$description" "$result"
 done <<< "$cases"
 
-summary "writer_hold_proofs.py policy, per-leg producer provenance and CLI refusals"
+summary "writer_hold_proofs.py policy, per-leg producer provenance, run selection and CLI refusals"
