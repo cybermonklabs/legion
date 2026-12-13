@@ -723,11 +723,30 @@ func (e *env) keptPath(rt routeSpec) {
 		e.rec.note("%s %s setup: %v", e.role, caseID, err)
 		return
 	}
+	if rt.comment {
+		e.awaitSettled(caseID, it)
+	}
 	for _, f := range crForms(sidKeptNew) {
 		e.roleSet(caseID, "claim-kept-holder-"+f.name, f.value, role, "")
 	}
 	e.roleGet(caseID, "role-after-claims", role)
 	e.sequence(rt, "kept", it, sidKeptNew, false)
+}
+
+// awaitSettled reads it's first attempt until its sender settles it. A comment's mention is sent
+// after the comment's request has answered, so a holder that claims the role before that send
+// takes the mention as a live holder (sent, pinned to it), and the attempt is never kept for the
+// role.
+func (e *env) awaitSettled(caseID string, it item) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		state, _ := e.itemRow(it)["state"].(string)
+		if state != "pending" || time.Now().After(deadline) {
+			e.rowRead(caseID, "state-settled-before-claim", it)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // definitionPath: the side question goes to the ask's writer only when the listener reads that
