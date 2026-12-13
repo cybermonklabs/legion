@@ -262,7 +262,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	// waits on it; visit it too so tellPodlessPauseHeldWait tells of that wait.
 	visit := issues[:len(issues):len(issues)]
 	for issue := range waiting {
-		if _, grouped := byIssue[issue]; !grouped && holds[issue].held() {
+		if _, grouped := byIssue[issue]; !grouped && holds[issue].holds.held() {
 			visit = append(visit, issue)
 		}
 	}
