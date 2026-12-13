@@ -639,7 +639,9 @@ export class Counts {
       const prefix = `${name}\t`;
       const outcomes = byKey(this.tagOutcomes).filter(([key]) => key.startsWith(prefix));
       for (const controlled of [false, true]) {
-        const rows = outcomes.filter(([key]) => key.split("\t")[2]?.startsWith("controlled:") === controlled);
+        const rows = outcomes.filter(
+          ([key]) => key.split("\t")[2]?.startsWith("controlled:") === controlled
+        );
         if (rows.length === 0) continue;
         lines.push(
           "",

@@ -16,10 +16,9 @@ if (
 }
 const inputs = [...records<{ id: string; md: string }>(inputsPath)];
 const server = new Map(
-  [...records<{ id: string; reads: Record<string, { tree?: JSONNode }> }>(serverPath)].map((row) => [
-    row.id,
-    row,
-  ])
+  [...records<{ id: string; reads: Record<string, { tree?: JSONNode }> }>(serverPath)].map(
+    (row) => [row.id, row]
+  )
 );
 deepStrictEqual(
   [...server.keys()],

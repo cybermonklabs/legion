@@ -1210,15 +1210,32 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
       const rebuildReference = docReference?.rebuild_tree;
       const rebuildCandidate = docCandidate?.rebuild_tree;
       const controlled: RecordResult = { text: true, outcomes: [] };
-      sortOutcomes(input, [
-        ["controlled:rebuild_tree", compareReads(
-          input,
-          rebuildReference?.tree ? { tree: dropMintedIds(rebuildReference.tree, input.md as string) } : rebuildReference,
-          rebuildCandidate?.tree ? { tree: dropMintedIds(rebuildCandidate.tree, input.md as string) } : rebuildCandidate
-        )],
-        ["controlled:rebuild_markdown", compareFacts(docReference?.rebuild_markdown, docCandidate?.rebuild_markdown)],
-        ["controlled:approval_carry", compareFacts(docReference?.approval_carry, docCandidate?.approval_carry)],
-      ], controlled);
+      sortOutcomes(
+        input,
+        [
+          [
+            "controlled:rebuild_tree",
+            compareReads(
+              input,
+              rebuildReference?.tree
+                ? { tree: dropMintedIds(rebuildReference.tree, input.md as string) }
+                : rebuildReference,
+              rebuildCandidate?.tree
+                ? { tree: dropMintedIds(rebuildCandidate.tree, input.md as string) }
+                : rebuildCandidate
+            ),
+          ],
+          [
+            "controlled:rebuild_markdown",
+            compareFacts(docReference?.rebuild_markdown, docCandidate?.rebuild_markdown),
+          ],
+          [
+            "controlled:approval_carry",
+            compareFacts(docReference?.approval_carry, docCandidate?.approval_carry),
+          ],
+        ],
+        controlled
+      );
       result.controlledOutcomes = controlled.outcomes;
     }
     sortOutcomes(input, outcomes, result);

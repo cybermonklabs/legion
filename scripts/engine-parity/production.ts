@@ -116,7 +116,10 @@ const stateDir = join(scratch, "state");
 const work = join(scratch, "work");
 const tool = import.meta.dir;
 if (controlledEnabled) {
-  const guard = Bun.spawnSync(["python3", join(tool, "caller-database.py")], { stdout: "ignore", stderr: "inherit" });
+  const guard = Bun.spawnSync(["python3", join(tool, "caller-database.py")], {
+    stdout: "ignore",
+    stderr: "inherit",
+  });
   if (guard.exitCode !== 0) process.exit(2);
 }
 const env = (name: string, fallback: number) => Number(process.env[name] ?? fallback);
@@ -163,7 +166,7 @@ const STEPS = [
   "specBase",
   "specOutline",
   "specHead",
-  ...(controlledEnabled ? ["docsBase", "docsHead"] as const : []),
+  ...(controlledEnabled ? (["docsBase", "docsHead"] as const) : []),
   "compare",
 ] as const;
 type Step = (typeof STEPS)[number];
@@ -805,10 +808,20 @@ class Pipeline {
         values["spec-head-test"] as string,
         "TestEngineParitySpecExtract"
       ),
-      ...(controlledEnabled ? {
-        docsBase: goDump("docsBase", values["docs-base-test"] as string, "TestEngineParityControlledDocs"),
-        docsHead: goDump("docsHead", values["docs-head-test"] as string, "TestEngineParityControlledDocs"),
-      } : {}),
+      ...(controlledEnabled
+        ? {
+            docsBase: goDump(
+              "docsBase",
+              values["docs-base-test"] as string,
+              "TestEngineParityControlledDocs"
+            ),
+            docsHead: goDump(
+              "docsHead",
+              values["docs-head-test"] as string,
+              "TestEngineParityControlledDocs"
+            ),
+          }
+        : {}),
       compare: new Server(
         "compare",
         [
@@ -1215,10 +1228,12 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
         ...(existsSync(file("mixed.jsonl")) ? { mixed: file("mixed.jsonl") } : {}),
         specReference: file("base-spec.jsonl"),
         specCandidate: file("head-spec.jsonl"),
-        ...(controlledEnabled ? {
-          docsReference: file("base-docs.jsonl"),
-          docsCandidate: file("head-docs.jsonl"),
-        } : {}),
+        ...(controlledEnabled
+          ? {
+              docsReference: file("base-docs.jsonl"),
+              docsCandidate: file("head-docs.jsonl"),
+            }
+          : {}),
         resultsOut: file("results.jsonl"),
       }),
     };

@@ -84,7 +84,16 @@ const FACT_FIELDS = new Set([
 ]);
 
 /** The packages whose Go error types a refusal kind may name. */
-const ERROR_PACKAGES = new Set(["pmdoc", "docs", "errors", "fmt", "json", "strconv", "text", "mentions"]);
+const ERROR_PACKAGES = new Set([
+  "pmdoc",
+  "docs",
+  "errors",
+  "fmt",
+  "json",
+  "strconv",
+  "text",
+  "mentions",
+]);
 const SENTINEL = /^Err[A-Z][A-Za-z0-9]*$/;
 const GO_TYPE = /^\*?([a-z][a-z0-9]*)\.[A-Za-z_][A-Za-z0-9_]*$/;
 const SPELLING_PART =
