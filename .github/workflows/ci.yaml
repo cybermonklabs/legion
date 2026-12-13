@@ -400,9 +400,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-daemon, for the tests that run the host go (api_census_test, supervise_table_pins_test,
-      # legion-carry_test, the textcheck targets): restored before setup-bazel and any module
-      # download, and passed at one fixed path (GOCACHE in the leg's runtime.bazelrc).
+      # go-daemon, then go-envoy-test, for the tests that run the host go (api_census_test,
+      # supervise_table_pins_test, legion-carry_test, the textcheck targets, the API's counted
+      # coverage build in api_norace_test, and cmd/cipher's agent-secrets builds): restored before
+      # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
+      # runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -411,6 +413,21 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # The go-daemon restore extracts its modules read-only, as Go left them, and tar cannot
+      # replace a file in a read-only directory: without this step the go-envoy-test restore would
+      # log "Cannot open: File exists" for each module both entries hold, and read as a miss.
+      - &writable-go-modules
+        name: Make the module cache writable for the go-envoy-test restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
+      - &restore-go-envoy-test
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -563,18 +580,9 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The go-daemon restore extracts its modules read-only, as Go left them, and tar cannot
-      # replace a file in a read-only directory: without this step the go-envoy-test restore would
-      # log "Cannot open: File exists" for each module both entries hold, and read as a miss.
-      - name: Make the module cache writable for the go-envoy-test restore
-        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The module cache made writable, then go-envoy-test, as on the arm64 legs.
+      - *writable-go-modules
+      - *restore-go-envoy-test
       # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
       # release tags, and copy a verified cache entry instead of building.
       - name: Fetch main's history and the release tags, without their files

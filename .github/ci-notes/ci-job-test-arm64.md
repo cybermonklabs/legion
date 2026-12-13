@@ -13,7 +13,7 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules, additional Postgres services and smoke images.
 No step condition reads a part file; preparation decisions stay inside the script.
-The arm64 legs restore go-daemon and the elan home before tests can write them.
+The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
 All legs use setup-bazel's shared repository cache and S3 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
@@ -22,7 +22,8 @@ The actual repository-cache and remote-cache behavior is described in [the cache
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
 Go extracts module files read-only, so a later restore over them reports `Cannot open: File exists` and is treated as a miss.
 A `lookup-only` step extracts nothing and is not subject to that ordering.
-The arm64 go-daemon restore precedes setup-bazel and every module download; the frozen rc passes its fixed cache path to the tests.
+The arm64 go-daemon and go-envoy-test restores precede setup-bazel and every module download; the frozen rc passes their fixed cache path to the tests.
+A step between them makes the module cache writable, since go-daemon's modules are read-only and the go-envoy-test restore would otherwise read as a miss.
 
 ## Declared runtime inputs and the frozen rc
 
