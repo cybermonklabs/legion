@@ -566,9 +566,7 @@ test("table code-pipe findings use the document's table, row and column", async 
       content: [
         {
           type: "paragraph",
-          content: [
-            { type: "text", text: "outside\\|table", marks: [{ type: "inlineCode" }] },
-          ],
+          content: [{ type: "text", text: "outside\\|table", marks: [{ type: "inlineCode" }] }],
         },
         {
           type: "table",
