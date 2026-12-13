@@ -18,9 +18,10 @@ export function blockQuestionMarkdown(
   if (block === undefined) return undefined;
   const lines = blockMarkdown(new TextEncoder().encode(markdown), block).split("\n");
   // A block in a container (a quote, a list item) is cut from after its first line's prefix, and
-  // each later line still carries that prefix, as its closing fence shows (`> :::`).
+  // each later line still carries that prefix, as its closing fence shows (`> :::`, or more colons
+  // where the block's content holds a fence of its own).
   const closing = lines.at(-1) ?? "";
-  const prefix = closing.endsWith(":::") ? closing.slice(0, -3) : "";
+  const prefix = /^(.*?):{3,}[ \t]*$/.exec(closing)?.[1] ?? "";
   const body = lines
     .slice(1)
     .map((line) =>

@@ -59,6 +59,23 @@ describe("blockQuestionMarkdown", () => {
       blockQuestionMarkdown(quoted, [{ ...blocks[0], from: start, to: end }], "cold-start")
     ).toBe(blockQuestionMarkdown(markdown, blocks, "cold-start"));
   });
+
+  test("finds the quote prefix where the closing fence is longer than three colons", () => {
+    const lines = markdown.split("\n");
+    const quoted = [
+      ...lines.slice(0, 2),
+      ...lines
+        .slice(2, 10)
+        .map((line) => (line === "" ? ">" : `> ${line.replace(/^:::/, "::::")}`)),
+      ...lines.slice(10),
+    ].join("\n");
+    const start = quoted.indexOf("::::ask");
+    const end = quoted.lastIndexOf("::::") + 4;
+    expect(quoted.slice(start, end).split("\n").at(-1)).toBe("> ::::");
+    expect(
+      blockQuestionMarkdown(quoted, [{ ...blocks[0], from: start, to: end }], "cold-start")
+    ).toBe(blockQuestionMarkdown(markdown, blocks, "cold-start"));
+  });
 });
 
 describe("blockQuestionTree", () => {
