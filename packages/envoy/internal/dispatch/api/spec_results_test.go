@@ -362,16 +362,22 @@ type specResultsRig struct {
 // /api/v1/projects/{key}/default-repository.
 func newSpecResultsRig(t *testing.T) *specResultsRig {
 	t.Helper()
+	return newSpecResultsRigOn(t, testServerOptions{})
+}
+
+// newSpecResultsRigOn is newSpecResultsRig on a server built from serving, for a test that reads
+// the server's own log lines (serverLog).
+func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
+	t.Helper()
 	github := &specGitHub{
 		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
 		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
 		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}
 	pemText := fixtureAppPEM(t)
-	rig := newBrokerTokenRigOn(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: github.serve(t),
-	})
+	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+	serving.githubAPIBase = github.serve(t)
+	rig := newBrokerTokenRigOn(t, serving)
 	for _, project := range []string{specResultsProject, "OTHER"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())

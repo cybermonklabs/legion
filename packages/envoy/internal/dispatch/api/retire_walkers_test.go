@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Test round 6 of this change: no writer that walks an issue's documents writes into a retired one.
@@ -95,6 +96,18 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 			t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
 		}
 	}
+}
+
+// loggedSince is the lines of logs written after its first from bytes (logs.Len) that hold
+// substring.
+func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
+	var said strings.Builder
+	for line := range strings.Lines(logs.String()[from:]) {
+		if strings.Contains(line, substring) {
+			said.WriteString(line)
+		}
+	}
+	return said.String()
 }
 
 // A reopen follows the versions a settlement wrote while the issue was closed
