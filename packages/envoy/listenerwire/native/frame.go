@@ -36,8 +36,13 @@ type Frame struct {
 	// Mailbox is MailboxKindSession or MailboxKindRole.
 	Mailbox string `json:"mailbox"`
 	// Subject is Nats-Subject: the stored copy's mailbox subject.
-	Subject  string `json:"subject"`
-	Sequence uint64 `json:"sequence,string"`
+	Subject string `json:"subject"`
+	// MailboxSession and MailboxContext are the session and context a session mailbox's subject
+	// names: the context's own mailbox, another of its session's, or, in an inherited read's
+	// catch-up frame, a predecessor's. A role mailbox's frame names neither.
+	MailboxSession string `json:"mailbox_session,omitempty"`
+	MailboxContext string `json:"mailbox_context,omitempty"`
+	Sequence       uint64 `json:"sequence,string"`
 	// StoredAtNs is Nats-Time-Stamp in nanoseconds since the Unix epoch.
 	StoredAtNs int64 `json:"stored_at_ns,string"`
 	// LastSequence is Nats-Last-Sequence: NATS's subject predecessor on a republished frame, the
@@ -517,6 +522,9 @@ func (r *frameReader) frame() (Frame, error) {
 		(f.Kind == FrameKindRole && f.Mailbox != MailboxKindRole) {
 		return f, refusal(RefusalInvalidHeader, HeaderNatsSubject)
 	}
+	if f.Mailbox == MailboxKindSession {
+		f.MailboxSession, f.MailboxContext, _ = parseSessionMailbox(f.Subject)
+	}
 	if f.Sequence, err = r.requiredSequence(HeaderNatsSequence); err != nil {
 		return f, err
 	}
@@ -587,7 +595,10 @@ func (r *frameReader) frame() (Frame, error) {
 // role) and its request, and none of those four. Every frame carries Nats-Stream ENVOY_MAILBOXES,
 // a mailbox Nats-Subject, Nats-Sequence, Nats-Time-Stamp, Nats-Last-Sequence and
 // Envoy-Mailbox-Stream-Id; a role mailbox's item its Envoy-Role-Predecessor, which a live role
-// frame's Nats-Last-Sequence equals. A session catch-up frame of a data copy may carry the read's
+// frame's Nats-Last-Sequence equals. A session mailbox's frame gives the session and context its
+// Nats-Subject names, as MailboxSession and MailboxContext, which a predecessor's mailbox in an
+// inherited read's frame names too; whether the context may read that mailbox is
+// AcceptFrameMailbox's to decide. A session catch-up frame of a data copy may carry the read's
 // retention gap, Envoy-Gap-Kind: retention with Envoy-Gap-First-Seq equal to its own
 // Nats-Sequence, which it gives as GapBefore, before its Item; either header alone is refused. A
 // header of neither family is refused; an Envoy- header the contract does not name is passed over,
@@ -736,4 +747,47 @@ func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
 		return nil, fmt.Errorf("native: a catch-up gap's first_seq %s is no sequence from 1", fields["first_seq"])
 	}
 	return &CatchupGap{Kind: kind, FirstSeq: firstSeq}, nil
+}
+
+// DecodeRestoredThrough reads a catch-up tail answer's restored_through (RestoredThroughField),
+// the last sequence of ENVOY_MAILBOXES that a restore recovered while writers were held, from the
+// restore's recovery record, so the library knows which copies the restore kept: every copy at or
+// below it. A tail answer carries it only where its mailbox_stream_id is an identity that a restore
+// created. The tail answer's decoder reads its identity and tail and passes them with the field's
+// JSON text, raw, which is nil where the answer carries no such field, as for an identity no
+// restore created: then it is nil. Otherwise it is a whole number from 0 to the tail, read from text
+// checkJSONText takes. A restored_through above the tail is refused, as is any other value, JSON
+// null among them, and an identity ValidStreamID refuses.
+func DecodeRestoredThrough(mailboxStreamID string, tail uint64, raw json.RawMessage) (*uint64, error) {
+	if !ValidStreamID(mailboxStreamID) {
+		return nil, fmt.Errorf("native: restored_through of %q, which is no stream identity", mailboxStreamID)
+	}
+	if raw == nil {
+		return nil, nil
+	}
+	if err := checkJSONText(raw); err != nil {
+		return nil, fmt.Errorf("native: restored_through: %w", err)
+	}
+	restoredThrough, ok := wholeNumber(raw, JSONSequenceMax)
+	if !ok {
+		return nil, fmt.Errorf("native: restored_through %s is no whole number from 0 to %d", raw, uint64(JSONSequenceMax))
+	}
+	if restoredThrough > tail {
+		return nil, fmt.Errorf("native: restored_through %d is above the tail %d", restoredThrough, tail)
+	}
+	return &restoredThrough, nil
+}
+
+// EncodeRestoredThrough is the JSON text of a tail answer's restored_through for an identity a
+// restore created, which DecodeRestoredThrough takes back, refusing what it refuses: a
+// restored_through above the tail, or an identity that is no stream identity.
+func EncodeRestoredThrough(mailboxStreamID string, tail, restoredThrough uint64) ([]byte, error) {
+	raw, err := appendJSONSequence(nil, restoredThrough)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeRestoredThrough(mailboxStreamID, tail, raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }

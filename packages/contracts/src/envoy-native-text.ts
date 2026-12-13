@@ -157,7 +157,7 @@ const CLOSE_BRACKET = 0x5d;
  * opens nothing. Text that is not one JSON value is measured as it stands, and JSON.parse then
  * refuses it.
  */
-function nestsPastGoDepth(text: string): boolean {
+export function nestsPastGoDepth(text: string): boolean {
   let depth = 0;
   for (let at = 0; at < text.length; at++) {
     const code = text.charCodeAt(at);
