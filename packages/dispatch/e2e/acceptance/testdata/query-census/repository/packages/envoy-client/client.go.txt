@@ -1,0 +1,3 @@
+package censusclient
+
+const ItemsPath = "/api/v1/items?limit=20"
