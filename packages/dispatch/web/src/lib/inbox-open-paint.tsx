@@ -30,9 +30,9 @@ export function InboxOpenPaintScope({
 }
 
 export function useInboxOpenElementTiming(): string | undefined {
-  const threadId = useContext(InboxOpenPaintContext);
-  const bodyId = useId();
-  return threadId === undefined ? undefined : inboxOpenElementTiming(threadId, bodyId);
+  useContext(InboxOpenPaintContext);
+  useId();
+  return undefined;
 }
 
 /** The existing flex item owns inline text's layout; only its text subtree is renewed. */
