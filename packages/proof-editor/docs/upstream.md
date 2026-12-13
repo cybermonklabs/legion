@@ -100,6 +100,11 @@ This is repository-owned source-fact policy, not a dependency reading change.
 `tests/reference-source.test.ts` covers nested references, image alt text, table cells, footnotes, missing and duplicate definitions, and identical repeated siblings.
 The Go rows `TestReadSyntaxKeepsReferenceLinkPlaces` and `TestReadSyntaxReadsLinksPastOneLeadingByteOrderMark` hold the same policy through the embedded bundle.
 
+`src/element-budget.ts` weighs the parsed tree before `src/engine-host.ts` copies its syntax facts for a caller.
+It converts positions only for nodes the count visits, stops a text at the first byte that passes its budget, and builds no syntax copy for a refused read.
+The native parse guard and nesting refusals keep their own counts and precedence.
+`tests/element-budget.test.ts` holds the text walk to its refusal byte; `tests/element-stop.test.ts` holds the existing guard lines and weighted refusals.
+
 `src/code-span-lines.ts` accepts a per-write preferred inline-code fence width so a source-preserving excerpt can keep its original fence.
 The handler accepts it only when it is a positive safe integer and no backtick run in the value has that width; otherwise it uses `fenceOf`.
 Padding is unchanged, and an absent preference keeps canonical writing unchanged.

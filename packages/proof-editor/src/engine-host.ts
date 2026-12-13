@@ -970,25 +970,31 @@ class ReadTrace {
   enterRoot(root: MdastNode): void {
     this.root = root;
     const budget = this.elementBudget;
-    if (!this.wantsSyntax && budget === undefined) return;
-    const syntax = this.#syntaxOf(root, this.wantsSyntax);
-    if (this.wantsSyntax) this.syntax = syntax;
-    if (budget === undefined) return;
-    const bytes = new TextEncoder().encode(this.#markdown);
-    const count = countElements(syntax, bytes, budget);
-    if (count.passedAt >= 0) {
-      throw readRefusal(JSON.stringify({ at: count.passedAt }), "elements");
+    if (budget !== undefined) {
+      const bytes = new TextEncoder().encode(this.#markdown);
+      const count = countElements(root, bytes, budget, (node) => {
+        const start = node.position?.start.offset;
+        const end = node.position?.end.offset;
+        const placed = start !== undefined && end !== undefined;
+        return {
+          from: placed ? this.#bytes(start) : -1,
+          to: placed ? this.#bytes(end) : -1,
+        };
+      });
+      if (count.passedAt >= 0) {
+        throw readRefusal(JSON.stringify({ at: count.passedAt }), "elements");
+      }
+      // The service refuses a table's padding before it walks the tree for its other refusals.
+      const padding = refusedPadding();
+      if (padding !== undefined) throw readRefusal(JSON.stringify(padding), "tablePadding");
+      const waiting = waitingRefusal();
+      if (waiting !== undefined) throw waiting;
+      this.elements = count.weight;
     }
-    // The service refuses a table's padding before it walks the tree for its other refusals.
-    const padding = refusedPadding();
-    if (padding !== undefined) throw readRefusal(JSON.stringify(padding), "tablePadding");
-    const waiting = waitingRefusal();
-    if (waiting !== undefined) throw waiting;
-    this.elements = count.weight;
+    if (this.wantsSyntax) this.syntax = this.#syntaxOf(root);
   }
 
-  /** Weighing reads no source facts; the internal wire keeps container line maps compressed. */
-  #syntaxOf(node: MdastNode, facts: boolean): SyntaxNode {
+  #syntaxOf(node: MdastNode): SyntaxNode {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     const placed = start !== undefined && end !== undefined;
@@ -1008,7 +1014,7 @@ class ReadTrace {
       if (node[field] !== undefined) syntax[field] = node[field];
     }
     const data = node.data as Record<string, unknown> | undefined;
-    if (facts && data !== undefined) {
+    if (data !== undefined) {
       const held: Record<string, unknown> = {};
       for (const fact of SYNTAX_FACTS) {
         if (data[fact] !== undefined) held[fact] = mapSourceFact(data[fact], this.#bytes, true);
@@ -1038,7 +1044,7 @@ class ReadTrace {
       if (Object.keys(held).length > 0) syntax.data = held;
     }
     if (node.children !== undefined) {
-      syntax.children = node.children.map((child) => this.#syntaxOf(child, facts));
+      syntax.children = node.children.map((child) => this.#syntaxOf(child));
     }
     return syntax;
   }
@@ -1677,7 +1683,7 @@ function literalDisplay(markdown: string, policy: ReadPolicy, syntax: boolean): 
   const count =
     budget === undefined
       ? undefined
-      : countElements(root, new TextEncoder().encode(markdown), budget);
+      : countElements(root, new TextEncoder().encode(markdown), budget, (node) => node);
   if (count !== undefined && count.passedAt >= 0) {
     return { refusal: { kind: "elements", message: JSON.stringify({ at: count.passedAt }) } };
   }
