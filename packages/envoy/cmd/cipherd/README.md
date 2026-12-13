@@ -438,6 +438,15 @@ They do not establish any native legacy-control, whole-M4 or deployment result.
 The current serving identity remains the schema owner before the identity split.
 Each compatibility writer class executes its source INSERT/UPDATE statements over
 an independently authenticated restricted login, with only its inventoried grants.
+Its source grants are SELECT and INSERT on `credential_requests`, `requests`,
+`credential_request_events` and `credential_request_dismissals`, UPDATE on `requests`,
+and USAGE on the sequence behind `credential_request_events.id`.
+The event INSERTs leave `id` to its serial default, whose `nextval` needs USAGE or UPDATE
+on that sequence; USAGE is the smaller right, since UPDATE also allows `setval`.
+`membershipRestrictedRole` finds the sequence with `pg_get_serial_sequence`, never by a
+guessed name, and requires it in the table's schema with the table's owner.
+It grants no other sequence right and nothing to PUBLIC, and the membership masks that
+`anchor_rights_exact` reads stay as they were.
 The separate `psql` refusal check supplies TCP connection settings through libpq
 environment variables, never a credential-bearing argument or `SET ROLE`.
 It runs `psql` with `VERBOSITY=sqlstate`, which prints each server error and notice as its
@@ -573,10 +582,25 @@ BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 ```
 
 These local tests start no brokers and load no historical corpus.
-`TestMembershipDriverSmoke` uses 206 source rows and checks TCP role identity,
-SQLSTATE `42501` with source rollback after revoking anchor UPDATE, every unique
-mutation anchor, missing/extra membership rows, ordering keys, per-page order and
-cursor corruption.
+`TestMembershipDriverSmoke` uses 209 source rows and checks TCP role identity,
+SQLSTATE `42501` with source rollback after revoking anchor UPDATE, the event-id
+sequence control, every unique mutation anchor, missing/extra membership rows,
+ordering keys, per-page order and cursor corruption.
+In the sequence control, the restricted login inserts three `launcher_credential` records
+with no event, then sends the machine terminal event INSERT, unchanged and with no `id`,
+once for each record: with the fixture's sequence USAGE, with that USAGE revoked, and with
+only USAGE granted back.
+Each successful INSERT must commit one new event whose id is above every earlier event id
+and at most the sequence's last value, give the anchor a later revision that agrees with a
+fresh derivation, and leave `membershipLists` equal.
+The derivation decides whether the active entry stays; an undismissed expired machine login keeps one.
+The revoked attempt runs only when the effective privilege functions, which count PUBLIC and
+inherited grants, show neither USAGE nor UPDATE on the sequence while schema USAGE, the events
+INSERT, the source SELECTs and the exact membership inventory are held; otherwise the control
+stops as `UNKNOWN`.
+That attempt must end with psql exit 3 and `42501`, and the record's source, requests, events,
+dismissal, anchor, active entry and current generation row must read as they did before.
+The control does not check that the sequence counter is gapless or rolled back.
 `TestMembershipAnchorRightsExact` checks the restricted login's exact privileges
 and rejects generation-marker UPDATE and PUBLIC function EXECUTE until each is revoked.
 `TestMembershipPSQLNativeSQLState` runs that `psql` check as a restricted TCP login and

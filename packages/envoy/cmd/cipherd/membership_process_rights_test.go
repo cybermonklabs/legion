@@ -38,14 +38,17 @@ func membershipDSN(t testing.TB, dsn, key, value string) string {
 	return testdb.DatabaseURL(*u, strings.TrimPrefix(u.Path, "/"), escape(key)+"="+escape(value))
 }
 
-type membershipRestricted struct{ name, dsn string }
+// membershipRestricted is a restricted login: its name, its authenticated TCP URL, and the quoted,
+// schema-qualified name of the sequence behind credential_request_events.id that the fixture grants
+// it USAGE on.
+type membershipRestricted struct{ name, dsn, eventSequence string }
 
 func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membershipRestricted {
 	t.Helper()
 	name := "membership_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	password := uuid.NewString()
 	quoted := pgx.Identifier{name}.Sanitize()
-	var schema string
+	var schema, sequence string
 	if db.QueryRow(t.Context(), `select current_schema()`).Scan(&schema) != nil {
 		t.Fatal("read restricted writer schema")
 	}
@@ -57,6 +60,11 @@ func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membership
 		_, _ = db.Exec(ctx, "revoke all privileges on all tables in schema "+quotedSchema+" from "+quoted)
 		_, _ = db.Exec(ctx, "revoke all privileges on all functions in schema "+quotedSchema+" from "+quoted)
 		_, _ = db.Exec(ctx, "revoke all privileges on schema "+quotedSchema+" from "+quoted)
+		if sequence != "" {
+			if _, err := db.Exec(ctx, "revoke usage on sequence "+sequence+" from "+quoted); err != nil {
+				t.Errorf("revoke the restricted fixture's event sequence USAGE (SQLSTATE=%s)", membershipSQLState(err))
+			}
+		}
 		_, _ = db.Exec(ctx, "drop owned by "+quoted)
 		_, err := db.Exec(ctx, "drop role "+quoted)
 		if err != nil {
@@ -69,13 +77,23 @@ func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membership
 	membershipSQL(t, db, "grant select on credential_requests,requests,credential_request_events,credential_request_dismissals to "+quoted)
 	membershipSQL(t, db, "grant insert on credential_requests,requests,credential_request_events,credential_request_dismissals to "+quoted)
 	membershipSQL(t, db, "grant update on requests to "+quoted)
+	// The inventoried event INSERTs leave credential_request_events.id to its serial default, whose
+	// nextval needs USAGE or UPDATE on the sequence. USAGE is the smaller right: UPDATE would also
+	// allow setval, and nextval needs no SELECT. The sequence is the one pg_get_serial_sequence
+	// associates with that column, in the table's own schema and with its owner, never a guessed name.
+	var owned bool
+	if db.QueryRow(t.Context(), `select pg_get_serial_sequence($1,'id'),s.relkind='S' and s.relnamespace=e.relnamespace and s.relowner=e.relowner
+ from pg_class e join pg_class s on s.oid=to_regclass(pg_get_serial_sequence($1,'id')) where e.oid=to_regclass($1)`, quotedSchema+".credential_request_events").Scan(&sequence, &owned) != nil || !owned {
+		t.Fatal("resolve the fixture's credential_request_events.id sequence")
+	}
+	membershipSQL(t, db, "grant usage on sequence "+sequence+" to "+quoted)
 	membershipSQL(t, db, `insert into membership_process_roles(role_name)values($1)`, name)
 	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("invalid owned URL")
 	}
 	u.User = url.UserPassword(name, password)
-	return membershipRestricted{name: name, dsn: u.String()}
+	return membershipRestricted{name: name, dsn: u.String(), eventSequence: sequence}
 }
 func membershipPSQL(t *testing.T, dsn, sql string) (int, string) {
 	t.Helper()
