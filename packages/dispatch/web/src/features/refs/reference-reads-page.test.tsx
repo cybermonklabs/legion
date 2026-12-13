@@ -4,13 +4,15 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
 import { api } from "../../api/client";
-import type { ArtifactWithTrees, Version } from "../../api/types";
+import type { ArtifactWithTrees, Ask, AskRead, ReferenceQuestions, Version } from "../../api/types";
+import { getAskThread } from "../ask-body/ask-writes";
+import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import {
   appClient,
   focusPastStaleness,
   restoreWindowFocus,
 } from "../issue-page/window-focus-fixture";
-import { comment } from "../margin/margin-fixture";
+import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -21,6 +23,7 @@ import {
   usePageReadsPending,
 } from "./reference-reads-together";
 import { commentQuery, useReferenceQuery } from "./reference-target";
+import type { TextSource } from "./text-references";
 
 /** A record read by a link, with its result exposed without another renderer or any reads. */
 function Record({ id }: { id: string }): ReactNode {
@@ -301,5 +304,219 @@ test("a window focus reads an agent's picture again through the page's reads and
     getAgentArtifact.mockRestore();
     getComment.mockRestore();
     reads.mockRestore();
+  }
+});
+
+/** `children` on an issue page that gathers its reads, drawn where the margin's open-ask cards
+ *  are, which share the page's loader. */
+function renderOnPage(client: QueryClient, children: ReactNode) {
+  return render(
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        <MarginReadTogether gathered>{children}</MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+}
+
+/** The body a member carries for a read its single read's route refused for a busy moment. */
+const BUSY = { code: "DATABASE_BUSY", error: "the database is busy" };
+
+/** Spies the page's reads of several records: each member is the body `bodies` gives its read,
+ *  as its single read's route answers it, except the first read of `refused`, which that route
+ *  refuses for a busy moment (a 503). A read `bodies` does not name fails the request. */
+function refuseFirstRead(refused: string, bodies: { readonly [read: string]: unknown }) {
+  let refusing = true;
+  return spyOn(api, "getReferenceReads").mockImplementation(
+    async (reads) =>
+      ({
+        items: reads.map((read) => {
+          if (read === refused && refusing) {
+            refusing = false;
+            return { body: BUSY, read, status: 503 };
+          }
+          if (!Object.hasOwn(bodies, read)) {
+            throw new Error(`the page read ${read}, which this row does not answer`);
+          }
+          return { body: bodies[read], read, status: 200 };
+        }),
+        limit: reads.length,
+        offset: 0,
+        total: reads.length,
+      }) as never
+  );
+}
+
+/** `ask` as its single read answers it (`GET /api/v1/asks/{id}`), with a reply of each of
+ *  `replies`' bodies. */
+function askRead(ask: Ask, replies: readonly string[] = []): AskRead {
+  return {
+    answers: [],
+    ask,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: replies.map((body, index) => ({
+      ...comment,
+      anchor: null,
+      ask_id: ask.id,
+      body,
+      id: `${ask.id}-reply-${index}`,
+    })),
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+}
+
+/** The ask that the q2 question block of document doc-d settles, which a `#q2` in a text bound to
+ *  doc-d names and reads to title its link. */
+const Q2_ASK: Ask = {
+  ...anchoredAsk,
+  anchor: null,
+  block_id: "q2",
+  id: "ask-2",
+  question: "Which way round?",
+};
+const Q2_REFERENCE = "dispatch://CORE-1/ask/ask-2";
+const Q2_ASK_READ = "/api/v1/asks/ask-2";
+
+/** The question map of comment c-1's text, which the server binds to doc-d, and of doc-d's own. */
+const COMMENT_MAP_READ = "/api/v1/references/questions?id=c-1&kind=comment";
+const DOCUMENT_MAP_READ = "/api/v1/references/questions?id=doc-d&kind=artifact";
+
+/** doc-d's question map, which the server answers for doc-d and for each text it binds to doc-d. */
+const Q2_MAP: ReferenceQuestions = {
+  document: "doc-d",
+  questions: [{ ask: Q2_ASK.id, block_id: "q2", reference: Q2_REFERENCE }],
+};
+
+/** What the page's reads answer for a text bound to doc-d that writes `#q2`. */
+const Q2_BODIES = {
+  [COMMENT_MAP_READ]: Q2_MAP,
+  [DOCUMENT_MAP_READ]: Q2_MAP,
+  [Q2_ASK_READ]: askRead(Q2_ASK),
+};
+
+// A page that gathers its reads sends a question map in a read of several records and keeps it
+// fresh by events (`readTogetherOptions`), so a window focus reads it again only while it stands
+// in error. A map whose member the server refused for a busy moment would otherwise leave its
+// `#id` plain text on the open page until an event: the focus reads it again, in the page's reads
+// and never alone, and the `#id` becomes a link.
+test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const mapKey = ["references", "questions", "comment", "c-1"];
+  const reads = refuseFirstRead(COMMENT_MAP_READ, Q2_BODIES);
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
+  const getAsk = spyOn(api, "getAsk");
+  const view = renderOnPage(client, <MarkdownBody markdown="Holding on #q2." source={source} />);
+  const body = within(view.container);
+  try {
+    await waitFor(() => expect(client.getQueryState(mapKey)?.status).toBe("error"));
+    expect(client.getQueryState(mapKey)?.error).toMatchObject({ status: 503 });
+    expect(reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]);
+    await waitFor(() => expect(view.container).toHaveTextContent("Holding on #q2."));
+    expect(body.queryByRole("link")).toBeNull();
+    const sent = reads.mock.calls.length;
+    await focusPastStaleness(client);
+    await waitFor(() => {
+      const link = body.getByRole("link");
+      expect(link).toHaveAttribute("data-dispatch-ref", Q2_REFERENCE);
+      expect(link).toHaveTextContent(Q2_ASK.question);
+    });
+    expect(reads.mock.calls[sent]).toEqual([[COMMENT_MAP_READ]]);
+    expect(getReferenceQuestions).not.toHaveBeenCalled();
+    expect(getAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    restoreWindowFocus();
+    reads.mockRestore();
+    getReferenceQuestions.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+/** A margin card's thread as the card reads it (`useAskThreadRead`, through the client's own read
+ *  of the ask), with each reply's body once it is read. */
+function Thread({ ask }: { ask: Ask }): ReactNode {
+  const thread = useAskThreadRead({ ask, getAskThread });
+  return (
+    <output aria-label={ask.id}>
+      {thread.data?.replies?.map((reply) => reply.body).join(" | ") ?? "unread"}
+    </output>
+  );
+}
+
+// A margin card's thread is the ask's single read, sent in the page's reads under the card's own
+// key (`useAskThreadRead`) and kept fresh by events, so a thread whose first read the server
+// refused for a busy moment would stand without its replies on the open page until an event. A
+// window focus reads it again, in the page's reads and never alone, and the card draws them.
+test("a margin ask's thread whose read failed is read again on a window focus through the page's reads and draws its replies", async () => {
+  const client = appClient();
+  const card: Ask = { ...anchoredAsk, id: "ask-card" };
+  const cardRead = "/api/v1/asks/ask-card";
+  const replies = ["First reply on the card.", "Second reply on the card."];
+  const reads = refuseFirstRead(cardRead, { [cardRead]: askRead(card, replies) });
+  const getAsk = spyOn(api, "getAsk");
+  const view = renderOnPage(client, <Thread ask={card} />);
+  try {
+    await waitFor(() =>
+      expect(client.getQueryState(["ask-thread", card.id])?.status).toBe("error")
+    );
+    expect(client.getQueryState(["ask-thread", card.id])?.error).toMatchObject({ status: 503 });
+    expect(reads.mock.calls).toEqual([[[cardRead]]]);
+    expect(view.getByLabelText(card.id).textContent).toBe("unread");
+    const sent = reads.mock.calls.length;
+    await focusPastStaleness(client);
+    await waitFor(() => expect(view.getByLabelText(card.id).textContent).toBe(replies.join(" | ")));
+    expect(reads.mock.calls.slice(sent)).toEqual([[[cardRead]]]);
+    expect(getAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    restoreWindowFocus();
+    reads.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+// The ask a `#id` names is read by the link that draws it, in the page's reads, and kept fresh by
+// events, so a link whose ask member the server refused for a busy moment would keep its written
+// words on the open page until an event. A window focus reads that ask again, alone in the page's
+// reads, and the link reads as its question; the map beside it, held 31 s past the app's
+// staleness, is not read again.
+test("the ask a #id names, whose read failed, is read again on a window focus through the page's reads and titles its link", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  // An ask block's ask names the document its block stands on, so a `#id` in its text reads that
+  // document's map alone (`useQuestionMap`).
+  const source: TextSource = { document: "doc-d", id: "ask-1", issue: "CORE-1", kind: "ask" };
+  const reads = refuseFirstRead(Q2_ASK_READ, Q2_BODIES);
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
+  const getAsk = spyOn(api, "getAsk");
+  const view = renderOnPage(client, <MarkdownBody markdown="Or as #q2 says." source={source} />);
+  const body = within(view.container);
+  try {
+    await waitFor(() => expect(client.getQueryState(["ask", Q2_ASK.id])?.status).toBe("error"));
+    expect(client.getQueryState(["ask", Q2_ASK.id])?.error).toMatchObject({ status: 503 });
+    expect(reads.mock.calls).toEqual([[[DOCUMENT_MAP_READ]], [[Q2_ASK_READ]]]);
+    expect(body.getByRole("link").textContent).toBe("#q2");
+    const sent = reads.mock.calls.length;
+    await focusPastStaleness(client);
+    await waitFor(() => expect(body.getByRole("link").textContent).toBe(Q2_ASK.question));
+    expect(reads.mock.calls.slice(sent)).toEqual([[[Q2_ASK_READ]]]);
+    expect(getAsk).not.toHaveBeenCalled();
+    expect(getReferenceQuestions).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    restoreWindowFocus();
+    reads.mockRestore();
+    getReferenceQuestions.mockRestore();
+    getAsk.mockRestore();
   }
 });

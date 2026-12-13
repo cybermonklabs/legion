@@ -358,13 +358,15 @@ function singleRead(
  * `options` give it, since no event would read it again: a focus once it is stale reads it
  * again, still through the page's reads. A fetch of a query that already holds data - an event's
  * refresh, a focus read, the refresh after a gap - is a refresh (`ReadsTogether.read`): it goes
- * at the page's next flush, and no reader's hold keeps it back. A first read takes, with no
- * request, the answer another query holds of the same single read where that query says its
- * answer may stand for its siblings' (`referenceReadAnswersSiblings`: every event that refreshes
- * them refreshes it), so two keys of one read make one member. It takes none with a fetch out,
- * since the scheduler forgives an event's refresh as it starts that fetch, and none whose event
- * refresh is still owed (`owesRefresh`), none an event marked stale and none whose last read
- * failed. Elsewhere, `options` as they are.
+ * at the page's next flush, and no reader's hold keeps it back. A query's very first fetch - no
+ * data, no error, no failed attempt, never fetched and not marked stale - takes, with no request,
+ * the answer another query holds of the same single read where that query says its answer may
+ * stand for its siblings' (`referenceReadAnswersSiblings`: every event that refreshes them
+ * refreshes it), so two keys of one read make one member. It takes none with a fetch out, since
+ * the scheduler forgives an event's refresh as it starts that fetch, and none whose event refresh
+ * is still owed (`owesRefresh`), none an event marked stale and none whose last read failed.
+ * Every later fetch reads, whatever drives it - a retry, a caller asking again, an event, which
+ * can refetch a query before it marks that query's siblings. Elsewhere, `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
@@ -381,8 +383,16 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
     ...options,
     ...freshness,
     queryFn: (context: QueryFunctionContext) => {
-      const refresh = context.client.getQueryData(context.queryKey) !== undefined;
-      if (!refresh) {
+      const own = context.client.getQueryState(context.queryKey);
+      const refresh = own?.data !== undefined;
+      const firstFetch =
+        own !== undefined &&
+        !refresh &&
+        own.dataUpdateCount === 0 &&
+        own.errorUpdateCount === 0 &&
+        own.fetchFailureCount === 0 &&
+        !own.isInvalidated;
+      if (firstFetch) {
         const sibling = context.client
           .getQueryCache()
           .getAll()

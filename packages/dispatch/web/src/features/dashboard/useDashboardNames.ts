@@ -56,8 +56,11 @@ export function useDashboardNames(
 ): DashboardNames {
   const cited = useMemo(() => {
     const refs = new Set<string>();
+    // Each text is a whole stored text, read past the byte order mark it may start with.
     for (const text of texts) {
-      for (const reference of citedReferences(text)) addAskedReference(refs, reference);
+      for (const reference of citedReferences(text, { wholeText: true })) {
+        addAskedReference(refs, reference);
+      }
     }
     for (const reference of references) addAskedReference(refs, reference);
     return [...refs].sort();
