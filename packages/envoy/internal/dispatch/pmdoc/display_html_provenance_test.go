@@ -19,7 +19,7 @@ func TestDisplayKeepsBHTMLTrees(t *testing.T) {
 			Markdown []string        `json:"markdown"`
 			Latest   json.RawMessage `json:"latest"`
 			Version  json.RawMessage `json:"version"`
-			Body     json.RawMessage `json:"body"`
+			HeadBody json.RawMessage `json:"bodyAtHead"`
 		} `json:"display"`
 	}
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
@@ -39,7 +39,7 @@ func TestDisplayKeepsBHTMLTrees(t *testing.T) {
 					}{
 						{"latest", DisplayLatest, fixture.Latest},
 						{"version", DisplayVersion, fixture.Version},
-						{"body", DisplayBody, fixture.Body},
+						{"body", DisplayBody, fixture.HeadBody},
 					} {
 						t.Run(mode.name, func(t *testing.T) {
 							for _, read := range []struct {

@@ -1,5 +1,6 @@
 {
   "displayBaseline": "398b70c60159342a5175dc81bf6a27d3dfde8aac",
+  "bodyBaseline": "2051f691dc023432d3b61b1e0214ac91f74def33",
   "liveBaseline": "7741be678e4e34bb05a81c7e57677f1a494f3720",
   "display": [
     {
@@ -101,6 +102,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<pre"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -280,6 +327,49 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "html",
+                    "attrs": {
+                      "value": "<script"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -381,6 +471,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<pre>"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -570,6 +706,52 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<script>"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -670,6 +852,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<pre>"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -858,6 +1086,52 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<script>"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -993,6 +1267,49 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "html",
+                    "attrs": {
+                      "value": "<pre>"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -1087,6 +1404,49 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "html",
+                    "attrs": {
+                      "value": "<script>"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -1265,6 +1625,44 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph"
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -1366,6 +1764,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<?x"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -1555,6 +1999,52 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<![CDATA[x"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -1656,6 +2146,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!X"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -1845,6 +2381,52 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<script"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -1981,6 +2563,44 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph"
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -2081,6 +2701,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<?x"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -2269,6 +2935,52 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<![CDATA[x"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -2369,6 +3081,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<!X"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -2557,6 +3315,52 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<pre"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -2657,6 +3461,52 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "ordered_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "html",
+                        "attrs": {
+                          "value": "<script"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Charlie"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -2828,6 +3678,41 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph"
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -2922,6 +3807,49 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "html",
+                    "attrs": {
+                      "value": "<?x"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -3098,6 +4026,49 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "html",
+                    "attrs": {
+                      "value": "<![CDATA[x"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -3192,6 +4163,49 @@
         ]
       },
       "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "html",
+                    "attrs": {
+                      "value": "<!X"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
         "type": "doc",
         "content": [
           {
@@ -3368,6 +4382,49 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "z"
+                }
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "z"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "html",
+                    "attrs": {
+                      "value": "<pre"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -3445,6 +4502,29 @@
               {
                 "type": "text",
                 "text": "After"
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "After",
+                "marks": [
+                  {
+                    "type": "proofComment",
+                    "attrs": {
+                      "by": "ai:x",
+                      "id": "c1"
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -3538,6 +4618,40 @@
               {
                 "type": "text",
                 "text": "next"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "After"
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "hardbreak"
+              },
+              {
+                "type": "text",
+                "text": "next",
+                "marks": [
+                  {
+                    "type": "proofAuthored",
+                    "attrs": {
+                      "by": "ai:x"
+                    }
+                  }
+                ]
               }
             ]
           },
@@ -3663,6 +4777,42 @@
                       {
                         "type": "text",
                         "text": "After"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "spread": false
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "After",
+                        "marks": [
+                          {
+                            "type": "proofComment",
+                            "attrs": {
+                              "by": "ai:x",
+                              "id": "c1"
+                            }
+                          }
+                        ]
                       }
                     ]
                   }
@@ -3806,6 +4956,47 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "bullet_list",
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "spread": false
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "After",
+                            "marks": [
+                              {
+                                "type": "proofComment",
+                                "attrs": {
+                                  "by": "ai:x",
+                                  "id": "c1"
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -3871,6 +5062,19 @@
                     }
                   }
                 ]
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "paragraph"
               }
             ]
           }
@@ -4061,6 +5265,61 @@
             ]
           }
         ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "content": [
+              {
+                "type": "list_item",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Alpha"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "bullet_list",
+                    "content": [
+                      {
+                        "type": "list_item",
+                        "attrs": {
+                          "spread": false
+                        },
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Bravo",
+                                "marks": [
+                                  {
+                                    "type": "proofComment",
+                                    "attrs": {
+                                      "by": "ai:x",
+                                      "id": "c1"
+                                    }
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -4113,6 +5372,14 @@
                 }
               }
             ]
+          }
+        ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading"
           }
         ]
       }
@@ -4178,6 +5445,22 @@
                   "value": "<span data-proof=\"authored\" data-by=\"ai:x\">"
                 }
               },
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<i>"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "bodyAtHead": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "content": [
               {
                 "type": "html",
                 "attrs": {

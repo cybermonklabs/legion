@@ -12,7 +12,7 @@ const fixtures: {
     readonly markdown: readonly string[];
     readonly latest: DocumentJSON;
     readonly version: DocumentJSON;
-    readonly body: DocumentJSON;
+    readonly bodyAtHead: DocumentJSON;
   }[];
   readonly live: readonly {
     readonly name: string;
@@ -44,11 +44,20 @@ test("display keeps the stored HTML atoms and their container trees", async () =
         const answer = host.call({
           op: "read",
           markdown,
-          policy: { softBreaks: "space", rawHtml, typedBlocks, mintIds: false },
+          policy: {
+            softBreaks: "space",
+            rawHtml,
+            typedBlocks,
+            mintIds: false,
+            displayHTML: mode !== "body",
+          },
         });
         if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
         const actual = documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON();
-        const expected = documentFromJSON(engine.schema, row[mode]).toJSON();
+        const expected = documentFromJSON(
+          engine.schema,
+          mode === "body" ? row.bodyAtHead : row[mode]
+        ).toJSON();
         expect({ name: row.name, markdown, mode, tree: actual }).toEqual({
           name: row.name,
           markdown,
@@ -140,4 +149,52 @@ test("display still reads inline anchors as marks and strict reads still refuse 
     },
   });
   expect(refused).toMatchObject({ refusal: { kind: "blockHtml" } });
+});
+
+test("HTML display is per read, not inherited from the typed-block mode or a previous read", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const markdown = "* <pre>\n* Charlie\n";
+  const live = fixtures.live.find((row) => row.markdown === markdown);
+  const display = fixtures.display.find((row) => row.markdown.includes(markdown));
+  const span = fixtures.display.find((row) => row.name === "paired-5");
+  if (live === undefined || display === undefined || span === undefined) {
+    throw new Error("missing immutable HTML policy controls");
+  }
+  for (const typedBlocks of ["readOnly", "live"] as const) {
+    for (const displayHTML of [false, true, false, true]) {
+      const answer = host.call({
+        op: "read",
+        markdown,
+        policy: { softBreaks: "space", rawHtml: "refuse", typedBlocks, mintIds: false, displayHTML },
+      });
+      if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
+      expect(documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON()).toEqual(
+        documentFromJSON(engine.schema, displayHTML ? display.latest : live.tree).toJSON()
+      );
+    }
+  }
+  for (const sequence of [
+    ["latest", "body", "latest"],
+    ["body", "latest", "body"],
+  ] as const) {
+    for (const mode of sequence) {
+      const answer = host.call({
+        op: "read",
+        markdown: span.markdown[0]!,
+        policy: {
+          softBreaks: "space",
+          rawHtml: mode === "body" ? "text" : "refuse",
+          typedBlocks: "readOnly",
+          mintIds: false,
+          displayHTML: mode === "latest",
+        },
+      });
+      if (!("doc" in answer)) throw new Error(JSON.stringify(answer));
+      expect(documentFromJSON(engine.schema, answer.doc as DocumentJSON).toJSON()).toEqual(
+        documentFromJSON(engine.schema, mode === "body" ? span.bodyAtHead : span.latest).toJSON()
+      );
+    }
+  }
 });
