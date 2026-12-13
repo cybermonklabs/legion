@@ -283,6 +283,8 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	t.Parallel()
 	expires, kept := int64(1795191372979), int64(1795191371999)
 	want := contracts.Envelope{
+		// A format above 1 waits for a newer reader, so the copy must keep it as written.
+		Format:            2,
 		EventID:           "evt-every-field",
 		Source:            "agent",
 		SourceEventID:     "src-every-field",
