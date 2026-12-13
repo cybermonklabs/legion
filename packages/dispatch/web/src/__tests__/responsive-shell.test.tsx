@@ -470,7 +470,7 @@ test("while the side panel covers the collapsed agents rail, the rail and its gu
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
   api.listAgentMessages = async () => [];
-  renderShellAt(1440, [], 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
   await screen.findByTestId("agent-conversation");
   await user.click(
     within(screen.getByTestId("open-agents-column")).getByRole("button", {

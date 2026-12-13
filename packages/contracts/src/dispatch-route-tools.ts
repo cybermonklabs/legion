@@ -12,8 +12,8 @@ import {
   DEFINE_SELECTION_MAX,
   DEFINE_SELECTIONS_MAX,
 } from "./dispatch-api-limits";
-import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
 import { MAX_REFERENCE_TARGET_BYTES } from "./dispatch-text-rules";
+import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
 import { goTrimSpace } from "./go-blank";
 import type { SchemaApi, SchemaNode } from "./tool-schema";
 
@@ -2045,12 +2045,12 @@ export const dispatchRouteToolSpecs = [
     example: {},
     description:
       "Read open-ask counts grouped by the session that wrote each ask, for the person you act for. " +
-      "The answer is {sessions}, ordered by session_id, with session_id, waiting_on_you, waiting_on_agent and issue_keys in each entry. " +
+      "The answer is {sessions}, ordered by session id. " +
+      "Each entry gives the session's id, how many of its asks wait on you, how many wait on that session's reply, and the distinct keys of its asks' issues in ascending order. " +
+      "The count of asks that wait on the session's reply includes asks whatever person they wait on and whatever the caller snoozed. " +
       "Only sessions that wrote at least one ask the Inbox lists have an entry. " +
-      "waiting_on_you uses dispatch read-asks-waiting-count's rule. " +
-      "waiting_on_agent counts asks whose turn is the agent's, whoever they wait on and regardless of the caller's snoozes. " +
-      "issue_keys holds distinct issue keys in ascending order. An ask on a project document contributes no issue key. " +
-      "Asks written by people contribute no entry. The answer contains no ask rows or text.",
+      "The count of asks that wait on you uses dispatch read-asks-waiting-count's rule. " +
+      "An ask on a project document adds no issue key. Asks that people wrote add no entry. The answer contains no ask rows or text.",
     arguments: () => ({}),
     strict: true,
     routes: get("/api/v1/me/asks/by-session"),

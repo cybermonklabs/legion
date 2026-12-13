@@ -1315,6 +1315,7 @@ go_test(
         "going_tools_test.go",
         "going_translate_test.go",
         "going_undo_test.go",
+        "going_v2_reads_test.go",
         "going_v2_stream_test.go",
         "going_withdrawn_test.go",
         "going_writes_test.go",

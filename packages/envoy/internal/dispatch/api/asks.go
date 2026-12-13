@@ -668,7 +668,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// document answers the delete, not that it is no longer open.
 	if err := document.deletedError(); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return askReword{}, false
 	}
 	if ask.State != "open" {
 		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
