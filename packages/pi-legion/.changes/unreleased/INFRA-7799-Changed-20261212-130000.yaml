@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Two waits a session runs on can be shortened by a test, and never lengthened: `LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS` sets the first wait before a role claim the listener answered 503 is made again (1 s by default; the controller's claims and the worker's claim boot read it), and `LEGION_SESSION_ACTIVITY_PERIOD_MS` sets the period of the session's activity readings (5 s by default). Each takes a whole number of milliseconds from 1 to its default written in digits; any other value, an empty one aside, leaves the default with one warning naming it. No deployment sets either, and the daemon copies neither to the sessions it launches.
+  The capability check now runs on a 5 s interval of its own beside the activity interval, so its ticks keep their 5 s steps whatever period the readings run on.
+time: 2026-12-12T13:00:00Z
+custom:
+  Issue: INFRA-7799

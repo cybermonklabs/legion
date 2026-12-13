@@ -434,6 +434,7 @@ go_test(
         "wake_settlement_accepting_test.go",
         "wake_settlement_head_test.go",
         "wake_settlement_merging_test.go",
+        "wake_settlement_skipped_test.go",
         "wake_task_test.go",
         "wake_test.go",
         "who_approved_test.go",
