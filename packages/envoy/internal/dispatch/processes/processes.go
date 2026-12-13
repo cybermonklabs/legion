@@ -23,17 +23,19 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
+// before it takes a project's starting point (EarlierLegionIntake). Separate registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
 // one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow); and server_process_search_upkeep
+// version write that owes its document reads (ExcerptsOwedByRow); server_process_search_upkeep
 // records whether it does search upkeep after the writer's commit (Process.SearchUpkeep, migration
 // 20261202065151), which the search upkeep's fleet gate reads, so the upkeep queue and counts
-// activate only once the release before, which writes only the old shape, is gone.
+// activate only once the release before, which writes only the old shape, is gone; and
+// server_process_mergeable_barriers holds a print-enabled process's mergeability cutoff
+// (Instance.MergeableReadSince, migration 20261210080924).
 package processes
 
 import (
@@ -772,9 +774,9 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and its three registration rows
-// (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
-// ended, and at most once.
+// Deregister stops the heartbeat, deletes the process's registry and feature rows (deregister)
+// and closes the registry's pool. It is called once the process's HTTP drain has ended, and at
+// most once.
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
