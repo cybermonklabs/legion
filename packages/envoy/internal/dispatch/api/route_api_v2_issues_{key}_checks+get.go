@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"adds its own such branches after them, each carrying repo. " +
 			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
-			"Names ignore case, strip one trailing .git and follow configured repository renames. " +
+			"Names ignore case and strip one trailing .git. " +
 			"A result of another repository never counts, even at the same SHA. Missing applicable heads " +
 			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
@@ -41,7 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"not_yet_due (a before_merge check without branches while a pull request matching another check's branches, " +
 			"in that check's ci_repo repository where it names one, is open, where a check that carries ci_repo is a check of that repository alone, compared with its heads " +
 			"alone, and waits only on such a pull request there; its pass_stands answers no with that reason). A branch name in branches matches in every repository " +
-			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository, under its current name when Dispatch records a rename. Repository names ignore case. " +
+			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
 			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +
