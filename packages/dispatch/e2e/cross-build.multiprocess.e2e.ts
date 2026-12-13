@@ -55,6 +55,7 @@ import {
   baselineControlScenario,
   buildHtmlFlowHost,
   type ControlObservation,
+  controlledEmptyCompositionScenario,
   dependencyHistoryScenario,
   FlowEvidence,
   type FlowSnapshot,
@@ -2459,38 +2460,30 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
   } finally {
     await startProcess("b");
   }
-  await createProject({ key: "HZ", name: "Immutable empty native control" }, { process: "b" });
-  for (const process of ["b", "a"] as const) {
-    const issue = await createIssue(
-      { project: "HZ", title: `Truly empty native composition ${process}` },
-      { process }
-    );
-    const context = await splitContext(browser, process, process);
-    const page = await context.newPage();
-    const evidence = new FlowEvidence(page, info, `immutable-genuinely-empty-${process}`);
-    try {
-      await preparePage(page);
-      await page.clock.install();
-      await page.goto(`/issues/${issue.key}/spec`);
-      const editor = documentEditor(page);
-      await heldEditor(editor);
-      await pauseClock(page);
-      await produceNativeHistoryState(page, editor, flowFixtures[4]);
-      await observeEditor(editor);
-      await nativeCycle(
-        page,
-        editor,
-        flowFixtures[4],
-        issue.primary_artifact_id,
-        { text: "", marked: false, ending: "cancel", peerTiming: "none" },
-        evidence,
-        process === "a"
+  for (const process of ["b", "a"] as const)
+    for (const history of ["local", "shared"] as const) {
+      const document = await htmlFlowDocument(
+        process,
+        `Supplementary controlled empty activity ${process} ${history}`,
+        history
       );
-    } finally {
-      await evidence.finish();
-      await context.close();
+      const context = await splitContext(browser, process, process);
+      const page = await context.newPage();
+      const evidence = new FlowEvidence(page, info, `controlled-empty-${process}-${history}`);
+      try {
+        await preparePage(page);
+        await page.clock.install();
+        await page.goto(document.path);
+        const editor = documentEditor(page);
+        await heldEditor(editor);
+        await pauseClock(page);
+        await observeEditor(editor);
+        await controlledEmptyCompositionScenario(page, editor, document.artifact, evidence);
+      } finally {
+        await evidence.finish();
+        await context.close();
+      }
     }
-  }
 });
 
 // SLOW(>=2s): supplemental instrumented component source control comparing recorded-main and repair PriorityDescription public canWrite transitions, kept separate from untouched shipped artifacts.

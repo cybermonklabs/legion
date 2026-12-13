@@ -742,6 +742,7 @@ export async function observeEditor(editor: Locator): Promise<void> {
       "compositionupdate",
       "compositionend",
       "beforeinput",
+      "input",
       "copy",
       "cut",
       "paste",
@@ -755,6 +756,12 @@ export async function observeEditor(editor: Locator): Promise<void> {
           at: Date.now(),
           trusted: event.isTrusted,
           data: (event as InputEvent).data,
+          inputType: (event as InputEvent).inputType,
+          composing: handle.view.composing,
+          doc: handle.view.state.doc.toJSON(),
+          dom: root.innerHTML,
+          selection: handle.view.state.selection.toJSON(),
+          storedMarks: handle.view.state.storedMarks?.map((mark) => mark.toJSON()) ?? null,
           clipboard:
             transfer === null || transfer === undefined
               ? undefined
@@ -771,6 +778,223 @@ export async function editorEvents(page: Page): Promise<unknown[]> {
   return page.evaluate(
     () => (window as typeof window & { __htmlFlowEvents?: unknown[] }).__htmlFlowEvents ?? []
   );
+}
+
+export async function controlledEmptyCompositionScenario(
+  page: Page,
+  editor: Locator,
+  artifact: string,
+  evidence: FlowEvidence
+): Promise<void> {
+  const fixture = flowFixtures[4];
+  await produceNativeHistoryState(page, editor, fixture);
+  await page.clock.runFor(SAVE_WAIT);
+  const storedBefore = await storedDocument(
+    page,
+    artifact,
+    evidence,
+    "settled fixture before supplementary controlled empty events"
+  );
+  await selectHTML(editor, fixture.html);
+  const before = await evidence.capture(editor, "before supplementary controlled empty events");
+  expect(before.composing).toBe(false);
+  const writtenBefore = bothWriters(before);
+  const eventStart = (await editorEvents(page)).length;
+  const probe = await editor.evaluateHandle((root) => {
+    const handle = window.__dispatchEditorHandles?.get(root);
+    if (!handle) throw new Error("the controlled empty-event editor disappeared");
+    type ObservedDoc = {
+      on(name: "update", listener: (update: Uint8Array) => void): void;
+      off(name: "update", listener: (update: Uint8Array) => void): void;
+    };
+    type ObservedState = {
+      doc?: ObservedDoc;
+      undoManager?: { undoStack: unknown[]; redoStack: unknown[] };
+      done?: { eventCount: number };
+      undone?: { eventCount: number };
+    };
+    const docs = new Set<ObservedDoc>();
+    const histories: (() => unknown)[] = [];
+    for (const plugin of handle.view.state.plugins) {
+      const initial = plugin.getState(handle.view.state) as ObservedState | undefined;
+      if (!initial || typeof initial !== "object") continue;
+      if (initial.doc) docs.add(initial.doc);
+      if (initial.undoManager) {
+        const undo = [...initial.undoManager.undoStack];
+        const redo = [...initial.undoManager.redoStack];
+        histories.push(() => {
+          const current = plugin.getState(handle.view.state) as ObservedState | undefined;
+          const manager = current?.undoManager;
+          return {
+            kind: "shared",
+            undo: manager?.undoStack.length,
+            redo: manager?.redoStack.length,
+            retainedUndo:
+              manager?.undoStack.length === undo.length &&
+              undo.every((item, index) => manager?.undoStack[index] === item),
+            retainedRedo:
+              manager?.redoStack.length === redo.length &&
+              redo.every((item, index) => manager?.redoStack[index] === item),
+          };
+        });
+      } else if (initial.done && initial.undone) {
+        histories.push(() => {
+          const history = plugin.getState(handle.view.state) as ObservedState | undefined;
+          return {
+            kind: "local",
+            undo: history?.done?.eventCount,
+            redo: history?.undone?.eventCount,
+            retainedUndo: history?.done === initial.done,
+            retainedRedo: history?.undone === initial.undone,
+          };
+        });
+      }
+    }
+    const updates: number[][] = [];
+    const updated = (update: Uint8Array) => updates.push([...update]);
+    for (const doc of docs) doc.on("update", updated);
+    let compositionResolved = false;
+    return {
+      read: () => ({
+        history: histories.map((read) => read()),
+        observedYDocs: docs.size,
+        updates: [...updates],
+        compositionLifecycle:
+          typeof handle.whenCompositionEnds === "function"
+            ? handle.whenCompositionEnds() === undefined
+              ? "idle"
+              : "pending"
+            : "unavailable",
+        emptyPreparationLifecycle:
+          typeof handle.whenEmptyPreparationEnds === "function"
+            ? handle.whenEmptyPreparationEnds() === undefined
+              ? "idle"
+              : "pending"
+            : "unavailable",
+        compositionResolved,
+      }),
+      dispatch: (type: "compositionstart" | "beforeinput" | "compositionend") => {
+        const event =
+          type === "beforeinput"
+            ? new InputEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                inputType: "insertCompositionText",
+                data: "",
+                isComposing: true,
+              })
+            : new CompositionEvent(type, { bubbles: true, data: "" });
+        const accepted = root.dispatchEvent(event);
+        if (type === "compositionstart" && typeof handle.whenCompositionEnds === "function")
+          handle.whenCompositionEnds()?.then(() => {
+            compositionResolved = true;
+          });
+        return {
+          type,
+          data: event.data,
+          inputType: event instanceof InputEvent ? event.inputType : undefined,
+          trusted: event.isTrusted,
+          defaultPrevented: event.defaultPrevented,
+          accepted,
+        };
+      },
+      stop: () => {
+        for (const doc of docs) doc.off("update", updated);
+      },
+    };
+  });
+  try {
+    const initial = await probe.evaluate((observation) => observation.read());
+    expect(initial.history.length, "the settled fixture has an actual history").toBeGreaterThan(0);
+    expect(initial.observedYDocs, "the settled fixture has an actual Yjs binding").toBeGreaterThan(
+      0
+    );
+    if (initial.compositionLifecycle !== "unavailable")
+      expect(initial.compositionLifecycle, "the fixture has no pending public composition").toBe(
+        "idle"
+      );
+    if (initial.emptyPreparationLifecycle !== "unavailable")
+      expect(
+        initial.emptyPreparationLifecycle,
+        "the fixture has no pending empty preparation"
+      ).toBe("idle");
+    evidence.add("SUPPLEMENTARY controlled empty-event production-path check, not native", {
+      actuator: "page-script DOM dispatch to the actual editor handlers",
+      nativeNeverNonemptyLifecycle: "UNOBSERVED",
+      initial,
+      writtenBefore,
+    });
+    const capture = async (when: string, composing: boolean) => {
+      const state = await evidence.capture(editor, when);
+      const observation = await probe.evaluate((observed) => observed.read());
+      const written = bothWriters(state);
+      evidence.add(`${when}: controlled observation`, { observation, written });
+      expect(state, "empty events retain every document, identity, caret and marks field").toEqual({
+        ...before,
+        composing,
+      });
+      expect(observation.history, "no existing history entry is added or replaced").toEqual(
+        initial.history
+      );
+      expect(observation.updates, "empty activity emits no Yjs document edit").toEqual([]);
+      expect(written.headless, "empty activity leaves no headless-writer filler").toBe(
+        writtenBefore.headless
+      );
+      for (const writer of ["liveReading", "headlessReading"] as const)
+        expect(withoutBlockIds(written[writer]), `${writer} retains the complete reading`).toEqual(
+          withoutBlockIds(writtenBefore[writer])
+        );
+      if (initial.compositionLifecycle !== "unavailable")
+        expect(observation.compositionLifecycle).toBe(composing ? "pending" : "idle");
+      if (initial.emptyPreparationLifecycle !== "unavailable")
+        expect(observation.emptyPreparationLifecycle).toBe("idle");
+      return observation;
+    };
+    for (const type of ["compositionstart", "beforeinput"] as const) {
+      evidence.add(
+        "actual supplementary controlled DOM event",
+        await probe.evaluate((observation, type) => observation.dispatch(type), type)
+      );
+      await capture(`supplementary controlled ${type} with no characters`, true);
+    }
+    evidence.add(
+      "actual supplementary controlled DOM event",
+      await probe.evaluate((observation) => observation.dispatch("compositionend"))
+    );
+    await spendPageClock(
+      page,
+      SAVE_WAIT,
+      async () => (await flowEditorSnapshot(editor)).composing,
+      false,
+      "the controlled empty-event handlers settle without native input"
+    );
+    const settled = await capture("supplementary controlled empty events settled", false);
+    if (initial.compositionLifecycle !== "unavailable")
+      expect(settled.compositionResolved, "the actual public lifecycle promise resolves").toBe(
+        true
+      );
+    const storedAfter = await storedDocument(
+      page,
+      artifact,
+      evidence,
+      "durable state after supplementary controlled empty events"
+    );
+    expect(storedAfter, "empty activity changes no stored document or rendering version").toEqual(
+      storedBefore
+    );
+    await assertWriters(
+      editor,
+      fixture,
+      evidence,
+      "writers after supplementary controlled empty events"
+    );
+    evidence.add("supplementary controlled event sequence, not a native lifecycle", {
+      events: (await editorEvents(page)).slice(eventStart),
+    });
+  } finally {
+    await probe.evaluate((observation) => observation.stop());
+    await probe.dispose();
+  }
 }
 
 export type NativeCycle = {
@@ -863,11 +1087,12 @@ export async function nativeCycle(
   const nativeEventStart = (await editorEvents(page)).length;
   const cdp = await compose(page, cycle.text);
   try {
+    evidence.add("actual native browser runtime", { ...(await cdp.send("Browser.getVersion")) });
     await expect
       .poll(async () => (await flowEditorSnapshot(editor)).composing, {
         message:
           cycle.text === ""
-            ? "The genuine empty-start actuator prerequisite is unmet: CDP empty text cancels composition and is not a native empty start."
+            ? "Empty CDP text cancels composition; no native composition start was observed."
             : "The native IME actuator did not leave composition active.",
       })
       .toBe(true);

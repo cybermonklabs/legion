@@ -19,6 +19,7 @@ import {
   buildHtmlFlowHost,
   closeUndoCapture,
   compose,
+  controlledEmptyCompositionScenario,
   dependencyHistoryScenario,
   editorEvents,
   expectFlow,
@@ -789,28 +790,21 @@ for (const source of ["single", "inlineReaders", "unknownHTML", "whitespaceHTML"
   });
 }
 
-// SLOW(>=2s): the first native IME event has no committed characters, then cancellation must leave the first-child block untouched.
-test("native truly empty composition before flow HTML leaves no preparation", async ({
-  browser,
-}, info) => {
-  await createProject({ key: "FLOW", name: "Flow empty composition" });
-  const run = await openDocument(browser, "native-truly-empty", info);
-  try {
-    await loadFixture(run.page, run.editor, flowFixtures[4]);
-    await nativeCycle(
-      run.page,
-      run.editor,
-      flowFixtures[4],
-      run.artifact,
-      { text: "", marked: false, ending: "cancel", peerTiming: "none" },
-      run.evidence,
-      true
-    );
-  } finally {
-    await run.evidence.finish();
-    await run.context.close();
-  }
-});
+for (const history of ["local", "shared"] as const) {
+  // SLOW(>=2s): a settled real document receives controlled empty DOM events through production handlers, then both writers and its durable state are read.
+  test(`supplementary controlled empty composition activity makes no repair edit: ${history}`, async ({
+    browser,
+  }, info) => {
+    await createProject({ key: "FLOW", name: "Flow controlled empty activity" });
+    const run = await openDocument(browser, `controlled-empty-${history}`, info, history);
+    try {
+      await controlledEmptyCompositionScenario(run.page, run.editor, run.artifact, run.evidence);
+    } finally {
+      await run.evidence.finish();
+      await run.context.close();
+    }
+  });
+}
 
 // SLOW(>=2s): deleting both sides of known inline HTML and receiving a peer replacement must not promote the restored atom.
 test("known inline multiline HTML stays inline after its prefix is deleted", async ({
