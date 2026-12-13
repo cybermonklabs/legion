@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-// A row a rename pair maps is stored lower-cased, while the listener keys a webhook's record by
-// the name GitHub gives the repository, and a new process knows no GitHub name yet. Its start read
-// finds the record under the spelling the bucket's keys hold of the repository, letter case aside
-// (cistore's KeySpellings), so it names no such head missing, and names missing only the row's
-// head that has no record at all. The control is a start read keyed by the row's own spelling,
-// which names the recorded head missing too.
+// A row a read-through keys by its issue's repository is stored lower-cased, while the listener
+// keys a webhook's record by the name GitHub gives the repository, and a new process knows no
+// GitHub name yet. Its start read finds the record under the spelling the bucket's keys hold of
+// the repository, letter case aside (cistore's KeySpellings), so it names no such head missing,
+// and names missing only the row's head that has no record at all. The control is a start read
+// keyed by the row's own spelling, which names the recorded head missing too.
 func TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

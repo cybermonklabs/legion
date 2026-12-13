@@ -426,10 +426,10 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	// before is the record the read's writes are judged against (noteRepair): the record under the
 	// key the writes go to, GitHub's name for the repository, as the bucket held it before them.
 	// Where that key is the one the head was looked up under, it is first. Where GitHub spells the
-	// repository otherwise, as it does a row lower-cased by a rename pair until a read teaches the
-	// pass GitHub's name, it is read here, before the writes, once for each such row, and first
-	// stays the record under the row's key, the one this function read it under. A read that fails
-	// leaves the writes unjudged, and they name no repair.
+	// repository otherwise, as it does a row its writer keyed lower-cased (unreadHead) until a read
+	// teaches the pass GitHub's name, it is read here, before the writes, once for each such row,
+	// and first stays the record under the row's key, the one this function read it under. A read
+	// that fails leaves the writes unjudged, and they name no repair.
 	before, judged := first, true
 	if pull.owner != owner || pull.repo != name {
 		before, err = writer.ReadHead(pull.owner, pull.repo, number, head.sha)
