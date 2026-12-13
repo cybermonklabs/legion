@@ -21,7 +21,9 @@ const (
 	WorkerEventEnd             = "end"
 )
 
-// Written but unanswered sends stay unknown until a later result or refusal names them.
+// The outcomes of a prompt_result whose send was written and left unanswered: timeout from
+// runtime.ErrPromptUnanswered, closed from runtime.ErrPromptWritten. Both read unknown until a
+// prompt_confirmed or a prompt_refused names the send.
 const (
 	WorkerEventTimeout = "timeout"
 	WorkerEventClosed  = "closed"
@@ -47,7 +49,9 @@ type WorkerEvent struct {
 	Pod      string `json:"pod,omitempty"`
 }
 
-// A written frame can still run after its wait ends or connection closes.
+// recordedSend is what this machine knows of one send it made: its id and the session it went to,
+// whether Conn.Prompt answered it at all and whether that answer accepted it, whether it was left
+// written and unanswered, and whether the lane already holds a confirmation or a refusal of it.
 type recordedSend struct {
 	id                string
 	session           string

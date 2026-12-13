@@ -180,10 +180,11 @@ type Conn interface {
 	// refused it, or the transport failed. Its errors are of three kinds, which the supervisor
 	// tells apart (supervise's refused). A refusal wraps ErrPromptRefused. A reply deadline that
 	// passes after the prompt frame was written wraps ErrPromptUnanswered beside its own cause
-	// (ErrNoAnswer or the context's deadline): the frame was written, not known to be received,
-	// and the agent may still run it. Every other error is transport and wraps neither, a deadline
-	// that passes before the prompt frame is written among them, such as a protocol
-	// negotiation's: an implementation wraps ErrPromptUnanswered only once the frame is written.
+	// (ErrNoAnswer or the context's deadline), and a connection that closes after that write wraps
+	// ErrPromptWritten beside its own cause: the frame was written, not known to be received, and
+	// the agent may still run it. Every other error is transport and wraps neither, a deadline or a
+	// close before the prompt frame is written among them, such as a protocol negotiation's: an
+	// implementation wraps ErrPromptUnanswered or ErrPromptWritten only once the frame is written.
 	// The turn it may start is observed on the stream. The send's delivery id is the daemon's: an
 	// agent that receives the same delivery twice answers it without starting a second turn. The
 	// send's own id is the stream request id of this send, which the agent's answer to it names,

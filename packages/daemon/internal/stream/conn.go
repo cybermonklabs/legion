@@ -711,8 +711,8 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliver
 // request writes frame and waits for the frame that answers id. One context bounds the whole
 // request: its wait for the writer, its write and its wait for the answer. That context is the
 // caller's, narrowed by bound where bound is above 0. A bound of 0 leaves the caller's context
-// alone. A wait for the answer that the context ends is a *writtenError, since only then was the
-// frame written whole.
+// alone. A wait for the answer that the context ends, and a close of the connection while that
+// wait runs, are both a *writtenError, since only then was the frame written whole.
 func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Frame, error) {
 	if bound > 0 {
 		var cancel context.CancelFunc
