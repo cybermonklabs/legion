@@ -2339,6 +2339,7 @@ describe("a settle at its wall-time bound", () => {
     const run = runOf(settle);
     expect(run.judged).toEqual({
       busy: true,
+      readings: expect.stringContaining("wall-time bound"),
       settle: {
         boundMs: BOUND_MS,
         pages: ["issue"],

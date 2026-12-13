@@ -31,9 +31,9 @@ function answerStatus(answer: TabAnswer): string {
   return `${answer.status}${typeof code === "string" ? ` ${code}` : ""}`;
 }
 
-/** The wait between two reads answered 503 `EVENT_HEAD_UNAVAILABLE`: the app's own first wait
- *  before it asks again (`queryRetryDelay`, `web/src/api/query-client.ts`). The refusal comes back
- *  at once, and asking again at once would load the server the measure is timing. */
+/** The wait after each read answered 503 `EVENT_HEAD_UNAVAILABLE`: the app's own first wait
+ *  before it asks again (`queryRetryDelay`, `web/src/api/query-client.ts`), so the measure asks no
+ *  faster than the page it stands in for. */
 export const HEAD_UNAVAILABLE_PAUSE_MS = 500;
 
 function pauseFor(ms: number): Promise<void> {
@@ -49,8 +49,8 @@ type UntilHeadAvailable =
 /** Reads with `read` until an answer other than 503 `EVENT_HEAD_UNAVAILABLE`, which the server
  *  answers while no event id is proven final and which ends on its own
  *  (`packages/envoy/internal/dispatch/routes/router.go`), or until `deadline`. Each read waits at
- *  most `maxPerCallMs` and the time left, and `starting` hears each read start; between two
- *  unavailable answers it waits `HEAD_UNAVAILABLE_PAUSE_MS`, or the time left where less. A read
+ *  most `maxPerCallMs` and the time left, and `starting` hears each read start; after each
+ *  unavailable answer it waits `HEAD_UNAVAILABLE_PAUSE_MS`, or the time left where less. A read
  *  with no answer, or no time left, ends the reads with the last unavailable answer where one
  *  came; a transport failure throws. */
 async function readUntilHeadAvailable(

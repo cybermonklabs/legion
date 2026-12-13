@@ -249,7 +249,7 @@ export function observerSocketAddress(baseUrl: string, indexHtml: string): strin
 }
 
 /** The observer's socket address for the build the server at `baseUrl` serves now: its `/` names
- *  that build (`observerSocketAddress`). A `/` that does not answer 200 is refused. */
+ *  that build (`observerSocketAddress`). A `/` whose answer is not 2xx is refused. */
 export async function servedSocketAddress(baseUrl: string): Promise<string> {
   const served = new URL("/", baseUrl);
   const index = await fetch(served);
