@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -603,6 +604,10 @@ func TestConcurrentCacheStoresKeepTheirRecordedTotalAndBound(t *testing.T) {
 	t.Parallel()
 	cache := ghCacheBoundary(t)
 	cache.totalBound = 8 << 10
+	started := time.Now()
+	cache.diagnostic = func(operation string, err error) {
+		t.Logf("cache diagnostic after %s: %s: %T: %v\n%s", time.Since(started), operation, err, err, debug.Stack())
+	}
 	var stores sync.WaitGroup
 	for i := range 20 {
 		stores.Add(1)
