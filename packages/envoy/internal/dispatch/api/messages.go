@@ -1362,15 +1362,36 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
 	// threshold - a reply counted, never shown, and then marked read by a watermark that only
 	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
+	query := agentConversationRootsCTE + `,
 		ranked as (
 			select *, row_number() over (order by moved desc, id desc) as rank from roots
 		)
-		select `+messageColumns+`, unread
+		select ` + messageColumns + `, unread
 		from ranked
 		where rank <= 50 or unread
 		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	`
+	args := unreadDirectRepliesArgs(actor.ID, &sessionID)
+	if r.URL.Query().Has("root") {
+		root, err := uuid.Parse(r.URL.Query().Get("root"))
+		if err != nil {
+			writeError(w, r, apicode.MessageIDInput, "root must be a whole message uuid")
+			return
+		}
+		// A selected conversation can leave the activity window when its replies are marked
+		// read. Keep the list's membership and reader shaping without applying its window.
+		query = `with recursive ` + unreadDirectRepliesCTE + `
+			select ` + messageColumns + `,
+			       exists (select 1 from unread_direct_replies unread where unread.root_id = messages.id) as unread
+			from messages
+			where id = $4::uuid and in_reply_to is null
+			  and (target = 'session:' || $3::text
+			       or exists (select 1 from message_deliveries d
+			                  where d.message_id = messages.id and d.session_id = $3::text))
+		`
+		args = append(args, root.String())
+	}
+	result, err := s.readAgentConversations(r.Context(), actor, query, args, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
