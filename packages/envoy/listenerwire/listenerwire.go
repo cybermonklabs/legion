@@ -934,8 +934,9 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
-	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
+	// Role is one of the six workflow roles (legionclaim.Roles), a role the deployment defines in
+	// its settings or a role the issue's plan defines: a name of the role grammar
+	// ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
 	// claim.NewToken and roleToken build.
@@ -1057,7 +1058,7 @@ func LegionHandoffSubject(project, session string) string {
 }
 
 // The values of Health.Status. A probe that takes any 200 keeps a healthy or degraded pod in
-// service and takes a starting or unhealthy one out.
+// service and takes a starting, waiting, not_ready or unhealthy one out.
 const (
 	// HealthStarting (503): the pod does not serve yet.
 	HealthStarting = "starting"
@@ -1070,6 +1071,8 @@ const (
 	HealthDegraded = "degraded"
 	// HealthUnhealthy (503): a fault the pod does not repair by serving, named in Error.
 	HealthUnhealthy = "unhealthy"
+	// HealthWaiting (503): the pod awaits one or more copied buckets, named in MissingBuckets.
+	HealthWaiting = "waiting"
 )
 
 // The values of Health.Role: every pod of a machine id serves /v1, the webhooks and the role
@@ -1086,10 +1089,11 @@ const (
 // machine id. Every answer carries Google and OIDC, which report and never decide its status. A
 // 503 starting answer carries Status beside them alone; an answer about one failed dependency
 // carries Status and Error beside them, and only the fields that name that dependency further
-// (Bucket and Key, or ConsumerNames and ConsumerNamesUnknown); a 503 not_ready answer carries
-// Status, Error, Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover; every other
-// answer carries the pod's Role and the fields below that apply to it. The fields are declared in
-// the alphabetical order of their JSON names; a new field keeps that order. A group of fields some
+// (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a 503 waiting
+// answer carries Status, Error and MissingBuckets; a 503 not_ready answer carries Status, Error,
+// Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover; every other answer carries
+// the pod's Role and the fields below that apply to it. The fields are declared in the
+// alphabetical order of their JSON names; a new field keeps that order. A group of fields some
 // answers carry at their zero values is an embedded pointer, set on every answer that carries the
 // group.
 type Health struct {
@@ -1110,8 +1114,8 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error names what made the answer degraded, unhealthy or not_ready, each report a degraded
-	// answer carries after the one before it.
+	// Error names what made the answer waiting, degraded, unhealthy or not_ready; a degraded answer
+	// that carries the pod's role appends each report after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them
@@ -1123,6 +1127,9 @@ type Health struct {
 	// Lease says that the listener's NATS user may not use the listener state bucket, so it
 	// delivers without a lease.
 	Lease string `json:"lease,omitempty"`
+	// MissingBuckets lists the copied KV buckets the listener found missing. A required bucket
+	// holds a start; a running listener reports missing buckets while it continues to serve.
+	MissingBuckets []string `json:"missing_buckets,omitempty"`
 	// DurableLag is the active pod's durable consumer lag, when its read answered.
 	*DurableLag
 	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
@@ -1164,7 +1171,7 @@ type SessionCache struct {
 	SessionGoneHorizon string `json:"session_gone_horizon"`
 	// SessionMaxAge is the maximum age the session bucket carries, which the registry reads back
 	// after it writes the deployment's own: with the setting unset it is the age the bucket
-	// already had, or session.BucketMaxAge for a bucket this listener created.
+	// already had.
 	SessionMaxAge string `json:"session_max_age"`
 	// SessionWatchError is the session watcher's error, empty while it watches.
 	SessionWatchError string `json:"session_watch_error"`

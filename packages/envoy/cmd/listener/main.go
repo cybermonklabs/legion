@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,22 +193,43 @@ type kvCache interface {
 	EndWatch(context.Context)
 }
 
-// listenerCache is one cache under the name /healthz and self-health report it by.
+// listenerCache is one cache under the name /healthz and self-health report it by, with the
+// copied buckets it reads and the listener's record of which it last found missing
+// (missing_buckets.go). A test that builds a cache list of its own names neither, and its caches
+// are never missing.
 type listenerCache struct {
-	name  string
-	cache kvCache
+	name    string
+	cache   kvCache
+	buckets []string
+	missing *missingBuckets
+}
+
+// bucketMissing reports whether the listener last found one of the cache's buckets missing: the
+// cache is then neither rewatched nor rebuilt, since only the operator's `envoy-infra buckets`
+// brings a bucket back, and no listener creates one.
+func (c listenerCache) bucketMissing() bool {
+	return c.missing.holdsAnyOf(c.buckets)
+}
+
+// readsAnyOf reports whether the cache reads one of buckets.
+func (c listenerCache) readsAnyOf(buckets []string) bool {
+	return anyOf(c.buckets, buckets)
 }
 
 // listenerCaches lists the caches the listener keeps. It is the one place that names them, so
-// rewatch, self-health, /healthz and shutdown each reach every cache. ciStore is nil on a listener
-// that mounts no GitHub webhook route, and then no site reaches a CI cache.
-func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store) []listenerCache {
+// rewatch, self-health, /healthz and shutdown each reach every cache. The interest registry's two
+// watchers are two caches, each over its one bucket (store.Registry.InterestCache,
+// RoleClaimCache), so a missing role bucket leaves the interest watcher checked, rewatched and
+// rebuilt, and a missing interest bucket leaves the role claim watcher so. ciStore is nil on a
+// listener that mounts no GitHub webhook route, and then no site reaches a CI cache.
+func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
-		{name: "interest", cache: registry},
-		{name: "session", cache: sessions},
+		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
-		caches = append(caches, listenerCache{name: "CI", cache: ciStore})
+		caches = append(caches, listenerCache{name: "CI", cache: ciStore, buckets: []string{bus.CIStateBucket}, missing: missing})
 	}
 	return caches
 }
@@ -287,8 +309,8 @@ const defaultSessionReapInterval = time.Minute
 //
 // It is not the session reaper's period, short though that is. A session's record reads gone
 // when the session bucket expires its key as well as when its last registration passes the gone
-// horizon. A bucket this listener creates keeps a record for 2 hours (session.BucketMaxAge, a
-// constant: the default gone horizon plus one hour). A bucket an older build created keeps one
+// horizon. A bucket `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge,
+// a constant: the default gone horizon plus one hour). A bucket an older build created keeps one
 // five minutes until ENVOY_SESSION_MAX_AGE raises it (dispatch://INFRA-3590), so there a stalled
 // session's key is gone five minutes after its last heartbeat and the reaper then finds its holder
 // gone. Judged every minute, such a stalled holder would lose its role up to five times sooner
@@ -382,10 +404,14 @@ func warnIgnoredEnv(logger *logging.Logger, name string, reason string) {
 
 // rewatchListenerKVWatchers recreates cache watchers that are not represented by bus.Client
 // subscriptions, each move waiting on nothing past ctx. It attempts every one so a failed rebuild
-// of one cannot leave the other caches permanently stale too.
+// of one cannot leave the other caches permanently stale too. A cache whose bucket the listener
+// last found missing is left alone: no rewatch can open a missing bucket, and none creates one.
 func rewatchListenerKVWatchers(ctx context.Context, conn *nats.Conn, caches []listenerCache) error {
 	var errs []error
 	for _, c := range caches {
+		if c.bucketMissing() {
+			continue
+		}
 		if err := c.cache.Rewatch(ctx, conn); err != nil {
 			errs = append(errs, fmt.Errorf("rewatch %s cache: %w", c.name, err))
 		}
@@ -441,16 +467,21 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 // isUnrecoverableSelfHealthFailure distinguishes state that must be rebuilt
 // from transient JetStream deadlines. Rebuild only while the NATS client is
 // connected; a disconnected client owns its own infinite reconnect loop. A
-// missing bucket is terminal too: a rebuild cannot create a bucket, so its
-// failed rebuilds end in a restart, whose store Open creates it again. A cache
-// whose copy needs a read (kvCache.NeedsRead) is rebuilt as a stopped watcher
-// is: nothing but a Rewatch reads its bucket again, for instance after the
-// reconnect hook's Rewatch failed while the old watcher survived. A role lane
-// failure is never one (checkSelfHealth), whatever it wraps: the error of a send
-// that failed on a lane connection closed under it says nothing of the main bus,
-// which a rebuild would rebuild.
+// copied bucket found missing is neither (bucketsMissingError): no rebuild opens
+// it and no restart creates it, since no listener creates a bucket it copies, so
+// the listener serves on with the bucket's writes answering 503 until the
+// operator's `envoy-infra buckets` recreates it; a cache that reads such a bucket
+// is left out of the checks below for the same reason. A missing stream other than
+// a copied bucket's, the notification stream's, is terminal: the bus ensures that
+// stream again. A cache whose copy needs a read (kvCache.NeedsRead) is rebuilt as
+// a stopped watcher is: nothing but a Rewatch reads its bucket again, for instance
+// after the reconnect hook's Rewatch failed while the old watcher survived. A role
+// lane failure is never one (checkSelfHealth), whatever it wraps: the error of a
+// send that failed on a lane connection closed under it says nothing of the main
+// bus, which a rebuild would rebuild.
 func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
-	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() {
+	var missing *bucketsMissingError
+	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() || errors.As(err, &missing) {
 		return false
 	}
 	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) ||
@@ -458,6 +489,9 @@ func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []li
 		return true
 	}
 	for _, c := range caches {
+		if c.bucketMissing() {
+			continue
+		}
 		if c.cache.WatchErr() != nil || c.cache.NeedsRead() {
 			return true
 		}
@@ -705,6 +739,11 @@ func checkRoleLane(lane *bus.Client) error {
 func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error) error {
 	roleLaneErr := checkRoleLane(roleLane)
 	for _, c := range caches {
+		if c.bucketMissing() {
+			// The probe reports the missing bucket itself (bucketsMissingError), after every
+			// other check: a rebuild cannot repair this cache, and must not be tried for it.
+			continue
+		}
 		if err := c.cache.Ping(); err != nil {
 			return fmt.Errorf("%s kv: %w", c.name, err)
 		}
@@ -735,8 +774,7 @@ func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.Sessio
 		// The maximum age in use: the age the session bucket really carries, which the registry
 		// reads back after it writes the deployment's own (ENVOY_SESSION_MAX_AGE) and again on
 		// every pass of the session reaper. With the setting unset it is the age the bucket
-		// already had, or session.BucketMaxAge for a bucket this listener created. The field is
-		// always present once the registry is open.
+		// already had. The field is always present once the registry is open.
 		SessionMaxAge: sessions.TTL().String(),
 		// The gone horizon the registry judges a record by, beside the maximum age, so an
 		// operator can see from here whether a record stands long enough for the horizon to be
@@ -757,13 +795,15 @@ type healthAnswer struct {
 
 // healthzHandler is the listener's /healthz, the readiness answer of every pod of a machine id,
 // except while the start waits out a refusal of its NATS credential, when natsStart.healthz
-// answers 503 in its place. It answers 503 "starting" until main publishes deps, which it does
-// once NATS is connected, the webhook and /v1 gates are open and the receive loop has started,
-// and until the interest copy has completed its first read of its bucket since the process
-// started (interestCopyRead), which a later read of it does not undo. In the fresh consumer naming
-// mode a pod that would answer "starting" while its selection state refuses every call answers 503
-// "not_ready" instead, naming the selection bucket and why (startingHealth,
-// startingSelectionHealth).
+// answers 503 in its place. Before main publishes deps it answers 503 "waiting" while the start
+// waits for a required copied bucket it found missing (waitingForBuckets), which it does before it
+// reaches the bind, so waiting is answered before not_ready and starting. It answers 503 "starting"
+// until main publishes deps, which it does once NATS is connected, the webhook and /v1 gates are
+// open and the receive loop has started, and until the interest copy has completed its first read
+// of its bucket since the process started (interestCopyRead), which a later read of it does not
+// undo. In the fresh consumer naming mode a pod that would answer "starting" while its selection
+// state refuses every call answers 503 "not_ready" instead, naming the selection bucket and why
+// (startingHealth, startingSelectionHealth).
 // Then it answers 200 "healthy" once every dependency answers, naming this pod's "role": "active"
 // while it receives the durable (it holds the lease and is subscribed, or it runs without a lease
 // and receives), with the durable's lag (num_pending, num_ack_pending), or "standby" otherwise,
@@ -781,7 +821,9 @@ type healthAnswer struct {
 // healthzBudget, or on the active pod when its subscription is inactive, the durable consumer is
 // gone, or the durable consumer is "not bound to this listener's subscription" because it was
 // recreated server-side and now delivers elsewhere; and 200
-// "degraded" for a transient KV failure the self-health monitor and the NATS reconnect retry, an
+// "degraded" for a copied bucket a running listener finds missing (missingBucketHealth, which
+// carries only its status, error and missing_buckets, after every 503 check), a transient KV
+// failure the self-health monitor and the NATS reconnect retry, an
 // active pod's durable lag that could not be read, a KV watch rebuild stalled past
 // bus.RepairGrace (below), or, in the fresh naming mode, a selection state that refuses every
 // registration (sessionSelectionHealth). The healthy answer, and every degraded one that keeps its
@@ -876,18 +918,20 @@ type healthAnswer struct {
 // answers dependencyHealth gives carry only status and error, and the extra fields
 // dependencyHealthWith names, as before: they report a fault below the copy, not its freshness.
 //
-// Every answer, starting, healthy, degraded and unhealthy alike, also carries the fields issuers
-// sets (issuerHealthFields: the identity token issuers' "oidc" and "google"); nil sets neither,
-// which leaves both null. Those fields never decide the status (writeHealth).
+// Every answer, including waiting, carries the fields issuers sets: the identity token issuers'
+// "oidc" and "google" (issuerHealthFields). Nil leaves both null. They never decide the status.
 //
 // The route serves this handler behind the start's own answer (registerProbeRoutes): while the
 // listener's start waits out a refusal of its NATS credential, /healthz answers 503 naming the
 // refusal before this handler is asked (natsStart.healthz). Before the start's first refusal and
-// once the connect that met it has got in (natsStart.admitted), this handler answers, 503
-// "starting" until the pod can serve (listenerHealth), or in the fresh naming mode the 503
-// "not_ready" above. starting is the client the start holds once it connects, whose selection
-// state that answer reads.
-func healthzHandler(deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
+// once the connect that met it has got in (natsStart.admitted), this handler answers until deps is
+// set: 503 "waiting" while the start waits for a required copied bucket it found missing, else in
+// the fresh naming mode the 503 "not_ready" above, else 503 "starting" until the pod can serve
+// (listenerHealth). It decides between waiting and the rest from one read of the required buckets
+// missing (missingBuckets.required), so a bucket created while it answers cannot turn a due
+// not_ready into starting. starting is the client the start holds once it connects, whose
+// selection state that answer reads.
+func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	// The latch of the interest copy's first read (interestCopyRead): main builds this handler once,
 	// so it lasts as long as the process.
 	var interestsRead atomic.Bool
@@ -895,7 +939,16 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer
 		ctx, cancel := context.WithTimeout(r.Context(), healthzDeadline)
 		defer cancel()
 		answered := make(chan healthAnswer, 1)
-		go func() { answered <- startingHealth(ctx, listenerHealth(ctx, deps.Load(), &interestsRead), starting) }()
+		go func() {
+			d := deps.Load()
+			if d == nil {
+				if names := missing.required(); len(names) > 0 {
+					answered <- waitingForBuckets(names)
+					return
+				}
+			}
+			answered <- startingHealth(ctx, listenerHealth(ctx, d, missing, &interestsRead), starting)
+		}()
 		var answer healthAnswer
 		select {
 		case answer = <-answered:
@@ -940,9 +993,10 @@ func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
 }
 
 // listenerHealth runs /healthz's checks over d, nil until main publishes it, within ctx, its bus
-// checks within healthzBudget of it, armed on d's clock (d.clk()). interestsRead is the handler's
-// latch of the interest copy's first read (interestCopyRead).
-func listenerHealth(ctx context.Context, d *listenerDeps, interestsRead *atomic.Bool) healthAnswer {
+// checks within healthzBudget of it, armed on d's clock (d.clk()). missing holds the copied buckets
+// the listener last found missing, and interestsRead is the handler's latch of the interest copy's
+// first read (interestCopyRead).
+func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets, interestsRead *atomic.Bool) healthAnswer {
 	if d == nil || !interestCopyRead(d, interestsRead) {
 		return healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{Status: listenerwire.HealthStarting}}
 	}
@@ -958,13 +1012,35 @@ func listenerHealth(ctx context.Context, d *listenerDeps, interestsRead *atomic.
 	if roleLaneInactive(d.roleLane) {
 		return unhealthy(listenerwire.Health{Error: errRoleLaneInactive.Error()})
 	}
+	// Skip only caches whose buckets are missing. The remaining checks can still report a
+	// fault; a missing bucket alone does not warrant taking the listener out of service.
+	held := missing.list()
 	for _, c := range d.caches {
+		if c.readsAnyOf(held) {
+			continue
+		}
 		if err := c.cache.WatchErr(); err != nil {
+			// A watcher can end before the monitor notices that its bucket was deleted.
+			if len(c.buckets) > 0 {
+				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+					held = append(held, gone...)
+					continue
+				}
+			}
 			return dependencyHealth(c.name+" KV watcher", err, true)
 		}
 	}
 	for _, c := range d.caches {
+		if c.readsAnyOf(held) {
+			continue
+		}
 		if answered, err := healthzPing(ctx, d.client.Connection(), c.cache); err != nil {
+			if answered && errors.Is(err, nats.ErrStreamNotFound) && len(c.buckets) > 0 {
+				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+					held = append(held, gone...)
+					continue
+				}
+			}
 			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil || errors.Is(err, nats.ErrConnectionClosed))
 		}
 	}
@@ -998,7 +1074,7 @@ func listenerHealth(ctx context.Context, d *listenerDeps, interestsRead *atomic.
 			}
 			response.Status = listenerwire.HealthDegraded
 		}
-		return okAnswer(ctx, response, d)
+		return okAnswer(ctx, response, d, held)
 	}
 	response.Role = listenerwire.RoleActive
 	if !report.SubscriptionValid {
@@ -1033,7 +1109,7 @@ func listenerHealth(ctx context.Context, d *listenerDeps, interestsRead *atomic.
 	default:
 		response.DurableLag = &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending}
 	}
-	return okAnswer(ctx, response, d)
+	return okAnswer(ctx, response, d, held)
 }
 
 // interestCopyRead reports whether d's interest copy has completed its first read of the interest
@@ -1138,9 +1214,15 @@ func dependencyHealthWith(dependency string, err error, terminal bool, extra lis
 // the 200 answers come through here, below every 503 check, so no report it adds ever stands in
 // for a worse fault.
 //
-// It reads the role claim view first (store.Registry.RoleViewErr): until that view answers, the
-// two routes that report a session's roles - GET /v1/sessions and GET /v1/registry/<session_id> -
-// answer 503 while every other check passes, and every pod of a machine serves them, so an active
+// It answers for the copied buckets the checks found missing (held) before anything else, and
+// with that report alone (missingBucketHealth: status, error and missing_buckets): a running
+// listener still serves the routes that need no missing bucket, and only the operator brings one
+// back, so that answer names what the operator must do and nothing the listener repairs itself.
+//
+// Otherwise it reads the role claim view first (store.Registry.RoleViewErr): until that view
+// answers, the two routes that report a session's roles - GET /v1/sessions and
+// GET /v1/registry/<session_id> - answer 503 while every other check passes, and every pod of a
+// machine serves them, so an active
 // pod's answer and a standby's each carry it.
 //
 // Then the role claim copy's repair (store.Registry.RoleClaimRepair), read once and after the
@@ -1168,7 +1250,11 @@ func dependencyHealthWith(dependency string, err error, terminal bool, extra lis
 // the role claim view or its late repair - in the order they are read here (carryReport): every
 // one of them is this same 200 "degraded", and an operator reading the answer wants the whole of
 // what is wrong, not whichever part the endpoint found last.
-func okAnswer(ctx context.Context, response listenerwire.Health, d *listenerDeps) healthAnswer {
+func okAnswer(ctx context.Context, response listenerwire.Health, d *listenerDeps, held []string) healthAnswer {
+	if len(held) > 0 {
+		slices.Sort(held)
+		return missingBucketHealth(held)
+	}
 	viewErr := d.registry.RoleViewErr()
 	repair := d.registry.RoleClaimRepair()
 	response.RoleClaimRepair = roleClaimRepairHealthOf(repair)
@@ -2008,6 +2094,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithReplicas(cfg.NATSReplicas),
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
+		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
 	}
@@ -2059,6 +2146,11 @@ func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
 
 // listenerSilentCutPingInterval is the test-build ping interval, or zero to keep the bus default.
 var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
+
+// copiedBucketNoGrantBackoffBuild shortens the wait in the test binary that waits for a grant.
+var copiedBucketNoGrantBackoffBuild string
+
+var listenerCopiedBucketNoGrantBackoff = listenerBuildDuration("copiedBucketNoGrantBackoffBuild", copiedBucketNoGrantBackoffBuild, bus.CopiedBucketNoGrantBackoff)
 
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
 // tick by which a cached record changed or fell due.
@@ -2412,6 +2504,11 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
+	// names and this gauge counts: no listener creates one, so it stays above 0 until the operator
+	// recreates the bucket.
+	missing := &missingBuckets{}
+	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 
 	// Phase 3: Build HTTP mux.
 	mux := http.NewServeMux()
@@ -2421,16 +2518,18 @@ func main() {
 
 	// /healthz and /livez are always reachable, before NATS setup as well as after it. start is the
 	// listener's start on NATS (Phase 5): /healthz answers 503 naming the last refusal of the
-	// credential while the start waits it out, and otherwise 503 "starting" until the listener is
-	// ready and its interest copy has completed its first read; /livez answers 204 throughout. Every
-	// /healthz answer carries the identity token issuers' fields (issuerHealthFields), which never
-	// decide its status (registerProbeRoutes). While the pod is starting, /healthz reads the selection
-	// bucket's sentinel through startingClient, once that client connects (startingHealth).
+	// credential while the start waits it out, 503 "waiting" while the start waits for a required
+	// copied bucket, and otherwise 503 "starting" until the listener is ready and its interest copy
+	// has completed its first read; /livez answers 204 throughout. Every /healthz answer carries the
+	// identity token issuers' fields (issuerHealthFields), which never decide its status
+	// (registerProbeRoutes). While the pod is starting and no required copied bucket is missing,
+	// /healthz reads the selection bucket's sentinel through startingClient, once that client
+	// connects (startingHealth).
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
 	// The main client, role lane and session consumers all take these options through start.
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
 	// GaugeFunc for consumer pending — queries NATS at scrape time
 
@@ -2553,6 +2652,24 @@ func main() {
 	if deliveryLease != nil {
 		client.KeepBucket(bus.ListenerStateBucket)
 	}
+	// The copied buckets, before any store opens: no listener creates one (missing_buckets.go), so
+	// a start that finds one missing waits here, every route behind its starting gate answering
+	// 503 and /healthz naming the bucket, until the operator's `envoy-infra buckets` creates it -
+	// every one but the known-session bucket (optionalCopiedBucket), which this wait does not read.
+	// Each store below opens through openExisting, which waits here again for a bucket deleted
+	// between this wait and its open, rather than ending the start.
+	// No configuration makes the listener create one: a test or a dev rig provisions its own
+	// server before it starts the listener (internal/bus/bustest, the fixturebuckets command).
+	// The copied buckets this listener opens, which the start's wait and every self-health tick
+	// read: the CI state bucket only beside the GitHub webhook route, the one route whose start
+	// opens the CI store below, so ciStore is set exactly when this names it.
+	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
+	awaitBuckets := func() error {
+		return awaitCopiedBuckets(starting, logger, client.JS(), copied, missing)
+	}
+	if err := awaitBuckets(); err != nil {
+		log.Fatalf("await the copied KV buckets: %v", err)
+	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries
 	// below; the summary loop tolerates an empty cache until it fills. It opens ahead of them, as the
 	// one store the webhooks need, and after the durable check, so a refused start opens no bucket.
@@ -2582,7 +2699,9 @@ func main() {
 			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a merge-window check run re-arms a head's CI record as any other run does")
 		}
 		ciStore = openStartStore(client, logger, grantName(edge), "CI store", []string{bus.CIStateBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*cistore.Store, error) {
-			return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(7*24*time.Hour), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp))
+			return openExisting(awaitBuckets, func() (*cistore.Store, error) {
+				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp))
+			})
 		})
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
@@ -2613,7 +2732,9 @@ func main() {
 			return time.Time{}
 		})}
 	registry := openStartStore(client, logger, grantName(edge), "interest registry", []string{bus.InterestBucket, bus.RoleClaimBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*store.Registry, error) {
-		return store.Open(starting, conn, registryOptions...)
+		return openExisting(awaitBuckets, func() (*store.Registry, error) {
+			return store.Open(starting, conn, registryOptions...)
+		})
 	})
 
 	// Wait for both of the registry's views before accepting NATS messages or HTTP requests.
@@ -2698,7 +2819,9 @@ func main() {
 		session.WithSessionRequestWait(storeRequestWait()),
 	}
 	sessions := openStartStore(client, logger, grantName(edge), "session registry", []string{bus.SessionBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*session.SessionRegistry, error) {
-		return session.OpenSessionRegistry(starting, conn, sessionOptions...)
+		return openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
+			return session.OpenSessionRegistry(starting, conn, sessionOptions...)
+		})
 	})
 
 	// The margin between a client's registration refresh and this lifetime can only be checked
@@ -2714,8 +2837,8 @@ func main() {
 		slog.String("reap_interval", sessionReapInterval.String()),
 		slog.String("role_claim_reap_interval", roleClaimReapInterval.String()))
 
-	// A bucket this listener creates keeps a record for 2 hours (session.BucketMaxAge, a constant:
-	// the default gone horizon plus one hour), which a configured horizon of 2 hours or more
+	// A bucket `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge, a
+	// constant: the default gone horizon plus one hour), which a configured horizon of 2 hours or more
 	// reaches. A bucket an older build created keeps 5 minutes until the deployment sets
 	// ENVOY_SESSION_MAX_AGE. So say it once at each start, naming both values.
 	if maxAge := sessions.TTL(); maxAge <= sessionGoneHorizon {
@@ -2747,13 +2870,16 @@ func main() {
 
 	// The known-session store answers which sessions registered in the last 30 days, whether or
 	// not they are registered now, and the principal each last registered as, which a handover is
-	// held to; no delivery depends on it, so it never stops a start, and it is opened the way the
-	// Legion agent registry above is. A listener whose NATS user may not open the bucket - on a
-	// hub whose grant does not carry it - keeps the store, which logs the bucket it could not open
-	// once, answers no record and writes none, and retries the open in the background with a
-	// backoff and at once after each connection event (session.OpenKnownSessions), so a grant
-	// applied after this start is picked up with no restart. Meanwhile each registration is
-	// admitted with no principal recorded and a warning, and every claim's handover is refused
+	// held to; no delivery depends on it, so it never stops a start, and, like the Legion agent
+	// registry above, it opens in the background. A listener whose NATS user may not open the
+	// bucket - on a hub whose grant does not carry it - keeps the store, which logs the bucket it
+	// could not open once, answers no record and writes none, and asks the server again in the
+	// background only once the shared ten-minute no-grant backoff has passed, a connection event
+	// inside it included (session.OpenKnownSessions, KnownSessions.Rewatch), so a grant applied
+	// after this start is picked up within ten minutes with no restart. A bucket the server says is
+	// missing is tried again with a backoff and at once after each connection event, and an open
+	// store's watcher moves to the new connection at once. Meanwhile each registration is admitted
+	// with no principal recorded and a warning, and every claim's handover is refused
 	// (subscribeHandler, handoverRefusal). This line is the one failure that leaves no store at
 	// all, a connection that gives no JetStream context, which answers as an empty store does.
 	// Its sweep touches, once a day, the record of each session of this machine that is not gone
@@ -2771,6 +2897,12 @@ func main() {
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", knownErr.Error()))
+	}
+	// A store whose open found its bucket missing serves on without it (optionalCopiedBucket): the
+	// bucket is held missing from here, so /healthz answers 200 "degraded" naming it from the first
+	// answer the listener serves, rather than from the self-health monitor's first tick.
+	if known.BucketMissing() {
+		missing.foundMissingAtStart()
 	}
 
 	// The store's watcher fills the records in the background, so wait for a read that delivered
@@ -2795,7 +2927,7 @@ func main() {
 	// KV watchers are not bus subscriptions: tie them to the connection, so a disconnect stops each
 	// copy following its bucket, every recovered connection reads each bucket again, and the drain
 	// ends them before the connection's own.
-	caches := listenerCaches(registry, sessions, ciStore)
+	caches := listenerCaches(registry, sessions, ciStore, missing)
 	hookListenerKVWatchers(client, caches)
 	client.AddReconnectHook(legionAgents.reconnect)
 	client.AddDrainHook(legionAgents.close)
@@ -3322,7 +3454,14 @@ func main() {
 			clock.Real(),
 			logger,
 			func() error {
-				return checkSelfHealth(caches, lane.client, probeDurable)
+				// Each tick reads whether every copied bucket still exists first, so a cache whose
+				// bucket is gone is left out of the checks and the rebuild (bucketMissing), and
+				// logs missingBucketLine for the alarm while it stays gone (checkMonitoredBuckets).
+				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
+				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
+					return err
+				}
+				return missing.err()
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)

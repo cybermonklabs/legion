@@ -7,5 +7,3 @@ body: |-
 
   `PATCH /api/v1/artifacts/{id}` corrects a document's title without moving its slug, its
   reference key or its role, from any credential that may write the project, with no scope.
-  `DELETE /api/v1/artifacts/{id}` removes a document of an issue that is still untouched, and says
-  which test a document that is not untouched failed. The `DELETE` needs the person scope.

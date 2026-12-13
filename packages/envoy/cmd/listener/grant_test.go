@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -150,8 +151,8 @@ func awaitRefusals(t *testing.T, errs <-chan error, what string, subjects ...str
 //     leader and the handle's open;
 //   - the age raise of the bucket found with a shorter MaxAge (bus.RaiseMaxAge, from the open),
 //     the stream info and update of KV_envoy_listener that the keeper's copy raise sends too
-//     (raiseReplicas and raiseStream reach the same updateStream), which a single server of one
-//     copy never needs;
+//     (keepBuckets reads the stream, and raiseStream reaches the same updateStream), which a
+//     single server of one copy never needs;
 //   - the lease: its create of an absent record and the read back, its renewal and its release,
 //     and the next pod's poll and take-over.
 func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t *testing.T) {
@@ -256,7 +257,8 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 		t.Fatalf("the listener's grant does not hold each of %q exactly once: %q", refused, grant.Publish.Allow)
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 
 	refusals := func() int {

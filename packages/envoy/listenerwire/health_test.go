@@ -13,6 +13,7 @@ import (
 // and a group set at its zero values still writes each of its keys. The issuer fields are on every
 // answer, the starting one too, null when not set.
 func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
+	t.Parallel()
 	failing, completedAt, age, read, unread, cutover := int64(0), "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
 		ActiveInstance:       "pod-a",
@@ -25,6 +26,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		Google:               &unread,
 		Key:                  "envoy.bucket",
 		Lease:                "unavailable: missing NATS grant for KV bucket envoy_listener",
+		MissingBuckets:       []string{"envoy_known_sessions"},
 		DurableLag:           &listenerwire.DurableLag{},
 		OIDC:                 &read,
 		Reason:               "cutover not done",
@@ -61,6 +63,7 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		"google":                 `false`,
 		"key":                    `"envoy.bucket"`,
 		"lease":                  `"unavailable: missing NATS grant for KV bucket envoy_listener"`,
+		"missing_buckets":        `["envoy_known_sessions"]`,
 		"num_ack_pending":        `0`,
 		"num_pending":            `0`,
 		"oidc":                   `true`,

@@ -22,6 +22,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -180,9 +181,10 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
+	provisionListenerServer(t, uri, nil)
 	server.Stop(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	listener := startListenerProcess(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
+	listener := startListenerProcessAsIs(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
 	// The first retry comes after the connect's own ten tries.
 	listener.WaitForOutput(t, "NATS connect failed; retrying")
 	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(250 * time.Millisecond) {
@@ -236,7 +238,7 @@ func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	server.Stop(t)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "box-signalled")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-signalled")
 	listener.WaitForOutput(t, "envoy-listener listening")
 	if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`) {
 		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
@@ -257,12 +259,13 @@ func TestASIGTERMEndsAListenerWaitingForItsNATS(t *testing.T) {
 // listener's settings (bus.ClusterStateAnswer). The listener logs clusterStateLine at ERROR at
 // each try, naming the stream, the setting and the server's text, after a wait of 1 s and then 2 s
 // (nextRefusedWait), and answers /healthz 503 "starting" and /livez 204 throughout. Once the third
-// server joins, a later try creates the stream at three copies and the listener is ready.
+// server joins, the fixture provisions the copied buckets at three copies, a later try creates
+// the notification stream at three copies, and the listener is ready.
 func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJoin(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartClusterPart(t, 3, 2)
 	urls := cluster.URLs()
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), urls[0]+","+urls[1], "box-cluster-forming",
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), urls[0]+","+urls[1], "box-cluster-forming",
 		"ENVOY_NATS_REPLICAS=3", "ENVOY_INSTANCE_ID=pod-cluster-forming")
 
 	const while = "its NATS cluster had two members for the three copies it asks"
@@ -288,6 +291,7 @@ func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJ
 
 	cluster.Servers[2].Start(t)
 	cluster.AwaitReady(t)
+	bustest.ProvisionURL(t, urls[0], 3)
 	listener.waitHealthy(t)
 	if info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), bus.Stream, 3); testnats.Copies(info.Cluster) != 3 {
 		t.Fatalf("the listener is ready and %s holds %d copies, want the 3 it asks for", bus.Stream, testnats.Copies(info.Cluster))
@@ -311,47 +315,58 @@ func publishDeniedConfig(user string, deny ...string) string {
 		strings.Join(quoted, ", ") + "] } } } ]\n}\n"
 }
 
-// A store bucket the listener's NATS user may not use follows the rule the durable and the
-// spent-proof bucket follow (TestAListenerWhoseGrantRefusesItsSpentProofBucketStaysUnready): the
-// listener stays up and not ready, /livez 204 and /healthz 503 "starting", and tries the store's
-// open again (openStartStore), naming the refusal at ERROR at each try (storeBucketRefusedLine)
-// with the bucket, the grant that lacks it, the refused subject and the server's text, after a
-// wait of 1 s and then 2 s (nextRefusedWait). (The listener state bucket is the exception: without
-// it the listener delivers without a lease.)
-func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAtEachTryAndStaysUnready(t *testing.T) {
+// A refused copied session bucket holds the start before any store opens: the listener stays
+// live and unready and names the bucket. Copied-bucket refusal logging and request backoff are
+// covered by TestAStartWaitsThroughARequiredBucketGrantBackoff. This build shortens that backoff
+// so restoring the grant also proves that this same process becomes ready.
+func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	_, uri := testnats.StartConfig(t, bucketDeniedConfig(public, bus.SessionBucket), []string{"-js"}, false)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "box-refused", "NATS_NKEY_SEED="+seed)
+	allowed := testnats.GrantedUsersConfig(testnats.StaticUser{
+		NKey: public, Publish: []string{">"}, Subscribe: []string{">"},
+	})
+	server, uri := testnats.StartConfig(t, allowed, []string{"-js"}, false)
+	env := []string{bus.NkeySeedEnvVar + "=" + seed}
+	// Provision before applying the blanket refusal, as the operator does before this user starts.
+	provisionListenerServer(t, uri, env)
+	if err := server.Reload(t, bucketDeniedConfig(public, bus.SessionBucket)); err != nil {
+		t.Fatalf("refuse the session bucket after provisioning: %v", err)
+	}
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), uri, "box-refused", env...)
 	const while = "the NATS grant refused its " + bus.SessionBucket + " bucket"
-	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), storeBucketRefusedLine,
-			map[string]any{"level": "ERROR", "bucket": bus.SessionBucket, "grant": listenerGrant})
-	}
-	for deadline := time.Now().Add(30 * time.Second); len(refusals()) < 2; time.Sleep(200 * time.Millisecond) {
-		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named the refused open of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
-				bus.SessionBucket, len(refusals()), listener.Output.String())
-		}
-	}
-	for index, wait := range []string{"1s", "2s"} {
-		record := refusals()[index]
-		subject, _ := record["subject"].(string)
-		ofBucket := strings.HasSuffix(subject, ".KV_"+bus.SessionBucket) || strings.Contains(subject, ".KV_"+bus.SessionBucket+".") ||
-			strings.HasPrefix(subject, "$KV."+bus.SessionBucket+".")
-		text, _ := record["error"].(string)
-		if record["retry_in"] != wait || !ofBucket || !strings.Contains(text, `Permissions Violation for Publish to "`+subject+`"`) {
-			t.Fatalf("refusal %d = %v, want retry_in %s, a subject of %s and the server's violation of it", index+1, record, wait, bus.SessionBucket)
-		}
-	}
+	awaitRefusedBucketNamed(t, listener, bus.SessionBucket, while)
 	requireLiveAndStarting(t, listener, while)
+	if err := server.Reload(t, allowed); err != nil {
+		t.Fatalf("restore the session bucket's grant: %v", err)
+	}
+	listener.waitHealthy(t)
 }
 
-// The notification stream's read and create follow the rule a refused store bucket follows
-// (TestAListenerWhoseGrantRefusesAStoreBucketNamesItAtEachTryAndStaysUnready). A NATS user whose
-// grant lacks the stream's API subjects, its read ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) and its
-// create, connects, and the start's ensure of the stream is refused: the listener stays up and not
+// awaitRefusedBucketNamed waits up to 30 s for the listener to name the NATS server's refusal of
+// bucket's stream read, and fails at once if the listener exits or stops answering live and
+// starting meanwhile.
+func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, while string) {
+	t.Helper()
+	subject := "$JS.API.STREAM.INFO.KV_" + bucket
+	named := func() bool {
+		for _, line := range strings.Split(listener.Output.String(), "\n") {
+			if strings.Contains(line, "envoy nats async error") && strings.Contains(line, subject) {
+				return true
+			}
+		}
+		return false
+	}
+	for deadline := time.Now().Add(30 * time.Second); !named(); time.Sleep(200 * time.Millisecond) {
+		requireLiveAndStarting(t, listener, while)
+		if time.Now().After(deadline) {
+			t.Fatalf("the listener did not name the refused read of %s within 30 s:\n%s", subject, listener.Output.String())
+		}
+	}
+}
+
+// A notification stream the listener's NATS user may not read or create holds the start.
+// Its NATS user's grant lacks the stream's API subjects: its read
+// ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) and create. The listener stays up and not
 // ready, /livez 204 and /healthz 503 "starting", and connects again (connectListener), naming the
 // refusal at ERROR at each try (streamRefusedLine) with the stream, the grant that lacks it, the
 // refused read and the server's text, after a wait of 1 s and then 2 s (nextRefusedWait). Every pod
@@ -441,10 +456,11 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOneItTakes(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
+	provisionListenerServer(t, uri, nil)
 	gate := startStartGate(t, uri)
 	const release = "2.10.29"
 	gate.reportRelease(release)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-below-floor", "ENVOY_INSTANCE_ID=pod-below-floor")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-below-floor", "ENVOY_INSTANCE_ID=pod-below-floor")
 	const while = "its NATS server reported a release below the floor"
 	refusals := func() []map[string]any {
 		return linesIn(listener.Output.String(), natsReleaseRefusedLine,
@@ -506,7 +522,7 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsForThirtySecondsThe
 		code, ok := bus.ClusterStateAnswer(err)
 		return ok && code == int(natsgo.JSErrCodeJetStreamNotAvailable)
 	})
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), left, "box-unavailable", "ENVOY_INSTANCE_ID=pod-unavailable")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), left, "box-unavailable", "ENVOY_INSTANCE_ID=pod-unavailable")
 	const while = "its JetStream had no meta leader"
 	answers := func(level string) []map[string]any {
 		return linesIn(listener.Output.String(), clusterStateLine,
@@ -1035,6 +1051,20 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	return callListenerWithinTest(t, ctx, port, method, path, body)
 }
 
+// listenerRequest builds a request to the listener on ctx as the test's shared-token caller.
+func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request
+}
+
 // callContext is the context one request of a test is sent on: it ends where every wait gives up
 // (testwait.GiveUpAt), and its caller cancels it as the request returns, so a request the listener
 // never answers ends there, it has no bound of its own, and a request in a polling wait leaves no
@@ -1141,7 +1171,9 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 // githubWebhookEnv mounts the listener's GitHub webhook route, the one route that uses the CI store.
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
-// seedDueCIRecord creates the CI bucket as the listener creates it and stores one commit of
+// seedDueCIRecord creates the CI bucket as `envoy-infra buckets` creates a deployment's
+// (bus.CopiedBucketConfig at one copy), on a server the listener has not started on, so the
+// harness's provisioning finds it there and leaves it as it is, and stores one commit of
 // owner/repo#number at sha whose checks finished a minute ago and have not settled, so any
 // summary loop reading the bucket settles it at its first pass after the record reaches its
 // cache, on the next tick of the loop's grid. It returns the bucket and the record's key.
@@ -1408,20 +1440,28 @@ func grantBeforeKnownSessions() []string {
 // open the known-session bucket may take to open /v1. Every caller through the port is refused
 // 503 "service starting" until it does, and a listener runs this way on any hub whose grant does
 // not carry the bucket, so the start must not wait the bucket out: a denied JetStream request is
-// dropped rather than refused, so waiting it out costs the whole JetStream wait. A healthy
-// listener opens /v1 in tens of milliseconds; this bound is well above one attempt's wait
-// (session.OpenKnownSessions) and well below the 10 seconds the default wait cost.
-const v1OpenWithoutTheBucket = 5000
+// dropped rather than refused, so waiting it out costs the whole JetStream wait, 10 s on its own.
+// A start opens /v1 about 2 s in, after one attempt's wait (session's knownBucketOpenWait), and
+// 5.2 s in on a loaded machine; a bound under the 10 s wait fails every start that waits it out.
+const v1OpenWithoutTheBucket = 9000
 
 // A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
-// production applies them in - with no restart.
+// production applies them in - with no restart. The bucket is there before the listener starts, as
+// `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
+// carries everything, and the grant is then narrowed to the listener's before it starts.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
-	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), grant.URL, "test-machine", "NATS_NKEY_SEED="+seed)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	// The provisioning and the child take the seed from env; nothing reads this process's
+	// environment for it.
+	env := []string{"NATS_NKEY_SEED=" + seed}
+	provisionListenerServer(t, grant.URL, env)
+	grant.Grant(t, grantBeforeKnownSessions()...)
+	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
+	// for the child to log that the bucket opened, not for the backoff to pass.
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -1456,8 +1496,9 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	grant := testnats.ListenerGrant(t, machineID)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	// The child takes its seed in its own environment; nothing in this process reads it.
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())

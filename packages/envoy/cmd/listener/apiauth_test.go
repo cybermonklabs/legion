@@ -745,7 +745,7 @@ func TestAPIAuthAndHealthzServeWhileGoogleDiscoveryFails(t *testing.T) {
 		return recorder
 	}
 	var starting atomic.Pointer[listenerDeps]
-	healthz := healthzHandler(&starting, nil, func(health *listenerwire.Health) { issuerHealthFields(auth, health) })
+	healthz := healthzHandler(&starting, nil, nil, func(health *listenerwire.Health) { issuerHealthFields(auth, health) })
 	wantIssuers := func(oidcRead, googleRead bool) {
 		t.Helper()
 		recorder := httptest.NewRecorder()
