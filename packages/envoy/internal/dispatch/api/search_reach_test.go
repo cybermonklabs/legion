@@ -29,7 +29,11 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound),
+	// Exact reference work is not a production latency check, as the oracle's reference settings
+	// say (TestSearchAnswersMainsRowsOrderTotalAndReachable): with index and bitmap scans off, one
+	// exact read takes seconds alone, and ran past the search bound under the whole package's
+	// parallel load. The walks keep the production bound; the test binary's -timeout bounds these.
+	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()

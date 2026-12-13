@@ -32,7 +32,7 @@ import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
-import { type FocusedNode, useSetFocusedNode } from "./focused-node";
+import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
   FOOT_BOX,
@@ -2044,6 +2044,9 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * outline, so the row's controls in Details' facts are reached by Tab too (decision 570): the
  * focus leaving the box is read as leaving the tree, kept for Details and let go for anywhere
  * else but the tree, whose row the focus comes back to sets its own facts.
+ *
+ * A kept slot's blur (`blurForKeptSlot`, `stage.tsx`'s `KeptSlot`) lets go of nothing, neither
+ * the row nor the panel's facts: the hidden tree goes with its box, and Details keeps its node.
  */
 export function useReleaseFocus({
   editing,
@@ -2140,6 +2143,7 @@ export function useReleaseFocus({
   }, [editing, letGo]);
   return useCallback(
     (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => {
+      if (isBlurringKeptSlot()) return;
       if (editing) {
         leftEditing.current = event.currentTarget;
         return;

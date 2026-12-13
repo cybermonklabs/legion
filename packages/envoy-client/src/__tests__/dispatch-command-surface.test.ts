@@ -17,6 +17,7 @@ import {
   askReadBody,
   checkResultRecordedBody,
   commentBody,
+  commentFollowersBody,
   constraintBody,
   coverageBody,
   deployBody,
@@ -172,6 +173,17 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    // An arbitrary rendering response, not a valid empty comparison day from the server.
+    case "GET /api/v2/merge-bot/shadow":
+      return response({
+        groups: [],
+        queue_reads: [],
+        outcomes: [],
+        runs: [],
+        bot_runs: [],
+        failures: [],
+        diagnostics: [],
+      });
     // The bounds the server's own `GET /api/v1/limits` answers (`api/limits.go`), fixed here so
     // the recorded lines are the server's numbers rather than this client's.
     case "GET /api/v1/limits":
@@ -292,6 +304,15 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       return response(
         segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
       );
+    // `dispatch artifact-rename`: the document as the rename leaves it, under the name it was sent.
+    if (rest === "" && method === "PATCH") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { name?: unknown }) : {};
+      return response({
+        ...artifactBody("plan.md"),
+        id: segments[3],
+        name: typeof sent.name === "string" ? sent.name : "",
+      });
+    }
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
@@ -364,7 +385,11 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
-    if (rest === "" || rest === "resolve") return response(commentBody());
+    if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
+      return response(commentBody());
+    }
+    if (rest === "accept") return response({ ...commentBody(), lost: false });
+    if (rest === "followers" && method === "GET") return response(commentFollowersBody());
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "messages" && segments.length >= 4) {
@@ -508,6 +533,9 @@ const writeCommands = [
   "dispatch_comment",
   "dispatch_suggest",
   "dispatch_resolve_comment",
+  "dispatch_reopen_comment",
+  "dispatch_accept_suggestion",
+  "dispatch_reject_suggestion",
   "dispatch_edit_comment",
   "dispatch_delete_comment",
   "dispatch_edit_message",
@@ -521,6 +549,7 @@ const writeCommands = [
   "dispatch_result",
   "dispatch_deploy",
   "dispatch_artifact",
+  "dispatch_artifact_rename",
   "dispatch_handoff_write",
   "dispatch_lens",
   "dispatch_finding",
@@ -785,6 +814,21 @@ const refusals: readonly RefusalCase[] = [
     args: {},
   },
   {
+    tool: "dispatch_followers",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_followers",
+    call: "both a comment and an issue",
+    args: { comment: UUID, issue: ISSUE },
+  },
+  {
+    tool: "dispatch_followers",
+    call: "neither a comment nor an issue",
+    args: {},
+  },
+  {
     tool: "dispatch_resolve_comment",
     call: "comment that is not a comment reference",
     args: { comment: askRef },
@@ -793,6 +837,21 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_resolve_comment",
     call: "comment named at a document version",
     args: { comment: `dispatch://DSP/artifact/plan-md@v2/comment/${UUID}` },
+  },
+  {
+    tool: "dispatch_reopen_comment",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_accept_suggestion",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_reject_suggestion",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
   },
   {
     tool: "dispatch_comment",
