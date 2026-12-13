@@ -2,6 +2,8 @@ import { beforeAll, expect, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import type { Comment } from "../../api/types";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
@@ -87,6 +89,65 @@ test("an ask outside the opt-in scope has no Inbox eligibility", () => {
   try {
     expect(view.container.querySelector("[data-inbox-open-body]")).toBeNull();
     expect(view.container.querySelector('[elementtiming^="inbox-open:"]')).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an inline full answered result gives its question, record and unread reply their own scoped witnesses", async () => {
+  const ask = answeredAsk();
+  const reply: Comment = {
+    anchor: null,
+    ask_id: ask.id,
+    author: { id: "bob", kind: "user" },
+    body: "An unread inline reply.",
+    created_at: "2026-10-08T03:00:00Z",
+    edited_at: null,
+    id: "reply-1",
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...commentDeliveryFields(),
+  };
+  const { view } = renderCard(
+    <InboxOpenPaintScope threadId={ask.id}>
+      <div data-inbox-thread={ask.id}>
+        <AskCard
+          ask={ask}
+          initialThread={{ ...thread(ask), replies: [reply] }}
+          thread="inline"
+          unread={new Set([reply.id])}
+          variant="full"
+        />
+      </div>
+    </InboxOpenPaintScope>
+  );
+  try {
+    await view.findByRole("button", { name: "Change answer" });
+    expect(view.container.textContent).toContain(ask.question);
+    expect(view.container.textContent).toContain("First note");
+    expect(view.container.textContent).toContain(reply.body);
+    expect(view.queryByRole("button", { name: /Show.*repl/ })).toBeNull();
+    const bodies = view.container.querySelectorAll("[data-inbox-open-body]");
+    expect(bodies.length).toBeGreaterThan(3);
+    for (const body of bodies) {
+      expect(body).not.toHaveAttribute("elementtiming");
+      expect(body.querySelector("[data-markdown-pending]")).toBeNull();
+      expect(
+        body.querySelector('[elementtiming^="inbox-open:ask-1:"]')?.textContent?.trim()
+      ).toBeTruthy();
+    }
+    const replyText = Array.from(
+      view.container.querySelectorAll('[elementtiming^="inbox-open:ask-1:"]')
+    ).find((element) => element.textContent === reply.body);
+    expect(replyText?.tagName).toBe("P");
+    expect(replyText?.closest("[data-inbox-thread]")?.getAttribute("data-inbox-thread")).toBe(
+      ask.id
+    );
   } finally {
     view.unmount();
   }
