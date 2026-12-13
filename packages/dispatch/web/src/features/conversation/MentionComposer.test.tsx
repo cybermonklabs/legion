@@ -12,15 +12,10 @@ import {
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import {
-  type ComponentProps,
-  createRef,
-  type ReactNode,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { coldEngine } from "../../__tests__/cold-engine";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
@@ -66,8 +61,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
 import * as engineState from "../refs/engine-state";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import * as markdownEngine from "../refs/markdown-engine";
-import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parsedLinkWords } from "../refs/parsed-references";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { inlineLinks } from "../refs/party-references";
@@ -1252,40 +1246,6 @@ test("a draft an older build kept for an address with its mentions comes back na
     createComment.mockRestore();
   }
 });
-
-/** The engine as a page sees it before its load lands: none, to every reader of it, until
- *  `load` hands them the one the file's `beforeAll` loaded and draws again every component that
- *  reads it (`useLoadedMarkdownEngine`). A press that waits for the load finds it started. */
-function coldEngine() {
-  const real = engineState.loadedEngine();
-  if (real === undefined) throw new Error("the Markdown engine did not load");
-  let shown: MarkdownEngine | undefined;
-  const listeners = new Set<() => void>();
-  const subscribe = (listener: () => void) => {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  };
-  const read = () => shown;
-  const spies = [
-    spyOn(engineState, "loadedEngine").mockImplementation(read),
-    spyOn(engineState, "useLoadedMarkdownEngine").mockImplementation(() =>
-      useSyncExternalStore(subscribe, read, read)
-    ),
-    spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined),
-  ];
-  return {
-    load: () =>
-      act(() => {
-        shown = real;
-        for (const listener of listeners) listener();
-      }),
-    restore: () => {
-      for (const spy of spies) spy.mockRestore();
-    },
-  };
-}
 
 // A channel's seed is a party's mention, which the one serializer writes, so before the engine
 // has loaded the field holds only what the reader types; the seed lands once it loads, in front

@@ -21,7 +21,7 @@ import {
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { loadedEngine } from "../refs/engine-state";
+import { loadedEngine, useLoadedMarkdownEngine } from "../refs/engine-state";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -295,21 +295,27 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
     () => ({ categories: () => [], categoryItems: () => [], search: () => items }),
     [items]
   );
-  // One matcher per door, built once: a fresh one on every render would be a fresh detection on
-  // every render. Each leaves here whether its door stands in a link's address and the trigger
-  // it opened on, and all three keep the trigger the reader shut shut.
+  // One matcher per door, built once per engine: a fresh one on every render would be a fresh
+  // detection on every render. Each leaves here whether its door stands in a link's address and
+  // the trigger it opened on, and all three keep the trigger the reader shut shut. The rule they
+  // read where links stand by (`readTrigger`) opens no door before the engine has loaded, and
+  // assistant-ui detects a trigger again only when the text, the caret or the matcher changes:
+  // so the matchers are built again when the engine loads, and the trigger the reader typed while
+  // it loaded is read at the caret they left it, with no further keystroke.
   const doors = useRef<Doors>({
     dismissed: undefined,
     inAddress: { all: false, issues: false, parties: false },
     standing: {},
   });
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is the trigger; `readTrigger` reads the loaded engine itself
   const matchers = useMemo<Record<RefPickerDoor, Unstable_TriggerMatcher>>(
     () => ({
       all: doorMatcher("all", doors),
       issues: doorMatcher("issues", doors),
       parties: doorMatcher("parties", doors),
     }),
-    []
+    [engine]
   );
   // The trigger an empty answer shut is the one its door opened on.
   const onDismiss = useCallback((door: RefPickerDoor) => {
