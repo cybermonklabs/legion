@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -1198,16 +1199,16 @@ func TestHiddenDocumentAskRepairKeepsSessionSight(t *testing.T) {
 					where session_id = $1 and project_key = $2)`, actsPublic, rlsHush).Scan(&reachedHidden); err != nil || reachedHidden {
 					t.Errorf("%s: the document writer reached the hidden project = %t, %v; want false", what, reachedHidden, err)
 				}
+				for _, version := range []string{"v1", "v2"} {
+					w.requireAgents(t, version, what, []string{actsPublic}, nil)
+				}
+				w.requireKnown(t, what, []string{actsPublic}, nil)
 				for _, rule := range []string{access.SessionClause("$2", "$1"), access.SessionContentClause("$2", "$1")} {
 					var sees bool
 					if err := w.database.Pool.QueryRow(t.Context(), `select `+rule, string(viewerJSON), actsPublic).Scan(&sees); err != nil || !sees {
 						t.Errorf("%s: the public coworker sees the document writer = %t, %v; want true", what, sees, err)
 					}
 				}
-				for _, version := range []string{"v1", "v2"} {
-					w.requireAgents(t, version, what, []string{actsPublic}, nil)
-				}
-				w.requireKnown(t, what, []string{actsPublic}, nil)
 			}
 			call := func(method, path string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -1343,7 +1344,8 @@ func TestDocumentMarkLocksEveryDependentOwnerBeforeTheRoom(t *testing.T) {
 
 func hiddenDocumentDependency(t *testing.T, documentFirst bool) (http.Handler, *store.Store, Deps, model.Artifact, string, string) {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	settles := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: settles})
 	createTestProject(t, handler, "LEFT", "RIGHT")
 	left, right := issueIn(t, handler, "LEFT", "Left"), issueIn(t, handler, "RIGHT", "Right")
 	var leftFirst bool
@@ -1356,6 +1358,7 @@ func hiddenDocumentDependency(t *testing.T, documentFirst bool) (http.Handler, *
 		visible, hidden, private = right, left, "LEFT"
 	}
 	document := uploadDocument(t, handler, "/api/v1/issues/"+visible, "linked.md", "# Linked\n").Artifact
+	settleArmed(t, "the documents before importing the foreign ask link", settles)
 	askID := idOf(t, "the hidden dependent", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+hidden+"/asks",
 		map[string]any{"question": "The hidden linked question."}, "alice"))
 	if _, err := database.Pool.Exec(t.Context(), `update asks set block_artifact_id = $1, block_id = 'foreign' where id = $2`, document.ID, askID); err != nil {
@@ -1532,7 +1535,8 @@ func TestCrossLinkedHiddenDocumentDeletesTakeOneOwnerOrder(t *testing.T) {
 		t.Run(fmt.Sprintf("first_%d", first), func(t *testing.T) {
 			logs := &storetest.LockedLog{}
 			logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+			settles := clocktest.New(time.Now())
+			handler, database, deps := newTestServer(t, testServerOptions{documentClock: settles})
 			seedPeople(t, database, "bob", "carol")
 			projects, people := []string{"LEFT", "RIGHT"}, []string{"bob", "carol"}
 			createTestProject(t, handler, projects...)
@@ -1541,6 +1545,7 @@ func TestCrossLinkedHiddenDocumentDeletesTakeOneOwnerOrder(t *testing.T) {
 				uploadDocument(t, handler, "/api/v1/issues/"+issues[0], "linked.md", "# Left\n").Artifact,
 				uploadDocument(t, handler, "/api/v1/issues/"+issues[1], "linked.md", "# Right\n").Artifact,
 			}
+			settleArmed(t, "the documents before importing the cross-linked asks", settles)
 			asks := make([]string, 2)
 			for index := range projects {
 				asks[index] = idOf(t, "the cross-linked ask", dispatchRequest(t, handler, http.MethodPost,
