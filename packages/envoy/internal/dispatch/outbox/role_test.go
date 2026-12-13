@@ -137,9 +137,11 @@ func crossDeadline(fake *clocktest.Fake, deadline time.Time, before func()) {
 func roleRigNow() time.Time { return fixtureTime }
 
 // newRoleRigOn is a roleRig on the server at url, with client as the outbox's client and conn as
-// the test's own connection, which the registries write through.
+// the test's own connection, which the registries write through. conn is marked as a fixture's
+// (bustest.Fixture), so the registries create their buckets.
 func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
+	bustest.Fixture(conn)
 	registry := listenertest.OpenRoleRegistry(t, conn)
 	sessions := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(roleRigNow))
 	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,
@@ -882,6 +884,9 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
+	// The test's own server: seedRoleHolders' registries create the role and session buckets they
+	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
+	bustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")
 	seedIssue(t, rig.database, "T-1", new("role:lane-00"))

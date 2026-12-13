@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
@@ -19,7 +20,7 @@ import (
 func TestEachOpenerMakesItsBucketAsTheListenerDoes(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
+	conn := bustest.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
