@@ -84,9 +84,8 @@ type replayBoot struct {
 	apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
 	// logged is whether the daemon's log is printed on a failure.
 	logged bool
-	// booted is when boot returned; bootTook is how long the first boot took, and secondBoot how
-	// long a second boot on the same database took.
-	booted               time.Time
+	// bootTook is how long the first boot took, and secondBoot how long the last boot on the same
+	// database took.
 	bootTook, secondBoot time.Duration
 }
 
@@ -219,7 +218,6 @@ type replayRow struct {
 	implementer        claim.Token
 	mu                 sync.Mutex
 	holds              []*replayHold
-	fails              []*replayFail
 	applied            []string
 	keptRead           map[string]bool
 	published          []replayPublished
@@ -231,6 +229,17 @@ type replayRow struct {
 	run       *testing.T
 	startedAt time.Time
 	took      time.Duration
+	// onApplied is told each fact the row's transactions apply (whenApplied), nil for none.
+	onApplied func(name string)
+	// started counts each start of ApplyFact of the row's facts, by event id (starts).
+	started map[string]int
+}
+
+// starts is how many times the row's fact eventID began its apply.
+func (r *replayRow) starts(eventID string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.started[eventID]
 }
 
 // t is the test of the row's run, its boot's before the run starts.
@@ -616,12 +625,22 @@ func (r *replayRow) reviewHead() string {
 	return r.head
 }
 
-// reviewPayload is a person's approval of the row's pull request at head, by a-writer, as Envoy
-// relays GitHub's review event.
+// replayReviewApp is the review App's bot login as a booted daemon's App tokens name it
+// (workflowTokenRecorder.AppLogin): the one author whose truncated body the daemon reads from
+// GitHub (reviewBody).
+const replayReviewApp = "legion-review[bot]"
+
+// reviewPayload is an approval of the row's pull request at head, as Envoy relays GitHub's review
+// event: a person's, by a-writer, or, truncated, the review App's whose body the listener capped,
+// which the daemon reads back from GitHub when the review applies.
 func (r *replayRow) reviewPayload(head string, truncated bool) string {
+	author, id := "a-writer", replayReviewID
+	if truncated {
+		author, id = replayReviewApp, replayReviewID+1
+	}
 	payload, err := json.Marshal(map[string]string{"kind": "review", "action": "submitted", "repo": r.spelled, "number": strconv.Itoa(r.number),
-		"parent_kind": "pr", "author": "a-writer", "url": fmt.Sprintf("https://github.com/%s/pull/%d#review", r.spelled, r.number), "state": "approved",
-		"review_id": strconv.Itoa(replayReviewID), "submitted_at": time.Now().UTC().Format(time.RFC3339), "commit_id": head, "head_sha": head,
+		"parent_kind": "pr", "author": author, "url": fmt.Sprintf("https://github.com/%s/pull/%d#review", r.spelled, r.number), "state": "approved",
+		"review_id": strconv.Itoa(id), "submitted_at": time.Now().UTC().Format(time.RFC3339), "commit_id": head, "head_sha": head,
 		"body": "approved", "body_truncated": strconv.FormatBool(truncated)})
 	if err != nil {
 		r.t().Fatal(err)
@@ -707,16 +726,6 @@ func (h *replayHold) awaitReached(t *testing.T, what string) {
 	}
 }
 
-// wasReached says whether a fact has reached the hold.
-func (h *replayHold) wasReached() bool {
-	select {
-	case <-h.reached:
-		return true
-	default:
-		return false
-	}
-}
-
 // wait holds the fact at seam at, where an armed hold matches it, and answers that hold.
 func (r *replayRow) wait(ctx context.Context, at, source, eventID string, fact intake.Fact) *replayHold {
 	r.mu.Lock()
@@ -739,35 +748,13 @@ func (r *replayRow) wait(ctx context.Context, at, source, eventID string, fact i
 	return held
 }
 
-// replayFail fails the first apply of a fact of the row that match takes, before its transaction.
-type replayFail struct {
-	match  func(source, eventID string, fact intake.Fact) bool
-	failed atomic.Bool
-}
-
-// failOnce fails the first apply of the first fact of the row that match takes, as a handler's
-// failure fails it: the consumer naks it and delivers it again after its delay.
-func (r *replayRow) failOnce(match func(source, eventID string, fact intake.Fact) bool) *replayFail {
-	f := &replayFail{match: match}
-	r.mu.Lock()
-	r.fails = append(r.fails, f)
-	r.mu.Unlock()
-	return f
-}
-
 func (r *replayRow) beforeTransaction(ctx context.Context, source, eventID string, fact intake.Fact) error {
 	r.mu.Lock()
-	var failing *replayFail
-	for _, f := range r.fails {
-		if !f.failed.Load() && f.match(source, eventID, fact) {
-			failing = f
-			break
-		}
+	if r.started == nil {
+		r.started = map[string]int{}
 	}
+	r.started[eventID]++
 	r.mu.Unlock()
-	if failing != nil && failing.failed.CompareAndSwap(false, true) {
-		return fmt.Errorf("the rig fails the first apply of %s/%s", source, eventID)
-	}
 	if held := r.wait(ctx, "before", source, eventID, fact); held != nil && held.fails {
 		return fmt.Errorf("the rig fails the apply of %s/%s it held", source, eventID)
 	}
@@ -799,8 +786,20 @@ func (r *replayRow) appliedFact(_ context.Context, source, eventID string, fact 
 	}
 	r.mu.Lock()
 	r.applied = append(r.applied, name)
+	on := r.onApplied
 	r.mu.Unlock()
 	r.b.gh.applied(r, fact)
+	if on != nil {
+		on(name)
+	}
+}
+
+// whenApplied has on told the name of each fact the row's transactions apply, inside that fact's
+// transaction, so a test can act while the transaction is open.
+func (r *replayRow) whenApplied(on func(name string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onApplied = on
 }
 
 // applies is the name of each fact the row's transactions applied, in order (replayApplyName).
@@ -1071,6 +1070,24 @@ func (p *replayPull) publishedState() replayPullState {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	return p.published
+}
+
+// showHead makes GitHub show the pull request at head again for the next read of a recorder, as
+// the messages a stream made again holds describe it (published), and as the facts applied so far
+// do (told).
+func (p *replayPull) showHead(head string) {
+	p.gh.mu.Lock()
+	defer p.gh.mu.Unlock()
+	p.published.head, p.told.head = head, head
+}
+
+// touch moves the pull request's updated_at on GitHub, as any edit of it does: a read of it then
+// answers a new fact rather than one the daemon already applied.
+func (p *replayPull) touch() {
+	p.gh.mu.Lock()
+	defer p.gh.mu.Unlock()
+	p.published.updated = p.published.updated.Add(time.Minute)
+	p.told.updated = p.published.updated
 }
 
 // moveTold moves the pull request on GitHub to head with no event, as a push GitHub sends no
@@ -1411,7 +1428,6 @@ type replayAgent struct {
 	*cutoverAgent
 	session string
 	secret  string
-	tasks   chan string
 }
 
 // connectImplementer brings the row's implementer up in the launch the boot made of its claim,

@@ -328,6 +328,7 @@ func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 				replayRowTimes(rows))
 		})
 	}
+	replayNamedSubtests(t)
 }
 
 var _ = intake.StreamPoint{}
