@@ -69,6 +69,14 @@ const shellHandlers: RequestHandler[] = [
     } satisfies WhoamiUser)
   ),
   http.get("/api/v1/agents", () => Response.json([])),
+  // Every page that draws an agent's name reads the states of the sessions and roles it draws
+  // (`features/refs/agent-registry.ts`), so every test that renders a name makes this read
+  // without being about the registry. The answer is the server's own for sessions the listener
+  // does not list: no row, which a name draws as not running. A test that asserts on a state
+  // spies `api.listAgentStates` above MSW.
+  http.get("/api/v1/agents/states", () =>
+    Response.json({ items: [], limit: 100, offset: 0, total: 0 })
+  ),
   // The sidebar reads the project list wherever it is drawn - on a wide viewport with the sidebar
   // shown, or in the compact navigation drawer while it is open - with no `enabled` guard
   // (`features/sidebar/Sidebar.tsx:91`, drawn by `app.tsx:375`). The issue header reads the same
@@ -87,9 +95,7 @@ const shellHandlers: RequestHandler[] = [
   // doc), and that is what the page drew before MSW: an empty daemon list. Every row that asserts
   // on a daemon spies `api.getLegionDaemon` above MSW and never reaches this.
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
-  // The one read, which the Inbox entry's count reads on every page (`useUnreadThreadCount`,
-  // `meInboxCountQuery`), the sidebar's Needs-you count reads, and the Inbox and its drawer draw
-  // the reader's own rows from: a reader nothing has reached.
+  // Shell counts and the Inbox list share the route but not their query keys or response sizes.
   http.get("/api/v1/me/inbox", () =>
     Response.json({
       as_of: "2026-10-12T02:00:00Z",
@@ -102,6 +108,17 @@ const shellHandlers: RequestHandler[] = [
     } satisfies MeInboxResponse)
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
+  // The shell's Inbox number reads the count of the asks waiting on the reader wherever a person is
+  // signed in (`useInboxCount`, drawn by the sidebar and the compact header), the project page
+  // reads one project's count for its Blocked on you pill (`ProjectPage.tsx`), and the Agents page
+  // and a machine page read each session's counts (`sessionAskCountsQuery`), so every test that
+  // renders the shell or one of those pages for a person makes these reads without being about
+  // counts. The answers are the server's own for a reader nothing waits on and no session that
+  // wrote an open ask, which draw no number. A test that asserts a count answers the route itself,
+  // or spies the `api` method that reads it.
+  http.get("/api/v1/me/asks/waiting-count", () => Response.json({ count: 0 })),
+  http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
+  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   // The base an upload names: before it posts a markdown file, the Upload control reads the
   // token of the document the owner already holds under that name

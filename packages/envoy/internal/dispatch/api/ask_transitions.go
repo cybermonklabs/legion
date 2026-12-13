@@ -777,17 +777,10 @@ func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 
 // transitionAskTx reads an open ask under its owner's lock and applies a transition inside the
 // caller's transaction, leaving in held what it states on the ask's node; it appends no event.
-// It answers the ask's scope beside it (readTransitionAsk), which the transition's event names.
-// The ask, its clock and the ledger's reads go out in one batch after the owner's lock is held.
-// For an answer it also reads, before the answer's queued update moves the ask's marker, what that
-// marker still owes the store (inboxwrite.ReadAsk), which closeAskTx records with the answer; any
-// other transition reads nothing of it, and answers the zero value. An answer reads who takes part
-// in the ask's thread, so the project whose default assignee the ask falls through to, which the
-// read of the ask answers beside it by the one rule every writer into an ask's thread reads
-// (readTransitionAsk, inboxwrite.AskDefaultProject), is held shared before that read
-// (inboxwrite.HoldProjectDefault), after the owner's lock and before any asks row: a move of the
-// default either committed first, and the answer reaches the person it moved the ask to, or waits
-// for the answer and then finds the ask closed, which it moves nothing of.
+// An answer records the thread's members before its queued update moves the ask's marker.
+// The project's default lock precedes that read so a reassignment cannot miss the delivery.
+// A deleted document is refused before the ask's state: an answer or resolution would write
+// its block into that document, which only its restore may change.
 func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, inboxwrite.Ask, error) {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
@@ -801,8 +794,11 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if transition.Inbox == inboxwrite.Replies {
 		defaultProject = &project
 	}
-	ask, scope, err := readTransitionAsk(ctx, tx, ledger, id, defaultProject)
+	ask, document, scope, err := readTransitionAsk(ctx, tx, ledger, id, defaultProject)
 	if err != nil {
+		return model.Ask{}, "", inboxwrite.Ask{}, err
+	}
+	if err := document.deletedError(); err != nil {
 		return model.Ask{}, "", inboxwrite.Ask{}, err
 	}
 	switch ask.State {
@@ -842,9 +838,10 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 
 // readTransitionAsk is transitionAskTx's read phase once it holds the ask's owner lock, sent in tx
 // as one batch, one round trip, since each read needs only the ask's id and none needs another's
-// answer: the ask's row and scope as readAskForTransition reads them, with the transaction's now()
-// and the issue, project and name of the document that holds the ask's block beside them; the ask's
-// opened event (events.QueueOpenedEventIDs); and the reads the ledger's plans of the ask make
+// answer: the ask's row, its scope and the document a write of it would write (askDocument) as
+// readAskForTransition reads them, with the transaction's now() and the issue, project and name of
+// the document that holds the ask's block beside them; the ask's opened event
+// (events.QueueOpenedEventIDs); and the reads the ledger's plans of the ask make
 // (docs.Ledger.QueueAskReads), what its row and node hold of its answer state and its part index.
 // The ledger is given that now() (docs.Ledger.SeedNow), the time an answer records, so no later
 // read of it costs a statement, and that document's row (docs.Ledger.RegisterArtifactOwner), which
@@ -866,19 +863,20 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id
 // as uuid.Parse spells it, and every caller's id is one it parses (the routes canonicalize the
 // path's id, canonicalizeUUIDPath, and the review route passes a row's).
-func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, defaultProject *string) (model.Ask, string, error) {
+func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, defaultProject *string) (model.Ask, *askDocument, string, error) {
 	canonical := id
 	if parsed, err := uuid.Parse(id); err == nil {
 		canonical = parsed.String()
 	}
 	var ask model.Ask
 	var scope, blockIssue, blockName *string
+	var block, approval askDocument
 	var blockProject string
 	var now time.Time
 	opened := make(map[string]int64, 1)
 	b := &pgx.Batch{}
 	query := askForTransitionSelect + `, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name`
-	extra := []any{&scope, &now, &blockIssue, &blockProject, &blockName}
+	extra := append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName)
 	if defaultProject != nil {
 		query += `, ` + inboxwrite.AskDefaultProject
 		extra = append(extra, defaultProject)
@@ -890,13 +888,13 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
 	if err := ledger.QueueAskReads(b, canonical); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
 	ledger.SeedNow(now)
 	if ask.BlockArtifact != nil && blockName != nil {
@@ -905,7 +903,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 			Primary: ask.BlockArtifact.Primary,
 		})
 	}
-	return ask, deref(scope), nil
+	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
 }
 
 func selectedOptions(options []model.AskOption, selected []string) bool {

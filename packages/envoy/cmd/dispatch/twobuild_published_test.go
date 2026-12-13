@@ -110,14 +110,13 @@ func startBuildThrough(t *testing.T, builds *twoBuilds, previous bool, proxy *te
 	options := builds.options(nil)
 	options.NATSURL = proxy.URL()
 	if previous {
-		options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
-		builds.a = startDispatchProcessWith(t, builds.databaseURL(t), options)
-		builds.a.waitHealthy(t)
+		options.WebDist = builds.build.path("web")
+		builds.a = builds.build.executable().start(t, builds.databaseURL(t), options)
+		waitTwoBuildHealthy(t, builds.a)
 		return builds.a
 	}
-	options.Binary = builds.binary
-	builds.b = startDispatchProcessWith(t, builds.databaseURL(t), options)
-	builds.b.waitHealthy(t)
+	builds.b = builds.executable.start(t, builds.databaseURL(t), options)
+	waitTwoBuildHealthy(t, builds.b)
 	return builds.b
 }
 
@@ -164,16 +163,16 @@ func postIssueMessage(t *testing.T, builds *twoBuilds, p *dispatchProcess, issue
 }
 
 // waitForThisBuildsCursor waits until this build's block-index event cursor (its row of
-// block_index_event_cursors, under the empty commit an unstamped build registers) has read or
-// passed event.
+// block_index_event_cursors, under the commit this tree's server registers: its stamp, or the empty
+// commit of the unstamped same-source control) has read or passed event.
 func waitForThisBuildsCursor(t *testing.T, builds *twoBuilds, event int64, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for {
 		var cursor int64
 		if err := builds.database.Pool.QueryRow(context.Background(), `
-			select coalesce((select event_id from block_index_event_cursors where build_commit = ''), 0)
-		`).Scan(&cursor); err != nil {
+			select coalesce((select event_id from block_index_event_cursors where build_commit = $1), 0)
+		`, builds.executable.stamp).Scan(&cursor); err != nil {
 			t.Fatalf("read this build's block-index cursor: %v", err)
 		}
 		if cursor >= event {

@@ -91,6 +91,27 @@ func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string
 		limit 1)`
 }
 
+// StandingDocumentSQL is the ref_key of the document the node whose kind and store id are the SQL
+// kindExpr and idExpr stands on, as a scalar expression, null where it stands on none. It walks as
+// StandingIssueSQL walks (standingWalkSQL), up through every node of a standing kind to the first
+// node of any other kind, and answers that node's own id where it is a document, the ref_key the
+// store keys it by, and the ref_key its id names before the `#` where it is a block of one
+// (`<ref_key>#<block id>`); an issue, an ask, a comment, a message and a block of one of those
+// answer null. It reads no artifacts row, so it answers the address a removed document held too.
+// api's writes read the row at that address for its deleted mark (refuseDeletedStandingDocument):
+// a new lens, finding or risk, and the state, the settle and a pointer of a node that exists.
+func StandingDocumentSQL(kindExpr, idExpr string) string {
+	address := graphstore.AddressKindSQL(`standing_document.kind`, `standing_document.id`)
+	return `(` + standingWalkSQL(`standing_document`, kindExpr, idExpr, nil) + `
+		select case ` + address + `
+			when '` + graphstore.KindArtifact + `' then standing_document.id
+			when '` + BlockNodeKind + `' then split_part(standing_document.id, '#', 1)
+		end
+		from standing_document
+		where ` + address + ` not in (` + store.QuoteLiterals(standingKinds) + `)
+		limit 1)`
+}
+
 // walkColumn is one column the part_of walk of standingWalkSQL carries beside each node's kind and
 // id: its name, its value at the node the walk starts at, and its value at each node a step
 // reaches, written over the walk's row of the node the step leaves.
@@ -129,10 +150,12 @@ func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string 
 // row is gone, or another row stands at the address. So a lens on a removed document, the findings
 // under it, the risks under it and every lens on one of those are stale, whatever build removed the
 // document and whatever build made a row at its address since, since a row's id never moves and no
-// build gives a new row an old one's. A lens on a retired document, or on a block a version
-// removed, is not stale: the row stands. A lens that records no row - one on no document, or one
-// the store holds from before the rule - is not stale either, and neither is a node of any other
-// kind, whose walk stops at itself.
+// build gives a new row an old one's. A lens on a retired document, on a deleted one, whose
+// delete keeps its row, or on a block a version removed, is not stale: the row stands, so a lens
+// on a deleted document stays live, with all that stands under it, through the delete and the
+// restore. A lens that records no row - one on no document, or one the store holds from before
+// the rule - is not stale either, and neither is a node of any other kind, whose walk stops at
+// itself.
 //
 // Only the lens at the foot of the walk, the one that stands on no node of a standing kind, can
 // record a row, so the test is of that one: the walk carries each node's child where the child is

@@ -1538,6 +1538,64 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
   }
 });
 
+// Each refresh stays out while the reader changes where the focus rests. Its answer must not
+// remove the focused list row, even when another row disappears in that same answer.
+test("below 1280 px the list drawn again after a held one-read refresh keeps a dropped row under the focus", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+    inboxIssue("ask-c", "CORE-3", "Which owner?"),
+  ];
+  const oneRead = holdOneRead({ asks: rows });
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-a"));
+    await screen.findByTestId("inbox-reading-view");
+    await user.unhover(shortRow("ask-a"));
+
+    const firstRefresh = oneRead.nextRead();
+    await act(async () => {
+      void queryClient.refetchQueries({ queryKey: meInboxQuery().queryKey });
+      await firstRefresh.requested;
+    });
+    expect(address()).toBe("/?item=ask-a");
+    expect(screen.getByTestId("inbox-reading-view")).toBeInTheDocument();
+    await firstRefresh.land({ asks: rows.slice(1) });
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    expect(address()).toBe("/");
+    expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
+    expect(rowIds()).toEqual(["ask-b", "ask-c"]);
+
+    // The focus rests in a row, and a read drops both: the row under the focus stays where the
+    // reader saw it, and the other row goes, so the read was drawn.
+    act(() => shortRow("ask-b").focus());
+    const focusedRefresh = oneRead.nextRead();
+    await act(async () => {
+      void queryClient.refetchQueries({ queryKey: meInboxQuery().queryKey });
+      await focusedRefresh.requested;
+    });
+    expect(shortRow("ask-b")).toHaveFocus();
+    expect(rowIds()).toEqual(["ask-b", "ask-c"]);
+    await focusedRefresh.land({ asks: [] });
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    expect(shortRow("ask-b")).toHaveFocus();
+
+    // Once the focus leaves it, the row goes.
+    act(() => document.body.focus());
+    await waitFor(() => expect(rowIds()).toEqual([]));
+  } finally {
+    unmount();
+    oneRead.restore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its view", async () => {
   const user = userEvent.setup();
   const rows = [
