@@ -6,7 +6,9 @@
 //
 // A run names each commit by its full id in an environment variable: HEAD_SHA for the head,
 // BASELINE_SHA for the baseline (testbaseline.Variable), and ROLLBACK_SHA for a rollback, which
-// only a test that asks for one reads. Whoever starts the run gives each commit as that input.
+// only a test that asks for one reads. Whoever starts the run gives each commit as that input. A
+// test that compares builds of other roles names them to prepareBuilds, each with a variable and a
+// file of its own (graph_transaction_rollout_test.go's incorporated main).
 // The baseline and a rollback are binaries the run builds before the test, each from its commit's
 // own source and stamped with it, at $TMPDIR/base-dispatch and $TMPDIR/rollback-dispatch
 // (releaseBinary). A test of this run is a build Job's run once the head is a commit, from a clean
@@ -44,11 +46,13 @@
 //
 // The run records, for each build, its role, its commit, the SHA-256 of its binary, the SHA-256 of
 // its public source archive - `git archive --format=tar <commit> | sha256sum`, which reads the
-// commit and never the working copy - and the commit its process serves on /healthz, and logs that
-// manifest when the test ends. Where EVIDENCE_DIR is set, it also writes the manifest there, with
-// every answer a test read through the run (namedBuildRun.get), each whole in a file of its own,
-// under a directory the test makes: whether the test passed or not, since a failed comparison is
-// evidence as much as a passed one.
+// commit and never the working copy - and the commit its process serves on /healthz, and, for
+// each process a test started of a build, what it served, when it started and stopped and how it
+// exited, and logs that manifest when the test ends. Where EVIDENCE_DIR is set, it also writes the
+// manifest there, with every answer a test read through the run (namedProcess.keep), each whole
+// in a file of its own beside the body of the request that asked for it, under a directory the
+// test makes: whether the test passed or not, since a failed comparison is evidence as much as a
+// passed one.
 
 package main
 
@@ -67,6 +71,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,9 +92,12 @@ const (
 
 // buildRole is one build a run can compare: its name in the manifest and in every failure, the
 // variable that names its commit, and, for a build the run is given rather than one it builds,
-// its file under $TMPDIR and what releaseBinary calls it.
+// its file under $TMPDIR and what releaseBinary calls it. sameBuildAs names an earlier role of the
+// run whose commit this role may name too: two roles that are one build by design, each with
+// process lifecycles of its own, which then run the earlier role's binary, built once.
 type buildRole struct {
 	name, variable, release, what string
+	sameBuildAs                   string
 }
 
 var (
@@ -102,54 +110,100 @@ var (
 // the one name of a commit that nothing can move to another.
 var fullCommitID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// namedBuild is one build of the run as its manifest records it, and the process a test started of
-// it. HealthCommit is null until a process of the build has served.
+// namedBuild is one build of the run as its manifest records it, and the process start serves it
+// with. HealthCommit is null until a process of the build has served. SameBuildAs names the role
+// whose binary this build runs, where the two name one commit.
 type namedBuild struct {
 	Role                      string  `json:"role"`
 	Commit                    string  `json:"commit"`
+	SameBuildAs               string  `json:"same_build_as,omitempty"`
 	Binary                    string  `json:"binary"`
 	BinarySHA256              string  `json:"binary_sha256"`
 	PublicSourceArchiveSHA256 string  `json:"public_source_archive_sha256"`
 	HealthCommit              *string `json:"health_commit"`
 
 	role    buildRole
-	process *dispatchProcess
+	serving *namedProcess
 }
 
 // namedAnswer is one answer a test read through the run, as the manifest lists it: the build that
-// answered, the request, the answer's status, type and body digest, and the file under the
-// evidence directory that holds the whole answer, where there is one.
+// answered and the process of it, the request and the digest of its body, the answer's status,
+// type and body digest, and the files under the evidence directory that hold the whole answer and
+// the request's body, where there are.
 type namedAnswer struct {
-	Sequence    int    `json:"sequence"`
-	Role        string `json:"role"`
-	Commit      string `json:"commit"`
-	Method      string `json:"method"`
-	Path        string `json:"path"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	BodySHA256  string `json:"body_sha256"`
-	File        string `json:"file,omitempty"`
+	Sequence      int    `json:"sequence"`
+	Role          string `json:"role"`
+	Commit        string `json:"commit"`
+	Process       string `json:"process"`
+	Method        string `json:"method"`
+	Path          string `json:"path"`
+	RequestSHA256 string `json:"request_sha256,omitempty"`
+	Status        int    `json:"status"`
+	ContentType   string `json:"content_type"`
+	BodySHA256    string `json:"body_sha256"`
+	File          string `json:"file,omitempty"`
+	RequestFile   string `json:"request_file,omitempty"`
 }
 
-// namedBuildRun is one test's builds, the answers it read through them, and the directory it keeps
-// them in, empty where EVIDENCE_DIR is unset.
+// namedLifecycle is one process a test started of a build of the run, as the manifest lists it:
+// the build, what the process served (its label and its database), the port it served on, the
+// commit it served on /healthz, when it started and stopped, and how it exited. A process the
+// test never stopped has no stop: the test's end killed it.
+type namedLifecycle struct {
+	Sequence     int        `json:"sequence"`
+	Label        string     `json:"label"`
+	Role         string     `json:"role"`
+	Commit       string     `json:"commit"`
+	Database     string     `json:"database"`
+	Port         int        `json:"port"`
+	HealthCommit string     `json:"health_commit"`
+	StartedAt    time.Time  `json:"started_at"`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty"`
+	Exit         string     `json:"exit,omitempty"`
+}
+
+// namedBuildRun is one test's builds, the processes it started of them, the answers it read
+// through them, and the directory it keeps them in, empty where EVIDENCE_DIR is unset.
 type namedBuildRun struct {
-	builds   []*namedBuild
-	answers  []namedAnswer
-	evidence string
+	builds     []*namedBuild
+	lifecycles []*namedLifecycle
+	answers    []namedAnswer
+	evidence   string
+}
+
+// namedProcess is one process of a build of the run: what the run calls it (label), the build it
+// runs and its lifecycle in the manifest.
+type namedProcess struct {
+	run       *namedBuildRun
+	build     *namedBuild
+	label     string
+	process   *dispatchProcess
+	lifecycle *namedLifecycle
 }
 
 // prepareNamedBuilds readies the head and the baseline for t, and each build of also
-// (rollbackBuild): it reads every input first and fails the run naming each one that is missing,
-// then holds each commit to the checkout, builds the head between two reads of the checkout's files
-// against HEAD_SHA's tree, and records each binary's digest and each commit's archive's. It starts
-// no process: the test chooses the database and the order (namedBuildRun.start).
+// (rollbackBuild), as prepareBuilds does.
 func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Helper()
-	roles := append([]buildRole{headBuild, baselineBuild}, also...)
+	return prepareBuilds(t, append([]buildRole{headBuild, baselineBuild}, also...)...)
+}
+
+// prepareBuilds readies each of roles for t, the head first: it reads every input first and fails
+// the run naming each one that is missing, then holds each commit to the checkout, builds the head
+// between two reads of the checkout's files against HEAD_SHA's tree, and records each binary's
+// digest and each commit's archive's. Two roles name one commit only where the later one's
+// sameBuildAs names the earlier, which the run is given a binary for: the later then runs that
+// binary. It starts no process: the test chooses the database and the order
+// (namedBuildRun.startProcess).
+func prepareBuilds(t *testing.T, roles ...buildRole) *namedBuildRun {
+	t.Helper()
+	if len(roles) == 0 || roles[0] != headBuild {
+		t.Fatalf("prepareBuilds builds the head from this checkout first: name headBuild as its first role")
+	}
 	var missing []string
 	commits := make(map[string]string, len(roles))
 	binaries := make(map[string]string, len(roles))
+	sharedWith := make(map[string]string, len(roles))
 	for index, role := range roles {
 		commit := strings.TrimSpace(os.Getenv(role.variable))
 		switch {
@@ -160,13 +214,22 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 				role.variable, commit, role.name))
 		}
 		for _, other := range roles[:index] {
-			if commit != "" && commits[other.name] == commit {
-				missing = append(missing, fmt.Sprintf("%s and %s both name %s: each build of the run is of a commit of its own, and a build compared with itself compares nothing",
-					other.variable, role.variable, commit))
+			if commit == "" || commits[other.name] != commit {
+				continue
 			}
+			if role.sameBuildAs == other.name && other.release != "" {
+				sharedWith[role.name] = other.name
+				continue
+			}
+			missing = append(missing, fmt.Sprintf("%s and %s both name %s: each build of the run is of a commit of its own, and a build compared with itself compares nothing",
+				other.variable, role.variable, commit))
 		}
 		commits[role.name] = commit
-		if role.release != "" {
+		switch partner := sharedWith[role.name]; {
+		case role.release == "":
+		case partner != "":
+			binaries[role.name] = binaries[partner]
+		default:
 			binary, err := releaseBinary(role.what, role.release, role.variable)
 			if err != nil {
 				missing = append(missing, err.Error())
@@ -207,7 +270,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
 	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
 	for _, role := range roles {
-		build := &namedBuild{Role: role.name, Commit: commits[role.name], Binary: binaries[role.name], role: role}
+		build := &namedBuild{Role: role.name, Commit: commits[role.name], SameBuildAs: sharedWith[role.name], Binary: binaries[role.name], role: role}
 		// A binary or a source archive that cannot be read is an input the run lacks, as a missing
 		// one is: nothing of the builds under test has run yet.
 		var err error
@@ -219,6 +282,10 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 		}
 		t.Logf("the %s build is %s, of %s=%s: binary sha256 %s, public source archive sha256 %s",
 			role.name, build.Binary, role.variable, build.Commit, build.BinarySHA256, build.PublicSourceArchiveSHA256)
+		if build.SameBuildAs != "" {
+			t.Logf("the %s build runs the %s build's binary: the two roles name one commit, built once, and each starts processes of its own",
+				role.name, build.SameBuildAs)
+		}
 		run.builds = append(run.builds, build)
 	}
 	if rollback := os.Getenv(rollbackVariable); rollback != "" && !slices.Contains(roles, rollbackBuild) {
@@ -264,7 +331,7 @@ func evidenceDirectory(t *testing.T) string {
 	return dir
 }
 
-// build is the run's build of role, which prepareNamedBuilds readied.
+// build is the run's build of role, which prepareBuilds readied.
 func (run *namedBuildRun) build(t *testing.T, role buildRole) *namedBuild {
 	t.Helper()
 	for _, build := range run.builds {
@@ -272,17 +339,28 @@ func (run *namedBuildRun) build(t *testing.T, role buildRole) *namedBuild {
 			return build
 		}
 	}
-	t.Fatalf("the run readied no %s build: name it to prepareNamedBuilds", role.name)
+	t.Fatalf("the run readied no %s build: name it to prepareBuilds", role.name)
 	return nil
 }
 
-// start starts a process of role's build over databaseURL under options, which names no binary of
-// its own, and waits for it to serve. Every build carries one DISPATCH_SIGNING_KEY,
-// previousBuildSigningKey, unless options names another: a process whose key a live peer does not
-// share refuses to start (processes.Register). It then reads the process's /healthz through get,
-// records the commit it serves, and fails the run as one that could not run unless that is the
-// build's commit: a binary that serves another commit, or none, is not the build the run names.
+// start starts a process of role's build over databaseURL under options (startProcess), labelled
+// with the role's name, and makes it the process get reads role's build through.
 func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string, options dispatchOptions) *dispatchProcess {
+	t.Helper()
+	served := run.startProcess(t, role, role.name, databaseURL, options)
+	served.build.serving = served
+	return served.process
+}
+
+// startProcess starts a process of role's build over databaseURL under options, which names no
+// binary of its own, and waits for it to serve; label names what the process serves, in the
+// manifest and in every failure. Every build carries one DISPATCH_SIGNING_KEY,
+// previousBuildSigningKey, unless options names another: a process whose key a live peer does not
+// share refuses to start (processes.Register). It then reads the process's /healthz, records the
+// commit it serves, and fails the run as one that could not run unless that is the build's commit:
+// a binary that serves another commit, or none, is not the build the run names. Each start is a
+// lifecycle of the manifest of its own, which stop ends.
+func (run *namedBuildRun) startProcess(t *testing.T, role buildRole, label, databaseURL string, options dispatchOptions) *namedProcess {
 	t.Helper()
 	build := run.build(t, role)
 	if options.Binary != "" {
@@ -292,55 +370,118 @@ func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string
 	if options.SigningKey == "" {
 		options.SigningKey = previousBuildSigningKey
 	}
-	build.process = startDispatchProcessWith(t, databaseURL, options)
-	build.process.waitHealthy(t)
-	health := run.get(t, role, "/healthz")
-	var served struct {
+	process := startDispatchProcessWith(t, databaseURL, options)
+	process.waitHealthy(t)
+	lifecycle := &namedLifecycle{
+		Sequence: len(run.lifecycles) + 1, Label: label, Role: role.name, Commit: build.Commit,
+		Database: process.database, Port: process.port, StartedAt: time.Now().UTC(),
+	}
+	run.lifecycles = append(run.lifecycles, lifecycle)
+	served := &namedProcess{run: run, build: build, label: label, process: process, lifecycle: lifecycle}
+	health := served.get(t, "/healthz")
+	var reported struct {
 		Commit *string `json:"commit"`
 	}
 	if health.status != http.StatusOK {
 		t.Fatalf("the %s build's /healthz answers %s", role.name, health)
 	}
-	if err := json.Unmarshal(health.body, &served); err != nil {
+	if err := json.Unmarshal(health.body, &reported); err != nil {
 		t.Fatalf("decode the %s build's /healthz: %v: %s", role.name, err, health)
 	}
 	commit := ""
-	if served.Commit != nil {
-		commit = *served.Commit
+	if reported.Commit != nil {
+		commit = *reported.Commit
 	}
+	lifecycle.HealthCommit = commit
 	build.HealthCommit = &commit
 	if commit != build.Commit {
 		couldNotRun(t, fmt.Sprintf("the %s build %s serves the commit %q on /healthz, not %s=%s: build it from that commit, stamped with it",
 			role.name, build.Binary, commit, role.variable, build.Commit))
 	}
-	t.Logf("the %s build serves %s=%s, its /healthz commit, on port %d", role.name, role.variable, commit, build.process.port)
-	return build.process
+	t.Logf("the %s build serves %s=%s, its /healthz commit, on port %d, as %s", role.name, role.variable, commit, process.port, label)
+	return served
 }
 
-// get reads path from the process of role's build as the test's person (dispatchProcess.send)
-// and keeps the answer, in the run's manifest and, under EVIDENCE_DIR, whole in a file of its
-// own (rawAnswer). A comparison reads every answer through it, so the evidence holds each build's
-// answer as it came, the baseline's as much as the head's.
+// get reads path from the process start started of role's build as the test's person and keeps
+// the answer (namedProcess.get). A comparison reads every answer through the run, so the evidence
+// holds each build's answer as it came, the baseline's as much as the head's.
 func (run *namedBuildRun) get(t *testing.T, role buildRole, path string) httpAnswer {
 	t.Helper()
 	build := run.build(t, role)
-	if build.process == nil {
+	if build.serving == nil {
 		t.Fatalf("no process of the %s build serves: start one (namedBuildRun.start) before reading %s", role.name, path)
 	}
-	answer := build.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+	return build.serving.get(t, path)
+}
+
+// read sends body to path with method under header and answers what the process answered,
+// keeping nothing: a wait that reads until two answers agree keeps only the answers it ends on
+// (keep).
+func (p *namedProcess) read(t *testing.T, method, path, body string, header http.Header) httpAnswer {
+	t.Helper()
+	return p.process.send(t, method, path, body, header)
+}
+
+// get reads path as the test's person (dispatchProcess.send) and keeps the answer.
+func (p *namedProcess) get(t *testing.T, path string) httpAnswer {
+	t.Helper()
+	return p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+}
+
+// send sends body to path with method under header and keeps the answer.
+func (p *namedProcess) send(t *testing.T, method, path, body string, header http.Header) httpAnswer {
+	t.Helper()
+	answer := p.read(t, method, path, body, header)
+	p.keep(t, method, path, body, answer)
+	return answer
+}
+
+// keep records answer, which the process gave method on path with body, in the run's manifest
+// and, under EVIDENCE_DIR, whole in a file of its own (rawAnswer), beside a file holding body.
+func (p *namedProcess) keep(t *testing.T, method, path, body string, answer httpAnswer) {
+	t.Helper()
+	run := p.run
 	digest := sha256.Sum256(answer.body)
 	kept := namedAnswer{
-		Sequence: len(run.answers) + 1, Role: role.name, Commit: build.Commit, Method: http.MethodGet, Path: path,
+		Sequence: len(run.answers) + 1, Role: p.build.Role, Commit: p.build.Commit, Process: p.label, Method: method, Path: path,
 		Status: answer.status, ContentType: answer.header.Get("Content-Type"), BodySHA256: hex.EncodeToString(digest[:]),
 	}
+	if body != "" {
+		request := sha256.Sum256([]byte(body))
+		kept.RequestSHA256 = hex.EncodeToString(request[:])
+	}
 	if run.evidence != "" {
-		kept.File = filepath.Join("answers", fmt.Sprintf("%03d-%s.http", kept.Sequence, role.name))
+		name := fmt.Sprintf("%04d-%s", kept.Sequence, strings.ReplaceAll(p.label, "/", "-"))
+		kept.File = filepath.Join("answers", name+".http")
 		if err := os.WriteFile(filepath.Join(run.evidence, kept.File), rawAnswer(answer), 0o644); err != nil {
-			t.Fatalf("keep the %s build's answer to GET %s: %v", role.name, path, err)
+			t.Fatalf("keep the answer of %s to %s %s: %v", p.label, method, path, err)
+		}
+		if body != "" {
+			kept.RequestFile = filepath.Join("answers", name+".request")
+			if err := os.WriteFile(filepath.Join(run.evidence, kept.RequestFile), []byte(body), 0o644); err != nil {
+				t.Fatalf("keep the request of %s %s to %s: %v", method, path, p.label, err)
+			}
 		}
 	}
 	run.answers = append(run.answers, kept)
-	return answer
+}
+
+// stop stops the process as a deploy does, SIGTERM and its graceful shutdown, waits for it to
+// exit, and ends its lifecycle. A process that exits otherwise than cleanly fails the test: the
+// next lifecycle on its database starts from what it left.
+func (p *namedProcess) stop(t *testing.T) {
+	t.Helper()
+	p.process.Terminate(t)
+	p.process.WaitExit(t, "SIGTERM")
+	stopped := time.Now().UTC()
+	p.lifecycle.StoppedAt = &stopped
+	p.lifecycle.Exit = p.process.Cmd.ProcessState.String()
+	if p.build.serving == p {
+		p.build.serving = nil
+	}
+	if !p.process.Cmd.ProcessState.Success() {
+		t.Fatalf("the %s build's process serving %s exited %s after SIGTERM:\n%s", p.build.Role, p.label, p.lifecycle.Exit, p.process.Output.String())
+	}
 }
 
 // rawAnswer is answer as an HTTP/1.1 response: its status line, its headers and its body, byte for
@@ -354,10 +495,14 @@ func rawAnswer(answer httpAnswer) []byte {
 	return raw.Bytes()
 }
 
-// keep logs the run's builds and, under EVIDENCE_DIR, writes them with the answers read through
-// them to manifest.json. It runs as the test ends, whether it passed or not.
+// keep logs the run's builds and the processes it started of them and, under EVIDENCE_DIR, writes
+// them with the answers read through them to manifest.json. It runs as the test ends, whether it
+// passed or not.
 func (run *namedBuildRun) keep(t *testing.T) {
-	builds, err := json.MarshalIndent(run.builds, "", "  ")
+	builds, err := json.MarshalIndent(struct {
+		Builds     []*namedBuild     `json:"builds"`
+		Lifecycles []*namedLifecycle `json:"lifecycles"`
+	}{Builds: run.builds, Lifecycles: run.lifecycles}, "", "  ")
 	if err != nil {
 		t.Errorf("encode the named builds' manifest: %v", err)
 		return
@@ -367,10 +512,11 @@ func (run *namedBuildRun) keep(t *testing.T) {
 		return
 	}
 	manifest, err := json.MarshalIndent(struct {
-		Test    string        `json:"test"`
-		Builds  []*namedBuild `json:"builds"`
-		Answers []namedAnswer `json:"answers"`
-	}{Test: t.Name(), Builds: run.builds, Answers: run.answers}, "", "  ")
+		Test       string            `json:"test"`
+		Builds     []*namedBuild     `json:"builds"`
+		Lifecycles []*namedLifecycle `json:"lifecycles"`
+		Answers    []namedAnswer     `json:"answers"`
+	}{Test: t.Name(), Builds: run.builds, Lifecycles: run.lifecycles, Answers: run.answers}, "", "  ")
 	if err == nil {
 		err = os.WriteFile(filepath.Join(run.evidence, "manifest.json"), append(manifest, '\n'), 0o644)
 	}
@@ -378,7 +524,7 @@ func (run *namedBuildRun) keep(t *testing.T) {
 		t.Errorf("keep the named builds' manifest under %s: %v", run.evidence, err)
 		return
 	}
-	t.Logf("kept the manifest and %d answer(s) under %s", len(run.answers), run.evidence)
+	t.Logf("kept the manifest, %d process lifecycle(s) and %d answer(s) under %s", len(run.lifecycles), len(run.answers), run.evidence)
 }
 
 // fileSHA256 is the hex SHA-256 of the file at path.

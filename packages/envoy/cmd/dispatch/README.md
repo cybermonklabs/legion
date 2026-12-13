@@ -8064,6 +8064,17 @@ Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this ch
 One `basebuild` test runs in CI: the `dispatch-two-builds` job runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the build of commit `62110c253b58ea2c852b60b85a7cd371f4951eac`, which it builds with `build-dispatch-build.sh` and links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it.
 No other `basebuild` test runs in CI.
 
+### The graph transaction rollout comparison
+
+`TestGraphTransactionWritesAnswerAsTheIncorporatedMainBuildAcrossRollback` (`graph_transaction_rollout_test.go`) is a native, per-change Go test under `basebuild`.
+It compares the graph transaction protocol's surfaces, the store's transaction wrapper and commit path, the savepoint boundary, the document ledger's enabling of the protocol and the graph plans its writers declare, between this head and the incorporated main build, the commit of main the head was built on.
+It is a supporting comparison of those surfaces; no pass of it is a pass of the clients' whole no-change check.
+One chain corpus moves through four process lifecycles: the incorporated main build, the head, the incorporated main build again as a rollback serving the schema and rows the head left, and the head again.
+A reference corpus, served by the incorporated main build in every phase, gets the same requests in the same order, and each answer of the chain is held to the reference's.
+The run names three commits: `HEAD_SHA`, `INCORPORATED_MAIN_SHA` for the baseline and the reference, and `INCORPORATED_MAIN_ROLLBACK_SHA` for the rollback, a role of its own whose commit may be the baseline's, in which case it runs the baseline's binary.
+Its server must preload `pg_stat_statements`, from which each cost reading takes its database time, and `EVIDENCE_DIR` must be set.
+The file's header has the build and run commands, the cases of each surface and the controls; `rollout_harness_test.go` is the harness another group of cases composes into the same chain.
+
 ### Standalone version readers
 
 `TestStandaloneVersionReadersRefuseStoredFiles` is a native, per-change Go test under `basebuild`.
