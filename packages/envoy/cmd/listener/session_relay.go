@@ -935,12 +935,15 @@ func (m *sessionRelays) holdsBinding() bool { return m != nil && m.owned.Load() 
 // it stops every relay. The consumer sweep hears of each gain and loss (sweep), so that its next
 // pass after a gain waits for the list the loop makes for it.
 //
-// The change and its notice to the loop are made together under eventsMu, so the loop never reads
-// one without the other. A change from owned to not owned also sets the loss latch
-// (ownershipLost), which a later true leaves set and a repeated false sets no second time: the loop
-// drains it with stopAll before it reads ownership again or starts a gain's relays, so a loss and
-// a gain that reach the loop together still end every relay of the binding that was lost.
-// Neither transition changes the marks' epoch: each actual holder read does (bindEpoch).
+// The change, the sweep's notice and the notice to the loop are made together under eventsMu: the
+// loop never reads the change without its notice, and the sweep hears of a gain before the loop
+// can list for it, so a list the loop hands the sweep is never followed by that gain's notice,
+// which would leave the sweep owed a list that already came. A change from owned to not owned also
+// sets the loss latch (ownershipLost), which a later true leaves set and a repeated false sets no
+// second time: the loop drains it with stopAll before it reads ownership again or starts a gain's
+// relays, so a loss and a gain that reach the loop together still end every relay of the binding
+// that was lost. Neither transition changes the marks' epoch: each actual holder read does
+// (bindEpoch).
 func (m *sessionRelays) setOwned(owned bool) {
 	if m == nil {
 		return
@@ -950,6 +953,11 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.eventsMu.Unlock()
 		return
 	}
+	if owned {
+		m.sweep.bindingGained()
+	} else {
+		m.sweep.bindingLost()
+	}
 	m.ownershipChanged = true
 	if !owned {
 		m.ownershipLost = true
@@ -957,11 +965,6 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.ownedBind = m.bindings.evidence()
 	}
 	m.eventsMu.Unlock()
-	if owned {
-		m.sweep.bindingGained()
-	} else {
-		m.sweep.bindingLost()
-	}
 	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
 	m.signal()
 }
@@ -1536,17 +1539,20 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// lands on the server, so there is nothing for a fence to hold. A restart the row moved
 		// under is the one below.
 		start, kept, err := m.delivery.consumers.KeepListed(callCtx, sessionID, filter, listed)
-		// Recorded before the unlock (relayRun.restartedAt).
+		// Recorded before the unlock (relayRun.restartedAt); its records are written after it
+		// (takeStart).
+		var written relayStartWrites
 		if err == nil && kept {
 			m.consumerCounts().started(sessionID, start)
-			m.relayStarted(run, start)
-			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
-				return bus.SessionConsumerStart{}, nil, relayEnded
-			}
+			written = m.takeStart(run, start)
 			run.restartedAt.Store(run.listedAt)
 		}
 		unlock()
 		if err == nil && kept {
+			written.write()
+			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
+				return bus.SessionConsumerStart{}, nil, relayEnded
+			}
 			var pull *bus.SessionPull
 			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
 				m.recordLastFloor(callCtx, sessionID, start)
@@ -1617,17 +1623,20 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		m.settleFilter(callCtx, sessionID, revision)
 	}
-	// The mark is recorded before the unlock, as after the keep above.
+	// The mark is recorded before the unlock, and the start's records written after it, as after
+	// the keep above.
+	var written relayStartWrites
 	if err == nil {
 		m.consumerCounts().started(sessionID, start)
-		m.relayStarted(run, start)
-		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
-			return bus.SessionConsumerStart{}, nil, relayEnded
-		}
+		written = m.takeStart(run, start)
 		run.restartedAt.Store(at)
 	}
 	unlock()
 	if err == nil {
+		written.write()
+		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
+			return bus.SessionConsumerStart{}, nil, relayEnded
+		}
 		var pull *bus.SessionPull
 		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
 			m.recordLastFloor(callCtx, sessionID, start)

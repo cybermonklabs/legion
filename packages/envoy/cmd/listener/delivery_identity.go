@@ -242,18 +242,22 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, caus
 // gain started the relay, and the consumer as the start read it before it kept or recreated it,
 // and counts the move it judged.
 //
-// Once framesMu is let go, the relay's first start writes its relay_start record, which it
-// captured with the judgment, and a start that recreated the consumer its consumer_recreated
-// record. A start a gain made reaches relay-start-after-judgment-before-record between the two
-// (startRecordHold), on the relays' own context, never the run's, so a record a test holds there
-// is written whole after a later bind, and after its run was cancelled, with the bind and the
-// judgment it committed.
+// It then writes the records the start captured (relayStartWrites.write).
 func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) {
+	m.takeStart(run, start).write()
+}
+
+// takeStart is relayStarted's take of start into run's relay record, under framesMu, and answers
+// the records it captured, unwritten. A restart takes the start under the session's lock, before
+// it records its mark, and writes the records only once it has released that lock, so a record
+// held at relay-start-after-judgment-before-record holds no lock of the session's, and a later
+// gain's start of the same session goes on and writes its own record first.
+func (m *sessionRelays) takeStart(run *relayRun, start bus.SessionConsumerStart) relayStartWrites {
 	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
 	record := run.relay
 	if record == nil || record.ended {
-		m.framesMu.Unlock()
-		return
+		return relayStartWrites{}
 	}
 	first := !record.started
 	if record.positions == nil {
@@ -280,17 +284,44 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		}
 		done.dropThrough(start.AckFloor)
 	}
-	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
-	boundary := position.boundary
-	m.framesMu.Unlock()
-	if first {
-		if record.gain != nil {
-			m.startRecordHold(captured)
-		}
-		m.log.relayStart(captured)
+	return relayStartWrites{
+		relays:    m,
+		captured:  relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move},
+		first:     first,
+		gain:      record.gain != nil,
+		recreated: start.Created,
+		boundary:  position.boundary,
 	}
-	if start.Created {
-		m.log.consumerRecreated(captured.sessionID, captured.relayID, captured.runID, start.LastSeq, boundary)
+}
+
+// relayStartWrites are the records a relay start captured with its judgment (takeStart): the
+// relay's first start's relay_start record, and a start that recreated the consumer its
+// consumer_recreated record. The zero value writes nothing.
+type relayStartWrites struct {
+	relays    *sessionRelays
+	captured  relayStartRecord
+	first     bool
+	gain      bool
+	recreated bool
+	boundary  uint64
+}
+
+// write writes them, with no mutex held. A start a gain made reaches
+// relay-start-after-judgment-before-record before its relay_start record (startRecordHold), on the
+// relays' own context, never the run's, so a record a test holds there is written whole after a
+// later bind, and after its run was cancelled, with the bind and the judgment it committed.
+func (w relayStartWrites) write() {
+	if w.relays == nil {
+		return
+	}
+	if w.first {
+		if w.gain {
+			w.relays.startRecordHold(w.captured)
+		}
+		w.relays.log.relayStart(w.captured)
+	}
+	if w.recreated {
+		w.relays.log.consumerRecreated(w.captured.sessionID, w.captured.relayID, w.captured.runID, w.captured.lastSeq, w.boundary)
 	}
 }
 
