@@ -211,6 +211,19 @@
     "titles": ["newline refuses only outside capture: V-child-moves"]
   },
   {
+    "label": "control-reader-quote-html",
+    "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Shift\\+Tab writes a quote-cut tab before HTML as spaces: pre$",
+    "dist": "dist-reader-boundaries",
+    "expect": 1
+  },
+  {
+    "label": "control-reader-whole-quote-html",
+    "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab writes a whole quote tab before HTML as the quote's space$",
+    "dist": "dist-reader-boundaries",
+    "expect": 0,
+    "titles": ["container boundary move: Tab writes a whole quote tab before HTML as the quote's space"]
+  },
+  {
     "label": "control-empty-marker-shift-html",
     "entry": "e2e/container-boundaries.e2e.ts::empty marker padding keeps typed HTML: Shift\\+Tab$",
     "dist": "dist-new-item-marker",

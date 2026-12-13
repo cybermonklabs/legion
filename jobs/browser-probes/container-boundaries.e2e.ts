@@ -18,6 +18,12 @@ const cases = [
   { label: "Tab expands an empty quote tab", key: "Tab", before: "- old\n- move\n  >\t", at: 12, item: 1, delta: 1, last: "    > ", placed: 14 },
   { label: "Tab keeps a whole tab inside a quoted fence", key: "Tab", before: "- Parent\n- Item\n  > ```\n  > before\n  > \t\n  > after\n  > ```", words: "Item", delta: 1, block: "before\n\t\nafter", placed: 17 },
   { label: "Tab keeps a whole tab inside quoted HTML", key: "Tab", before: "- Parent\n- Item\n  > <pre>\n  > before\n  > \t\n  > after\n  > </pre>", words: "Item", delta: 1, block: "<pre>\nbefore\n\t\nafter\n</pre>", placed: 17 },
+  { label: "Shift+Tab writes a quote-cut tab before HTML as spaces: pre", key: "Shift+Tab", before: "- z\n  - a\n    >\t<pre>\n    >\tx\n    >\t</pre>", words: "a", delta: -1, block: "  <pre>\n  x\n  </pre>", after: "- z\n- a\n  >   <pre>\n  >   x\n  >   </pre>" },
+  { label: "Shift+Tab writes a quote-cut tab before HTML as spaces: div", key: "Shift+Tab", before: "- z\n  - a\n    >\t<div>\n    >\tx\n    >\t</div>", words: "a", delta: -1, block: "  <div>\n  x\n  </div>", after: "- z\n- a\n  >   <div>\n  >   x\n  >   </div>" },
+  { label: "Shift+Tab writes a quote-cut tab before HTML as spaces: after a blank line", key: "Shift+Tab", before: "- z\n  - a\n\n    >\t<pre>\n    >\tx\n    >\t</pre>", words: "a", delta: -1, block: "  <pre>\n  x\n  </pre>", after: "- z\n- a\n\n  >   <pre>\n  >   x\n  >   </pre>" },
+  { label: "Shift+Tab writes a quote-cut tab before HTML as spaces: after quoted words", key: "Shift+Tab", before: "- z\n  - a\n    >\tb\n    >\n    >\t<pre>\n    >\tx\n    >\t</pre>", words: "a", delta: -1, block: "  <pre>\n  x\n  </pre>", after: "- z\n- a\n  >   b\n  >\n  >   <pre>\n  >   x\n  >   </pre>" },
+  { label: "Shift+Tab writes a quote-cut tab before HTML as spaces: after an empty quote line", key: "Shift+Tab", before: "- z\n  - a\n\n    >\t\n    >\t<pre>\n    >\tx\n    >\t</pre>", words: "a", delta: -1, block: "  <pre>\n  x\n  </pre>", after: "- z\n- a\n\n  >   \n  >   <pre>\n  >   x\n  >   </pre>" },
+  { label: "Tab writes a whole quote tab before HTML as the quote's space", key: "Tab", before: "- z\n- a\n  >\t<pre>\n  >\tx\n  >\t</pre>", words: "a", delta: 1, block: "<pre>\nx\n</pre>", after: "- z\n  - a\n    > <pre>\n    > x\n    > </pre>" },
 ] as const;
 
 for (const scenario of cases) {
@@ -43,6 +49,7 @@ for (const scenario of cases) {
     expect(gfmItems(after)).toEqual(expected);
     expect(after.slice(0, firstMoved)).toBe(scenario.before.slice(0, firstMoved));
     if ("literal" in scenario) expect(after).toContain(scenario.literal);
+    if ("after" in scenario) expect(after).toBe(scenario.after);
     if ("last" in scenario) expect(after.split("\n").at(-1)).toBe(scenario.last);
     if ("block" in scenario) {
       expect(blockValues(scenario.before)).toEqual([scenario.block]);
