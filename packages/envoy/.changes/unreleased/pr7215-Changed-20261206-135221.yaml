@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  In 16 CI workflow files, 25 Postgres services add `--tmpfs /var/lib/postgresql` to their Docker options.
-  This memory-backed tmpfs holds each image's data directory.
-  Only CI's own throwaway databases are on it, and Docker frees its memory when the service's container stops.
-  The change sets no server setting and changes no test helper.
-time: 2026-12-06T13:52:21Z
-custom:
-  Issue: pr7215

@@ -57,37 +57,18 @@ func testDSN(t *testing.T) string {
 	return bounded
 }
 
-// emptyStore opens a store on a database of its own (emptyOrigin), so "an empty database" in a
-// test means one, and tests never see each other's rows. The store and its initial non-system
-// catalog fingerprint stay in emptyStores until migrateThrough's first call, which replaces the
-// database only if the test changed nothing.
+// Each test needs a database of its own so it never sees another test's rows.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
-	dsn, empty := newEmptyDatabase(t)
-	store, err := Open(context.Background(), dsn)
+	store, err := Open(context.Background(), emptyDatabase(t))
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
 	t.Cleanup(store.Close)
-	if err := store.pool.QueryRow(context.Background(), nonSystemCatalog).Scan(&empty.catalog); err != nil {
-		t.Fatalf("read the initial non-system catalog of %s: %v", empty.name, err)
-	}
-	emptyStores.Store(store, empty)
-	t.Cleanup(func() { emptyStores.Delete(store) })
 	return store
 }
 
-// emptyDatabase is the URL of a database of its own, with no schema, dropped when t ends.
 func emptyDatabase(t *testing.T) string {
-	t.Helper()
-	dsn, _ := newEmptyDatabase(t)
-	return dsn
-}
-
-// newEmptyDatabase makes emptyDatabase's database and answers its URL and what emptyStore keeps of
-// it. The create and the turn of JIT off are timed as one create span of t's (testdbcost), and the
-// drop in the cleanup as testdb.Drop times it.
-func newEmptyDatabase(t *testing.T) (string, emptyOrigin) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -110,7 +91,6 @@ func newEmptyDatabase(t *testing.T) (string, emptyOrigin) {
 
 	name := "legion_store_test_" + randomSuffix(t)
 	span.Set(testdbcost.DB(name))
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
 	if err := span.Statement(func() error {
 		_, err := admin.Exec(ctx, "create database "+name+" strategy "+strategy)
 		return err
@@ -133,7 +113,7 @@ func newEmptyDatabase(t *testing.T) (string, emptyOrigin) {
 
 	testURL := *base
 	testURL.Path = "/" + name
-	return testURL.String(), emptyOrigin{name: name, base: *base, admin: admin}
+	return testURL.String()
 }
 
 // migratedStore is an empty database with the schema applied.
@@ -826,17 +806,7 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough brings store's database to every embedded migration up to and including version,
-// as an older daemon's database stands. The call is timed as one migrate span of t's (testdbcost)
-// on the store's database.
-//
-// At its first call on a store emptyStore made, while the database holds no relation
-// (cloneSource), it applies no migration: it replaces the database with a file copy of a template
-// migrated through version, under the same name (cloneInto), and the store's pool reconnects to
-// it. The copy's drop and create are spans of their own inside the migrate span, so the migrate
-// span counts only the migrations applied, none here. The template is built before the span
-// starts, once per version in the test binary, with spans of its own (migratedTemplate). Every
-// other call applies the migrations up to version one by one, each a store run of its own.
+// Migration tests need the schema as an older daemon left it.
 func migrateThrough(t *testing.T, store *Store, version int) {
 	t.Helper()
 	ctx := context.Background()
@@ -844,18 +814,9 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	template, empty := cloneSource(t, store, all, version)
 	span := testdbcost.Start(t, "migrate", "daemon.store.migrateThrough")
 	if span != nil {
 		span.Set(testdbcost.DB(store.pool.Config().ConnConfig.Database))
-	}
-	if template != "" {
-		err := cloneInto(t, store, empty, template)
-		span.End(err)
-		if err != nil {
-			t.Fatalf("replace %s with a clone of the template migrated through %d: %v", empty.name, version, err)
-		}
-		return
 	}
 	for _, migration := range all {
 		if migration.Version > version {
