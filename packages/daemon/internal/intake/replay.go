@@ -31,16 +31,14 @@ const replayBatch = 100
 // wrote.
 const discardReasonRunes = storetext.FarSideErrorRunes
 
-// Records is what the replay and the discard of give-ups read of the intake (Consumers.Records):
-// the pool the records and every fact are kept in, the consumers' spec, the repositories GitHub
-// intake hears now, and the decoder's index of the pull requests the issues link (linkIndex), which
-// a replay decodes a GitHub event against as a delivery is decoded. Records built by hand hold no
-// index, and a replay through them decodes as one of a project whose issues link no pull request.
+// Replays share the live decoder's current repository, linked-PR and rank inputs,
+// so a stored message is judged against what the daemon hears now.
 type Records struct {
 	Pool         store.TxPool
 	Spec         ConsumerSpec
 	Repositories func() []ghrepo.Repository
 	links        *linkIndex
+	RankProjects func() []string
 }
 
 // GiveUps replays and discards a project's give-ups, the messages the intake gave up and keeps
@@ -54,12 +52,14 @@ type GiveUps struct {
 	spec         ConsumerSpec
 	repositories func() []ghrepo.Repository
 	links        *linkIndex
+	rankProjects func() []string
 	handlers     []Handler
 	dropped      *droppedSettlements
 }
 
 // NewGiveUps is the replay and the discard of the give-ups of records' project, a replay applying
-// each fact with handlers. It refuses records that name no pool or no Repositories.
+// each fact with handlers. It refuses records that name no pool, no Repositories or no
+// RankProjects.
 func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if records.Pool == nil {
 		return nil, errors.New("a replay of give-ups needs the Postgres pool they and every fact are kept in")
@@ -67,12 +67,15 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 	if records.Repositories == nil {
 		return nil, errors.New("a replay of give-ups needs the repositories GitHub intake hears, which it decodes a GitHub event against")
 	}
+	if records.RankProjects == nil {
+		return nil, errors.New("a replay of give-ups needs the rank projects whose updates the intake applies, which it decodes a project update against")
+	}
 	spec, err := normalizedSpec(records.Spec)
 	if err != nil {
 		return nil, err
 	}
-	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links, handlers: handlers,
-		dropped: newDroppedSettlements()}, nil
+	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, links: records.links,
+		rankProjects: records.RankProjects, handlers: handlers, dropped: newDroppedSettlements()}, nil
 }
 
 // RequestError is a replay or a discard refused for what it asks, before any statement: a
@@ -151,21 +154,11 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	return answer, nil
 }
 
-// replayOne replays given, which this replay claimed, within HandlerLimit, and answers how it
-// ended. The message is decoded against the repositories GitHub intake hears now and the pull
-// requests the issues link now, then handled as a live delivery is (handleMessage), with no
-// message and no stream position: a Dispatch fact's read-back of the event Dispatch stores
-// (readDispatchFact), the read of whether a review's or a settlement's pull request is recorded,
-// the preparations, each with the view of Dispatch it reads now, and the review's reads all run as
-// they do live, so a late fact is judged against the present. An applied fact and a duplicate
-// close the record inside the fact's own transaction (withReplayClose: ApplyFact's, or
-// recordDuplicate's for a Dispatch fact recorded already, which is not read back); a message the
-// handling acknowledges with no transaction, one that decodes to no fact, and a Dispatch fact whose
-// event Dispatch does not store close it in a statement of its own (noFact). A failure, a
-// read-back that failed among them, keeps its error (failed).
+// A replay uses the live handling and closes an applied or duplicate record inside
+// the fact's transaction. It publishes nothing and must not advance a consumer.
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, g.rankProjects(), given.Payload, g.spec.RankWatch)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}

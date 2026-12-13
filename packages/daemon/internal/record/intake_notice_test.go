@@ -33,7 +33,7 @@ func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	}
 }
 
-// intakeConsumers are a project's three durable consumers, named as intake names them.
+// intakeConsumers are the public issue, GitHub and wake consumers this notice fixture uses.
 func intakeConsumers(project string) []string {
 	return []string{"legion-go-" + project + "-dispatch", "legion-go-" + project + "-github", "legion-go-" + project + "-wake"}
 }

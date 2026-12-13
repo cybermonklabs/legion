@@ -304,7 +304,7 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 		etags: githubrest.NewETags(etagBytes),
 	}
 	w.defaultBranches = newDefaultBranches(w.tokens, repos, github.url, time.Hour, rig.clock.Now)
-	w.setRepositories = func(_ context.Context, heard []ghrepo.Repository) error {
+	w.setRepositories = func(heard []ghrepo.Repository) error {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
 		rig.heard = append(rig.heard, slices.Clone(heard))

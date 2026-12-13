@@ -1,14 +1,5 @@
 package main
 
-// moved_alone_test.go checks a listener of this release deployed alone beside a hub, Dispatch
-// and broker that still run main.
-// The listener is this build's binary, started as main.go starts it, on a hub whose listener user
-// holds main's listener grant, natsgrant.Listener, which this change does not alter (it is the
-// clustered hub's session listener's grant, core.ListenerPermissions), admitted either way main's
-// hubs admit it: by the nkey seed the hub's own configuration stores, or by the service token the
-// hub's auth service admits. The grant names no envoy_private_projects and no private role lane,
-// and the stream stands as main's generation configured it.
-
 import (
 	"context"
 	"encoding/base64"
@@ -31,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -84,12 +76,8 @@ func mainsStream() natsgo.StreamConfig {
 	}
 }
 
-// The words of the listener's lines that report a request its grant refuses: the private role
-// lane's subscribe (bus.ConnectRoleLane), the bucket (the view's settle) and, where the hub refuses
-// it, the stream update that adds this release's private forms (the bus client's start and keeper).
 const (
 	movedAloneRoleLaneRefused = "may not subscribe to the private role lanes"
-	movedAloneBucketRefused   = "the hub refuses the bucket"
 	movedAloneUpdateRefused   = "refused the update that adds this release's private forms"
 )
 
@@ -113,44 +101,8 @@ const movedAloneOverlapRefusal = "subjects overlap with an existing stream"
 // ENVOY_NOTIFICATIONS that adds the private forms as overlapping it.
 var movedAloneOverlap = natsgo.StreamConfig{Name: "MOVED_ALONE_PRIVATE", Subjects: []string{"private.>"}, Storage: natsgo.MemoryStorage}
 
-// A listener of this release moved alone, with every other program as main runs it and no project
-// private, delivers as main does, admitted either way main's hubs admit a listener:
-//
-//   - mains_grant_and_stream_by_seed: the hub's own configuration stores the listener's nkey seed,
-//     as today's static-user hubs do, and holds its user to natsgrant.Listener, main's grant, and
-//     ENVOY_NOTIFICATIONS stands as main's generation 5 configured it. A hub that stores a client's
-//     seed holds no private project, so the
-//     listener asks it neither for envoy_private_projects nor for the private role lanes: the
-//     hub's log holds no refusal of either (movedAloneHub.privateRequestsRefused), and the listener
-//     says so in one INFO line (privateProjectsBySeedLine). The listener starts and /readyz answers
-//     200; its stream update only adds the private form of each of main's subjects and keeps every
-//     one of them; any line of the run that reports a refusal is a WARN, at most once over a run
-//     shorter than a minute; and a Dispatch event, a role message and its forward over the core
-//     role lane, a send, a publish and the two wakes, each published as main publishes it, reach
-//     each session that follows it on main's subject with main's Envoy-Subject, and nothing names
-//     private. anywhere.
-//   - mains_grant_and_stream_by_service_token: the same, but the listener presents a service's
-//     token, which the hub's auth service (natscallout) admits with natsgrant.Listener, as main's
-//     auth service answers a listener's entry. The listener asks for the bucket and subscribes the
-//     private role lanes, the hub refuses both (its log holds each refusal), and the listener logs
-//     each refusal at WARN, at most once over the run, and delivers as above, holding nothing. Its
-//     self-health probe asks for the private role lanes again within the minute, the hub refuses
-//     that ask too, and the listener logs no second line of it.
-//   - stream_update_refused: by seed, as the first row, but the hub refuses the listener's stream
-//     update itself: a stream of its own holds every private name (movedAloneOverlap), so the
-//     server refuses the update that adds the private forms as overlapping it. Under main's grant,
-//     which holds the stream's update, a refusal can only be the server's answer, and the start
-//     reads that answer whatever the server's reason. The listener still starts, serves and
-//     delivers as above; the stream keeps main's configuration whole; the refusal is logged at WARN
-//     once over the run; and a client of the listener's own stream options, whose keeper's clock
-//     the row moves, asks again each period but logs the refusal again only once a minute has
-//     passed since its last line.
-//
-// The negative controls: a listener that asks a seed's hub for the bucket or the private role
-// lanes, a role lane whose start fails on the private subscribe's refusal, a view that holds a
-// frame or answers 503 while the bucket is refused, a start that fails on the refused update, a
-// stream update that removes or changes a subject main deployed, and a changed public subject or
-// Envoy-Subject each fail a row.
+// Only the seed-only hub proves the absence of private projects without a snapshot.
+// A token grant that cannot read the bucket must not inherit that compatibility rule.
 func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -161,6 +113,7 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 	}{
 		{name: "mains_grant_and_stream_by_seed", admission: movedAloneBySeed},
 		{name: "mains_grant_and_stream_by_service_token", admission: movedAloneByServiceToken},
+		{name: "this_releases_auth_service_by_service_token", admission: movedAloneByThisReleaseServiceToken},
 		{name: "stream_update_refused", admission: movedAloneBySeed, refusesUpdate: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -184,9 +137,17 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read main's stream: %v", err)
 			}
+			if err := bustest.Provision(admin, 1); err != nil {
+				t.Fatalf("provision the copied buckets as the hub's own user: %v", err)
+			}
+			if row.admission == movedAloneByThisReleaseServiceToken {
+				if err := listenerSnapshotReconcile(t.Context(), admin, listenerSnapshotDatabase(t, false)); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			began := time.Now()
-			listener := startListenerProcess(t, binary, hub.url, privateRigMachine, hub.env...)
+			listener := startListenerProcessAsIs(t, binary, hub.url, privateRigMachine, hub.env...)
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -205,12 +166,15 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 				}
 			}
 
-			movedAloneDeliveries(t, listener, js, hub, admin)
+			if row.admission == movedAloneByServiceToken {
+				requireMovedAloneUnknownProjects(t, listener, js, hub)
+			} else {
+				movedAloneDeliveries(t, listener, js, hub, admin)
+			}
 
-			// Every request of the run has reached the hub by now: the view's first answer opens
-			// /readyz, and the role lane forwarded a role message only after its subscribes.
 			bucket, lanes := hub.privateRequestsRefused()
 			var wants []string
+			wantMissingGrants := 0
 			switch row.admission {
 			case movedAloneBySeed:
 				if len(bucket) > 0 || len(lanes) > 0 {
@@ -221,7 +185,8 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 				if len(bucket) == 0 || len(lanes) == 0 {
 					t.Errorf("the hub refused the bucket %q and the private role lanes %q, want both asked for and refused under main's grant", bucket, lanes)
 				}
-				wants = append(wants, movedAloneRoleLaneRefused, movedAloneBucketRefused)
+				wantMissingGrants = 1
+				wants = append(wants, movedAloneRoleLaneRefused)
 				// The role lane asks for the private role lanes again at each self-health probe
 				// (checkRoleLane), the first one half a minute after the start, and the hub refuses
 				// that ask as it refused the first: the run then holds a refusal asked again
@@ -237,10 +202,21 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 					t.Fatalf("UNKNOWN: the hub refused the private role lanes again (%q) %s after the listener started, too near the minute the listener logs a refusal once in for the span its line is waited for, so the row tests nothing of that once", refusedAgain, took.Round(time.Second))
 				}
 				testwait.Span(t, movedAloneRefusalLineSpan, "the listener is another process, and a refusal its throttle holds back leaves nothing in its output or the hub's state that shows it read the refusal, so only a span lets its line for the refusal, were it written, reach the output before the count")
+			case movedAloneByThisReleaseServiceToken:
+				if len(bucket) > 0 || len(lanes) > 0 {
+					t.Errorf("the hub refused the bucket %q and the private role lanes %q under this release's grant, want neither refused", bucket, lanes)
+				}
+				for line := range strings.Lines(listener.Output.String()) {
+					if strings.Contains(line, movedAloneRoleLaneRefused) {
+						t.Errorf("the listener logged a private bucket or role-lane refusal under this release's grant: %s", line)
+					}
+				}
+				hub.requirePrivateRoleSubscription(t)
 			}
 			if row.refusesUpdate {
 				wants = append(wants, movedAloneUpdateRefused)
 			}
+			requireMovedAloneMissingGrants(t, listener, wantMissingGrants)
 			requireRefusalsWarnedOnceAMinute(t, listener, time.Since(began), wants...)
 
 			if row.refusesUpdate {
@@ -250,18 +226,79 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 	}
 }
 
-// movedAloneAdmission is how the hub admits the listener's NATS user, which holds main's listener
-// grant, natsgrant.Listener, either way.
+func requireMovedAloneUnknownProjects(t *testing.T, listener *listenerProcess, js natsgo.JetStreamContext, hub *movedAloneHub) {
+	t.Helper()
+	s := newTextSession("ses_moved_unknown", "PUB", "moved-unknown")
+	startSessionStandInOn(t, hub.admin(t), s.id, answerDone)
+	postListener(t, listener.port, "/v1/interests/subscribe", s.registration(t))
+	stream := &privateRig{adminJS: js}
+	before := stream.lastSeq(t)
+	for _, request := range []struct {
+		path   string
+		fields map[string]any
+	}{
+		{"/v1/messages/send", sendFields(s.id, s.id, "unknown project", "PUB")},
+		{"/v1/roles/set", map[string]any{"session_id": s.id, "role": s.role()}},
+		{"/v1/messages/publish", publishFields(s.id, "notifications.legion.pub.PUB-1", "unknown project")},
+	} {
+		answer := movedAlonePost(t, listener, request.path, request.fields)
+		requireStatus(t, answer, http.StatusServiceUnavailable, request.path+" without a readable snapshot")
+		if answerCode(answer) != privateProjectsUnconfirmedCode {
+			t.Errorf("%s answered %s, want private_projects_unconfirmed", request.path, answer.Body.String())
+		}
+	}
+	if stored := stream.storedSince(t, before); len(stored) != 0 {
+		t.Fatalf("requests for an unknown project stored %d messages", len(stored))
+	}
+}
+
+func movedAloneMissingGrant(line string) bool {
+	var record struct {
+		Bucket     string `json:"bucket"`
+		Credential string `json:"credential_kind"`
+	}
+	return json.Unmarshal([]byte(line), &record) == nil && record.Bucket == privatebucket.Bucket && record.Credential == "token"
+}
+
+func requireMovedAloneMissingGrants(t *testing.T, listener *listenerProcess, want int) {
+	t.Helper()
+	count := 0
+	for line := range strings.Lines(listener.Output.String()) {
+		if !movedAloneMissingGrant(line) {
+			continue
+		}
+		count++
+		var record struct {
+			Level string   `json:"level"`
+			Mode  string   `json:"configured_mode"`
+			Kinds []string `json:"expected_broker_kinds"`
+		}
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Level != "ERROR" || record.Mode != "session" || !slices.Equal(record.Kinds, []string{"listener", "dispatch"}) {
+			t.Errorf("missing-grant diagnostic has the wrong severity or mode: %s", line)
+		}
+	}
+	if count != want {
+		t.Errorf("the connection logged %d missing-grant diagnostics, want %d", count, want)
+	}
+}
+
+// movedAloneAdmission chooses the listener's credential and the hub's grant: main's static nkey
+// user or auth-service answer, or this release's auth-service answer.
 type movedAloneAdmission int
 
 const (
 	// movedAloneBySeed is a hub whose own configuration lists the listener's nkey user, as today's
 	// static-user hubs do; the listener presents its seed (NATS_NKEY_SEED).
 	movedAloneBySeed movedAloneAdmission = iota
-	// movedAloneByServiceToken is a hub whose auth service admits the listener's service token
-	// (NATS_SERVICE_TOKEN_FILE) with the grant it answers a listener's entry of
-	// BROKER_NATS_SERVICES with, natsgrant.Listener (natscallout's serviceGrant).
+	// movedAloneByServiceToken presents a service token (NATS_SERVICE_TOKEN_FILE) to a stand-in for
+	// main's auth service, which answers natsgrant.Listener.
 	movedAloneByServiceToken
+	// movedAloneByThisReleaseServiceToken presents the same credential to this tree's natscallout,
+	// which answers a listener's BROKER_NATS_SERVICES entry with natsgrant.ListenerAnswer.
+	movedAloneByThisReleaseServiceToken
 )
 
 // movedAloneAccount is the platform account the listener's service token names, and the hub's auth
@@ -283,14 +320,13 @@ type movedAloneHub struct {
 	adminSeed   string
 }
 
-// startMovedAloneHub starts the hub admission names, with JetStream and the hub's own user, a
-// static nkey user of its configuration. By seed, the configuration lists the listener's nkey user
-// held to natsgrant.Listener (testnats.StartGranted, which writes its deny list too). By service
-// token, the server sends every client its configuration does not list to the auth service
-// (testnats.StartWithCalloutServer and natscallout.Start, as internal/bus's
-// TestAServiceTokenClientReconnectsBeforeItsTokenLapses runs them), which lists the account the
-// listener's token names under a listener's entry for the rig's machine and verifies that one token
-// in the broker's place; the listener's environment names the file the token is in.
+// startMovedAloneHub starts the hub admission names, with JetStream and the hub's own static nkey
+// user. By seed, the configuration holds the listener to natsgrant.Listener (testnats.StartGranted,
+// including its denies). By service token, testnats.StartWithCalloutServer sends unlisted clients
+// to either the stand-in for main's auth service (startMovedAloneMainsAuth, natsgrant.Listener), or
+// this tree's natscallout (natsgrant.ListenerAnswer). Each admits only the listener's token, and the
+// listener's environment names its file. This tree's auth service lists the token's account under
+// a listener entry for the rig's machine and verifies that one token in the broker's place.
 func startMovedAloneHub(t *testing.T, admission movedAloneAdmission) *movedAloneHub {
 	t.Helper()
 	adminSeed, adminPublic := testnats.User(t)
@@ -321,32 +357,35 @@ func startMovedAloneHub(t *testing.T, admission movedAloneAdmission) *movedAlone
 		}
 		return path
 	}
-	services, err := cipherconfig.ParseNATSServices("listener/"+privateRigMachine+"/*="+movedAloneAccount, identityboot.Settings{})
-	if err != nil {
-		t.Fatalf("read the auth service's listener entry: %v", err)
-	}
 	issued := time.Now()
 	token := movedAloneToken(issued)
-	service, err := natscallout.Start(t.Context(), natscallout.Settings{
-		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
-		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
-	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
-			if raw != token {
-				return identity.Caller{}, errors.New("not the listener's token")
-			}
-			// The account as the listener's entry was listed, kind and all.
-			account := identity.Account{Kind: services[0].Account.Kind, Address: movedAloneAccount}
-			return identity.Caller{Account: account, IssuedAt: issued, Expiry: issued.Add(movedAloneTokenLife)}, nil
-		},
-		Log: slog.New(slog.DiscardHandler),
-	})
-	if err != nil {
-		t.Fatalf("start the auth service: %v", err)
-	}
-	t.Cleanup(service.Close)
-	if err := service.Ready(testwait.Context(t)); err != nil {
-		t.Fatalf("the auth service's subscription to reach the hub: %v", err)
+	if admission == movedAloneByServiceToken {
+		startMovedAloneMainsAuth(t, url, keys, token, issued.Add(movedAloneTokenLife))
+	} else {
+		services, err := cipherconfig.ParseNATSServices("listener/"+privateRigMachine+"/*="+movedAloneAccount, identityboot.Settings{})
+		if err != nil {
+			t.Fatalf("read the auth service's listener entry: %v", err)
+		}
+		service, err := natscallout.Start(t.Context(), natscallout.Settings{
+			URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
+			IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
+		}, natscallout.Deps{
+			ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
+				if raw != token {
+					return identity.Caller{}, errors.New("not the listener's token")
+				}
+				account := identity.Account{Kind: services[0].Account.Kind, Address: movedAloneAccount}
+				return identity.Caller{Account: account, IssuedAt: issued, Expiry: issued.Add(movedAloneTokenLife)}, nil
+			},
+			Log: slog.New(slog.DiscardHandler),
+		})
+		if err != nil {
+			t.Fatalf("start the auth service: %v", err)
+		}
+		t.Cleanup(service.Close)
+		if err := service.Ready(testwait.Context(t)); err != nil {
+			t.Fatalf("the auth service's subscription to reach the hub: %v", err)
+		}
 	}
 	tokenFile := write("listener.token", token)
 	return &movedAloneHub{server: server, url: url, env: []string{bus.ServiceTokenFileEnvVar + "=" + tokenFile},
@@ -409,6 +448,46 @@ func (h *movedAloneHub) privateRequestsRefused() (bucket, lanes []string) {
 		}
 	}
 	return bucket, lanes
+}
+
+// requirePrivateRoleSubscription reads the hub's own connection monitoring, so the absence of a
+// refusal cannot pass merely because the listener never asked for the private role lanes.
+func (h *movedAloneHub) requirePrivateRoleSubscription(t *testing.T) {
+	t.Helper()
+	client := http.Client{Timeout: bus.RequestTimeout}
+	response, err := client.Get(h.server.MonitorURL() + "/connz?subs=detail")
+	if err != nil {
+		t.Fatalf("read the hub's connections and subscriptions: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("read the hub's connections and subscriptions: %s", response.Status)
+	}
+	var connections struct {
+		Conns []struct {
+			CID           uint64 `json:"cid"`
+			Name          string `json:"name"`
+			Subscriptions []struct {
+				Subject string `json:"subject"`
+			} `json:"subscriptions_list_detail"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&connections); err != nil {
+		t.Fatalf("decode the hub's connections and subscriptions: %v", err)
+	}
+	privateLanes := contracts.PrivateSubject("*", contracts.RoleTopicPrefix+">")
+	for _, connection := range connections.Conns {
+		if connection.Name != "envoy-role-lane" {
+			continue
+		}
+		for _, subscription := range connection.Subscriptions {
+			if subscription.Subject == privateLanes {
+				t.Logf("the hub lists connection %d (%s) subscribed to %s", connection.CID, connection.Name, privateLanes)
+				return
+			}
+		}
+	}
+	t.Errorf("the hub lists no listener role-lane connection subscribed to %s: %+v", privateLanes, connections.Conns)
 }
 
 // requireLoggedOnceAtInfo fails the test unless the listener's log holds message exactly once, as
@@ -613,6 +692,9 @@ func requireRefusalsWarnedOnceAMinute(t *testing.T, listener *listenerProcess, t
 	marks := slices.Concat(wants, movedAloneRefusalMarks)
 	counts := map[string]int{}
 	for line := range strings.Lines(listener.Output.String()) {
+		if movedAloneMissingGrant(line) {
+			continue
+		}
 		level, named, ok := movedAloneLogLine(line)
 		if !ok || !slices.ContainsFunc(marks, func(mark string) bool { return strings.Contains(line, mark) }) {
 			continue

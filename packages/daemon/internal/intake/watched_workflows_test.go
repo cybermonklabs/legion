@@ -136,10 +136,10 @@ func alertRoute(t *testing.T, logger *slog.Logger, topic *alertTopic) *alertline
 	return route
 }
 
-// The GitHub consumer hears a watched workflow of a repository it hears nothing else of on that
-// workflow's default-branch subject alone, and a failed run there is one alert: one alert line,
-// and one program notification published to the deployment's alert topic, keyed by the run and
-// its attempt, with the project, the kind and the run's link, and no fact, so nothing of it
+// Watched workflows can belong to repositories the daemon does not serve, so the
+// alert path must not depend on the decoder's heard-repository set.
+// A failed watched run yields one alert line and one program notification, keyed
+// by its run and attempt, with the project, kind and run link and no fact. Nothing
 // reaches a handler or, through one, the controller. Every other delivery is quiet: the same
 // workflow's successful run, its failed run on another branch, a failed run of another workflow
 // or of another event of that repository, a payload on the watched subject that names another
@@ -165,9 +165,8 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	nightly := "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
-	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects,
-		[]string{"notifications.github.sjawhar.legion.>", nightly}; !slices.Equal(got, want) {
-		t.Fatalf("GitHub consumer filters = %v, want %v: the heard repository's, and the one watched subject of a repository it hears nothing else of", got, want)
+	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config, tableRow(spec.Project, "github").Filter; got.FilterSubject != want || len(got.FilterSubjects) != 0 {
+		t.Fatalf("GitHub consumer filters = %q %v, want the grant's one filter %q", got.FilterSubject, got.FilterSubjects, want)
 	}
 	stop := runConsumers(t, consumers, writeHandler("github", nil))
 	defer stop()
@@ -312,16 +311,16 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	}
 }
 
-// The GitHub consumer filters each watched subject exactly where it hears no other subject of
-// that subject's repository, each subject once, whatever repositories it hears: JetStream refuses
-// a consumer whose filters overlap, so each SetRepositories below would fail if a watched subject
-// stayed beside its repository's filter. Two entries whose repositories differ only where a
-// subject writes `_` for a dot have one subject, filtered once. A consumer that hears no
-// repository filters its watched subjects alone.
-func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOfItsRepository(t *testing.T) {
+// A repository-set change must not stop watched alerts, including the two
+// repository names that share one subject spelling.
+func TestWatchedWorkflowsKeepTheirAlertsWhenTheHeardRepositoriesChange(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	var logs lockedBuffer
+	spec := consumerSpec(&logs)
+	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	topic := &alertTopic{}
+	spec.Alerts = alertRoute(t, spec.Logger, topic)
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule", "workflow_dispatch"}},
 		{Repository: ghrepo.MustParse("acme/x.y"), File: "a.yml", Events: []string{"schedule"}},
@@ -331,30 +330,43 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	const (
-		schedule   = "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
-		dispatched = "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.workflow_dispatch"
-		dotted     = "notifications.github.acme.x_y.default_branch.workflow.a_yml.completed.schedule"
-	)
-	for _, row := range []struct {
+	booted := consumerInfo(t, stream, githubConsumerName(spec.Project))
+	stop := runConsumers(t, consumers)
+	defer stop()
+	for i, row := range []struct {
 		name  string
 		heard []ghrepo.Repository
-		want  []string
 	}{
-		{"the boot's repository", nil, []string{"notifications.github.sjawhar.legion.>", schedule, dispatched, dotted}},
-		{"no repository", []ghrepo.Repository{}, []string{schedule, dispatched, dotted}},
-		{"the watched workflow's repository", []ghrepo.Repository{ghrepo.MustParse("acme/gadgets")},
-			[]string{"notifications.github.acme.gadgets.>", dotted}},
-		{"the dotted repository", []ghrepo.Repository{ghrepo.MustParse("acme/x.y")},
-			[]string{"notifications.github.acme.x_y.>", schedule, dispatched}},
+		{"the boot's repository", nil},
+		{"no repository", []ghrepo.Repository{}},
+		{"the watched workflow's repository", []ghrepo.Repository{ghrepo.MustParse("acme/gadgets")}},
+		{"the dotted repository", []ghrepo.Repository{ghrepo.MustParse("acme/x.y")}},
 	} {
 		if row.heard != nil {
-			if err := consumers.SetRepositories(context.Background(), row.heard); err != nil {
+			if err := consumers.SetRepositories(row.heard); err != nil {
 				t.Fatalf("%s: SetRepositories: %v", row.name, err)
 			}
 		}
-		if got := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects; !slices.Equal(got, row.want) {
-			t.Errorf("%s: GitHub consumer filters = %v, want %v", row.name, got, row.want)
+		info := consumerInfo(t, stream, githubConsumerName(spec.Project))
+		if want := tableRow(spec.Project, "github").Filter; info.Config.FilterSubject != want || len(info.Config.FilterSubjects) != 0 || !info.Created.Equal(booted.Created) {
+			t.Errorf("%s: GitHub consumer = %+v, want the unchanged consumer with the grant's one filter %q", row.name, info, want)
+		}
+		var last *jetstream.PubAck
+		for j, run := range []struct{ repo, file, event string }{
+			{"acme/gadgets", "nightly.yaml", "schedule"},
+			{"acme/gadgets", "nightly.yaml", "workflow_dispatch"},
+			{"acme/x.y", "a.yml", "schedule"},
+			{"acme/x_y", "a.yml", "schedule"},
+		} {
+			id := fmt.Sprintf("%d", 1000+4*i+j)
+			subject := watchedRunSubject(ghrepo.MustParse(run.repo), run.file, run.event)
+			last = publish(t, js, subject, watchedRunEnvelope(t, "watched-"+id, map[string]any{
+				"repo": run.repo, "path": ".github/workflows/" + run.file, "event": run.event, "conclusion": "failure", "run_id": id,
+			}))
+		}
+		assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
+		if _, taken := topic.state(); len(taken) != 4*(i+1) {
+			t.Fatalf("%s: the alert topic took %d alerts, want %d", row.name, len(taken), 4*(i+1))
 		}
 	}
 }

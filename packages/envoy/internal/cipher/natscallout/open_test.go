@@ -89,12 +89,25 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		require.NoError(t, err)
 		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 		require.NoError(t, err)
+		held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount)
+		require.NoError(t, err)
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),
+			"SessionPattern": natsgrant.SessionPattern(), "Topology": natsgrant.Topology(), "HoldProbe": natsgrant.HoldProbe(),
 			"OSSVFind": natsgrant.OSSVFind(), "OSSVFindConsumers": natsgrant.OSSVFindConsumers(),
 			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch"),
+			"WebhookListener": natsgrant.WebhookListener("example-webhook"), "WebhookListenerHost": natsgrant.WebhookListenerHost("example-webhook"),
 			"Host": natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
-			"Edge": edge,
+			"Edge":         edge,
+			"DaemonAnswer": natsgrant.DaemonAnswer(daemonAccount), "WithinProjects": held,
+			"ListenerAnswer": natsgrant.ListenerAnswer("example-hub"), "WebhookListenerAnswer": natsgrant.WebhookListenerAnswer("example-webhook"),
+			"DispatchAnswer": natsgrant.DispatchAnswer("example-dispatch"), "MeasureAnswer": natsgrant.MeasureAnswer(),
+			"JSReadAnswer": natsgrant.JSReadAnswer(), "OperatorAnswer": natsgrant.OperatorAnswer(natsgrant.OperatorPhaseHeld),
+			"Operator(released)":       natsgrant.Operator(natsgrant.OperatorPhaseReleased),
+			"Operator(prepare)":        natsgrant.Operator(natsgrant.OperatorPhasePrepare),
+			"Operator(held)":           natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+			"OperatorAnswer(released)": natsgrant.OperatorAnswer(natsgrant.OperatorPhaseReleased),
+			"OperatorAnswer(prepare)":  natsgrant.OperatorAnswer(natsgrant.OperatorPhasePrepare),
 		} {
 			direction, open := natsgrant.OpenDirection(grant)
 			require.False(t, open, "%s opens its %s direction", name, direction)

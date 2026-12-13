@@ -131,17 +131,20 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-// decodeMessage checks the envelope, then decodes the subject's payload. An issue event of
-// another project is decided from the issue key its subject names before the envelope is read: it
-// is a ForeignIssue only where rankWatch, admission's watch of its rank read (nil for none), takes
-// it, and no fact otherwise, and one that does not decode is no fact either, so another project's
-// message is never a give-up of this daemon's (decodeWatchedForeignIssue). For GitHub, an event
-// outside the configured repositories is no fact. links is the decoder's index of the pull
-// requests the issues link (linkIndex), nil for none. On a branch no issue's name gives, a pull
-// request event is a fact only of a pull request an issue links (decodePullRequest), and a push is
-// a Push only where it moves the head branch of such a pull request to a commit, else a BasePush
-// (decodePush).
-func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+// Foreign private subjects and unranked project updates are rejected before decoding:
+// another project's malformed message must not become this daemon's give-up.
+// links retains GitHub facts for pull requests linked from issues even when the
+// branch name carries no issue key.
+func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, ranked []string, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+	if owner, public, ok := subjectforms.SplitPrivate(subject); ok {
+		if owner != project {
+			return decodedMessage{}, nil
+		}
+		subject = public
+	}
+	if updated, ok := updatedProject(subject); ok && updated != project && !slices.Contains(ranked, updated) {
+		return decodedMessage{}, nil
+	}
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
 		if rankWatch == nil {
@@ -268,12 +271,10 @@ func (e envoyEnvelope) factID() string {
 	return e.EventID
 }
 
-// legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
-// notifications.legion.>, which the stream already carries, so it needs no stream change and no
-// new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
-// A role report names its project in its token, so a daemon decodes another project's role
-// report to no fact (decodeListenerWake) and acknowledges it with no transaction.
+// legionWakeSubject is the public subject for listener wakes and the wake consumer's filter.
+// The private wake consumer uses the project's private form (natsgrant.DaemonConsumers).
+// Every daemon reads the public wakes. decodeListenerWake returns no fact for another project's
+// role report, so the daemon acknowledges it without a transaction.
 const legionWakeSubject = "notifications.legion.wake"
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape
@@ -393,7 +394,16 @@ func projectUpdatedSubject(project string) string {
 	return projectTopicPrefix + project + projectUpdatedSuffix
 }
 
-// decodeProjectUpdate reads the event's id, project and sequence, checking the subject's owner.
+func updatedProject(subject string) (string, bool) {
+	rest, ok := strings.CutPrefix(subject, projectTopicPrefix)
+	if !ok {
+		return "", false
+	}
+	project, kind, _ := strings.Cut(rest, ".")
+	return project, kind == "project.updated"
+}
+
+// The subject's owner is checked independently of the payload before read-back.
 func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error) {
 	var event struct {
 		ID      int64           `json:"id"`

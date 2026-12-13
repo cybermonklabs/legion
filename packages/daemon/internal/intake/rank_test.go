@@ -28,7 +28,7 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := envelopeJSON(t, "dispatch-206", "dispatch", fmt.Sprintf(`{"id":206,"project":"CAPTURE","seq":6,"type":%q,"payload":%s}`, tc.typ, tc.payload))
-			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, nil, data, nil)
+			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, nil, nil, data, nil)
 			if err != nil || !reflect.DeepEqual(got.Fact, tc.want) {
 				t.Fatalf("decodeMessage = %v, %v, want %v and no error", got.Fact, err, tc.want)
 			}
@@ -49,7 +49,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
 	for _, watched := range []bool{false, true} {
 		calls := 0
-		got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, func(key string, blockers []string) bool {
+		got, err := decodeMessage(subject, "CAPTURE", nil, nil, nil, data, func(key string, blockers []string) bool {
 			calls++
 			if key != "OTHER-7" || !slices.Equal(blockers, []string{"CAPTURE-3"}) {
 				t.Errorf("RankWatch = %q, %v, want OTHER-7 and CAPTURE-3", key, blockers)
@@ -71,17 +71,14 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	// Another project's message is never this daemon's give-up: one that does not decode is no
 	// fact, with or without the watch.
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
-		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
+		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
 		}
 	}
 }
 
-// A project's update and another project's watched issue event are applied by every daemon that
-// hears them, and the processed events of the daemons of one database share one table, so each
-// daemon's fact is recorded under an id of its own: the first daemon to apply the event does not
-// make it a duplicate for the next. Both daemons consume the captured cues through their stored
-// event readers, then consume a duplicate with no further read.
+// Shared processed-event storage must not make one daemon's rank read suppress
+// the next daemon's read of the same event.
 func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 	t.Parallel()
 	alpha := newRankReadBack(t, "ALPHA")
@@ -90,6 +87,7 @@ func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 	pair := readBackPair(t, "issue-updated")
 	for i, r := range []*rankReadBack{alpha, beta} {
 		t.Run(r.run.spec.Project, func(t *testing.T) {
+			r.run.ranked = []string{"ACME"}
 			r.setProjectAnswer(readBackCapture(t, "project-updated.log.json"))
 			r.setIssueAnswer(readBackCapture(t, "issue-updated.ids.json"))
 			for _, cue := range []struct {
@@ -113,6 +111,38 @@ func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 				if all, these := r.processed(marker); all != 2*(i+1) || these != 1 {
 					t.Errorf("processed events = %d, %d for %s, want %d and 1", all, these, marker, 2*(i+1))
 				}
+			}
+		})
+	}
+}
+
+// The decoder gives no fact for a public project.updated of a project that is neither the
+// daemon's own nor in its rank set, decided from the subject before the envelope is read, so such
+// an update that does not decode is no fact either, never a give-up of this daemon's. The same
+// update of a ranked project decodes to its fact.
+//
+// Control: with the rank rule taken out of decodeMessage, the unranked rows decode to a fact or
+// fail to decode.
+func TestAProjectUpdateDecodesOnlyForTheDaemonsOwnOrARankedProject(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.project.OTHER.project.updated"
+	update := envelopeJSON(t, "dispatch-512", "dispatch", `{"id":512,"project":"OTHER","seq":4,"type":"project.updated","payload":{"key":"OTHER"}}`)
+	for _, row := range []struct {
+		name   string
+		ranked []string
+		data   []byte
+		want   Fact
+	}{
+		{"no rank set", nil, update, nil},
+		{"a rank set without OTHER", []string{"ALPHA"}, update, nil},
+		{"an unranked update that does not decode", []string{"ALPHA"}, []byte("not an envelope"), nil},
+		{"a rank set with OTHER", []string{"ALPHA", "OTHER"}, update, ProjectUpdated{Project: "OTHER", Seq: 4}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := decodeMessage(subject, "CAPTURE", nil, nil, row.ranked, row.data, nil)
+			if err != nil || !reflect.DeepEqual(got.Fact, row.want) {
+				t.Fatalf("decode of OTHER's update with rank set %v = %#v, %v; want %#v and no error", row.ranked, got.Fact, err, row.want)
 			}
 		})
 	}
@@ -150,28 +180,36 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade the issue-only consumer: %v", err)
 	}
-	check := func(filters ...string) {
+	check := func() {
 		t.Helper()
 		info := consumerInfo(t, stream, name)
-		if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, filters) {
-			t.Fatalf("filters = %q %v, want %v", info.Config.FilterSubject, info.Config.FilterSubjects, filters)
+		if info.Config.FilterSubject != "notifications.dispatch.issue.>" || len(info.Config.FilterSubjects) != 0 {
+			t.Fatalf("filters = %q %v, want the single issue filter", info.Config.FilterSubject, info.Config.FilterSubjects)
+		}
+		project := consumerInfo(t, stream, tableRow(spec.Project, "project").Name)
+		if project.Config.FilterSubject != "notifications.dispatch.project.*.project.updated" || len(project.Config.FilterSubjects) != 0 {
+			t.Fatalf("project filters = %q %v, want the single project-update wildcard", project.Config.FilterSubject, project.Config.FilterSubjects)
 		}
 		if info.Delivered.Stream != first.Sequence || info.AckFloor.Stream != first.Sequence || info.NumPending != 1 {
 			t.Fatalf("cursor = %v, floor = %v, pending = %d; want delivered and acknowledged through %d, with stream sequence %d pending",
 				info.Delivered, info.AckFloor, info.NumPending, first.Sequence, last.Sequence)
 		}
 	}
-	const issueFilter = "notifications.dispatch.issue.>"
-	const ownFilter = "notifications.dispatch.project.CAPTURE.project.updated"
-	check(issueFilter, ownFilter)
-	if err := consumers.SetRankProjects(ctx, []string{"OTHER", spec.Project, "ALPHA", "OTHER"}); err != nil {
+	check()
+	if err := consumers.SetRankProjects([]string{"OTHER", spec.Project, "ALPHA", "OTHER"}); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, "notifications.dispatch.project.ALPHA.project.updated", ownFilter, "notifications.dispatch.project.OTHER.project.updated")
-	if err := consumers.SetRankProjects(ctx, nil); err != nil {
+	check()
+	if got := consumers.rankProjects(); !slices.Equal(got, []string{"ALPHA", spec.Project, "OTHER"}) {
+		t.Fatalf("rank projects = %q, want the new set sorted without repeats", got)
+	}
+	if err := consumers.SetRankProjects(nil); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, ownFilter)
+	check()
+	if got := consumers.rankProjects(); len(got) != 0 {
+		t.Fatalf("rank projects = %q after removal, want none", got)
+	}
 
 	stop := runConsumers(t, consumers)
 	defer stop()

@@ -37,13 +37,10 @@ type watchedTopic struct {
 	event    string
 }
 
-// watchedRuns is the project's watched workflows as the GitHub consumer hears them: subjects is
-// the default-branch subject of each event of each entry (watchedRunSubject), in the file's order
-// and each once, and topics is the entries and events of each subject. Two entries whose names
-// differ only where a subject writes `_` for a dot have one subject.
+// Two configured repository names can have the same lossy subject spelling.
+// Keeping every entry lets the payload's repository distinguish their runs.
 type watchedRuns struct {
-	subjects []string
-	topics   map[string][]watchedTopic
+	topics map[string][]watchedTopic
 }
 
 // newWatchedRuns is workflows as the GitHub consumer hears them (watchedRuns).
@@ -55,9 +52,6 @@ func newWatchedRuns(workflows []config.WatchedWorkflow) watchedRuns {
 	for _, workflow := range workflows {
 		for _, event := range workflow.Events {
 			subject := watchedRunSubject(workflow.Repository, workflow.File, event)
-			if _, named := runs.topics[subject]; !named {
-				runs.subjects = append(runs.subjects, subject)
-			}
 			runs.topics[subject] = append(runs.topics[subject], watchedTopic{workflow: workflow, event: event})
 		}
 	}
@@ -73,27 +67,6 @@ func newWatchedRuns(workflows []config.WatchedWorkflow) watchedRuns {
 // character that function replaces (config's workflowFilePattern and gitHubTriggerEvents).
 func watchedRunSubject(repo ghrepo.Repository, file, event string) string {
 	return GitHubRepositoryPrefix(repo) + ".default_branch.workflow." + strings.ReplaceAll(file, ".", "_") + ".completed." + event
-}
-
-// filters is the GitHub consumer's filter for each watched subject of a repository that
-// repositories does not hold. The filter of a repository in repositories takes each of that
-// repository's subjects already (githubFilters), and JetStream refuses a consumer with two filters
-// that overlap.
-func (w watchedRuns) filters(repositories []ghrepo.Repository) []string {
-	if len(w.subjects) == 0 {
-		return nil
-	}
-	heard := make(map[string]bool, len(repositories))
-	for _, repo := range repositories {
-		heard[GitHubRepositoryPrefix(repo)] = true
-	}
-	var filters []string
-	for _, subject := range w.subjects {
-		if !heard[GitHubRepositoryPrefix(w.topics[subject][0].workflow.Repository)] {
-			filters = append(filters, subject)
-		}
-	}
-	return filters
 }
 
 // WatchedRun is a completed run of a watched workflow on its repository's default branch that

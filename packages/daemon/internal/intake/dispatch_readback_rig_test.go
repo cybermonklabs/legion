@@ -303,7 +303,7 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	}
 	pool := &refusingClearPool{TxPool: raw}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
-		run: consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
+		run: consumerRun{spec: spec, consumer: everySubject, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
 			remade: &remadeFailures{}, dropped: newDroppedSettlements()}}
 }
 
@@ -374,7 +374,7 @@ func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 // decoded message it gives up at its bound after 21 deliveries, and answers the record.
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, data, nil)
+	decoded, err := decodeMessage(subject, r.run.spec.Project, capturedRepositories, r.run.links, r.run.ranked, data, r.run.spec.RankWatch)
 	if err != nil {
 		r.t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -405,7 +405,8 @@ func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.Intak
 // does.
 func (r *readBack) replay(id int64) ReplayedGiveUp {
 	r.t.Helper()
-	giveUps, err := NewGiveUps(Records{Pool: r.pool, Spec: r.run.spec, Repositories: func() []ghrepo.Repository { return capturedRepositories }}, r.facts)
+	giveUps, err := NewGiveUps(Records{Pool: r.pool, Spec: r.run.spec, Repositories: func() []ghrepo.Repository { return capturedRepositories },
+		links: r.run.links, RankProjects: func() []string { return r.run.ranked }}, r.facts)
 	if err != nil {
 		r.t.Fatalf("NewGiveUps: %v", err)
 	}
@@ -717,7 +718,7 @@ func sessionActor(id string) map[string]any {
 // decodedEnvelope is the fact the live decoder reads from envelope on subject, for project ACME.
 func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, envelope, nil)
+	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, nil, envelope, nil)
 	if err != nil {
 		t.Fatalf("decode the envelope on %s: %v", subject, err)
 	}

@@ -1025,32 +1025,26 @@ type Config struct {
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
-	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
-	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
-	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
-	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
-	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
-	// entry is read once at load (ParseNATSServices). An edge listener's entry,
+	// each account written as BROKER_API_ACCOUNTS writes one, with optional issuer names after it,
+	// =<issuer name>[,<issuer name>…]. A Kubernetes entry that names none takes only the first
+	// issuer of BROKER_K8S_OIDC_ISSUER: the same account name in another cluster is another identity.
+	// Each entry is read once at load (ParseNATSServices). An edge listener's entry,
 	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]], lists
-	// in place of * or - the projects its grant is built for and GET /v1/project-repositories
-	// answers that account about, whether or not the broker runs the auth service:
-	// BROKER_NATS_SERVICES set alone, every entry an edge listener's, starts no auth service and
-	// needs no NATS audience, and any other
-	// kind of entry needs the URLs and seeds. An edge listener's account needs the issuer its
-	// identity token comes from, as a BROKER_API_ACCOUNTS entry of its kind does:
-	// BROKER_K8S_OIDC_ISSUER for a Kubernetes account, BROKER_GOOGLE_OIDC_AUDIENCE for a google:
-	// one, which counts as that audience's Google caller; an entry without its issuer refuses the
-	// start, naming the entry. The auth service answers an edge listener's connection with
-	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
-	// service's projected Kubernetes token must carry, verified against the issuer of
-	// BROKER_K8S_OIDC_ISSUER that the token names, which it needs; it is refused at start, naming
-	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
-	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
-	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
-	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
-	// service runs, a service entry, an edge listener's included, whose kind of token has no
-	// audience is refused at start naming it. A session presents its broker access token and
-	// needs neither.
+	// the projects GET /v1/project-repositories can answer for that account. The auth service
+	// refuses its NATS connection because no grant safely confines its consumer filters.
+	// An edge-only service list needs no NATS audience when the auth service is off.
+	// Any other kind needs the URLs and seeds. For the HTTP route, a Kubernetes edge account
+	// requires BROKER_K8S_OIDC_ISSUER. A Google edge account requires BROKER_GOOGLE_OIDC_AUDIENCE
+	// and counts as that audience's Google caller. An edge entry without its issuer stops boot.
+	// A daemon entry with scope - uses the account's exchange projects and Dispatch's access
+	// answers. The * scope does not limit the daemon's projects.
+	// BROKER_NATS_K8S_AUDIENCE must differ from every BROKER_K8S_OIDC_ISSUER URL, ignoring a
+	// trailing /, since the Kubernetes API server takes a token whose audience is its issuer.
+	// Kubernetes service tokens are verified against the configured issuer the token names.
+	// Google service tokens carry BROKER_NATS_GOOGLE_AUDIENCE and are verified against
+	// BROKER_GOOGLE_OIDC_ISSUER. While the auth service runs, a service entry without its NATS
+	// audience stops boot, even for an edge listener. Sessions need neither NATS audience because
+	// they present broker access tokens.
 	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
 	// operator and the hold's probe included, the audience of each user it answers: $G, the global
 	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
@@ -1848,11 +1842,9 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 // BROKER_API_ACCOUNTS entry names (cfg.APIAccounts), because the named-caller routes it reaches
 // act on the caller's word:
 // the approval relays take the deciding person's name from the caller, so the person's pod could
-// decide any request in any person's name. It refuses a mapped account that a
-// BROKER_NATS_SERVICES entry names, because the person's pod would then be answered as that
-// entry's service: by the NATS auth service
-// (internal/cipher/natscallout) with that entry's service grant and, for an edge-listener entry, also by
-// GET /v1/project-repositories with the repositories of the projects the entry lists. It reads
+// decide any request in any person's name. It refuses a mapped account in BROKER_NATS_SERVICES.
+// A non-edge entry can grant NATS access as the listed service. An edge entry instead grants
+// GET /v1/project-repositories access for the listed projects. It reads
 // each entry's account from cfg.NATS.Services, the one parse of that setting (ParseNATSServices),
 // which cuts off the issuer names an entry ends in and holds the account to ParseAccount's form.
 // It refuses a mapped account that either side of

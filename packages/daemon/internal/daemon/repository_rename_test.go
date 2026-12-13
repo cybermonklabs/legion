@@ -26,17 +26,16 @@ var renamedWidgets = ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets")
 // A rename configured before the transfer changes nothing the daemon records on: the refresher
 // reads both names' installations (readPairs), GitHub answers that neither App is installed on
 // cybermonklabs/widgets, which it does not have yet, and the rename rule serves a record on
-// acme/widgets under its own name. What it does change is what GitHub intake hears: the consumer's
-// filter subjects carry both names, so an event arrives whichever name GitHub sends it under on
-// the day the repository moves, and an issue Dispatch resolves to the name it moved to is recorded
-// on the one the daemon read, under that one name. With no pair configured none of it happens:
-// nothing is heard under the second name until an issue is recorded on it.
+// acme/widgets under its own name. The decoder accepts events under either name on the day the
+// repository moves. When Dispatch resolves an issue to the new name, the daemon records the issue
+// under the name it read. Without the pair, the decoder will not accept events under the second
+// name until a record names it.
 func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		renames ghrepo.Renames
-		// heard is what GitHub intake hears, which is also the GitHub consumer's filter subjects.
+		// heard is the set of repositories accepted by the GitHub decoder.
 		heard []string
 	}{
 		{name: "the pair configured", renames: ghrepo.MustRenames(renamedWidgets), heard: []string{"acme/widgets", "cybermonklabs/widgets", "zeta/tools"}},
@@ -61,15 +60,10 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 			if got := repositoryNames(heard); !slices.Equal(got, tc.heard) {
 				t.Fatalf("heard %v, want %v", got, tc.heard)
 			}
-			want := make([]string, 0, len(tc.heard))
-			for _, repo := range tc.heard {
-				want = append(want, "notifications.github."+strings.ReplaceAll(repo, "/", ".")+".>")
-			}
-			slices.Sort(want)
-			got := githubFilterSubjects(t, stream)
+			got := heardRepositories(t, stream, w)
 			slices.Sort(got)
-			if !slices.Equal(got, want) {
-				t.Fatalf("the GitHub consumer's filter subjects = %v, want %v", got, want)
+			if !slices.Equal(got, tc.heard) {
+				t.Fatalf("the repositories GitHub intake hears = %v, want %v", got, tc.heard)
 			}
 			resolved, err := w.ResolveRepository("cybermonklabs/widgets")
 			if err != nil {

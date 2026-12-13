@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -48,8 +49,26 @@ type Deps struct {
 	// names: its account, the name of the issuer that signed it, and when the token was issued and
 	// expires.
 	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
-	// Now is the wall clock for proofs, token and hold expiries, operator lifetime and the
-	// issueless allowance. It is time.Now unless a test replaces it.
+	// Exchange is the person and the projects the broker's own exchange list gives account, and
+	// false for an account no entry lists (identity.Registry.MappedForAccount). Access is
+	// Dispatch's answer about one project for one person, and MemberKind Dispatch's member kind of
+	// one person with the moment that answer rests on (projectaccess.Client.Access and
+	// MemberKindAsOf). A daemon entry written with "-" is held to its exchange projects by these
+	// three (scopeGrant); with any of them nil, every such entry is refused. A decision never calls
+	// Access or MemberKind: the service asks them in the background and decides on the answers it
+	// holds (heldAccess). Access's Answer must carry AskedAt through as projectaccess.Client set
+	// it: a refusal of the broker's token clears only on an answer asked after it, and a zero
+	// AskedAt counts as asked now, so a wrapper that builds a new Answer without it would let a
+	// kept answer clear the refusal. MemberKind's moment must be MemberKindAsOf's too: the service
+	// ages the kind from it, and a zero moment from the start of the refresh that read it, so a
+	// wrapper that drops it would hold a full kind the client kept for longer than the client
+	// serves it.
+	Exchange   func(account string) (person string, projects []string, ok bool)
+	Access     func(ctx context.Context, project, person string) (projectaccess.Answer, error)
+	MemberKind func(ctx context.Context, person string) (kind string, asOf time.Time, err error)
+	// Now is the wall clock for proofs, token and hold expiries, the age of a held answer
+	// (projectaccess.KeptAnswerTTL), operator lifetime and the issueless allowance. It is time.Now
+	// unless a test replaces it.
 	Now func() time.Time
 	// Clock times requests (arrival, budget deadline and remaining budget, the hub's wait, and
 	// recorded duration), the heartbeat, Livez and the tally log intervals. Nil, which every
@@ -70,6 +89,10 @@ type Deps struct {
 	// BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is answered as if
 	// the row held released.
 	Hold *HoldView
+
+	// held is the answers of Dispatch a held daemon's grant is decided by, which start makes and a
+	// decision reads (scopeGrant); nil until start, and nil when no entry is held.
+	held *heldAccess
 }
 
 func (d Deps) now() time.Time {
@@ -148,28 +171,39 @@ func (r *Refusal) because(cause error) *Refusal {
 
 // The reason labels of the decision counter, one per kind of refusal.
 const (
-	labelNoCredential      = "no_credential"
-	labelBrokerUnreachable = "broker_unreachable"
-	labelHoldUncheckable   = "hold_uncheckable"
-	labelTokenNotLive      = "token_not_live"
-	labelMembershipHeld    = "membership_held"
-	labelDeadlinePassed    = "deadline_passed"
-	labelKeyMismatch       = "key_mismatch"
-	labelNotASession       = "not_a_session"
-	labelProofInvalid      = "proof_invalid"
-	labelNoExpiry          = "no_expiry"
-	labelBadSessionID      = "bad_session_id"
-	labelServiceToken      = "service_token_not_verified"
-	labelTokenTooLong      = "token_too_long"
-	labelServiceNotListed  = "service_not_listed"
-	labelHeldToProjects    = "held_to_projects"
-	labelSystemSubject     = "system_subject"
-	labelOpenDirection     = "open_direction"
-	labelBudget            = "budget"
-	labelServiceFailed     = "service_failed"
-	labelUnsealed          = "unsealed"
-	labelWaitingBound      = "waiting_bound"
-	labelHoldUnknown       = "hold_unknown"
+	labelNoCredential         = "no_credential"
+	labelBrokerUnreachable    = "broker_unreachable"
+	labelHoldUncheckable      = "hold_uncheckable"
+	labelTokenNotLive         = "token_not_live"
+	labelMembershipHeld       = "membership_held"
+	labelDeadlinePassed       = "deadline_passed"
+	labelKeyMismatch          = "key_mismatch"
+	labelNotASession          = "not_a_session"
+	labelProofInvalid         = "proof_invalid"
+	labelNoExpiry             = "no_expiry"
+	labelBadSessionID         = "bad_session_id"
+	labelServiceToken         = "service_token_not_verified"
+	labelTokenTooLong         = "token_too_long"
+	labelServiceNotListed     = "service_not_listed"
+	labelHeldToProjects       = "held_to_projects"
+	labelEdgeListener         = "edge_listener"
+	labelNoExchangeEntry      = "no_exchange_entry"
+	labelNoProjects           = "no_exchange_projects"
+	labelNoPerson             = "no_exchange_person"
+	labelMemberKindUnknown    = "member_kind_unknown"
+	labelLimitedMember        = "limited_member"
+	labelAccessRefused        = "project_access_refused"
+	labelProjectAccessUnknown = "project_access_unknown"
+	labelProjectNotFound      = "project_not_found"
+	labelProjectNotVisible    = "project_not_visible"
+	labelGrantNotHoldable     = "grant_not_holdable"
+	labelSystemSubject        = "system_subject"
+	labelOpenDirection        = "open_direction"
+	labelBudget               = "budget"
+	labelServiceFailed        = "service_failed"
+	labelUnsealed             = "unsealed"
+	labelWaitingBound         = "waiting_bound"
+	labelHoldUnknown          = "hold_unknown"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
@@ -184,26 +218,27 @@ func credentialKind(req Request) string {
 	return credentialNone
 }
 
-// Stream and consumer administration cannot be narrowed to project subjects, so the
-// corresponding service kinds require * at configuration load. Only the operator's grant
+// Static users keep their rendered grants, while broker answers need the private forms and
+// private-projects bucket restrictions. Stream and consumer administration cannot be narrowed to
+// project subjects, so those service kinds require * at configuration load. The operator's grant
 // depends on the writer-hold phase and is decided separately.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return natsgrant.Dispatch(entry.MachineID)
+		return natsgrant.DispatchAnswer(entry.MachineID)
 	case config.NATSListener:
-		return natsgrant.Listener(entry.MachineID)
+		return natsgrant.ListenerAnswer(entry.MachineID)
 	case config.NATSWebhookListener:
-		return natsgrant.WebhookListener(entry.MachineID)
-	case config.NATSEdgeListener:
-		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
-		return grant
+		return natsgrant.WebhookListenerAnswer(entry.MachineID)
 	case config.NATSDaemon:
+		if entry.AllProjects {
+			return natsgrant.DaemonAnswer(entry.Account.Address)
+		}
 		return natsgrant.Daemon()
 	case config.NATSMeasure:
-		return natsgrant.Measure()
+		return natsgrant.MeasureAnswer()
 	case config.NATSJSRead:
-		return natsgrant.JSRead()
+		return natsgrant.JSReadAnswer()
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
 	case config.NATSOSSVFind:
@@ -241,15 +276,15 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 }
 
 // decideOperator is the answer to the operator entry's verified token, which expires at expiry:
-// natsgrant.Operator of the hold row's phase while the row is known, and of released while it is
-// not, so the operator is never refused for the hold's sake and can restore a missing or forged
-// row; its user expires at expiry or operatorLife after the decision, whichever is first.
+// natsgrant.OperatorAnswer of the hold row's phase while the row is known, and of released while
+// it is not, so the operator is never refused for the hold's sake and can restore a missing or
+// forged row; its user expires at expiry or operatorLife after the decision, whichever is first.
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
 	phase, err := deps.Hold.phase(ctx)
 	if err != nil {
 		phase = natsgrant.OperatorPhaseReleased
 	}
-	grant, err := scopeGrant(entry, natsgrant.Operator(phase))
+	grant, err := scopeGrant(deps, entry, natsgrant.OperatorAnswer(phase))
 	if err != nil {
 		return Decision{}, err
 	}
@@ -418,7 +453,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	grant, err := scopeGrant(deps, *entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}

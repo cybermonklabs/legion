@@ -29,44 +29,68 @@ import (
 	"github.com/sjawhar/envoy/privatebucket"
 )
 
-// bucketRow is one kind of BROKER_NATS_SERVICES entry as the bucket's inventory reads it: a fixture
-// entry of the kind, whose account the row's connection presents, the inbox prefix the kind's
-// client sets ("" for nats.go's own), and the entries of the kind's grant that may name a subject
-// of the bucket envoy_private_projects (bucketSubjects), each phase's for the operator, with why
-// they may. A kind whose grant must name none has neither.
+// Metadata wildcards can name the bucket even when a deny removes that access, so the inventory
+// records both lists and the live checks exercise their combined effect.
 type bucketRow struct {
-	entry, inbox string
-	reaches      []string
-	why          string
+	entry, inbox    string
+	reaches, denies []string
+	read            bool
+	why             string
 }
 
 // stateReads are the entries of natsgrant.JSRead and natsgrant.Measure that read every stream's
 // info and its consumers' names, list and infos, the bucket's stream among them.
 var stateReads = []string{"$JS.API.STREAM.INFO.*", "$JS.API.CONSUMER.NAMES.*", "$JS.API.CONSUMER.LIST.*", "$JS.API.CONSUMER.INFO.*.*"}
 
-// bucketInventory is every kind of BROKER_NATS_SERVICES entry, the bucket's inventory: its walk
-// holds each kind's grant to its row, and TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone
-// connects each row's entry to a hub that holds the bucket.
-//
-// Dispatch, a listener and the webhook listener name no subject of the bucket at this head.
-// cybermonklabs/legion#6234 (dispatch://INFRA-6180) gives each of them the bucket's read or write
-// (natsgrant.DispatchAnswer, ListenerAnswer and WebhookListenerAnswer); once it is merged forward,
-// those three rows list the entries of those answers that name the bucket and say why, and their
-// connections below open the bucket by those answers.
+var privateProjectsBucketReads = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+	"$JS.API.DIRECT.GET.KV_envoy_private_projects.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>",
+	"$JS.FC.KV_envoy_private_projects.>",
+}
+
+var privateProjectsBucketWrites = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+	"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+	"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+	"$JS.API.DIRECT.GET.KV_envoy_private_projects.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+	"$KV.envoy_private_projects.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>",
+	"$JS.FC.KV_envoy_private_projects.>",
+}
+
 var bucketInventory = map[config.NATSServiceKind]bucketRow{
-	config.NATSDispatch:        {entry: "dispatch/example-dispatch/*=system:serviceaccount:example-ns:example-dispatch"},
-	config.NATSListener:        {entry: "listener/example-hub/*=" + listenerAccount},
-	config.NATSWebhookListener: {entry: "webhook-listener/example-webhook/*=" + webhookListenerAccount},
-	config.NATSDaemon:          {entry: "daemon/-/*=" + daemonAccount},
+	config.NATSDispatch: {
+		entry:   "dispatch/example-dispatch/*=system:serviceaccount:example-ns:example-dispatch",
+		reaches: privateProjectsBucketWrites, read: true,
+		why: "Dispatch publishes the project's privacy state and must create, read, watch, write and delete its records",
+	},
+	config.NATSListener: {
+		entry:   "listener/example-hub/*=" + listenerAccount,
+		reaches: privateProjectsBucketReads, read: true,
+		why: "the listener needs the project's privacy state to route messages but must not change that state",
+	},
+	config.NATSWebhookListener: {
+		entry:   "webhook-listener/example-webhook/*=" + webhookListenerAccount,
+		reaches: privateProjectsBucketReads, read: true,
+		why: "the webhook listener needs the project's privacy state to route events but must not change that state",
+	},
+	config.NATSDaemon: {
+		entry: "daemon/-/*=" + daemonAccount, inbox: natsgrant.InboxPrefix(daemonAccount),
+	},
 	config.NATSMeasure: {
 		entry: "measure/-/*=system:serviceaccount:example-ns:example-measure", inbox: natsgrant.MeasureInbox,
-		reaches: stateReads,
-		why:     "it reads every stream's info and its consumers' names, list and infos, the bucket's stream among them, and no message of the bucket: its watch and its gets are refused",
+		reaches: stateReads, denies: privateProjectsStreamDenies,
+		why: "its metadata wildcards stay available for other streams, but the private-projects stream must be denied",
 	},
 	config.NATSJSRead: {
 		entry: "jsread/-/*=" + jsreadAccount, inbox: natsgrant.JSReadInbox,
-		reaches: stateReads,
-		why:     "it reads every stream's info and its consumers' names, list and infos, the bucket's stream among them, and no message of any stream: its watch and its gets are refused",
+		reaches: stateReads, denies: privateProjectsStreamDenies,
+		why: "its metadata wildcards stay available for other streams, but the private-projects stream must be denied",
 	},
 	config.NATSStepDown: {entry: "stepdown/-/*=" + stepdownAccount, inbox: natsgrant.StepDownInbox},
 	config.NATSOSSVFind: {
@@ -81,10 +105,18 @@ var bucketInventory = map[config.NATSServiceKind]bucketRow{
 	config.NATSOperator: {
 		entry: "operator/-/*=system:serviceaccount:envoy-operator:envoy-operator", inbox: natsgrant.OperatorInbox,
 		reaches: []string{"$JS.API.CONSUMER.LIST.*", "$JS.API.STREAM.DELETE.*", "$JS.API.CONSUMER.DELETE.*.*"},
-		why:     "under a held hold its census lists every stream's consumers and removes every undeclared stream and consumer, the bucket's among them, and it reads no key of the bucket in any phase",
+		denies:  privateProjectsStreamDenies,
+		why:     "its administration wildcards stay available for other streams, but the private-projects stream must be denied in every phase",
 	},
 	config.NATSProbe:        {entry: "probe/-/*=system:serviceaccount:envoy-operator:envoy-hold-probe"},
 	config.NATSEdgeListener: {entry: "edge-listener/edge-a/PRIV=" + edgeAccount, inbox: natsgrant.EdgeInboxPrefix("edge-a")},
+}
+
+var privateProjectsStreamDenies = []string{
+	"$JS.API.*.*.KV_envoy_private_projects",
+	"$JS.API.*.*.KV_envoy_private_projects.>",
+	"$JS.API.*.*.*.KV_envoy_private_projects",
+	"$JS.API.*.*.*.KV_envoy_private_projects.>",
 }
 
 // bucketSubjects are the subjects of the bucket envoy_private_projects: its keys, and every call of
@@ -183,18 +215,20 @@ func parsedEntry(t *testing.T, text string) config.NATSService {
 	return services[0]
 }
 
-// kindGrants is each grant the auth service answers entry's token with: the grant Decide answers,
-// and, for the operator, natsgrant.Operator of the hold row's two other phases too, which
-// decideOperator answers while the row holds them (TestTheOperatorsGrantIsTheHoldsPhase).
+// Edge entries remain in the inventory because an accidental admission must fail the test.
 func kindGrants(t *testing.T, entry config.NATSService) []natsgrant.Permissions {
 	t.Helper()
 	req := serviceRequest(unsignedServiceToken(entry.Account.Address, time.Hour))
 	req.User = entry.User()
 	decision, err := Decide(t.Context(), Deps{ServiceToken: readUnsignedToken}, []config.NATSService{entry}, req)
+	if entry.Kind == config.NATSEdgeListener {
+		requireRefused(t, err, labelEdgeListener, "edge listener refused: no grant serves an edge listener: service "+entry.Name())
+		return nil
+	}
 	require.NoError(t, err, "the entry %q", entry.Text)
 	grants := []natsgrant.Permissions{decision.Grant}
 	if entry.Kind == config.NATSOperator {
-		grants = append(grants, natsgrant.Operator(natsgrant.OperatorPhasePrepare), natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+		grants = append(grants, natsgrant.OperatorAnswer(natsgrant.OperatorPhasePrepare), natsgrant.OperatorAnswer(natsgrant.OperatorPhaseHeld))
 	}
 	return grants
 }
@@ -227,13 +261,7 @@ func sessionCredential(s *session) nats.Option {
 
 const bucketKey = "PRIV"
 
-// TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone checks every configured kind against
-// bucketInventory, including the operator's three phases and a session's grant.
-//
-// Every kind and a session must be refused key reads and watch creation. JSRead and Measure
-// retain their baseline metadata-only permissions; their KeyValue handle lookup is not a
-// message read.
-func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
+func TestOnlyDispatchAndTheListenersCanUseThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 
 	t.Run("the inventory walks every kind", func(t *testing.T) {
@@ -247,6 +275,7 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 				require.Equal(t, len(row.reaches) > 0, row.why != "", "the row of %s lists entries that name the bucket without saying why, or says why and lists none", kind)
 				var named []string
 				for _, grant := range kindGrants(t, entry) {
+					require.ElementsMatch(t, row.denies, bucketReaches(natsgrant.Permissions{Publish: grant.PublishDeny, Subscribe: grant.SubscribeDeny}), "the entries of %s's deny lists that name the bucket", kind)
 					for _, reach := range bucketReaches(grant) {
 						if !slices.Contains(named, reach) {
 							named = append(named, reach)
@@ -303,7 +332,7 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 		watch := "$JS.API.CONSUMER.CREATE." + stream + ".example-watch." + keySubject
 		gets := []string{"$JS.API.DIRECT.GET." + stream + "." + keySubject, "$JS.API.STREAM.MSG.GET." + stream}
 
-		t.Run("every kind is refused the bucket's read", func(t *testing.T) {
+		t.Run("each kind has its required access or refusal", func(t *testing.T) {
 			for _, kind := range slices.Sorted(maps.Keys(bucketInventory)) {
 				t.Run(string(kind), func(t *testing.T) {
 					row := bucketInventory[kind]
@@ -312,16 +341,44 @@ func TestTheBucketIsGrantedToTheOperatorsInfrastructureAlone(t *testing.T) {
 					if entry.User() == natscred.StepDownUser {
 						option, _ = natscred.StepDown(hourLong(entry.Account.Address))
 					}
+					if entry.Kind == config.NATSEdgeListener {
+						conn, err := nats.Connect(hub.url, option, nats.NoReconnect(), nats.Timeout(5*time.Second))
+						if err == nil {
+							conn.Close()
+						}
+						require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted an edge listener")
+						return
+					}
 					conn := connectWith(t, hub.url, option, row.inbox)
-					admits := func(subject string) bool {
-						return slices.ContainsFunc(row.reaches, func(reach string) bool { return natsserver.SubjectMatchesFilter(subject, reach) })
+					grant := kindGrants(t, entry)[0]
+					for _, subject := range append([]string{lookup, watch}, gets...) {
+						require.Equal(t, row.read, publishes(grant, subject), "the row of %s disagrees with its effective grant for %s", kind, subject)
+						if !row.read {
+							refusedPublish(t, conn, subject)
+						}
 					}
-					for _, subject := range append([]string{watch}, gets...) {
-						require.False(t, admits(subject), "the row of %s admits %s, a read of the bucket's messages", kind, subject)
-						refusedPublish(t, conn, subject)
+					if row.read {
+						js, err := conn.JetStream()
+						require.NoError(t, err)
+						reader, err := js.KeyValue(privatebucket.Bucket)
+						require.NoError(t, err)
+						record, err := reader.Get(bucketKey)
+						require.NoError(t, err)
+						require.Equal(t, []byte("first"), record.Value())
+						watcher, err := reader.Watch(bucketKey)
+						require.NoError(t, err)
+						defer watcher.Stop()
+						update := testwait.Receive(t, "the existing private-projects record", watcher.Updates())
+						require.NotNil(t, update)
+						require.Equal(t, []byte("first"), update.Value())
+						if kind == config.NATSDispatch {
+							_, err = reader.Put("DISPATCH", []byte("written"))
+							require.NoError(t, err)
+							require.NoError(t, reader.Delete("DISPATCH"))
+						}
 					}
-					if !admits(lookup) {
-						refusedPublish(t, conn, lookup)
+					if kind != config.NATSDispatch {
+						refusedPublish(t, conn, keySubject)
 					}
 				})
 			}

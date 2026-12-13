@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
@@ -138,7 +136,7 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 		if !ok {
 			t.Fatal("the seed rig has no seed")
 		}
-		privateHub := startSnapshotModeHub(t, "listener")
+		privateHub := startSnapshotModeHub(t, cipherconfig.NATSListener)
 		if conn, err := testnats.ConnectSeed(t, privateHub.url, seed); err == nil {
 			conn.Close()
 			t.Fatal("the token-only hub admitted the all-public hub's seed")
@@ -195,19 +193,21 @@ func TestTheListenerReadsOnlyACompleteBucket(t *testing.T) {
 		}
 	})
 	t.Run("dispatchListenerReadsOnlyACompleteBucket", func(t *testing.T) {
-		requireSnapshotModeGrant(t, "DispatchAnswer")
-		hub := startSnapshotModeHub(t, "dispatch")
+		hub := startSnapshotModeHub(t, cipherconfig.NATSDispatch)
 		r := newPrivateRig(t, privateRigOptions{hub: hub})
 		r.startView(t)
 		requireViewAnswer(t, r.view, "PUB", projectUnknown, "Dispatch's listener with no bucket")
 		r.createBucket(t)
 		testwait.Eventually(t, "Dispatch's listener to watch the incomplete bucket", func() bool { return r.viewState() == privateProjectsWatched })
 		requireViewAnswer(t, r.view, "PUB", projectUnknown, "Dispatch's listener with no marker")
-		reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false))
+		if err := listenerSnapshotReconcile(t.Context(), r.harness.client.Connection(), listenerSnapshotDatabase(t, false)); err != nil {
+			t.Fatal(err)
+		}
 		awaitListenerSnapshot(t, r)
 	})
 	t.Run("webhookSlackEventWaitsForACompleteBucket", func(t *testing.T) {
-		r := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, mode: privateProjectsWebhookMode, bucket: true, incomplete: true})
+		hub := startSnapshotModeHub(t, cipherconfig.NATSWebhookListener)
+		r := newPrivateRig(t, privateRigOptions{hub: hub, mode: privateProjectsWebhookMode, bucket: true, incomplete: true})
 		r.startView(t)
 		before := r.lastSeq(t)
 		answer, _ := r.slackEvent(t, "C0PUB", "incomplete")
@@ -396,27 +396,7 @@ func (c *listenerSnapshotClient) Connection() *natsgo.Conn    { return c.conn }
 func (c *listenerSnapshotClient) Connected() bool             { return c.conn.IsConnected() }
 func (*listenerSnapshotClient) ConnectsBySeed() bool          { return false }
 
-// The dependency skip tests the real source capability, not an observed permission failure.
-// Once the answer exists, a wrong grant fails the live callout test instead of skipping it.
-func requireSnapshotModeGrant(t *testing.T, name string) {
-	t.Helper()
-	packages, err := parser.ParseDir(token.NewFileSet(), "../../natsgrant", func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, pkg := range packages {
-		for _, file := range pkg.Files {
-			for _, decl := range file.Decls {
-				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == name {
-					return
-				}
-			}
-		}
-	}
-	t.Skipf("#6234 is not integrated: missing natsgrant.%s service grant for the private-projects bucket", name)
-}
-
-func startSnapshotModeHub(t *testing.T, kind string) *movedAloneHub {
+func startSnapshotModeHub(t *testing.T, kind cipherconfig.NATSServiceKind) *movedAloneHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -430,7 +410,7 @@ func startSnapshotModeHub(t *testing.T, kind string) *movedAloneHub {
 		}
 		return path
 	}
-	services, err := cipherconfig.ParseNATSServices(kind + "/" + privateRigMachine + "/*=" + movedAloneAccount)
+	services, err := cipherconfig.ParseNATSServices(string(kind)+"/"+privateRigMachine+"/*="+movedAloneAccount, identityboot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,30 +442,47 @@ func startSnapshotModeHub(t *testing.T, kind string) *movedAloneHub {
 
 func TestEveryListenerModeRunsAsOnMainWhenAllIsPublic(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct{ name, kind, answer string }{
-		{"sessionListener", "listener", "ListenerAnswer"},
-		{"dispatchListener", "dispatch", "DispatchAnswer"},
-		{"webhookListener", "webhook-listener", "WebhookListenerAnswer"},
-		{"seededListener", "", ""},
+	for _, mode := range []struct {
+		name string
+		kind cipherconfig.NATSServiceKind
+	}{
+		{"sessionListener", cipherconfig.NATSListener},
+		{"dispatchListener", cipherconfig.NATSDispatch},
+		{"webhookListener", cipherconfig.NATSWebhookListener},
+		{"seededListener", ""},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			var hub *movedAloneHub
-			if mode.answer != "" {
-				requireSnapshotModeGrant(t, mode.answer)
+			if mode.kind != "" {
 				hub = startSnapshotModeHub(t, mode.kind)
 			} else {
 				hub = startMovedAloneHub(t, movedAloneBySeed)
 			}
 			r := newPrivateRig(t, privateRigOptions{hub: hub, bearers: true, knownSessions: true})
-			if mode.kind == "webhook-listener" {
+			if mode.kind == cipherconfig.NATSWebhookListener {
 				r.view.mode = privateProjectsWebhookMode
 			}
-			reconcileListenerSnapshot(t, r, listenerSnapshotDatabase(t, false))
 			r.startView(t)
+			if mode.kind != "" {
+				requireViewAnswer(t, r.view, "PUB", projectUnknown, "the service token has no bucket")
+				r.createBucket(t)
+				testwait.Eventually(t, "the service listener to watch the incomplete bucket", func() bool {
+					return r.viewState() == privateProjectsWatched
+				})
+				requireViewAnswer(t, r.view, "PUB", projectUnknown, "the service token has an incomplete bucket")
+				db := listenerSnapshotDatabase(t, false)
+				if mode.kind == cipherconfig.NATSDispatch {
+					if err := listenerSnapshotReconcile(t.Context(), r.harness.client.Connection(), db); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					reconcileListenerSnapshot(t, r, db)
+				}
+			}
 			awaitListenerSnapshot(t, r)
 			s := newTextSession("ses_mode_public", "PUB", "mode-public")
 			credential := r.token(s.id, "reader@example.com", "PUB")
-			if mode.kind == "dispatch" {
+			if mode.kind == cipherconfig.NATSDispatch {
 				requireDispatchListenerAsOnMain(t, r, s, credential)
 				return
 			}
@@ -506,7 +503,7 @@ func TestEveryListenerModeRunsAsOnMainWhenAllIsPublic(t *testing.T) {
 					t.Errorf("all-public read lost %s: %s", sentinel, body.Body.String())
 				}
 			}
-			if mode.kind == "webhook-listener" {
+			if mode.kind == cipherconfig.NATSWebhookListener {
 				answer, _ := r.slackEvent(t, "C0PUB", "all-public Slack")
 				requireStatus(t, answer, http.StatusOK, "all-public Slack")
 				requireSnapshotGitHubEvent(t, r)

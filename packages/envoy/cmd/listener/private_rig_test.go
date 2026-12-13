@@ -65,54 +65,20 @@ const (
 	// names no envoy_private_projects: the hub refuses the bucket, as a hub with no auth service
 	// does.
 	listenerStaticGrant privateRigGrant = iota
-	// listenerBucketGrant is the static grant and the reads of the bucket (privateBucketReads),
-	// as the auth service grants a listener: no write of a key and no create of the bucket.
+	// The partial grant isolates bucket completeness from private-subject permission failures.
 	listenerBucketGrant
-	// listenerPrivateGrant is listenerBucketGrant and the private form of what the listener's
-	// grant names (listenerPrivateEntries), which a listener needs to store a closing or private
-	// project's messages: the static grant of this build names none of it, so a listener of a hub
-	// that has such a project takes it from the grant the auth service gives it.
 	listenerPrivateGrant
 )
 
-// listenerPrivateEntries adds to grant the private form of the listener's notification publish
-// and of its role lane subscriptions: a publish of private.*.notifications.>, and a subscribe of
-// private.*.notifications.role.> in the machine's queue group and in the one every listener
-// shares, as bus.ConnectRoleLane subscribes the private role lane beside the public one.
-func listenerPrivateEntries(grant natsgrant.Permissions) natsgrant.Permissions {
-	private := contracts.PrivateSubject("*", contracts.RoleTopicPrefix+">")
-	grant.Publish = append(grant.Publish, contracts.PrivateSubject("*", bus.NotificationTopicPrefix+">"))
-	grant.Subscribe = append(grant.Subscribe, private+" "+bus.ListenerQueue(privateRigMachine), private+" "+bus.RoleLaneQueue)
-	return grant
-}
-
-// privateRigPermissions is the permissions grant gives the listener user: this build's static
-// grant, the reads of the bucket beside it, and the private form beside those.
 func privateRigPermissions(grant privateRigGrant) natsgrant.Permissions {
-	permissions := natsgrant.Listener(privateRigMachine)
-	if grant == listenerBucketGrant || grant == listenerPrivateGrant {
-		permissions.Publish = append(permissions.Publish, privateBucketReads(privatebucket.Bucket)...)
-	}
 	if grant == listenerPrivateGrant {
-		permissions = listenerPrivateEntries(permissions)
+		return natsgrant.ListenerAnswer(privateRigMachine)
+	}
+	permissions := natsgrant.Listener(privateRigMachine)
+	if grant == listenerBucketGrant {
+		permissions.Publish = append(permissions.Publish, natsgrant.KVRead(privatebucket.Bucket)...)
 	}
 	return permissions
-}
-
-// privateBucketReads is the read of a key-value bucket that the auth service grants a listener
-// beside its static grant: the stream's info, a direct or stream get of a key, a watcher's
-// ephemeral consumer and its flow-control replies. It holds no write to a key and no create or
-// update of the bucket's stream.
-func privateBucketReads(bucket string) []string {
-	stream := "KV_" + bucket
-	return []string{
-		"$JS.API.STREAM.INFO." + stream,
-		"$JS.API.DIRECT.GET." + stream + ".>",
-		"$JS.API.STREAM.MSG.GET." + stream,
-		"$JS.API.CONSUMER.CREATE." + stream + ".>",
-		"$JS.API.CONSUMER.DELETE." + stream + ".>",
-		"$JS.FC." + stream + ".>",
-	}
 }
 
 // allPublicView is a view of envoy_private_projects settled as a listener that connects by an nkey

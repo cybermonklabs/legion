@@ -1208,12 +1208,23 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 	}
+	grants["DaemonAnswer("+heldAccount+")"] = natsgrant.DaemonAnswer(heldAccount)
+	grants["WithinProjects(Daemon(), PRIV)"] = heldGrant(t, "PRIV")
+	grants["WithinProjects(Daemon(), OTHER, PRIV)"] = heldGrant(t, "PRIV", "OTHER")
+	grants["MeasureAnswer()"] = natsgrant.MeasureAnswer()
+	grants["JSReadAnswer()"] = natsgrant.JSReadAnswer()
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+		grants["OperatorAnswer("+string(phase)+")"] = natsgrant.OperatorAnswer(phase)
+	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
+		grants["ListenerAnswer("+id+")"] = natsgrant.ListenerAnswer(id)
 		grants["WebhookListener("+id+")"] = natsgrant.WebhookListener(id)
+		grants["WebhookListenerAnswer("+id+")"] = natsgrant.WebhookListenerAnswer(id)
 		grants["WebhookListenerHost("+id+")"] = natsgrant.WebhookListenerHost(id)
 		grants["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
 		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id)
+		grants["DispatchAnswer("+id+")"] = natsgrant.DispatchAnswer(id)
 		grants["Host("+id+")"] = natsgrant.Host(id)
 		grants["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
 	}
@@ -1304,9 +1315,9 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
-	want := map[string]string{"Operator(held)": kept}
+	want := map[string]string{"Operator(held)": kept, "OperatorAnswer(held)": kept}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
+		for _, grant := range []string{"Listener", "ListenerAnswer", "WebhookListener", "WebhookListenerAnswer", "WebhookListenerHost", "ListenerHost", "Dispatch", "DispatchAnswer", "Host"} {
 			want[grant+"("+id+")"] = cut
 		}
 	}
@@ -1521,9 +1532,11 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
-		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
-			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
+		want := fn == "Listener" || fn == "ListenerAnswer" || fn == "ListenerHost" ||
+			fn == "WebhookListener" || fn == "WebhookListenerAnswer" || fn == "WebhookListenerHost" ||
+			fn == "Edge" || fn == "Dispatch" || fn == "DispatchAnswer" || fn == "Host" ||
+			fn == "Measure" || fn == "MeasureAnswer" || fn == "JSRead" || fn == "JSReadAnswer" ||
+			name == "Operator(held)" || name == "OperatorAnswer(held)"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
 }

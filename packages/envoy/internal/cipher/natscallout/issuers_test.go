@@ -79,10 +79,8 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	}
 }
 
-// TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames: an edge listener's token is taken
-// only from an issuer its entry names, as every Kubernetes service's is: its token of the issuer
-// its entry names is answered with the edge's grant (natsgrant.Edge), and its token of another
-// issuer is refused as an account no entry lists, never answered with that grant.
+// The same account name in another cluster is another ServiceAccount, so issuer checks must
+// precede the refusal shared by all edge listeners.
 func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -93,11 +91,8 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 		"edge-of-second": {account: edgeAccount, issuer: "second", issued: now, expiry: now.Add(time.Hour)},
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
-	decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-of-first"))
-	require.NoError(t, err)
-	want, err := natsgrant.Edge("edge-a", []string{"PRIV"})
-	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
+	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-first"))
+	requireRefused(t, err, labelEdgeListener, "edge listener refused: no grant serves an edge listener: service edge-listener/edge-a")
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }
@@ -126,7 +121,7 @@ func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 	require.Equal(t, Decision{Name: "stepdown/" + both, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)}, decision)
 	decision, err = Decide(t.Context(), deps, services, serviceRequest("of-first"))
 	require.NoError(t, err, "the user service with a token of the issuer its entry takes")
-	require.Equal(t, Decision{Name: "jsread/" + both, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "jsread/" + both, Grant: natsgrant.JSReadAnswer(), Expires: now.Add(time.Hour)}, decision)
 
 	_, err = Decide(t.Context(), deps, services, stepDownRequest("of-first"))
 	requireNotListed(t, err, "service not listed: "+both+" as user stepdown")

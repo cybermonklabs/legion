@@ -26,9 +26,8 @@ type LinkedPullRequest struct {
 // (claim.BranchIssue) only for a pull request it holds, and decodePush takes a push of such a
 // branch as a Push only for a head branch it holds, so an event of any other pull request of a
 // heard repository still costs no transaction, as it did before any issue linked one. It is read
-// on every GitHub event the consumer decodes, under a lock of its own, so a change of the links
-// never waits on the consumer's filters (Consumers.mu, which SetRepositories holds across its
-// JetStream call).
+// on every GitHub event the consumer decodes, under a lock independent of the
+// repository set, so neither update waits on the other's lock.
 //
 // A repository is held by its canonical name, the repository lowercased and, for either name of a
 // configured rename, the name it moved to (canonical): a link, an event and a record keep the name

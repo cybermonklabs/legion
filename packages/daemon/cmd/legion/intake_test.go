@@ -266,12 +266,10 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: resolvedRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, quiet)
-	// The fake Dispatch each give-up's event is read back from by its replay
-	// (intake.ConsumerSpec.ReadDispatchEvent): given stores the event as it gives it up.
 	var stored dispatchtest.Feed
 	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet, ReadDispatchEvent: stored.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay")},
-		Repositories: func() []ghrepo.Repository { return nil }},
+		Repositories: func() []ghrepo.Repository { return nil }, RankProjects: func() []string { return nil }},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 2, project, quiet))
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)

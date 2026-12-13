@@ -687,7 +687,7 @@ func TestOnlyTheOperatorWritesTheHold(t *testing.T) {
 	callers := []struct{ name, token string }{
 		{"a person's broker access token", person.AccessToken},
 	}
-	services, err := config.ParseNATSServices(holdServices)
+	services, err := config.ParseNATSServices(holdServices, boot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

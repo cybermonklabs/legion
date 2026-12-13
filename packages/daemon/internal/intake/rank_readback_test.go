@@ -175,7 +175,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 					pair := readBackPair(t, "issue-updated")
 					subject, envelope = pair.subject, pair.envelope
 				}
-				decoded, err := decodeMessage(subject, "RANK", nil, nil, envelope, r.run.spec.RankWatch)
+				decoded, err := decodeMessage(subject, "RANK", nil, nil, r.run.ranked, envelope, r.run.spec.RankWatch)
 				if err != nil || decoded.Fact == nil {
 					t.Fatalf("decode duplicate cue = %+v, %v", decoded, err)
 				}
@@ -302,6 +302,7 @@ func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankRead
 		issueAnswer: readBackCapture(t, "not-stored-id.ids.json")}
 	r.run.spec.Project = daemon
 	r.run.spec.RankWatch = func(string, []string) bool { return true }
+	r.run.ranked = []string{"ACME"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		r.mu.Lock()
 		r.requests = append(r.requests, request.Method+" "+request.URL.RequestURI())

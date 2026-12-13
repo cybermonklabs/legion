@@ -107,7 +107,8 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 	spec := intake.ConsumerSpec{Project: testDispatchProject, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now: func() time.Time { return giveUpsNow }, PrepareRepository: prepare, ReadDispatchEvent: readBack,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up route's spec")}
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories },
+		RankProjects: func() []string { return nil }},
 		handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)

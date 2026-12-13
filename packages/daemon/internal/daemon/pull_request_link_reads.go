@@ -98,21 +98,14 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	if spelled, err := ghrepo.Parse("the repository of a linked pull request's head", pull.HeadRepository()); err == nil && spelled.String() != repo &&
 		(strings.EqualFold(spelled.String(), repo) ||
 			strings.EqualFold(spelled.String(), pull.BaseRepository()) && !w.repositories.renames.Same(spelled.String(), repo)) {
-		w.hearGitHubSpelling(ctx, spelled)
+		w.hearGitHubSpelling(spelled)
 	}
 	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
 	return linkRead{fact: fact, eventID: eventID}, nil
 }
 
-// hearGitHubSpelling makes repo, GitHub's own spelling of a repository, the spelling GitHub intake
-// hears it under, in place of any other spelling of it that differs in case alone, a link's,
-// lowercased, or beside the repositories it hears, for the name GitHub answers a linked pull
-// request under that its link does not carry (readLink): the decoder matches a repository without
-// case, but NATS matches the subject Envoy publishes, which carries GitHub's spelling, with it. A
-// held set that names repo under that spelling already costs one atomic load. A publication
-// JetStream refuses leaves the set as it was, keeps repo for the next one (heardMissed) and wakes
-// the refresher's job that publishes it (republishHeard).
-func (w *workflowRuntime) hearGitHubSpelling(ctx context.Context, repo ghrepo.Repository) {
+// Preserve GitHub's spelling without narrowing away repositories added by another read.
+func (w *workflowRuntime) hearGitHubSpelling(repo ghrepo.Repository) {
 	spelledAs := func(held *[]ghrepo.Repository) bool {
 		return held != nil && slices.Contains(*held, repo)
 	}
@@ -133,13 +126,8 @@ func (w *workflowRuntime) hearGitHubSpelling(ctx context.Context, repo ghrepo.Re
 	}
 	named[strings.ToLower(repo.String())] = repo
 	heard := sortedRepositories(named)
-	update, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.callBounds().attempt)
-	defer cancel()
-	if err := w.updateSubscription(update, heard); err != nil {
-		w.heardMissed = append(w.heardMissed, repo)
-		w.heardPending.Store(true)
-		wake(w.heardWake)
-		w.log.Warn("workflow: GitHub intake was not told GitHub's spelling of a linked repository, so the refresher publishes the whole heard set again",
+	if err := w.setDecoderRepositories(heard); err != nil {
+		w.log.Error("workflow: GitHub intake could not hear GitHub's spelling of a linked repository",
 			"repo", repo.String(), "error", err)
 		return
 	}
@@ -289,7 +277,7 @@ func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []
 			}
 			w.repositories.addLive(repo)
 			w.cacheRepository(repo)
-			w.hearOrPend(ctx, repo)
+			w.hearOrLog(repo, "workflow: GitHub intake could not hear the linked repository")
 		}
 	})
 }

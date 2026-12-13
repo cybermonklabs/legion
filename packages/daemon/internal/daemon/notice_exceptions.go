@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -26,24 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// noticeExceptionSubjects is where the Envoy listener reports a role-lane forward it could not
-// complete: notifications.envoy.exceptions.<the original role topic>
-// (packages/envoy/cmd/listener/delivery.go, publishDeliveryException). A role topic is outside the
-// notification stream, so the report goes over core NATS and reaches only a subscriber connected
-// when it is sent. The role topic has two forms while every reader takes both
-// (dispatch://INFRA-3862), the role alone and its project first, so the subscription takes every
-// name under the role lanes' prefix, which the daemon's grant names whole (natsgrant.Daemon), and
-// exceptionNotice reads either form.
-const noticeExceptionSubjects = "notifications.envoy.exceptions." + notify.RoleTopicPrefix + ">"
-
-// Registration and notice timings read through sessiontiming from the shared contracts
-// declarations. listenerSessionTTL is the live window the listener applies to a session's last
-// registration, the same declaration session.LiveWindow reads
-// (packages/envoy/internal/session/state.go). Past it a holder is unresponsive and keeps its role
-// claim to the gone horizon; a delivery to it fails that attempt and releases nothing.
-// listenerClaimStale is the contracts.SessionClaimStale duration that the daemon reads through
-// sessiontiming.ClaimStale for noticeReholdDelays; it is not a listener freshness window.
-// The plugin refreshes its registration every pluginHeartbeat (sessiontiming.Heartbeat).
+// Shared timing declarations keep notice retries aligned with the listener's registration and
+// claim liveness. ClaimStale is not a registration freshness window.
 const (
 	listenerSessionTTL = sessiontiming.LiveWindow
 	listenerClaimStale = sessiontiming.ClaimStale
@@ -81,15 +64,6 @@ type roleLaneException struct {
 	DedupeKey        string `json:"dedupe_key"`
 }
 
-// subscribeNoticeExceptions subscribes rehold to every role-lane exception on conn.
-func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats.Subscription, error) {
-	sub, err := conn.Subscribe(noticeExceptionSubjects, func(msg *nats.Msg) { rehold(msg.Data) })
-	if err != nil {
-		return nil, fmt.Errorf("subscribe to role-lane exceptions: %w", err)
-	}
-	return sub, nil
-}
-
 // rehold queues a notice again when a listener of a release before the confirmed publish route
 // (packages/envoy/cmd/listener/confirmed.go) reports that its forward to the owning architect's
 // session did not complete after it answered the publish 200: the forward failed
@@ -98,11 +72,11 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // release answers no `receipt_timeout`: no session confirms a forward any more, and every
 // forward the stream did not store is `delivery_failed` (dispatch://INFRA-771). The reason is
 // still handled here because a listener of the deployed, older build raises it until the rollout
-// finishes. Such a listener sends a
-// role message on its role lane, which forwards it once and reports a failure on
-// noticeExceptionSubjects instead of answering it; a listener of the confirmed route answers the
-// publish itself, and the notice executor re-holds from that answer (notice). Both run one policy,
-// reholdNotice. The subscription stays while a deployment may run an earlier listener.
+// finishes. Such a listener sends a role message on its role lane, which forwards it once and
+// reports a failure on the role-exception lanes (natsauth.SubscribeRoleExceptions) instead of
+// answering it; a listener of the confirmed route answers the publish itself, and the notice
+// executor re-holds from that answer (notice). Both run one policy, reholdNotice. The subscription
+// stays while a deployment may run an earlier listener.
 //
 // rehold reads the report: an envelope the listener itself sent, whose payload names a reason it
 // knows and a notice of this daemon's outbox to an architect of this project (exceptionNotice). A
@@ -701,20 +675,22 @@ type reportedNotice struct {
 	claims int64
 }
 
-// exceptionNotice reads the notice a report is about: a publish of this daemon's outbox (its
-// dedupe key names a row) to the role topic of an architect of this project, in either form of
-// the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
-// summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. The lane's token is an architect's where the agent it ends in is the architect
-// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
-// and its token ends as an architect's does. ok is false for a report about anything else, a lane
-// of another project among them.
+// The private subject must name this daemon's project before its public form is trusted. An
+// architect is identified by its whole agent name, not its suffix: a plan role may end in
+// "-architect" without being an architect.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false
 	}
-	lane, isRole := strings.CutPrefix(exception.OriginalTopic, notify.RoleTopicPrefix)
+	topic := exception.OriginalTopic
+	if private, public, isPrivate := subjectforms.SplitPrivate(topic); isPrivate {
+		if private != r.dispatchProject {
+			return reportedNotice{}, false
+		}
+		topic = public
+	}
+	lane, isRole := strings.CutPrefix(topic, notify.RoleTopicPrefix)
 	if !isRole {
 		return reportedNotice{}, false
 	}

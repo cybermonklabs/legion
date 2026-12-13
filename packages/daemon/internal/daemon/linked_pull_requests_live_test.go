@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -327,32 +328,18 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	if got := linkedRow(t, r.st.Pool(), linkedDeploy, linked); got == nil || !got.Linked {
 		t.Errorf("%s#%d is %+v, want a pull request %s links", linkedDeploy, linked, got, r.key)
 	}
-	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".>"
-	var heard []string
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		heard = r.githubFilterSubjects()
-		return slices.Contains(heard, subject)
-	}) {
-		t.Fatalf("GitHub intake hears %v after the restart, want %s among them: %s is named by a link alone", heard, subject, linkedDeploy)
-	}
-}
-
-// githubFilterSubjects is the subjects the daemon's GitHub consumer hears on the walk's broker, a
-// subject for each repository it hears.
-func (r *stepRecordsRig) githubFilterSubjects() []string {
-	r.t.Helper()
-	ctx := context.Background()
-	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	head := strings.Repeat("d", 40)
+	payload, err := json.Marshal(map[string]string{
+		"kind": "push", "repo": linkedDeploy, "ref": "refs/heads/" + linkedBranch,
+		"before": stepRecordsHead, "after": head, "pusher": "a-person",
+	})
 	if err != nil {
-		r.t.Fatalf("read the stream of notifications: %v", err)
+		t.Fatalf("encode the linked repository's push: %v", err)
 	}
-	consumer, err := stream.Consumer(ctx, "legion-go-"+r.cfg.Project+"-github")
-	if err != nil {
-		r.t.Fatalf("read the GitHub consumer of %s: %v", r.cfg.Project, err)
+	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".push.branch." + linkedBranch
+	r.waitProcessed(r.publish(subject, "github", "linked-repository-after-restart", string(payload)))
+	if row := linkedRow(t, r.st.Pool(), linkedDeploy, linked); row == nil ||
+		!slices.ContainsFunc(row.Pushes, func(push record.ClassifiedPush) bool { return push.SHA == head }) {
+		t.Fatalf("the linked pull request after its repository's push = %+v, want the push of %s: %s is named by a link alone", row, head, linkedDeploy)
 	}
-	info, err := consumer.Info(ctx)
-	if err != nil {
-		r.t.Fatalf("read the GitHub consumer of %s: %v", r.cfg.Project, err)
-	}
-	return info.Config.FilterSubjects
 }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -69,12 +70,17 @@ func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
 	testwait.Eventually(t, "the accepted decision to give RANK-1 a slot", func() bool { return slices.Contains(slotHolders(t, w.pool), key) })
 }
 
-func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
+// TestDeliveryRankReaderAddsARankProjectBeforeTakingAnAnswer answers each read with a decision
+// that names Q, a project outside the intake decoder's rank set. The reader adds Q to the set and
+// reads again before it takes any answer. Where the set refuses Q, as the intake refuses a key
+// that is no project key, the rank is unread with a reason that names Q, and the reader calls
+// the set again only after its next read names Q.
+func TestDeliveryRankReaderAddsARankProjectBeforeTakingAnAnswer(t *testing.T) {
 	t.Parallel()
-	for _, fail := range []bool{false, true} {
-		name := "reread after subscribing"
-		if fail {
-			name = "unread after subscription failure"
+	for _, refuse := range []bool{false, true} {
+		name := "reread after the set takes Q"
+		if refuse {
+			name = "unread naming the refused key"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -86,10 +92,10 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			reads := 0
 			second := make(chan []string, 1)
 			release := make(chan struct{})
-			w.setRankProjects = func(_ context.Context, projects []string) error {
-				calls = append(calls, "subscribe "+strings.Join(projects, ","))
-				if fail {
-					return errors.New("test subscription refusal")
+			w.setRankProjects = func(projects []string) error {
+				calls = append(calls, "set "+strings.Join(projects, ","))
+				if refuse {
+					return fmt.Errorf("%q is no project key", q)
 				}
 				return nil
 			}
@@ -126,7 +132,7 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 					return false
 				}
 			})
-			if want := []string{"fetch", "subscribe Q", "fetch"}; !slices.Equal(got, want) {
+			if want := []string{"fetch", "set Q", "fetch"}; !slices.Equal(got, want) {
 				t.Fatalf("calls before second fetch = %v, want %v", got, want)
 			}
 			state, err := store.ReadOnly(t.Context(), w.pool, "read rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
@@ -138,8 +144,8 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			if got := slotHolders(t, w.pool); len(got) != 0 {
 				t.Fatalf("first answer gave a slot: %v", got)
 			}
-			if fail {
-				if want := "The Dispatch consumer cannot hear rank updates for [Q] yet."; state.Unread.Reason != want {
+			if refuse {
+				if want := `The intake decoder refused a project the decision reads: "Q" is no project key`; state.Unread.Reason != want {
 					t.Fatalf("unread reason = %q, want %q", state.Unread.Reason, want)
 				}
 				return

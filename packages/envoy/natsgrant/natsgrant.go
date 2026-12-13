@@ -1,9 +1,10 @@
 // Package natsgrant is the one table of NATS grants Envoy's clients hold: the sets a hub renders
 // into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
-// the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
-// the same functions, so a hub's static user and a connection the auth service admits for the same
-// kind hold the same lists, built from the names internal/bus, internal/contracts and topology
-// export.
+// the grants the auth service answers a connection with (internal/cipher/natscallout), built from
+// the names internal/bus, internal/contracts and topology export. The auth service adds private
+// subjects and bucket access restrictions to its answers (answers.go), and confines held daemons
+// to their projects (WithinProjects). Static users keep their rendered sets because a hub of
+// static users carries no private project.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
 package natsgrant
@@ -260,6 +261,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // ENVOY_MACHINE_ID may hold one. A wildcard or a control character is refused as a
 // BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the whole consumer
 // and key-value reach serving no project.
+// The auth service refuses edge-listener connections and does not return this grant.
 //
 // Publish, in place of every notification topic, this list and no other notification topic:
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
@@ -495,6 +497,19 @@ func KVWrite(bucket string) []string {
 	}
 }
 
+// KVRead excludes writes and stream creation so readers cannot change keys or recreate a lost bucket.
+func KVRead(bucket string) []string {
+	stream := kvStream + bucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "DIRECT.GET." + stream + ".>",
+		jsAPI + "STREAM.MSG.GET." + stream,
+		jsAPI + "CONSUMER.CREATE." + stream + ".>",
+		jsAPI + "CONSUMER.DELETE." + stream + ".>",
+		jsFlow + stream + ".>",
+	}
+}
+
 // KVRecordStore is the two calls consumernames.KVStore makes on bucket, and nothing else: the
 // leader read of a key's last message (STREAM.MSG.GET) and the writes to its keys. It holds no
 // create or update of the bucket's stream, so its holder never makes a bucket another made, nor
@@ -686,7 +701,8 @@ func DispatchDurables() []string {
 //
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
-// access to _INBOX.>. No other grant in this package reaches the room subjects. A user
+// access to _INBOX.>. No other grant in this package reaches the room subjects but DispatchAnswer,
+// the auth service's answer to Dispatch, which is built on this set. A user
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
@@ -803,15 +819,12 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// Daemon is the NATS grant of one Legion daemon. Its three durable consumers inspect and create
-// consumers in Envoy's notification stream, fetch their messages, and acknowledge them; the
-// consumer subjects end in `>`, so the grant reaches every consumer of the stream, not only those
-// three. Its state read gets stored messages of the stream one at a time (`STREAM.MSG.GET`): the
-// oldest message each consumer has not acknowledged, whose time is the consumer's lag. The get
-// only reads: it can create, change or delete nothing. It also receives role-lane delivery
-// exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so the daemon's user
-// receives every reply any client on the server gets, key-value reads and watch updates included,
-// such as the listener's envoy_roles and envoy_sessions watchers.
+// Daemon is the rendered grant of a Legion daemon's seed. It allows consumer info, creates,
+// pulls and acknowledgements for every consumer of Envoy's notification stream. It still grants
+// STREAM.INFO and STREAM.MSG.GET for earlier releases. The current daemon uses the consumers in
+// DaemonConsumers and does not call the stream API. The seed subscribes to public role-lane
+// exceptions and _INBOX.>, which can receive other clients' replies. The auth service uses
+// DaemonAnswer or WithinProjects instead.
 //
 // It holds no subject of the Legion task bucket.
 func Daemon() Permissions {
@@ -1139,16 +1152,18 @@ func Topology() Permissions {
 // published inside JetStream's account and reach a client only through a subject that account
 // exports. A request's reply needs no export, since it comes back through the service import's
 // response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
-// (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
-// listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
-// as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
-// once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
-// _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
-// characters but not its token, so the root's export does not reach it, and a wildcard matches
-// whole tokens, so no one export reaches every edge machine's prefix. The measurement job's prefix
-// before its move (legacyMeasureInbox) is outside the root too, and goes once no job sets it.
+// (MeasureInbox) are under it. The listener, Dispatch and a Legion daemon connected by its seed
+// still use nats.go's _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe
+// _INBOX.>), a Legion daemon connected by its service token the prefix of its account
+// (InboxPrefix), which is under _INBOX. too, and the edge listener its own machine's prefix,
+// _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the machine id in the listener's
+// spelling (bus.ListenerSpelling): a dotted id is one token, each dot as %2E. Until each moves under
+// the root, such a render exports those prefixes as well: _INBOX.> once, and EdgeInboxPrefix's
+// prefix and .> once per edge machine, so _INBOX_envoy_edge_host%2Eexample.> for the machine
+// host.example. That prefix shares the root's characters but not its token, so the root's export
+// does not reach it, and a wildcard matches whole tokens, so no one export reaches every edge
+// machine's prefix. The measurement job's prefix before its move (legacyMeasureInbox) is outside
+// the root too, and goes once no job sets it.
 const ReplyRoot = "_INBOX_envoy"
 
 // MeasureInbox is the measurement job's inbox prefix (nats.js's inboxPrefix) under ReplyRoot.
@@ -1245,6 +1260,9 @@ func otherDeclaredStreams() []string {
 // hold trusts for completion is in NATS (the broker's cutover record in Postgres decides), and
 // every reader of a bucket value decodes strictly and fails closed on a value that is not an exact
 // record of its key's kind.
+//
+// The private projects bucket also requires exact records for each key. Denying JetStream API
+// calls on its stream does not prevent a server-generated reply from being stored there.
 func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
