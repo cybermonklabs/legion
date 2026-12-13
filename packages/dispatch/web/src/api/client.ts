@@ -2025,8 +2025,8 @@ export class DispatchApiClient {
     );
   }
 
-  getComment(id: string) {
-    return this.read("/api/v1/comments/{id}", { id });
+  getComment(id: string, press?: NamedPress) {
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press);
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -2156,8 +2156,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
   }
 
-  getMessage(key: string, id: string) {
-    return this.read("/api/v1/issues/{key}/messages/{id}", { id, key });
+  getMessage(key: string, id: string, press?: NamedPress) {
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessage, { id, key }, undefined, press);
   }
 
   /** `GET /api/v1/messages/{id}`: the whole conversation a message belongs to, read by any

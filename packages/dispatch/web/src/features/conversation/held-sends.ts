@@ -218,6 +218,13 @@ function refreshAfter(
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
     }
+    if (request.replyTo !== null) {
+      keys.push(
+        request.replyTo.parentKind === "message" && owner.kind === "issue"
+          ? ["issue-message", owner.issueKey, request.replyTo.id]
+          : ["comment", request.replyTo.id]
+      );
+    }
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {

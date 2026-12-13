@@ -52,6 +52,7 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
+  mockMissingCommentReads,
   movableReadingPaneWidth,
   narrowIssueOf,
   renderInbox,
@@ -512,9 +513,10 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
     total: threads.length,
   });
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockImplementation(async (issueKey) =>
-    roots ? threads.map((thread) => rootComment(thread.thread_id, issueKey)) : []
-  );
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => {
+    if (!roots) throw new ApiError(404, { code: "NOT_FOUND", error: "no comment seeded" });
+    return { comment: rootComment(id, "CORE-1"), replies: [] };
+  });
   const settle = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   return {
@@ -522,7 +524,7 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
       await act(async () => {
         settle.resolve({ dismissed: 1 });
       });
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -886,7 +888,7 @@ function serveHeldDismiss() {
     read(page.state === "inbox" ? inbox : [])
   );
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockImplementation(async (body) => {
     const taken = await answer.promise;
@@ -906,7 +908,7 @@ function serveHeldDismiss() {
         await answer.promise.catch(() => undefined);
       }),
     restore: () => {
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -2351,7 +2353,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   // The history a reload keeps: the entry the open pushed over the list's own names the thread.
   const { unmount } = renderInbox([
@@ -2379,7 +2381,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   } finally {
     unmount();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -3170,7 +3172,7 @@ function serveOpenedRows(): () => void {
       rows: [replyRow("c1"), plannerAgentRow()],
       total: 2,
     }),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
     // An Agent row's pane reads its session's messages and the live sessions.
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

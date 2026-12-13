@@ -1,7 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { runningPage } from "../__tests__/running-page";
+import {
+  beginNamedPress,
+  identifyBrowserUser,
+  type NamedPress,
+  startBrowserVisit,
+} from "../lib/browser-timings";
+import * as rum from "../lib/rum";
 import {
   ApiError,
   createApiClient,
@@ -266,3 +273,68 @@ test("a page with no build names none", async () => {
   await createApiClient(stub.fetch).whoAmI();
   expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
 });
+
+for (const kind of ["comment", "message"] as const) {
+  test(`a focused ${kind} read times only an Inbox press and preserves its answer`, async () => {
+    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+    const originalURL = location.href;
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    const answer =
+      kind === "comment"
+        ? { comment: { id: "root" }, replies: [] }
+        : { message: { id: "root" }, replies: [] };
+    const stub = scriptedFetch([
+      () => Response.json(answer),
+      () =>
+        Response.json(answer, {
+          headers: {
+            "Dispatch-Timing-Id": "6b8adbc8-9422-4055-9250-4d858c646d17",
+          },
+        }),
+      () => Response.json({ code: "NOT_FOUND", error: "missing" }, { status: 404 }),
+    ]);
+    const client = createApiClient(stub.fetch);
+    try {
+      history.replaceState(null, "", "/");
+      startBrowserVisit("/", "/", "inbox", undefined);
+      const read = (press?: NamedPress) =>
+        kind === "comment"
+          ? client.getComment("root", press)
+          : client.getMessage("CORE-1", "root", press);
+      expect(await read()).toEqual(answer);
+      const press = beginNamedPress("dispatch.inbox.open", {
+        isTrusted: true,
+        target: null,
+        timeStamp: performance.now() - 1,
+        type: "click",
+      });
+      expect(press).toBeDefined();
+      expect(await read(press)).toEqual(answer);
+      const route =
+        kind === "comment" ? "/api/v1/comments/{id}" : "/api/v1/issues/{key}/messages/{id}";
+      expect(press?.request?.fields).toMatchObject({
+        request_id: "6b8adbc8-9422-4055-9250-4d858c646d17",
+        request_route: route,
+      });
+      expect(
+        stub.requests
+          .slice(0, 2)
+          .map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
+      ).toEqual([null, "1"]);
+      expect(stub.requests.map(({ path }) => path)).toEqual([
+        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root",
+        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root",
+      ]);
+      await expect(read()).rejects.toMatchObject({ status: 404 });
+    } finally {
+      identifyBrowserUser(undefined);
+      history.replaceState(null, "", originalURL);
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      startView.mockRestore();
+      tracking.mockRestore();
+    }
+  });
+}

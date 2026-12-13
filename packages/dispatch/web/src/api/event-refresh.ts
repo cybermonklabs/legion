@@ -7,6 +7,7 @@ import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
+import { commentThreadRefresh } from "./comment-thread-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -561,6 +562,7 @@ function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
 // comment's blocks, so every read of one of them; a reply that names a block moves that block's
 // read, which lists the reply.
 function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
+  targets.push(commentThreadRefresh(event));
   const id =
     event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
   if (id !== undefined) {

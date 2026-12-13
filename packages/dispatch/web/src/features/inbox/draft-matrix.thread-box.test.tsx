@@ -244,8 +244,14 @@ interface Column {
 /** A query client signed in as the reader, holding the two comment threads' roots. */
 function commentsClient(): QueryClient {
   const client = signedInAsReader(newQueryClient());
-  client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
-  client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+  client.setQueryData(["comment", "comment-1"], {
+    comment: rootComment("comment-1", "CORE-1"),
+    replies: [],
+  });
+  client.setQueryData(["comment", "comment-9"], {
+    comment: rootComment("comment-9", "CORE-2"),
+    replies: [],
+  });
   return client;
 }
 
@@ -273,9 +279,10 @@ async function openColumn(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
     // A newer answer is fetched by invalidating every read, the comments too, which a box drawn
     // after it reads again.
-    spyOn(api, "listComments").mockImplementation(async (issueKey) => [
-      rootComment(issueKey === "CORE-1" ? "comment-1" : "comment-9", issueKey),
-    ]),
+    spyOn(api, "getComment").mockImplementation(async (id) => ({
+      comment: rootComment(id, id === "comment-1" ? "CORE-1" : "CORE-2"),
+      replies: [],
+    })),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(

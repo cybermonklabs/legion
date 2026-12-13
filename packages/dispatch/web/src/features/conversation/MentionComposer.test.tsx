@@ -8,6 +8,7 @@ import {
   QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -5254,6 +5255,77 @@ test("a reply that lands while its composer is unmounted refreshes the thread an
     createComment.mockRestore();
   }
 });
+
+for (const mounted of [true, false]) {
+  test(`an own reply appears in its focused thread without a live event (composer mounted: ${mounted})`, async () => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(answer.promise);
+    const client = newQueryClient();
+    let saved = false;
+    function Host(): ReactNode {
+      const [shown, setShown] = useState(true);
+      const read = useQuery({
+        queryKey: ["comment", "root"],
+        initialData: [] as string[],
+        queryFn: async () => (saved ? ["My saved reply"] : []),
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      return (
+        <>
+          <button type="button" onClick={() => setShown(false)}>
+            Leave composer
+          </button>
+          <ol aria-label="Thread replies">
+            {read.data.map((body) => (
+              <li key={body}>{body}</li>
+            ))}
+          </ol>
+          {shown ? (
+            <MentionComposer
+              box="inbox-thread-reply"
+              inline
+              mutationKey={["conversation-composer", "CORE-1", "scoped"]}
+              onClose={() => {}}
+              onSent={() => {}}
+              owner={{ issueKey: "CORE-1", kind: "issue" }}
+              replyTo={{ actor: plannerAuthor, excerpt: "", id: "root", parentKind: "comment" }}
+              standing
+            />
+          ) : null}
+        </>
+      );
+    }
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Host />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("textbox", { name: "Reply" }));
+      await user.paste("My saved reply");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      if (!mounted) await user.click(screen.getByRole("button", { name: "Leave composer" }));
+      await act(async () => {
+        saved = true;
+        answer.resolve(createdComment);
+        await answer.promise;
+      });
+      await within(screen.getByRole("list", { name: "Thread replies" })).findByText(
+        "My saved reply",
+        {},
+        { timeout: 1_000 }
+      );
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+      client.clear();
+    }
+  });
+}
 
 const remountedDraftKey: MutationKey = ["conversation-composer", "CORE-1", "remounted-draft"];
 

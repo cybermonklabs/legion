@@ -6,11 +6,13 @@
 import { spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
+import { http } from "msw";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
-import { api } from "../../api/client";
+import { answerRequests } from "../../__tests__/network";
+import { ApiError, api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -137,6 +139,11 @@ export function renderInbox(
     runtime?: DocumentRuntimeValue;
   } = {}
 ) {
+  answerRequests(
+    http.get("/api/v1/comments/:id", () =>
+      Response.json({ code: "NOT_FOUND", error: "no comment seeded" }, { status: 404 })
+    )
+  );
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
   const queryClient =
     client ??
@@ -275,6 +282,12 @@ export function address(): string {
 /** The pane reads one field of the question's issue: whether it is closed. */
 export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
+}
+
+export function mockMissingCommentReads() {
+  return spyOn(api, "getComment").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "no comment seeded" })
+  );
 }
 
 /** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */

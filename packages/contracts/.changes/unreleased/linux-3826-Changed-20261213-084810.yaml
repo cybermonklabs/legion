@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Inbox-open timing permits the focused comment and issue-message GET routes,
+  alongside the existing owner-list reads.
+time: 2026-12-13T08:48:10Z
+custom:
+  Issue: LINUX-3826

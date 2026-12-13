@@ -111,6 +111,7 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
+  mockMissingCommentReads,
   movableReadingPaneWidth,
   narrowIssueOf,
   RouteProbe,
@@ -3154,7 +3155,7 @@ function heldThreadSend() {
     mockAskReads([next]),
     mockIssueReads(),
     listMyReplies,
-    spyOn(api, "listComments").mockResolvedValue([root]),
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     spyOn(api, "listAgents").mockResolvedValue([]),
     createComment,
   ];
@@ -4139,7 +4140,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
   const getAsk = mockAskReads(asks);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const listMyReplies = spyOn(api, "listMyReplies");
   const listUsers = mockPeople();
   try {
@@ -4214,7 +4215,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
   } finally {
     listUsers.mockRestore();
     listMyReplies.mockRestore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -5658,7 +5659,7 @@ function listThreads(count: number, asks: readonly InboxRow[] = []): () => void 
       total: threads.length,
     }),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();
@@ -6190,7 +6191,7 @@ test("beside the column, a live read that takes the last row away with nothing o
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listMyReplies").mockImplementation(async () => threadsAnswer(threads)),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
   ];
   const { queryClient, unmount } = renderInbox();
   const moves = watchMoves();
@@ -8276,7 +8277,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
 
@@ -8294,7 +8295,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
     unmount();
     narrow();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8307,7 +8308,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
 
@@ -8331,7 +8332,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     unmount();
     narrow();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8696,7 +8697,7 @@ test("a dismiss of the last row beside the column leaves the address naming no r
     rows: threads,
     total: threads.length,
   }));
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const getIssue = mockIssueReads();
   const dismissed = answerInboxDismisses().mockImplementation(async () => {
     threads = [];
@@ -8719,7 +8720,7 @@ test("a dismiss of the last row beside the column leaves the address naming no r
     unmount();
     narrow();
     dismissed.mockRestore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     listMyReplies.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -14804,7 +14805,7 @@ describe("the approval mark", () => {
       ),
       mockAskReads([ask]),
       mockIssueReads(),
-      spyOn(api, "listComments").mockResolvedValue([]),
+      mockMissingCommentReads(),
     ];
     return () => {
       for (const read of reads) read.mockRestore();
@@ -15087,7 +15088,7 @@ function openDismissed(
   const reads = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     mockIssueReads(),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockMissingCommentReads(),
   ];
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },

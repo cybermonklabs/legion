@@ -163,15 +163,24 @@ function widenToReadingPane(): () => void {
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", { pending: [] });
-  spy("listComments", [
-    comment("comment-1", "The retry budget is too small."),
-    comment("comment-2", "Agreed.", {
-      author: { id: "bob", kind: "user" },
-      created_at: NEWEST,
-      reply_to: "comment-1",
-    }),
-    comment("comment-9", "And the timeout."),
-  ]);
+  restores.push(
+    spyOn(api, "getComment").mockImplementation(async (id) => ({
+      comment: comment(
+        id,
+        id === "comment-1" ? "The retry budget is too small." : "And the timeout."
+      ),
+      replies:
+        id === "comment-1"
+          ? [
+              comment("comment-2", "Agreed.", {
+                author: { id: "bob", kind: "user" },
+                created_at: NEWEST,
+                reply_to: "comment-1",
+              }),
+            ]
+          : [],
+    }))
+  );
 }
 
 test("a card read by the dwell rule stays in the list, drawn as read", async () => {

@@ -28,6 +28,7 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
+  mockMissingCommentReads,
   RouteProbe,
   renderInbox,
   rowIds,
@@ -91,7 +92,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([askA, askB]);
   const getAsk = mockAskReads([askA, askB, askC]);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockMissingCommentReads();
   const threads = holdThreadsRead();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -116,7 +117,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
       view.unmount();
       narrow();
       threads.restore();
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -447,7 +448,7 @@ for (const [order, title] of [
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const getIssue = mockIssueReads();
-    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const getComment = mockMissingCommentReads();
     const threads = holdThreadsRead();
     const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
     const { queryClient, unmount } = renderInbox("/?item=reply:c1");
@@ -506,7 +507,7 @@ for (const [order, title] of [
       unmount();
       cancel.mockRestore();
       threads.restore();
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       getInbox.mockRestore();
       narrow();

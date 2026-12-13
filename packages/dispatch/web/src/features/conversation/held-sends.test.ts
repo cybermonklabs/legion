@@ -14,6 +14,7 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -195,6 +196,41 @@ test("a send that lands, with or without its answer, refreshes its session", asy
     }
   }
 });
+
+for (const kind of ["comment", "message"] as const) {
+  test(`a held ${kind} reply refreshes its focused thread after its composer left`, async () => {
+    const client = signedIn();
+    const { held } = heldOf(keptTab(), client);
+    const answer = Promise.withResolvers<never>();
+    const send =
+      kind === "comment"
+        ? spyOn(api, "createComment").mockReturnValue(answer.promise)
+        : spyOn(api, "createMessage").mockReturnValue(answer.promise);
+    const queryKey = kind === "comment" ? ["comment", "root"] : ["issue-message", "CORE-1", "root"];
+    const observer = new QueryObserver(client, {
+      queryKey,
+      initialData: ["Root"],
+      queryFn: async () => ["Root", "My reply"],
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    const stop = observer.subscribe(() => {});
+    const key = ["conversation-composer", "CORE-1", kind];
+    try {
+      held.send(key, {
+        ...request,
+        replyTo: { actor: { id: "bob", kind: "user" }, excerpt: "", id: "root", parentKind: kind },
+      });
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      answer.resolve({} as never);
+      await waitFor(() => expect(held.get(key)).toBeUndefined());
+      expect(observer.getCurrentResult().data).toEqual(["Root", "My reply"]);
+    } finally {
+      stop();
+      send.mockRestore();
+      client.clear();
+    }
+  });
+}
 
 // A refusal survives a reload with what the reader wrote over it, its request whole, until it is
 // discarded.
