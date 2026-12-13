@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/sjawhar/legion/tools/bazelci/repositoryinputs"
 )
 
 type writerTarget struct {
@@ -142,6 +143,20 @@ func TestFailedInputsWritesTheCapturedFailedTest(t *testing.T) {
 		t.Fatalf("written %+v", got)
 	}
 	requireQuery(t, f, `"//:fail_test"`)
+}
+
+func TestFailedInputsUsesTheSharedGlobalRules(t *testing.T) {
+	names, suffixes := repositoryinputs.GlobalNames, repositoryinputs.GlobalSuffixes
+	t.Cleanup(func() {
+		repositoryinputs.GlobalNames, repositoryinputs.GlobalSuffixes = names, suffixes
+	})
+	repositoryinputs.GlobalNames = append(slices.Clone(names), "future-global-input")
+	repositoryinputs.GlobalSuffixes = append(slices.Clone(suffixes), ".future-global")
+	f := newWriterFixture(t, "failure", "//:fail_test\n")
+	got := f.requireRun(t)
+	if !slices.Contains(got.GlobalNames, "future-global-input") || !slices.Contains(got.GlobalSuffixes, ".future-global") {
+		t.Fatalf("writer omitted shared global rules: %+v", got)
+	}
 }
 
 func TestFailedInputsWritesNothingForALegWithNoFailure(t *testing.T) {

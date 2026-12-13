@@ -349,12 +349,6 @@ func (g *Graph) unmappedRepositoryInputs(targets []failedTarget, also []string, 
 	return reasons
 }
 
-var (
-	globalNames = []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
-		".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}
-	globalSuffixes = []string{".bzl"}
-)
-
 // Files such as module configuration and Starlark rule definitions can change every action.
 func globalFile(p string) bool {
 	return repositoryinputs.GlobalFile(p)

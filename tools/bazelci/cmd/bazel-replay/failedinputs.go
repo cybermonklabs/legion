@@ -173,7 +173,7 @@ func writeEvidence(out string, value any) error {
 }
 
 func legFailedTargets(root, leg, part string, also, alsoPath []string, query func([]string) (*Graph, error)) (failedTargetsFile, bool) {
-	file := failedTargetsFile{Version: failedTargetsVersion, GlobalNames: globalNames, GlobalSuffixes: globalSuffixes, GlobalDirs: globalDirs}
+	file := failedTargetsFile{Version: failedTargetsVersion, GlobalNames: repositoryinputs.GlobalNames, GlobalSuffixes: repositoryinputs.GlobalSuffixes, GlobalDirs: globalDirs}
 	var why []string
 	labels, err := readPart(part)
 	if err != nil {
