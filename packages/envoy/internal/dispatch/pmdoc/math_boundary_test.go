@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -591,11 +592,13 @@ func TestWrittenByKeepsTheLinkOfAnAddressAFormulaDocumentWritesAsALink(t *testin
 
 // TestKeptOnSpaceFollowsTheWritersMarkOrder: a replace inside a bold or italic span keeps a part of
 // the span on a space (TextblockAt.KeptOnSpace) exactly where the writer then closes the span at
-// that space, which it writes as a character reference. A document holding a formula once the
-// replace is written keeps an open mark open into a text that carries it (continuingMarks), so a
-// link or a bold mark the written text opens inside the span leaves it whole; a document with no
-// formula writes a link outside bold and bold outside italic, and splits the span. The last rows
-// remove the document's only formula, and write its first.
+// that space, which it writes as a character reference, one for each part. A document holding a
+// formula once the replace is written keeps an open mark open into a text that carries it
+// (continuingMarks), so a link or a bold mark the written text opens inside the span leaves it
+// whole; a document with no formula writes a link outside bold and bold outside italic, and splits
+// the span. Later rows remove the document's only formula, write its first, break a kept part's
+// line, where the writer opens the next line's marks afresh, and keep an empty formula, which the
+// writer drops.
 func TestKeptOnSpaceFollowsTheWritersMarkOrder(t *testing.T) {
 	t.Parallel()
 	const address = "https://e.example/a\u0001b"
@@ -631,22 +634,30 @@ func TestKeptOnSpaceFollowsTheWritersMarkOrder(t *testing.T) {
 	aroundTheFormula := func(written ...*Node) replace {
 		return replace{plainLead(), []*Node{text("left ", "strong")}, []*Node{text("A ", "strong"), formula("strong"), text(" B", "strong")}, []*Node{text(" right", "strong")}, written}
 	}
+	bothParts, boldParts := []string{"keep ", " text"}, []string{"Sami ", " bold"}
 	for _, row := range []struct {
 		name, mark string
 		edit       func() replace
-		splits     bool
+		kept       []string
 	}{
-		{"a link written bold in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), linked(text("X", "strong"), "u")) }, true},
-		{"a link written bold in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), linked(text("X", "strong"), "u")) }, false},
-		{"bold written in an italic span/no formula", "emphasis", func() replace { return inItalic(plainLead(), text("that", "emphasis", "strong")) }, true},
-		{"bold written in an italic span/beside a formula", "emphasis", func() replace { return inItalic(formulaLead(), text("that", "emphasis", "strong")) }, false},
-		{"an address holding a control written bold in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), linked(text(address, "strong"), address)) }, false},
-		{"an address holding a control written bold in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), linked(text(address, "strong"), address)) }, false},
-		{"plain text in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), text("X")) }, true},
-		{"plain text in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), text("X")) }, true},
-		{"a link written bold over the only formula", "strong", func() replace { return aroundTheFormula(linked(text("X", "strong"), "u")) }, true},
-		{"an address holding a control written bold over the only formula", "strong", func() replace { return aroundTheFormula(linked(text(address, "strong"), address)) }, false},
-		{"a first formula and a link written bold in a bold span", "strong", func() replace { return inBold(plainLead(), formula("strong"), linked(text("X", "strong"), "u")) }, false},
+		{"a link written bold in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), linked(text("X", "strong"), "u")) }, boldParts},
+		{"a link written bold in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), linked(text("X", "strong"), "u")) }, nil},
+		{"bold written in an italic span/no formula", "emphasis", func() replace { return inItalic(plainLead(), text("that", "emphasis", "strong")) }, bothParts},
+		{"bold written in an italic span/beside a formula", "emphasis", func() replace { return inItalic(formulaLead(), text("that", "emphasis", "strong")) }, nil},
+		{"an address holding a control written bold in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), linked(text(address, "strong"), address)) }, nil},
+		{"an address holding a control written bold in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), linked(text(address, "strong"), address)) }, nil},
+		{"plain text in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), text("X")) }, boldParts},
+		{"plain text in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), text("X")) }, boldParts},
+		{"a link written bold over the only formula", "strong", func() replace { return aroundTheFormula(linked(text("X", "strong"), "u")) }, []string{"left ", " right"}},
+		{"an address holding a control written bold over the only formula", "strong", func() replace { return aroundTheFormula(linked(text(address, "strong"), address)) }, nil},
+		{"a first formula and a link written bold in a bold span", "strong", func() replace { return inBold(plainLead(), formula("strong"), linked(text("X", "strong"), "u")) }, nil},
+		{"a line of a kept part that a link opens", "strong", func() replace {
+			return replace{formulaLead(), []*Node{text("Sami ", "strong"), linked(text("see\nthe ", "strong"), "u")}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}
+		}, []string{"Sami see\nthe "}},
+		{"an empty formula under a link at a kept part's end", "strong", func() replace {
+			empty := linked(&Node{Type: "math_inline", Children: mathText(" ")}, "v")
+			return replace{formulaLead(), []*Node{text("Sami ", "strong"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}
+		}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			edit := row.edit()
@@ -676,8 +687,8 @@ func TestKeptOnSpaceFollowsTheWritersMarkOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if splits := strings.Contains(markdown, "&#32;"); (len(kept) > 0) != row.splits || splits != row.splits {
-				t.Fatalf("kept %q, and the writer writes %q; want the span split: %t", kept, markdown, row.splits)
+			if !slices.Equal(kept, row.kept) || strings.Count(markdown, "&#32;") != len(row.kept) {
+				t.Fatalf("kept %q, and the writer writes %q; want kept %q, each written with a character reference", kept, markdown, row.kept)
 			}
 		})
 	}

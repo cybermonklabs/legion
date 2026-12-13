@@ -6032,6 +6032,216 @@
       "written": "| h |\n| --- |\n| Before <https://u/a%7D>\\$\\text{$x$}\\text{\\char`\\alpha\\verb*!\\!\\verb*!\\|\\!\\verb*!\\|\\!\\verb*!\\|;b!$ `}\\` after. |\n"
     },
     {
+      "name": "www link before a text dollar in a cell",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "content": [
+              {
+                "type": "table_header_row",
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Before "
+                          },
+                          {
+                            "type": "text",
+                            "text": "www.u.b/a",
+                            "marks": [
+                              {
+                                "type": "link",
+                                "attrs": {
+                                  "href": "http://www.u.b/a",
+                                  "title": null
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "$\\text{"
+                          },
+                          {
+                            "type": "math_inline",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "x"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}\\text{\\char"
+                          },
+                          {
+                            "type": "text",
+                            "text": "\\alpha\\verb|=$ ",
+                            "marks": [
+                              {
+                                "type": "inlineCode"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}` after."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "content": [
+              {
+                "type": "table_header_row",
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Before "
+                          },
+                          {
+                            "type": "text",
+                            "text": "www.u.b/a",
+                            "marks": [
+                              {
+                                "type": "link",
+                                "attrs": {
+                                  "href": "http://www.u.b/a",
+                                  "title": null
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "$\\text{"
+                          },
+                          {
+                            "type": "math_inline",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "x"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}\\text{\\char"
+                          },
+                          {
+                            "type": "text",
+                            "text": "\\alpha\\verb|=$ ",
+                            "marks": [
+                              {
+                                "type": "inlineCode"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "}` after."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "| h |\n| --- |\n| Before [www.u.b/a](http://www.u.b/a)\\$\\text{$x$}\\text{\\char`\\alpha\\verb\\|=$ `}\\` after. |\n"
+    },
+    {
       "name": "short boundary fence before a last-line dash",
       "tree": {
         "type": "doc",

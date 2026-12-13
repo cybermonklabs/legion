@@ -119,6 +119,17 @@ type TextblockAt struct {
 	Ancestors []*Node
 	// Content is the range its content covers.
 	Content Range
+	// formula, where set, is whether the document the renderer writes holds a formula, in place
+	// of what writesFormula reads (WithFormula).
+	formula *bool
+}
+
+// WithFormula is the textblock in a document the renderer writes as holding a formula where holds
+// says so: a batch whose last document answers otherwise than a replace's own weighing found weighs
+// its replaces again by that document's writer.
+func (at TextblockAt) WithFormula(holds bool) TextblockAt {
+	at.formula = &holds
+	return at
 }
 
 func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {

@@ -505,6 +505,51 @@ func TestRefusedFindAcrossAFormulaSpanNamesAFindOnlyWhereTheBuildReadsItBack(t *
 	}
 }
 
+// A replace inside a bold span that spells the span's markup writes its with outside the span, and
+// is weighed by the writer of the document the batch leaves (runBatch). That document holding a
+// formula keeps the span open into a with that carries it, a link the with opens inside it, so the
+// edit is taken alone and beside an operation that keeps the formula. An operation of the same
+// batch that removes the only formula leaves a document whose writer writes the link outside the
+// span and splits the span at its spaces, so the batch is refused and the document stays as it was;
+// so is a find that ends at the formula's source, whose replace takes the whole formula with it.
+func TestABoldSpanReplaceIsWeighedByTheWriterOfTheDocumentItsBatchLeaves(t *testing.T) {
+	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
+	// whole process shares.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const markdown = "$y$\n\nSee **Sami said bold** now.\n"
+	split := model.EditOp{Op: "replace", Find: "**said**", With: "[**X**](https://x.example/1)"}
+	for _, row := range []struct {
+		name, markdown string
+		ops            []model.EditOp
+		// want is the document the batch leaves, and span the bold span it is refused for
+		// splitting where want is "".
+		want, span string
+	}{
+		{"alone", markdown, []model.EditOp{split}, "$y$\n\nSee **Sami [X](https://x.example/1) bold** now.\n", ""},
+		{"beside an operation that keeps the formula", markdown, []model.EditOp{split, {Op: "replace", Find: "now", With: "then"}}, "$y$\n\nSee **Sami [X](https://x.example/1) bold** then.\n", ""},
+		{"before an operation that removes the only formula", markdown, []model.EditOp{split, {Op: "replace", Find: "$y$", With: "z"}}, "", "Sami said bold"},
+		{"a find that ends at the only formula's source", "**left A $x$ right**\n", []model.EditOp{{Op: "replace", Find: "**A x**", With: "**[X](https://x.example/1)**"}}, "", "left A x right"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID, _, _, _ := seedRebuildableMath(t, row.markdown)
+			onMathBuild(t, true)
+			_, err := joinedApplyOps(service, artifactID, row.ops, alice, nil)
+			if row.want != "" {
+				if err != nil {
+					t.Fatalf("the batch = %v, want it taken", err)
+				}
+				requireDocument(t, service, artifactID, row.want, "the taken batch")
+				return
+			}
+			var crossed *ErrFindCrossesSpan
+			if !errors.As(err, &crossed) || crossed.Kind() != "bold" || crossed.Span.Text != row.span {
+				t.Fatalf("the batch = %v, want it refused for splitting the bold span %q", err, row.span)
+			}
+			requireDocument(t, service, artifactID, row.markdown, "the refused batch")
+		})
+	}
+}
+
 // A replace's find that runs past a span's edge and spells the span's own markup over all of the
 // span's text it covers is taken, whatever the span: a link, bold, italic or code each take the
 // one rule (pmdoc.TextblockAt.CrossedSpan). The with is written over the text the find covers,

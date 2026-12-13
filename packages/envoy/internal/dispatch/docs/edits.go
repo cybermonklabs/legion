@@ -290,8 +290,9 @@ func (e *ErrQuoteSpansBlocks) Unwrap() error { return pmdoc.ErrTargetSpansBlocks
 // refused where the part of the span before it or after it would meet, at a space, written text
 // that does not join the span (pmdoc.SplitsOnSpace): a with whose text beside that part is written
 // under the span's mark, and under the same marks written outside it as the part, joins it, and the
-// span stays whole; a with of blocks meets no part, and leaves each where the split it makes ends
-// or starts it (pmdoc.TextblockAt.KeptOnSpace). A find, a replace's or a
+// span stays whole - where the document the batch leaves holds a formula, under the span's mark and
+// each mark opened outside it (runBatch); a with of blocks meets no part, and leaves each where the
+// split it makes ends or starts it (pmdoc.TextblockAt.KeptOnSpace). A find, a replace's or a
 // delete's, that removes or writes over part of a link written as its own text - a bare URL, an
 // autolink, a www link or an email address - crosses it whatever it spells
 // (pmdoc.CutsLinkWrittenAsItsText): the rest of the link would keep the address its text no
@@ -1881,6 +1882,40 @@ type batchTree struct {
 	// wrote is the ids of the blocks the batch's inserts and moves wrote before this tree, nil for
 	// none: a delete of a block keeps those inside it where it stood (resolveDelete).
 	wrote map[string]struct{}
+	// formula is how the run weighs a replace inside a bold or italic span (formulaWeighing), nil
+	// outside a run of a batch.
+	formula *formulaWeighing
+}
+
+// formulaWeighing is which writer a run of a batch weighs each replace inside a bold or italic span
+// by (pmdoc.TextblockAt.KeptOnSpace): the writer of the document the replace leaves, each answer
+// recorded in seen, or, where final is set, the writer of the document the batch leaves, which
+// holds a formula where final says so. The renderer writes only the batch's last document, so a run
+// that weighed a replace by another answer than that document's is run again by its answer
+// (runBatch).
+type formulaWeighing struct {
+	final *bool
+	seen  [2]bool
+}
+
+// weigh is at in the document the run weighs its replaces by: the batch's last, where it is known.
+func (w *formulaWeighing) weigh(at pmdoc.TextblockAt) pmdoc.TextblockAt {
+	if w == nil || w.final == nil {
+		return at
+	}
+	return at.WithFormula(*w.final)
+}
+
+// saw records the answer a replace was weighed by, where the batch's last document is not known.
+func (w *formulaWeighing) saw(written pmdoc.Written) {
+	if w == nil || w.final != nil {
+		return
+	}
+	if written.HoldsFormula() {
+		w.seen[1] = true
+	} else {
+		w.seen[0] = true
+	}
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -1899,7 +1934,7 @@ func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 			wrote[id] = struct{}{}
 		}
 	}
-	return &batchTree{node: node, wrote: wrote}
+	return &batchTree{node: node, wrote: wrote, formula: t.formula}
 }
 
 // validatedBatchTree is a batch tree whose validation its caller already paid for: the fork read
@@ -1963,8 +1998,29 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 // there, so n replaces in one block read it back n+1 times rather than twice each. A nil backs
 // runs none of the checks that read what an operation wrote back, for a run over trees a run of the
 // same batch has judged already (requirePreconditionCoverage).
+//
+// A replace inside a bold or italic span is weighed by the writer of the document it leaves
+// (formulaWeighing), but the renderer writes only the batch's last document, whose formula a later
+// operation can remove or write. Where a run weighed a replace by another writer than that
+// document's, the batch runs again weighing every replace by that one, which refuses what it would
+// write with character references and takes what it would not.
 func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
-	tree := start
+	weighing := &formulaWeighing{}
+	batch, err := runBatchWeighing(start, ops, validate, before, backs, weighing)
+	if err != nil || weighing.seen == [2]bool{} {
+		return batch, err
+	}
+	final := pmdoc.HoldsFormula(batch.tree)
+	if final && !weighing.seen[0] || !final && !weighing.seen[1] {
+		return batch, nil
+	}
+	return runBatchWeighing(start, ops, validate, before, backs, &formulaWeighing{final: &final})
+}
+
+func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, weighing *formulaWeighing) (editBatch, error) {
+	first := *start
+	first.formula = weighing
+	tree := &first
 	beforeTree := start.node
 	budget := pmdoc.NewWriteBudget()
 	if before == "" {
@@ -3074,6 +3130,7 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 // refusal names the find to send in its place (findKeepingRange), or else the span that stops
 // every find and what of it the find leaves on a space.
 func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) error {
+	at = tree.formula.weigh(at)
 	writes := op.Op == "replace"
 	span, crossing, written := crossedSpan(tree, at, op, r, removed, spelled, byMarker)
 	if crossing == pmdoc.CrossesNoSpan {
@@ -3212,7 +3269,9 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 		return pmdoc.Written{}
 	}
 	markInlineReplacement(tree, r, with, spelled)
-	return at.WrittenBy(r, with.Children[0].Children)
+	written := at.WrittenBy(r, with.Children[0].Children)
+	tree.formula.saw(written)
+	return written
 }
 
 // removedText is the text of the textblock at that op removes where its find matched r there, as

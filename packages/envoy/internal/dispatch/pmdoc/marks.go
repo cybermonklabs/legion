@@ -265,16 +265,41 @@ const (
 // no character, as a replace whose with is empty does; or, where Blocks says the text is blocks of
 // their own, Removed, what that write removes from the textblock (BlocksOver). The zero value is
 // text written inline whose first and last characters are written under no mark. inline is the
-// text's inline nodes, written over the range over: the renderer writes the document they leave,
-// which holds a formula or not (writesFormula), and a formula attention writing orders their marks
-// (continuingMarks).
+// text's inline nodes, which a formula attention writing orders the marks of (continuingMarks),
+// and formula whether the document they leave holds a formula (HoldsFormula).
 type Written struct {
 	First, Last []Mark
 	Empty       bool
 	Blocks      bool
 	Removed     Range
 	inline      []*Node
-	over        Range
+	formula     *writtenFormula
+}
+
+// writtenFormula reads once whether the document a replace leaves holds a formula (writesFormula).
+type writtenFormula struct {
+	at     TextblockAt
+	r      Range
+	inline []*Node
+	read   bool
+	holds  bool
+}
+
+func (f *writtenFormula) holdsOne() bool {
+	if f == nil {
+		return false
+	}
+	if !f.read {
+		f.holds, f.read = f.at.writesFormula(f.r, f.inline), true
+	}
+	return f.holds
+}
+
+// HoldsFormula reports whether the renderer writes the document written leaves as one holding a
+// formula, by which writer KeptOnSpace weighs the parts it keeps; text written as blocks, or the
+// zero value, never joins a part, and answers false.
+func (written Written) HoldsFormula() bool {
+	return written.formula.holdsOne()
 }
 
 // BlocksOver is the text a write of blocks writes where it removes removed from the textblock: the
@@ -297,8 +322,8 @@ func (at TextblockAt) WrittenBy(r Range, inline []*Node) Written {
 	if len(inline) == 0 {
 		return Written{Empty: true}
 	}
-	formula := func() bool { return at.writesFormula(r, inline) }
-	return Written{First: at.writtenMarks(inline[0], formula), Last: at.writtenMarks(inline[len(inline)-1], formula), inline: inline, over: r}
+	formula := &writtenFormula{at: at, r: r, inline: inline}
+	return Written{First: at.writtenMarks(inline[0], formula.holdsOne), Last: at.writtenMarks(inline[len(inline)-1], formula.holdsOne), inline: inline, formula: formula}
 }
 
 // writtenMarks is the marks the renderer writes node under in the textblock (writtenMarks), in the
@@ -313,8 +338,11 @@ func (at TextblockAt) writtenMarks(node *Node, formula func() bool) []Mark {
 
 // writesFormula reports whether the document the textblock stands in, the last of its Ancestors,
 // holds a formula (holdsMath) once inline is written over r: inline holds one, or the document holds
-// one that r does not cover whole.
+// one that r does not cover whole. A textblock WithFormula answers what it was given.
 func (at TextblockAt) writesFormula(r Range, inline []*Node) bool {
+	if at.formula != nil {
+		return *at.formula
+	}
 	if slices.ContainsFunc(inline, holdsMath) {
 		return true
 	}
@@ -330,12 +358,27 @@ func (at TextblockAt) writesFormula(r Range, inline []*Node) bool {
 	return kept
 }
 
+// HoldsFormula reports whether doc holds a formula, which decides how the renderer writes its
+// attention (renderer.holdsFormula).
+func HoldsFormula(doc *Node) bool {
+	return holdsMath(doc)
+}
+
 // formulaOrder is the order a formula attention writing opens the marks of the last of nodes in,
 // each node's marks continuing those of the node before it (continuingMarks), the first node's
-// those of active.
+// those of active. The renderer drops an empty formula, and writes a line feed in text outside
+// code as a hard break (asWritten), after which it opens the text's marks afresh: every line feed
+// of a kept part or of the written text has the written text or the part after it to follow it,
+// which writtenLineBreaks writes a hard break before.
 func (at TextblockAt) formulaOrder(active []Mark, nodes []*Node) []Mark {
 	formula := func() bool { return true }
 	for _, node := range nodes {
+		if emptyMathInline(node) {
+			continue
+		}
+		if node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n") {
+			active = nil
+		}
 		active = continuingMarks(active, at.writtenMarks(node, formula))
 	}
 	return active
@@ -437,9 +480,11 @@ func carriesOutside(to, from []Mark, rank int) bool {
 // outside that mark are the same over both, so the span carries on across that space into the
 // written text and stays whole (`**said**` written as `**X**` leaves `**Sami X bold**`); one under
 // a link the part does not carry, or bold over an italic span, closes the span there, and so does
-// one without the link the part carries (joinsSpan). Blocks written over r join no part: they split
-// the textblock where they remove r and the whitespace beside it, so a part is kept on a space only
-// where it still ends or starts on one at that split (BlocksOver).
+// one without the link the part carries (joinsSpan), in a document with no formula; one holding a
+// formula keeps the span open into a character that carries it and each mark opened outside it
+// (KeptOnSpace). Blocks written over r join no part: they split the textblock where they remove r
+// and the whitespace beside it, so a part is kept on a space only where it still ends or starts on
+// one at that split (BlocksOver).
 // A link written as its own text has no markup but that text, so a quote that covers the whole of
 // it spells it, however the finder read the quote. The test is the span's own: a quote that spells
 // one span's markup and covers a second span of the type whose markup it does not spell
@@ -751,15 +796,18 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range, written Written) []s
 }
 
 // joinsPart reports whether the text written over r joins the part of mark's span beside it whose
-// edge run is edge: the part after r where after holds, else the part before it. The document the
-// write leaves decides how (writesFormula). With no formula, the marks the renderer writes outside
-// mark do (joinsSpan); with one, a formula attention writing keeps a mark open into a text that
-// carries it and each mark opened outside it (continuesInto), in the order it opens them from the
-// textblock's start (formulaOrder).
+// edge run is edge: the part after r where after holds, else the part before it. Text written as
+// blocks, and the zero value, join no part. The document the write leaves decides how
+// (Written.HoldsFormula). With no formula, the marks the renderer writes outside mark do
+// (joinsSpan); with one, a formula attention writing keeps a mark open into a text that carries it
+// and each mark opened outside it (continuesInto), in the order it opens them from the textblock's
+// start (formulaOrder).
 func (at TextblockAt) joinsPart(mark Mark, r Range, written Written, edge *Node, after bool) bool {
-	writes := at.writesFormula(written.over, written.inline)
-	formula := func() bool { return writes }
-	if !writes {
+	if written.inline == nil {
+		return false
+	}
+	formula := written.formula.holdsOne
+	if !formula() {
 		if after {
 			return joinsSpan(mark, written.Last, at.writtenMarks(edge, formula))
 		}
@@ -773,7 +821,7 @@ func (at TextblockAt) joinsPart(mark Mark, r Range, written Written, edge *Node,
 	if !after {
 		return continuesInto(mark, active, written.First)
 	}
-	return written.inline != nil && continuesInto(mark, at.formulaOrder(active, written.inline), at.writtenMarks(edge, formula))
+	return continuesInto(mark, at.formulaOrder(active, written.inline), at.writtenMarks(edge, formula))
 }
 
 // TextOver is the text of the textblock that r covers, as a read serves it (TextContent). r must
