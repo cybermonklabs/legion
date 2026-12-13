@@ -1637,6 +1637,7 @@ test("a mint the reader stopped says Retry asks again under its key", async () =
         <AgentTokensSection />
       </QueryClientProvider>
     );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     jest.useFakeTimers();
     const user = userOnFakeClock();
     await user.click(screen.getByLabelText("Token label"));

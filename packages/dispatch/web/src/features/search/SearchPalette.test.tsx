@@ -1446,14 +1446,18 @@ test("a background refetch keeps the actions the query starts and the hits walka
   const refetchHeld = async (calls: number) => {
     const answer = Promise.withResolvers<SearchResponse>();
     search.mockReturnValue(answer.promise);
+    let finished: Promise<void> | undefined;
     act(() => {
-      void view.queryClient.refetchQueries();
+      finished = view.queryClient.refetchQueries();
     });
+    await tick(0);
     await waitFor(() => expect(search).toHaveBeenCalledTimes(calls));
-    return answer;
+    return { ...answer, finished };
   };
 
   try {
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    await tick(0);
     const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
     await user.clear(input);
     await user.click(input);
@@ -1472,7 +1476,11 @@ test("a background refetch keeps the actions the query starts and the hits walka
     expect(input).toHaveAttribute("aria-activedescendant", report);
     await user.keyboard("{ArrowUp}");
     expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
-    await act(async () => first.resolve(searchAnswer([hit])));
+    await act(async () => {
+      first.resolve(searchAnswer([hit]));
+      await first.finished;
+    });
+    await tick(0);
     await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
     await user.keyboard("{ArrowDown}");
     expect(input).toHaveAttribute("aria-activedescendant", CLOSE_ROW);
@@ -1482,7 +1490,11 @@ test("a background refetch keeps the actions the query starts and the hits walka
     const second = await refetchHeld(3);
     await user.keyboard("{ArrowDown}");
     expect(input).toHaveAttribute("aria-activedescendant", report);
-    await act(async () => second.resolve(searchAnswer([hit])));
+    await act(async () => {
+      second.resolve(searchAnswer([hit]));
+      await second.finished;
+    });
+    await tick(0);
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
