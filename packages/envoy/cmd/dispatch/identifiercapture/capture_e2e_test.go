@@ -571,8 +571,8 @@ func (r *rig) capture(dir, name string, e exchange, notes map[string]any) answer
 
 // keyed captures a keyed refusal as the warning build stores it and its byte-for-byte repeat under
 // the same key: stored-refusal-<id>-<variant> and replayed-refusal-<id>-<variant>. It fails when
-// the first answer is a success, or the repeat is no replay of it.
-func (r *rig) keyed(id, variant string, e exchange, notes map[string]any) (answer, answer) {
+// the first answer is not the refusal want names, or the repeat is no replay of it.
+func (r *rig) keyed(id, variant, want string, e exchange, notes map[string]any) (answer, answer) {
 	t := r.t
 	t.Helper()
 	r.counter++
@@ -589,12 +589,13 @@ func (r *rig) keyed(id, variant string, e exchange, notes map[string]any) (answe
 	}
 	notes["template"] = id
 	notes["variant"] = variant
+	notes["expected_code"] = want
 	first, command, substitutions := r.send(apiFixtures, stored, requestFile, e)
 	r.record(apiFixtures, stored, command, requestFile, e, first, substitutions, merge(notes, map[string]any{"role": "stored", "pair": replayed}))
 	second, command, substitutions := r.send(apiFixtures, replayed, requestFile, e)
 	r.record(apiFixtures, replayed, command, requestFile, e, second, substitutions, merge(notes, map[string]any{"role": "replayed", "pair": stored}))
-	if first.status < 400 {
-		t.Errorf("%s answered %d: no refusal was stored", stored, first.status)
+	if code, _ := shape(first.status, first.header, first.body)["code"].(string); first.status < 400 || code != want {
+		t.Errorf("%s answered %d %s, want the refusal %s", stored, first.status, code, want)
 	}
 	if second.header.Get("Idempotency-Replayed") != "?1" || !bytes.Equal(first.body, second.body) || first.status != second.status {
 		t.Errorf("%s is no replay of %s: status %d/%d, replayed header %q", replayed, stored, first.status, second.status, second.header.Get("Idempotency-Replayed"))
@@ -772,11 +773,14 @@ func (r *rig) resultIssue(project string) (string, string) {
 	return key, "dispatch://" + key + "/artifact/" + shot.Artifact.Slug
 }
 
+// resultRequest is a result of k1 naming screenshots, recorded by a session: a bearer names the
+// session it records for (ACTOR_KIND otherwise).
 func resultRequest(screenshots ...string) map[string]any {
 	return map[string]any{
 		"check": "k1", "verdict": "pass", "commit": resultCommit,
 		"negative_control": "Broke what the check proves and the run failed.",
 		"screenshots":      screenshots,
+		"actor":            map[string]any{"kind": "session", "id": "capture-recorder-session"},
 	}
 }
 
@@ -799,7 +803,7 @@ func (r *rig) captureT15(small bool) {
 	}
 	for _, form := range forms {
 		started := time.Now()
-		first, second := r.keyed("T15", form.variant, exchange{
+		first, second := r.keyed("T15", form.variant, "RESULT_INPUT", exchange{
 			method: http.MethodPost, path: "/api/v1/issues/" + key + "/results",
 			body: jsonBody(t, resultRequest(form.value)), credential: "person",
 		}, map[string]any{"slot": "screenshot %q (slot 1, request)", "form": form.note, "route": "POST /api/v1/issues/{key}/results"})
