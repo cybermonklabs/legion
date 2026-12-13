@@ -44,8 +44,10 @@ import (
 //     programs write no tree's row (the project's listener_reports row; admission's rank journal;
 //     the project's controller notice of the kill), so they take no tree (None()).
 //   - A fact that names its issue (IssueOf) takes that issue's tree; an unrecorded issue raises
-//     LGT03 and the fact runs exclusive. A Dispatch update that shows its issue leaving (ShowsLeave)
-//     runs exclusive, and so does a review that approves.
+//     LGT03 and the fact runs exclusive. A Dispatch update of an issue without the legion label
+//     takes its tree where it is recorded and its own issue key. An approving review takes its pull
+//     request's tree, or runs exclusive from its first take where its issue stands in reviewing,
+//     whose move out of reviewing owes the issue's slot, an admission grant (treelock.ForApproval).
 //   - Every other fact runs exclusive: the admission passes and the facts whose own transaction
 //     runs one (the end of a root's boot catch-up, CatchUpApplied, among them, though it names its
 //     root), the rank read and its expiry, an adoption, the boot and the daemon's own
@@ -79,10 +81,11 @@ func typeScope(fact Fact) treelock.Scope {
 		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestReview:
 		if strings.EqualFold(f.State, "approved") {
-			// The review App's approval moves its issue out of reviewing, and that move reads
-			// across trees: the admission load cell's smoke at 27e85b77 saw every such approval
-			// refused under its tree ("needs exclusive") and run again.
-			return treelock.Exclusive()
+			// An approval of an issue in reviewing moves it out of reviewing and owes its slot,
+			// which admission restores in the same fact (an admission grant): the take reads that
+			// before any lock and runs such an approval exclusive; any other takes its pull
+			// request's tree (treelock.ForApproval).
+			return treelock.ForApproval(f.Repo, f.Number)
 		}
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestChecks:
