@@ -290,7 +290,7 @@ var (
 	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
 	// an edit elsewhere in a document never meets another writer's block.
 	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-	// This build keeps `ci_repo` creation staged until block schema version 17 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
+	// This build keeps `ci_repo` creation staged until block schema version 18 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
 	// A browser's edit is never refused: settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`, and posts one `block.invalid` per repaired block naming the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
@@ -552,7 +552,7 @@ var (
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
-	// not declare (QueryKeyUnknown).
+	// not declare (QueryKeyUnknown when named once, InvalidQuery when named more than once).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.

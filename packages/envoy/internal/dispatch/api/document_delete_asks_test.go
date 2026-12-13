@@ -708,8 +708,9 @@ func askResolutionsBetween(t *testing.T, database *store.Store, issue string, af
 // document_deleted, and the restore rewrites each such ask back to withdrawn. Each rewrite appends
 // one ask.resolved marked quiet, with thread_logins [] and the resolution the live read gives,
 // and the read at a cut equals the live read. The outbox publishes each such event on the issue's
-// topic alone, on an issue routed to a session and with a session following both asks: neither
-// the route nor the follower is told again that an ask closed. The resolution before the rewrite
+// own topic alone, once in each of its two subjects (the key-only one, then the project-keyed
+// one), on an issue routed to a session and with a session following both asks: neither the route
+// nor the follower is told again that an ask closed. The resolution before the rewrite
 // in each order - the close's withdrawal, or the delete's of an ask still open - closed an open
 // ask: it is not quiet, and reaches the route and the follower, so the issue is one where a
 // resolution reaches both.
@@ -821,7 +822,10 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 				unpublished := countRows(t, database, `select count(*) from events where issue_key = $1 and published_at is null`, issue)
 				return unpublished, unpublished == 0
 			})
-			issueTopic := "notifications.dispatch.issue." + issue + ".ask.resolved"
+			issueTopics := []string{
+				contracts.LegacyDispatchIssueSubject(issue, "ask.resolved"),
+				contracts.DispatchIssueSubject(tc.project, issue, "ask.resolved"),
+			}
 			routeTopic, followerTopic := contracts.LegacyAgentSubject(routed), contracts.LegacyAgentSubject(follower)
 			for _, closed := range closes {
 				if destinations := publishedDestinations(t, database, closed.id); !slices.Contains(destinations, routeTopic) || !slices.Contains(destinations, followerTopic) {
@@ -830,8 +834,9 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 				}
 			}
 			for _, rewrite := range rewrites {
-				if destinations := publishedDestinations(t, database, rewrite.id); !slices.Equal(destinations, []string{issueTopic}) {
-					t.Fatalf("the quiet rewrite of ask %s was published to %v, want %s alone", rewrite.payload.ID, destinations, issueTopic)
+				if destinations := publishedDestinations(t, database, rewrite.id); !slices.Equal(destinations, issueTopics) {
+					t.Fatalf("the quiet rewrite of ask %s was published to %v, want %v and nothing else: the issue's own topic "+
+						"once in each of its two subjects, and no session's", rewrite.payload.ID, destinations, issueTopics)
 				}
 			}
 		})
