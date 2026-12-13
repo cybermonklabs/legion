@@ -82,7 +82,7 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 
 The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
 For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
-"Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
+"Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that no change raises.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
@@ -1414,12 +1414,16 @@ Each reading is the browser step of `dispatch-browser / layout` on `ubuntu-24.04
   49050104436  150879840317  8e5ed320  cut at 420 s by its 7 minutes   no blob report       cut: the expanded 45-row target did not finish
   49053790462  150890134163  6076ae48  352 s                           5.5 min, 44 passed / 1 failed   completed
   49057308741  150902071121  3996f721  389 s                           6.1 min, 44 passed / 1 failed   completed
+  49060197727  150910704591  a303100d  357 s                           338.4 s, 45 passed   completed
+  49061227136  150915361249  a6899154  369 s                           347.7 s, 45 passed   completed
+  49072159653  150950283885  8522a02d  405 s                           389.1 s, 46 passed   completed
 
 Readings 49032894800 and 49036906227 run the expanded target: the six deep-heading rows, the second ask row and the margin regression took it from 31 to 39 rows.
-The 45-row target adds the shape, caret, boxless, task-line and load controls, and opens each shallow document at each window.
+The 45-row target adds the shape, caret, boxless, task-line and load controls, and opens each shallow document at each window; the 46-row target adds the drawn-visibility control.
 The cut attempt is a lower bound only.
-The completed 45-row actions ended with a failed caret-control assertion, not a timeout, and ran every row; their durations include the Bazel action and evidence writing, not only Playwright.
-The longest completed action is 389 s: 389 × 1.15 = 447.35 s, rounded up to 8 minutes, so both browser steps carry that bound.
+Readings 49053790462 and 49057308741 ended with a failed caret-control assertion, not a timeout, and ran every row; their durations include the Bazel action and evidence writing, not only Playwright.
+The longest completed action is 405 s: 405 × 1.15 = 465.75 s, rounded up to 8 minutes, so both browser steps carry that bound.
+These readings used the image digest `07fa0af1...`; the layout job now uses the catalogued browser image `06d9a460...`, and its next completed reading checks that bound.
 
 For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with these warm readings ([the alone job's budget](#alone-budget)).
 Where a reading above passed one of those maxima, the sum takes the reading: checkout 25 s against 9 s, the binaries' mode 1 s against 0 s, the install 16 s against 9 s and the traces' upload 76 s against 1 s, so the unbudgeted remainder is 408 + 16 + 1 + 7 + 75 = 507 s.

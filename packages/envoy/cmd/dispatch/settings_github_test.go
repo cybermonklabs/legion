@@ -126,30 +126,35 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		logged := &logtest.Recorder{}
 		logtest.SetDefault(t, logged)
 		for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-			before := len(logged.Records())
-			slog.Info("unrelated background record", "value", value)
+			start := len(logged.Records())
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
 			}
-			var warnings []slog.Record
-			for _, record := range logged.Records()[before:] {
-				if strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
-					warnings = append(warnings, record)
+			// The default logger also carries records unrelated to this setting.
+			slog.Warn("dispatch: unrelated setting warning", "value", value)
+			records := logged.Records()[start:]
+			matches := 0
+			for _, record := range records {
+				if !strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
+					continue
+				}
+				matchesValue := false
+				record.Attrs(func(attribute slog.Attr) bool {
+					if attribute.Key == "value" && attribute.Value.Equal(slog.StringValue(value)) {
+						matchesValue = true
+					}
+					return true
+				})
+				if !matchesValue {
+					continue
+				}
+				matches++
+				if record.Level != slog.LevelWarn {
+					t.Errorf("invalid legacy value %q: log level = %v, want %v", value, record.Level, slog.LevelWarn)
 				}
 			}
-			if len(warnings) != 1 {
-				t.Errorf("invalid legacy value %q: records naming DISPATCH_REVIEWER_APP_ID = %v, want one warning", value, warnings)
-				continue
-			}
-			var loggedValue slog.Value
-			warnings[0].Attrs(func(attribute slog.Attr) bool {
-				if attribute.Key == "value" {
-					loggedValue = attribute.Value
-				}
-				return true
-			})
-			if warnings[0].Level != slog.LevelWarn || !loggedValue.Equal(slog.StringValue(value)) {
-				t.Errorf("invalid legacy value %q: warning level = %s, value = %v; want WARN with that string value", value, warnings[0].Level, loggedValue)
+			if matches != 1 {
+				t.Errorf("invalid legacy value %q: got %d matching records in %v, want exactly one", value, matches, records)
 			}
 		}
 		// The former setting supplies the same verdict App ID as the current setting.

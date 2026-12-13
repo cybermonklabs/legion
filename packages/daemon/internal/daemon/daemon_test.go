@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -97,6 +98,42 @@ var testClones sync.Map
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, streamSocket)
+}
+
+// tmuxBootEnviron is the daemon environment a boot under `runtime: tmux` needs: a PATH led by the
+// launcher directory under stateDir, which readTmux holds every such boot to
+// (tmux.CheckLauncherFirst), then this process's own PATH, so what a test's boot resolves on it —
+// its git, its jj, tmux itself — is what the machine has. It also keeps LEGION_GH_PATH, which
+// TestMain names as this test binary so a boot resolves the test's gh, not a machine's gh or
+// wrapper. extra are entries the test adds after these defaults, each NAME=value, which outrank
+// them where they name the same variable again.
+//
+// Every test here that boots a tmux daemon uses it: startDaemonLogging gives it to a run that
+// sets no environment of its own, and a test that sets one builds it from here. The live drivers
+// under `-tags e2e` use it too, so one rule is written once.
+func tmuxBootEnviron(stateDir string, extra ...string) []string {
+	path := "PATH=" + workerbin.LauncherDir(stateDir) + string(filepath.ListSeparator) + os.Getenv("PATH")
+	return append([]string{path, "LEGION_GH_PATH=" + os.Getenv("LEGION_GH_PATH")}, extra...)
+}
+
+// tmuxCheckEnviron is tmuxBootEnviron with values after it, each NAME=value: the environment
+// `legion config check` reads (CheckStart, which takes the daemon's own environment as boot does).
+func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
+	environ := tmuxBootEnviron(stateDir)
+	for name, value := range values {
+		environ = append(environ, name+"="+value)
+	}
+	return environ
+}
+
+// bootEnviron gives o the environment a boot of a tmux daemon on cfg needs where the test set
+// none (tmuxBootEnviron), and answers it: every run of a tmux daemon passes its overrides through
+// here, whether a test calls run or prepare itself or boots through startDaemonLogging.
+func bootEnviron(cfg config.Config, o overrides) overrides {
+	if o.environ == nil && cfg.Runtime.Name == "tmux" {
+		o.environ = tmuxBootEnviron(cfg.StateDir)
+	}
+	return o
 }
 
 // testConfig is a daemon of its own: its project name is unique, so the boots and claims it
@@ -446,7 +483,7 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 		cancel()
 		return build(buildCtx, listener, address, apps, repository, st, mapped)
 	}
-	return run(ctx, cfg, quietLogger(), o)
+	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }
 
 // The refusal an operator reads when Postgres is never there comes after the start's ten attempts,
@@ -463,7 +500,7 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 
 	refused := make(chan error, 1)
 	go func() {
-		refused <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logs, nil)), o)
+		refused <- run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, o))
 	}()
 
 	select {
@@ -601,7 +638,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 	defer cancel()
 	refused := make(chan error, 1)
 	go func() {
-		refused <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), fakeRuntime(fake.NewRuntime(), &built{}))
+		refused <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 
 	select {
@@ -642,7 +679,7 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), fakeRuntime(fake.NewRuntime(), &built{}))
+		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
 	}()
 
 	var ended error
@@ -698,7 +735,7 @@ func TestRunRecordsNoBootWhenItCannotTakeItsPort(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.listen = nil
 
-	err := run(context.Background(), cfg, quietLogger(), o)
+	err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o))
 	if err == nil {
 		t.Fatal("run returned no error although another listener held its port")
 	}
@@ -816,7 +853,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 				}
 			}
 
-			err := run(ctx, cfg, quietLogger(), o)
+			err := run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 			if tc.refusal == "" && err != nil {
 				t.Fatalf("run = %v, want a clean stop", err)
 			}
@@ -882,7 +919,7 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.listen = nil
 			var logged strings.Builder
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err == nil {
+			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
 				t.Fatal("run returned no error although another listener held its port")
 			}
 			named := `"repository":"` + tc.setting.Repository.String() + `","manifest_sha256":"` + tc.setting.ManifestSHA256 + `"`
@@ -1415,6 +1452,11 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
 	}
+	// A tmux boot reads the daemon's PATH and refuses one that is not led by its launcher
+	// directory (readTmux, tmux.CheckLauncherFirst), so a run that sets no environment of its own
+	// is given the one such a boot needs (bootEnviron). A test that sets one builds it from
+	// tmuxBootEnviron too.
+	o = bootEnviron(cfg, o)
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
 	}
@@ -2204,14 +2246,14 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, logger, overrides{
+		done <- run(ctx, cfg, logger, bootEnviron(cfg, overrides{
 			listen:         heldListen,
 			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
 			owedRest:       testOwedPassRest,
-		})
+		}))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -2356,11 +2398,11 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: github.url, owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -2437,11 +2479,11 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	select {
 	case err := <-done:
@@ -2463,11 +2505,11 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), overrides{
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -2549,9 +2591,8 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
-	// Boot reads this process's environment for the real gh, which TestMain names once for every
-	// test (LEGION_GH_PATH): the first gh on a machine's PATH may be a script, which boot refuses
-	// (RefuseScriptGH).
+	// tmuxBootEnviron keeps the real gh TestMain names once for every test (LEGION_GH_PATH):
+	// the first gh on a machine's PATH may be a script, which boot refuses (RefuseScriptGH).
 	cfg.DispatchURL = board(t, cfg.Project)
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
@@ -2755,12 +2796,12 @@ func workflowNATS(t *testing.T) string {
 func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
+	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
 		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
 	}
 	for _, block := range []*config.Tmux{nil, {}} {
 		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != "" {
+		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
 	}
