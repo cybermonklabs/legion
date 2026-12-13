@@ -1034,24 +1034,30 @@ func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 }
 
 // A review kept for one of the pull requests the boot reads must not hold the boot back (the
-// architect's review of plan v5, dispatch://INFRA-9065/comment/08fa6f6d-512e-43a5-9a25-aabb4d4af84f).
-// CAPTURE-1 links #86, its own pull request, with a person's review kept for it, and #87, on a
-// branch of no task. The boot reads both. In the run read-fails the review's read fails; in the run
+// architect's review of plan v5, dispatch://INFRA-9065/comment/08fa6f6d-512e-43a5-9a25-aabb4d4af84f,
+// and of plan v6, dispatch://INFRA-9065/comment/9f24028f-8374-4738-8a2c-c3e4f31a2e44). CAPTURE-1
+// links #86, its own pull request, with a person's review kept for it, and #87, on a branch of no
+// task. The boot reads both. In the run read-fails the review's read fails; in the run
 // kept-every-attempt a new review of #86 is kept after each of the boot's reads of its kept
-// reviews. Either way the boot fact commits: #87 is recorded, #86 is left out (no row, its reviews
-// kept), and its link read is queued, as the boot queues a link whose read failed. That read, once
-// the review can be read, records #86 and applies its reviews.
+// reviews; in the run every-read-held #87 has a kept review whose read fails too, so every one of
+// the boot's reads is left out. Each time the boot fact commits, its reads without the ones held
+// back and its issues' links as it read them (the Applied hook sees the fact that applied): the
+// pull requests held back have no row and their reviews stay kept, and their link reads are
+// queued, as the boot queues a link whose read failed. Each read, once its review can be read,
+// records its pull request and applies its reviews.
 //
-// Control: let a kept review's failure roll the whole boot back, as any other recorder's does, and
-// the boot fact fails, so nothing is recorded.
+// Controls: let a kept review's failure roll the whole boot back, as any other recorder's does, and
+// the boot fact fails, so nothing is recorded; stop leaving reads out once one is left, so a boot
+// whose every read is held back is never applied with none, and the run every-read-held fails.
 func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 	// Not parallel: hooks of #86 would reach every other test's #86.
 	for _, tc := range []struct {
-		name      string
-		readFails bool
+		name                 string
+		readFails, everyRead bool
 	}{
 		{name: "read-fails", readFails: true},
 		{name: "kept-every-attempt"},
+		{name: "every-read-held", readFails: true, everyRead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -1076,6 +1082,13 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			if err := keepAt(r.w, 5, keptReviewOf(601, "approved", 0)); err != nil {
 				t.Fatalf("keep the review of #86: %v", err)
 			}
+			if tc.everyRead {
+				review := keptReviewOf(701, "approved", 0)
+				review.Number = 87
+				if err := keepAt(r.w, 6, review); err != nil {
+					t.Fatalf("keep the review of #87: %v", err)
+				}
+			}
 			if _, err := pool.Exec(context.Background(), `insert into pull_request_links (issue, repo, number) values ('CAPTURE-1', 'acme/widgets', 86),
 				('CAPTURE-1', 'acme/widgets', 87)`); err != nil {
 				t.Fatalf("link #86 and #87 from CAPTURE-1: %v", err)
@@ -1083,6 +1096,7 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			next := int64(602)
 			var planting atomic.Bool
 			planting.Store(!tc.readFails)
+			var applied *intake.DaemonBooted
 			restore := intake.UseTestHooksFor(86, intake.TestHooks{AfterKeptReviewsResolved: func(_ context.Context, _, _ string, fact intake.Fact, _ int) {
 				booted, ok := fact.(intake.DaemonBooted)
 				if !ok || !planting.Load() || !slices.ContainsFunc(booted.Links.Reads, func(read intake.PullRequestLinkReadDone) bool { return read.Number == 86 }) {
@@ -1092,6 +1106,10 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 					t.Errorf("keep review %d of #86 after the boot's reads: %v", next, err)
 				}
 				next++
+			}, Applied: func(_ context.Context, _, _ string, fact intake.Fact) {
+				if booted, ok := fact.(intake.DaemonBooted); ok {
+					applied = &booted
+				}
 			}})
 			defer restore()
 			boot := intake.DaemonBooted{Boot: 1, Links: &intake.BootLinks{
@@ -1099,14 +1117,32 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 				Reads:  []intake.PullRequestLinkReadDone{bootLinkRead(86, "legion/CAPTURE-1"), bootLinkRead(87, "contrib/widgets-87")},
 			}}
 			if _, err := intake.ApplyFact(context.Background(), r.w.pool, "daemon", "boot:1", boot, r.w.handlers...); err != nil {
-				t.Fatalf("the boot fact: %v; want it applied with #86 left out", err)
+				t.Fatalf("the boot fact: %v; want it applied with the held-back pull requests left out", err)
+			}
+			wantReads, wantQueued := []int{87}, []int{86}
+			if tc.everyRead {
+				wantReads, wantQueued = nil, []int{86, 87}
+			}
+			if applied == nil {
+				t.Fatal("the boot fact applied with no Applied hook seeing it")
+			}
+			var gotReads []int
+			for _, read := range applied.Links.Reads {
+				gotReads = append(gotReads, read.Number)
+			}
+			if !slices.Equal(gotReads, wantReads) || fmt.Sprint(applied.Links.Issues) != fmt.Sprint(boot.Links.Issues) {
+				t.Fatalf("the boot applied with reads %v and issues %v, want reads %v and the issues as read, %v", gotReads, applied.Links.Issues, wantReads,
+					boot.Links.Issues)
 			}
 			var recorded87 bool
 			if err := pool.QueryRow(context.Background(), `select exists (select 1 from pull_requests where repo = 'acme/widgets' and number = 87)`).Scan(&recorded87); err != nil {
 				t.Fatal(err)
 			}
-			if !recorded87 {
-				t.Fatal("#87 is not recorded by the boot")
+			if recorded87 == tc.everyRead {
+				t.Fatalf("#87 recorded by the boot: %v, want %v", recorded87, !tc.everyRead)
+			}
+			if tc.everyRead && keptOf(t, pool, 87) != 1 {
+				t.Fatalf("kept facts of #87 after the boot = %d, want its review still kept", keptOf(t, pool, 87))
 			}
 			if r.recorded86() {
 				t.Fatal("#86 is recorded by the boot, want it left out while a review kept for it is not read")
@@ -1115,8 +1151,8 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			if want := 1 + int(next-602); kept != want {
 				t.Fatalf("kept facts of #86 after the boot = %d, want %d: every review stays kept", kept, want)
 			}
-			if got := queuedLinkReads(t, pool); !slices.Equal(got, []int{86}) {
-				t.Fatalf("CAPTURE-1's queued link reads = %v, want #86's alone", got)
+			if got := queuedLinkReads(t, pool); !slices.Equal(got, wantQueued) {
+				t.Fatalf("CAPTURE-1's queued link reads = %v, want %v", got, wantQueued)
 			}
 			fails.Store(false)
 			planting.Store(false)
@@ -1131,6 +1167,17 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 			// applied.
 			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != next-1 {
 				t.Fatalf("#86 after the queued read = %+v, want its newest applied review %d", pr, next-1)
+			}
+			if tc.everyRead {
+				if _, err := intake.ApplyFact(context.Background(), r.w.pool, "outbox", "link-read:CAPTURE-1:87:queued", bootLinkRead(87, "contrib/widgets-87"), r.w.handlers...); err != nil {
+					t.Fatalf("the queued link read of #87: %v", err)
+				}
+				if err := pool.QueryRow(context.Background(), `select exists (select 1 from pull_requests where repo = 'acme/widgets' and number = 87)`).Scan(&recorded87); err != nil {
+					t.Fatal(err)
+				}
+				if !recorded87 || keptOf(t, pool, 87) != 0 {
+					t.Fatalf("after the queued read #87 recorded %v with %d kept facts, want it recorded with none", recorded87, keptOf(t, pool, 87))
+				}
 			}
 		})
 	}
