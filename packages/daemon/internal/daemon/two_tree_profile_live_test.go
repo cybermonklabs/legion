@@ -395,7 +395,10 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	}
 	r.cfg.Runtime = config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: r.spareOverlays}}
 	r.twoTree = newTwoTreeHarness(t, r.cfg, r.home, r.profile, proxy, ca)
-	r.twoTree.subcase = r.oldSubcase
+	r.twoTree.subcase = string(r.oldSubcase)
+	if r.rollbackSubcase != "" {
+		r.twoTree.subcase = r.rollbackSubcase
+	}
 	r.twoTree.claude = claude
 	r.twoTree.initialPause = true
 	r.d = r.twoTree.boot(server, helpers, nil)

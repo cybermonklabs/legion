@@ -120,13 +120,20 @@ H/H rows intentionally use equal declarations; R/H declarations retain R's disti
 These requirements do not change the no-flag hosted invocation.
 
 ```sh
-bash scripts/e2e/late-completion.sh --server-ref "$R"
 bash scripts/e2e/late-completion.sh --server-ref "$H"
-bash scripts/e2e/late-completion.sh --server-ref "$R" --claude
 bash scripts/e2e/late-completion.sh --server-ref "$H" --claude
 bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD"
 bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD" --claude
 ```
+
+Canonical R/H support uses [completion-rollback.sh](completion-rollback.md), on both hosts, rather than requiring a fresh H pane to register on R.
+That driver retains actual H reviewer and merger turns across a coordinated return to R and separately proves idle-H refusal, R-owned replacement and full R-served record/completion/next-start behavior.
+The earlier `--server-ref "$R"` runs forced new H launches on R and remain historical fence evidence with their real failures.
+The option can still diagnose that unsupported pairing; a refusal is not relabelled a pass.
+The tmux rollback explicitly changes both the daemon and the future-launch bundle.
+It does not install that bundle automatically or establish whether a selected deployment uses Kubernetes+Claude's `noPluginInstall` branch or R's `!PluginRelaunchable` branch.
+R also keeps a fresh registration when it has no plugin pair to relaunch onto.
+The actual deployed backend selection and daemon plugin-pair presence govern those branches through the existing rollout qualification.
 
 The same `LEGION_OMP_PATH`, `LEGION_TEST_PG_DSN` and optional `LEGION_TEST_CLAUDE` inputs apply.
 The caller provisions both hosts before these commands.
@@ -170,8 +177,9 @@ The driver requires unchanged session, pane/helper/host processes and package pa
 
 Before hosts start, the proof records the conditional prediction for a fresh registration using those exact build contracts and tmux's source predicates.
 On tmux, differing contracts normally refuse registration and relaunch; Claude's Kubernetes no-plugin-install exemption does not apply.
-An observed refusal proves that fence, not the required fresh-pane acceptance.
+An observed refusal proves that fence, not acceptance of a fresh H pane.
 A fresh acceptance that contradicts the source prediction also fails; a retained claim is labelled separately and is not counted as fresh registration.
+The canonical R/H expectation is `retained-h-and-r-continuation`, whose complete rollback receipt the checker binds to the exact canonical build, host and original promise.
 An old pane already mid-turn at the daemon swap is a separate lifecycle observation: its real calls must demonstrate the mid-turn exemption, and its subsequent registration or relaunch is recorded separately.
 Neither a synthetic contract nor a synthetic exemption is used.
 
@@ -189,9 +197,14 @@ Matching contracts require the observed no-relaunch path; mismatching contracts 
 ## Receipts
 
 An explicit-tree run appends one receipt to `LATE_COMPLETION_RECEIPTS`, or to `receipts.jsonl` in the evidence directory, only after its behavior assertions pass.
-An OLD row's receipt is written once both of its runs have passed, and holds both; a row in which a run skipped writes none.
+An OLD row's receipt is written once both of its runs have passed; a rollback row's receipt requires all four isolated traces.
+A row in which a required run skipped writes none.
 Its row is `server-ref:<ref>:omp|claude` or `plugins-ref:<ref>:omp|claude`; the rollback driver writes `rollback:<ref>:omp|claude`.
-The receipt holds the row's server, client and next-client builds, independent `expectedBuilds`, each run's daemon log and installed package records under `runs`, and `observations` with schema version `1`, where each event of an OLD row names its run in `subcase`.
+The receipt holds the row's server, client and next-client builds, independent `expectedBuilds`, each run's daemon log and package records under `runs`, and `observations` with schema version `1`.
+Every event of a multi-run row names its actual `subcase`.
+For rollback, `client` is retained H and top-level `nextClient` is R.
+Each run's own `nextClient` and `nextClientPackages` name the actual helpers at its final boot: H for the reapplication trace, R for the reviewer, merger and R-continuation traces.
+Each `daemon-boot` separately records its own `launchHelpers*` and `launchPackages`; neither field relabels a retained pane.
 The observations contain actual executable identities, daemon health contracts, exact registration/stale-lifecycle/completion log fields, claim snapshots, session/PID/helper/package observations and the checked real `read_build` result.
 It retains the loaded-byte evidence limit and any caller-supplied promise resolutions separately; those resolutions are not observations.
 See [the observation schema](lib/two-tree-completion.md#receipt-observations).

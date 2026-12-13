@@ -81,6 +81,8 @@ export LATE_COMPLETION_EVIDENCE_DIR=$COMPLETION_ROLLBACK_EVIDENCE_DIR
 mkdir -p "$COMPLETION_ROLLBACK_EVIDENCE_DIR"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# A broker below 2.15.3 can race the stream delete/create between isolated traces.
+nats_version=v2.15.3
 require_test_pg_dsn go awk python3
 input=$(two_tree_prepare "$root" "$support_ref" '' "$backend" "$COMPLETION_ROLLBACK_EVIDENCE_DIR") || exit $?
 export LEGION_E2E_TWO_TREE_INPUT="$COMPLETION_ROLLBACK_EVIDENCE_DIR/rollback-input.json"
@@ -92,4 +94,4 @@ jq -e --slurpfile promises "$LATE_COMPLETION_PAIRINGS" \
   exit 2
 }
 live_daemon_proof 'completion rollback and reapply' completion-rollback \
-  "$test_name" "$COMPLETION_ROLLBACK_EVIDENCE_DIR" 30m '' "$stamp"
+  "$test_name" "$COMPLETION_ROLLBACK_EVIDENCE_DIR" 60m '' "$stamp"

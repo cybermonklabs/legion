@@ -180,8 +180,6 @@ type twoTreePane struct {
 	Claim         api.OperatorClaim
 }
 
-// twoTreeObservation is one captured event. Subcase names the run of an OLD row that captured it
-// (oldSubcase), empty for a row that runs once.
 type twoTreeObservation struct {
 	Kind         string    `json:"kind"`
 	Subcase      string    `json:"subcase,omitempty"`
@@ -214,7 +212,8 @@ type twoTreeHarness struct {
 	initialPause                   bool
 	claude                         tmux.ClaudeLaunch
 	bootCount, logCursor           int
-	subcase                        oldSubcase
+	subcase                        string
+	wakeRate                       int
 	observations                   []twoTreeObservation
 	seenPanes                      map[claim.Token]twoTreeSeenPane
 }
@@ -288,10 +287,13 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		"postgres_dsn": h.cfg.PostgresDSN, "state_dir": h.cfg.StateDir,
 		"operator_token_file": h.cfg.OperatorTokenFile, "dispatch_url": h.cfg.DispatchURL,
 		"dispatch_token_file": h.cfg.DispatchTokenFile, "envoy_url": h.cfg.EnvoyURL,
-		"nats_urls": h.cfg.NatsURLs, "admission_cap": h.cfg.AdmissionCap, "worker_wakes_per_minute": 0,
+		"nats_urls": h.cfg.NatsURLs, "admission_cap": h.cfg.AdmissionCap, "worker_wakes_per_minute": h.wakeRate,
 		"projects": map[string]any{h.cfg.Project: map[string]any{}}, "runtime": "tmux",
 		"github_apps": map[string]any{"implement": map[string]any{"app_id": "1", "token_command": app("implement")},
 			"review": map[string]any{"app_id": "2", "token_command": app("review")}},
+	}
+	if h.wakeRate > 0 {
+		value["worker_wake_burst"] = 1
 	}
 	if len(h.cfg.RoleConfigFiles) != 0 {
 		value["role_config_files"] = h.cfg.RoleConfigFiles
@@ -399,7 +401,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.observe("daemon-boot", map[string]any{"pid": cmd.Process.Pid, "executableSha256": actual,
 			"binaryContract": server.Contract, "sourceContract": server.SourceContract, "healthContract": contract,
 			"health": health, "launchHelpersCommit": helpers.Commit, "launchHelpersContract": helpers.Contract,
-			"launchHelpersSha256": helpers.Digests["legion"]})
+			"launchHelpersSha256": helpers.Digests["legion"], "launchPackages": client.packages})
 		return true
 	})
 	h.activateProfile(client)
@@ -511,13 +513,7 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	fmt.Printf("   pane claim=%s session=%s panePID=%d shimPID=%d shim-sha256=%s bridgePID=%d bridge-sha256=%s hostPID=%d host-start=%s launch-plugin-commit=%s launch-package-paths=%v launch-package-sha256=%v registered-contract=%d loaded-bundle-sha256=unavailable\n",
 		token, pane.Session, pane.PanePID, pane.ShimPID, pane.ShimDigest, pane.BridgePID, pane.BridgeDigest,
 		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests, found.PluginContract)
-	h.observe("pane", map[string]any{
-		"claim": twoTreeClaimEvidence(found), "panePID": pane.PanePID, "shimPID": pane.ShimPID,
-		"shimSha256": pane.ShimDigest, "bridgePID": pane.BridgePID, "bridgeSha256": pane.BridgeDigest,
-		"hostPID": pane.HostPID, "hostStart": pane.HostStart, "launchPluginCommit": pane.PluginCommit,
-		"packagePaths": pane.PluginPaths, "installedFileSha256": pane.PluginDigests, "packages": pane.Packages,
-		"loadedBundleSha256": nil,
-	})
+	h.observe("pane", twoTreePaneEvidence(pane))
 	seen := h.seenPanes[token]
 	if seen.pane.ShimPID != pane.ShimPID || seen.pane.Session != pane.Session {
 		seen.boot = h.bootCount
@@ -525,6 +521,16 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	seen.pane = pane
 	h.seenPanes[token] = seen
 	return pane
+}
+
+func twoTreePaneEvidence(pane twoTreePane) map[string]any {
+	return map[string]any{
+		"claim": twoTreeClaimEvidence(pane.Claim), "panePID": pane.PanePID, "shimPID": pane.ShimPID,
+		"shimSha256": pane.ShimDigest, "bridgePID": pane.BridgePID, "bridgeSha256": pane.BridgeDigest,
+		"hostPID": pane.HostPID, "hostStart": pane.HostStart, "launchPluginCommit": pane.PluginCommit,
+		"packagePaths": pane.PluginPaths, "installedFileSha256": pane.PluginDigests, "packages": pane.Packages,
+		"loadedBundleSha256": nil,
+	}
 }
 
 // descendants is pid and every process below it, read as scripts/e2e/lib/process-tree.sh's
@@ -669,13 +675,12 @@ func (h *twoTreeHarness) captureServerObservations() {
 	h.logCursor = len(lines)
 }
 
-// twoTreeRun is what one run of a row observed. An OLD row runs once for each oldSubcase, each on
-// a store and issue of its own, and its receipt holds every run; any other row runs once.
 type twoTreeRun struct {
 	Subcase            string                    `json:"subcase,omitempty"`
 	DaemonLog          string                    `json:"daemonLog"`
 	ClientPackages     map[string]twoTreePackage `json:"clientPackages"`
 	NextClientPackages map[string]twoTreePackage `json:"nextClientPackages"`
+	NextClient         twoTreeBuild              `json:"nextClient"`
 	events             []twoTreeObservation
 }
 
@@ -687,8 +692,6 @@ func (r *lateCompletionLive) recordTwoTreePairing() {
 	writeTwoTreePairing(r.t, r.twoTreeInputs, r.twoTreeRun())
 }
 
-// twoTreeRun reads what this run observed once its assertions passed, while its daemon and panes
-// still run: the actual plugin runtime build and the final claims.
 func (r *lateCompletionLive) twoTreeRun() twoTreeRun {
 	input, h := r.twoTreeInputs, r.twoTree
 	controls := twoTreeControls(input)
@@ -711,9 +714,9 @@ func (r *lateCompletionLive) twoTreeRun() twoTreeRun {
 	if input.Old != nil {
 		client = *input.Old
 	}
-	return twoTreeRun{Subcase: string(r.oldSubcase), DaemonLog: os.Getenv(liveDaemonLogEnv),
+	return twoTreeRun{Subcase: h.subcase, DaemonLog: os.Getenv(liveDaemonLogEnv),
 		ClientPackages:     h.profiles[client.Digests["legion"]].packages,
-		NextClientPackages: h.profiles[input.Client.Digests["legion"]].packages, events: h.observations}
+		NextClientPackages: h.profiles[h.helper.Digests["legion"]].packages, NextClient: h.helper, events: h.observations}
 }
 
 func twoTreeControls(input *twoTreeInputs) map[string]string {
@@ -751,8 +754,12 @@ func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun)
 	if input.Old != nil {
 		client = *input.Old
 	}
+	nextClient := input.Client
+	if strings.HasPrefix(input.Row, "rollback:") {
+		nextClient = input.Server
+	}
 	body, err := json.Marshal(map[string]any{"row": input.Row, "status": "pass", "backend": input.Backend,
-		"server": input.Server, "client": client, "nextClient": input.Client, "resolutions": resolutions,
+		"server": input.Server, "client": client, "nextClient": nextClient, "resolutions": resolutions,
 		"evidenceKind": "source-rebuild", "runs": runs,
 		"pluginDigestEvidence": "launch-selected package files; no runtime bundle digest surface", "controls": twoTreeControls(input),
 		"expectedBuilds": map[string]any{

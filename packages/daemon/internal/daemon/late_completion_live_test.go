@@ -139,9 +139,10 @@ func lateRepeatTask(marker string) string {
 }
 
 type lateCompletionLive struct {
-	twoTree       *twoTreeHarness
-	twoTreeInputs *twoTreeInputs
-	oldSubcase    oldSubcase
+	twoTree         *twoTreeHarness
+	twoTreeInputs   *twoTreeInputs
+	oldSubcase      oldSubcase
+	rollbackSubcase string
 	// retainedTurns is the plugin contract of each pane still in the turn it began under an earlier
 	// daemon, which heldTurn expects in place of the current launch helpers' contract.
 	retainedTurns map[claim.Token]int
@@ -228,7 +229,7 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
 			}
 			fmt.Printf("== subcase %s\n", subcase)
-			r := newLateCompletionLive(t, backend, inputs, subcase)
+			r := newLateCompletionLive(t, backend, inputs, string(subcase))
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})
@@ -250,7 +251,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
 }
 
-func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase oldSubcase) *lateCompletionLive {
+func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase string) *lateCompletionLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
@@ -315,7 +316,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		number:         int(number) + 1,
 		panes:          map[claim.Token]*completionStandin{},
 		twoTreeInputs:  inputs,
-		oldSubcase:     subcase,
+	}
+	if inputs != nil && inputs.Old != nil {
+		r.oldSubcase = oldSubcase(subcase)
+	} else if os.Getenv("LEGION_E2E_TWO_TREE_MODE") == "rollback" {
+		r.rollbackSubcase = subcase
 	}
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
@@ -682,6 +687,7 @@ func (r *lateCompletionLive) reviewerCompletesLate() {
 	moved := r.waitPhase(phase.Accepting)
 	r.note("read back: %s is in %s while the reviewer's turn is still held; the reviewer's phases row holds record %s",
 		r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
+	r.rollbackLatePaneAtSupport(claim.RoleReviewer)
 	mark := time.Now()
 	r.reviewerCall.release()
 	result := r.reviewerCall.awaitResult(t, 2*time.Minute)

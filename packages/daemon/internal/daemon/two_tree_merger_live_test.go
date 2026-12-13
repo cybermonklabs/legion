@@ -60,6 +60,7 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	if generation == 0 || entry == 0 || generation != merging.Generation || entry != merging.PhaseEntry {
 		t.Fatalf("merger-run-entry: claim %+v run %d entry %d", held, generation, entry)
 	}
+	r.rollbackLatePaneAtSupport(claim.RoleMerger)
 	if r.oldSubcase == oldHeldMerger {
 		oldPanes = r.upgradeOldPanes(claim.RoleMerger)
 		r.note("the early retro's report OLD took, read in the new server's store: %+v", r.reportedRetro())
@@ -91,6 +92,13 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 		t.Fatalf("owed-merger-first-completion: existing receipt %d:%d", beforeGeneration, beforeEntry)
 	}
 	r.note("the real merger %s session %s holds run %d entry %d at commit %s; merge recorded, verifying, MergerCompletionOwed=true, no receipt", held.Token, held.Session, generation, entry, r.head)
+	if r.rollbackSubcase == "rollback-merger" {
+		r.twoTree.observe("rollback-merger-owed", map[string]any{
+			"claim": twoTreeClaimEvidence(held), "generation": generation, "entry": entry, "commit": r.head,
+			"phase": phase.Verifying, "owed": r.mergerCompletionOwed(),
+			"receiptGeneration": beforeGeneration, "receiptEntry": beforeEntry,
+		})
+	}
 	before := r.unrelatedTasks()
 	mark := time.Now()
 	r.mergerCall.release()
@@ -117,9 +125,6 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	if !repeat.isError || repeated.Attrs["status"] != float64(http.StatusConflict) || repeated.Attrs["code"] != "HANDOFF_ALREADY_RECORDED" {
 		t.Fatalf("merger-receipt-repeat-fence: %s, tool %+v", answeredLine(repeated), repeat)
 	}
-	// A completion at another commit is of the task of the claim's latest run, the merger's ended
-	// step, while the issue stands in verifying, which no step of the merger runs: it is refused
-	// HANDOFF_NOT_CURRENT_PHASE (intake.EntryFence) and records nothing.
 	r.workspaceJJ("new", "-r", r.testerCommit)
 	other, otherAt := r.repeatCompletion(claim.RoleMerger, "report a merger completion at another commit after its step ended", map[string]any{"op": "handoff_complete", "summary": "An operator task is not a new merge run."})
 	refused := r.settledAnswer("the merger's completion at another commit", otherAt, r.token(claim.RoleMerger))
@@ -133,6 +138,15 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 		t.Fatalf("merger-repeat-state-fence: receipt moved to %d:%d, want %d:%d", gotGeneration, gotEntry, generation, entry)
 	}
 	r.note("the same merger completion is HANDOFF_ALREADY_RECORDED; one at another commit after the merger's step ended is HANDOFF_NOT_CURRENT_PHASE; both made one real request and left the receipt")
+	if r.rollbackSubcase == "rollback-merger" {
+		r.twoTree.captureServerObservations()
+		r.twoTree.observe("rollback-merger-completion", map[string]any{
+			"claim": twoTreeClaimEvidence(held), "generation": gotGeneration, "entry": gotEntry, "commit": r.head,
+			"first": line.Attrs, "repeat": repeated.Attrs, "ended": refused.Attrs, "toolError": answer.isError,
+			"toolResult": answer.text, "owed": r.mergerCompletionOwed(), "unrelatedUnchanged": true,
+			"repeatToolError": repeat.isError, "endedToolError": other.isError,
+		})
+	}
 }
 
 func (r *lateCompletionLive) mergerCompletionOwed() bool {
