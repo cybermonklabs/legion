@@ -488,7 +488,7 @@ func (c *actorRowCase) buildRoleHolders(prefix, suffix string) identifierBuiltRe
 			"holders": []map[string]any{{"role": "implementer", "session": actorRowSeedSession}},
 			"actor":   c.daemonActor(issue.Key),
 		},
-		sources: actorRowIssueSources,
+		sources: actorRowRoleHolderSources,
 	})
 }
 
@@ -515,7 +515,7 @@ func (c *actorRowCase) buildNodeState() identifierBuiltRequest {
 	lens := c.seedLens(issue.Key, "trade-off")
 	return c.built(actorRowReq{
 		path:    "/api/v1/issues/" + issue.Key + "/nodes/" + url.PathEscape("lens/"+lens.ID) + "/state",
-		body:    map[string]any{"state": "proposed", "actor": c.actorMap()},
+		body:    map[string]any{"state": "overtaken", "actor": c.actorMap()},
 		sources: actorRowGraphSources,
 		stored:  c.storedCount(`SELECT count(*) FROM graph_tuples WHERE who->>'id' = $1`, c.actorID),
 	})
@@ -523,14 +523,18 @@ func (c *actorRowCase) buildNodeState() identifierBuiltRequest {
 
 func (c *actorRowCase) buildNodeSettle() identifierBuiltRequest {
 	issue := c.seedIssue()
-	lens := c.seedLens(issue.Key, "trade-off")
+	// Settle requires a credential holding person or proving the proposal's author (maySettle); a
+	// personal token with no scopes proves no person scope (reaching requireActor) while still
+	// proving its owner as the lens's author.
+	tok := c.mintNoScopeToken()
+	lens := c.seedLensAs(issue.Key, "trade-off", tok)
 	c.seedCall(http.MethodPost, "/api/v1/issues/"+issue.Key+"/nodes/"+url.PathEscape("lens/"+lens.ID)+"/state", map[string]any{
 		"state": "proposed",
-		"actor": actorRowSession(actorRowSeedSession),
-	}, credSharedAgent, http.StatusOK)
+	}, credPersonCookie, http.StatusOK)
 	return c.built(actorRowReq{
 		path:    "/api/v1/issues/" + issue.Key + "/nodes/" + url.PathEscape("lens/"+lens.ID) + "/settle",
 		body:    map[string]any{"actor": c.actorMap()},
+		bearer:  tok,
 		sources: actorRowGraphSources,
 		stored:  c.storedCount(`SELECT count(*) FROM graph_tuples WHERE who->>'id' = $1`, c.actorID),
 	})
@@ -597,10 +601,14 @@ func (c *actorRowCase) buildIssueStep(prefix string) identifierBuiltRequest {
 	})
 }
 
+// buildIssueStepRating rates a retro run: only a retro's record takes a rating, a retro carries no
+// type and its place is 0, and the rating route makes that record where start/end have not landed.
 func (c *actorRowCase) buildIssueStepRating(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
-	c.seedDaemonStep(issue.Key)
 	body := c.stepBase(issue.Key)
+	body["kind"] = "retro"
+	body["step"] = 0
+	delete(body, "type")
 	body["rating"] = 4
 	body["rating_reason"] = "Clean run"
 	return c.built(actorRowReq{
@@ -680,12 +688,9 @@ func (c *actorRowCase) buildConstraintWrite() identifierBuiltRequest {
 	return c.built(actorRowReq{
 		path: "/api/v1/issues/" + issue.Key + "/constraints",
 		body: map[string]any{
-			"standard":    "RFC 9110",
-			"reference":   "Section 5.5",
-			"measurement": "header syntax",
-			"value":       "no bare CR",
-			"taken_where": "HTTP ingress",
-			"actor":       c.actorMap(),
+			"standard":  "RFC 9110",
+			"reference": "Section 5.5",
+			"actor":     c.actorMap(),
 		},
 		sources: actorRowGraphSources,
 		stored:  c.storedCount(`SELECT count(*) FROM graph_nodes WHERE made_by->>'id' = $1`, c.actorID),

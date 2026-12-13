@@ -9,13 +9,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +32,8 @@ const (
 	actorRowSeedSession  = "0195d1a0-3242-7000-8000-00000000a001"
 	actorRowOtherSession = "0195d1a0-3242-7000-8000-00000000a002"
 )
+
+var actorRowUUIDPattern = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 type actorRowSpec struct {
 	id      string
@@ -247,6 +252,45 @@ type actorRowReq struct {
 	cred    identifierCredentialKind
 	sources []actorRowSource
 	stored  func(*testing.T, *identifierRoleStack, httpAnswer)
+	// deriveETag computes each side's ETag from what that side answered, where a route's tag
+	// covers values the comparator binds (identifierBuiltRequest.DeriveETag).
+	deriveETag func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
+	// bearer is a token the request is sent on in place of the harness's credentials.
+	bearer string
+}
+
+// expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
+// records as that build's refusal after the key claim (Verification v6, qualified delivery
+// acceptance and reply controls): the key stores the refusal, status and code, so a repeat replays
+// it and no accepted write stands for the form.
+func (c *actorRowCase) expectStoredRefusal(key string) {
+	t, stack, id, form := c.t, c.stack, c.entry.ID, c.form
+	wantStatus, wantCode := c.entry.Control.WarningStatus, c.entry.Control.WarningCode
+	t.Cleanup(func() {
+		rows, err := stack.Pool.Query(context.Background(),
+			`SELECT status, convert_from(response, 'UTF8')::jsonb->>'code' FROM request_keys WHERE idempotency_key = $1`, key)
+		if err != nil {
+			t.Errorf("read %s request key of %s/%s: %v", stack.Role, id, form, err)
+			return
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			n++
+			var status *int
+			var code *string
+			if err := rows.Scan(&status, &code); err != nil {
+				t.Errorf("scan %s request key of %s/%s: %v", stack.Role, id, form, err)
+				return
+			}
+			if status == nil || *status != wantStatus || code == nil || *code != wantCode {
+				t.Errorf("%s stored the key of %s/%s with status=%v code=%v, want %d %s", stack.Role, id, form, status, code, wantStatus, wantCode)
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s stored %d request keys for %s/%s, want 1 holding its %d %s", stack.Role, n, id, form, wantStatus, wantCode)
+		}
+	})
 }
 
 func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
@@ -284,6 +328,23 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 			stored = c.storedEventActor()
 		}
 		req.AfterWarningWrite = stored
+	}
+	if r.deriveETag != nil {
+		req.DeriveETag = r.deriveETag
+	}
+	if r.bearer != "" {
+		req.Credential = credUnauthenticated
+		req.Headers = r.headers.Clone()
+		if req.Headers == nil {
+			req.Headers = http.Header{}
+		}
+		req.Headers.Set("Authorization", "Bearer "+r.bearer)
+	}
+	if c.entry.Keyed && c.entry.Control != nil && c.entry.Control.WarningCode != "" {
+		req.IdempotencyKey = fmt.Sprintf("ar1-%s-%d", c.tag, c.env.Seq)
+		if c.isControlForm() && (c.stack.Role == "W" || c.stack.Role == "B") {
+			c.expectStoredRefusal(req.IdempotencyKey)
+		}
 	}
 	sources := append(slices.Clone(r.sources), actorRowEventSources...)
 	var seededAt time.Time
@@ -417,6 +478,66 @@ func actorRowBindDifferences(
 	if lErr != nil || rErr != nil {
 		return
 	}
+	// bindEmbedded binds a value that differs only in the generated ids it carries, a reference
+	// such as dispatch://KEY/ask/<id>, a finding's address or a summary naming a lens: each id
+	// pair is one the binder already holds, or one a row this case owns carries on each side, and
+	// the value with the left ids put for the right ones is the right value.
+	bindEmbedded := func(path, ls, rs string) {
+		lIDs := actorRowUUIDPattern.FindAllStringIndex(ls, -1)
+		rIDs := actorRowUUIDPattern.FindAllStringIndex(rs, -1)
+		if len(lIDs) == 0 || len(lIDs) != len(rIDs) {
+			return
+		}
+		var rebuilt strings.Builder
+		prev := 0
+		pairs := make([][2]string, 0, len(lIDs))
+		for i := range lIDs {
+			ru := rs[rIDs[i][0]:rIDs[i][1]]
+			rebuilt.WriteString(ls[prev:lIDs[i][0]])
+			rebuilt.WriteString(ru)
+			prev = lIDs[i][1]
+			pairs = append(pairs, [2]string{ls[lIDs[i][0]:lIDs[i][1]], ru})
+		}
+		rebuilt.WriteString(ls[prev:])
+		if rebuilt.String() != rs {
+			return
+		}
+		var labels []string
+		for _, pair := range pairs {
+			if pair[0] == pair[1] {
+				continue
+			}
+			if source, ok := binder.match(pair[0], pair[1]); ok {
+				labels = append(labels, source)
+				continue
+			}
+			owner := ""
+			for _, src := range sources {
+				if !src.time && actorRowOwnsValue(t, leftStack, left, src, pair[0], true) && actorRowOwnsValue(t, rightStack, right, src, pair[1], true) {
+					owner = src.label()
+					break
+				}
+			}
+			if owner == "" {
+				return
+			}
+			if err := binder.BindPair(pair[0], pair[1], owner); err != nil {
+				t.Fatalf("bind an id %s carries (%s): %v", path, owner, err)
+			}
+			labels = append(labels, owner)
+		}
+		if len(labels) == 0 {
+			return
+		}
+		label := strings.Join(labels, "+")
+		if len(pairs) > 1 || ls != pairs[0][0] {
+			label = "carries " + label
+			if err := binder.BindPair(ls, rs, label); err != nil {
+				t.Fatalf("bind %s (%s): %v", path, label, err)
+			}
+		}
+		built.IDPaths[path] = label
+	}
 	bindScalar := func(path, ls, rs string) {
 		if seed, ok := seedPairs[ls]; ok && seed.value == rs {
 			built.IDPaths[path] = seed.source
@@ -426,7 +547,7 @@ func actorRowBindDifferences(
 		rt, rtErr := time.Parse(time.RFC3339Nano, rs)
 		if ltErr == nil && rtErr == nil {
 			for _, src := range sources {
-				if !src.time || !actorRowOwnsValue(t, leftStack, left, src, lt) || !actorRowOwnsValue(t, rightStack, right, src, rt) {
+				if !src.time || !actorRowOwnsValue(t, leftStack, left, src, ls, false) || !actorRowOwnsValue(t, rightStack, right, src, rs, false) {
 					continue
 				}
 				leftWritten, rightWritten := !lt.Before(left.seededAt), !rt.Before(right.seededAt)
@@ -444,7 +565,7 @@ func actorRowBindDifferences(
 			return
 		}
 		for _, src := range sources {
-			if src.time || !actorRowOwnsValue(t, leftStack, left, src, ls) || !actorRowOwnsValue(t, rightStack, right, src, rs) {
+			if src.time || !actorRowOwnsValue(t, leftStack, left, src, ls, false) || !actorRowOwnsValue(t, rightStack, right, src, rs, false) {
 				continue
 			}
 			if err := binder.BindPair(ls, rs, src.label()); err != nil {
@@ -453,6 +574,7 @@ func actorRowBindDifferences(
 			built.IDPaths[path] = src.label()
 			return
 		}
+		bindEmbedded(path, ls, rs)
 	}
 	var walk func(path string, l, r any)
 	walk = func(path string, l, r any) {
@@ -494,6 +616,56 @@ func actorRowBindDifferences(
 	walk("$", lVal, rVal)
 }
 
+// actorRowCommentBodyETag derives the strong ETag PUT /api/v2/comments/{id}/body writes
+// (comment_body.go etag): the revision prefix both sides agree on, and the SHA-256 of each side's
+// own answered id, indexed flag, body and block spans.
+func actorRowCommentBodyETag(left, right identifierObservedAnswer) (wantLeft, wantRight, source string) {
+	rev := func(ans identifierObservedAnswer) (string, bool) {
+		raw := strings.Trim(ans.Header.Get("ETag"), `"`)
+		r, _, ok := strings.Cut(raw, "-")
+		if !ok || r == "" {
+			return "", false
+		}
+		if _, err := strconv.Atoi(r); err != nil {
+			return "", false
+		}
+		return r, true
+	}
+	lRev, lok := rev(left)
+	rRev, rok := rev(right)
+	if !lok || !rok || lRev != rRev {
+		return "", "", ""
+	}
+	tag := func(rev string, body []byte) (string, bool) {
+		var ans struct {
+			ID      string `json:"id"`
+			Body    string `json:"body"`
+			Indexed bool   `json:"indexed"`
+			Blocks  []struct {
+				ID   string `json:"id"`
+				From int    `json:"from"`
+				To   int    `json:"to"`
+			} `json:"blocks"`
+		}
+		if err := json.Unmarshal(body, &ans); err != nil || ans.ID == "" {
+			return "", false
+		}
+		hash := sha256.New()
+		_, _ = fmt.Fprintf(hash, "%d %s %t %d %d\n", len(ans.ID), ans.ID, ans.Indexed, len(ans.Blocks), len(ans.Body))
+		_, _ = io.WriteString(hash, ans.Body)
+		for _, block := range ans.Blocks {
+			_, _ = fmt.Fprintf(hash, "\n%d %s %d %d", len(block.ID), block.ID, block.From, block.To)
+		}
+		return `"` + rev + "-" + hex.EncodeToString(hash.Sum(nil)) + `"`, true
+	}
+	wl, wok := tag(lRev, left.Body)
+	wr, rok := tag(rRev, right.Body)
+	if !wok || !rok {
+		return "", "", ""
+	}
+	return wl, wr, "comment-body-v2-etag"
+}
+
 // actorRowSource names a column a generated JSON value of an answer comes from.
 type actorRowSource struct {
 	table  string
@@ -521,37 +693,44 @@ const (
 // case's project key, $3 its tag, which the names and ids of the global rows it writes carry, and
 // $4 the values its seeds created, which name the direct messages it wrote to another session.
 var actorRowOwnedBy = map[string]string{
-	"issues":                   `project_key = $2`,
-	"projects":                 `key = $2 OR key = 'AP' || substr($2, 3)`,
-	"artifacts":                `id IN ` + actorRowCaseArtifacts,
-	"artifact_versions":        `artifact_id IN ` + actorRowCaseArtifacts,
-	"artifact_deletions":       `artifact_id IN ` + actorRowCaseArtifacts,
-	"artifact_reviews":         `artifact_id IN ` + actorRowCaseArtifacts,
-	"events":                   `issue_key IN ` + actorRowCaseIssues + ` OR project_key = $2 OR artifact_id IN ` + actorRowCaseArtifacts + ` OR payload::text ILIKE '%' || $3 || '%'`,
-	"asks":                     `id IN ` + actorRowCaseAsks,
-	"ask_followers":            `ask_id IN ` + actorRowCaseAsks,
-	"comments":                 `id IN ` + actorRowCaseComments,
-	"comment_deliveries":       `comment_id IN ` + actorRowCaseComments,
-	"messages":                 `id IN ` + actorRowCaseMessages,
-	"message_deliveries":       `message_id IN ` + actorRowCaseMessages,
-	"check_results":            `id IN ` + actorRowCaseResults,
-	"check_result_retractions": `result_id IN ` + actorRowCaseResults,
-	"graph_nodes":              `project_key = $2`,
-	"graph_tuples":             `(from_kind, from_id) IN (SELECT kind, id FROM graph_nodes WHERE project_key = $2)`,
-	"handoffs":                 `issue_key IN ` + actorRowCaseIssues,
-	"project_controllers":      `project_key = $2`,
-	"architecture_sources":     `project_key = $2`,
-	"spec_sources":             `project_key = $2`,
-	"legion_settings":          `project = $2`,
-	"delivery_settings":        `singleton`,
-	"delivery_session_groups":  `name ILIKE '%' || $3 || '%'`,
-	"priority_nodes":           `id ILIKE '%' || $3 || '%'`,
-	"priority_tuples":          `from_id ILIKE '%' || $3 || '%'`,
-	"workflow_nodes":           `id IN ` + actorRowCaseWorkflow,
-	"workflow_tuples":          `from_id IN ` + actorRowCaseWorkflow,
+	"issues":             `project_key = $2`,
+	"projects":           `key = $2 OR key = 'AP' || substr($2, 3)`,
+	"artifacts":          `id IN ` + actorRowCaseArtifacts,
+	"artifact_versions":  `artifact_id IN ` + actorRowCaseArtifacts,
+	"artifact_deletions": `artifact_id IN ` + actorRowCaseArtifacts,
+	"artifact_reviews":   `artifact_id IN ` + actorRowCaseArtifacts,
+	"events": `issue_key IN ` + actorRowCaseIssues + ` OR project_key = $2 OR project_key = 'AP' || substr($2, 3) OR artifact_id IN ` +
+		actorRowCaseArtifacts + ` OR payload::text ILIKE '%' || $3 || '%'`,
+	"issue_role_holders":         `issue_key IN ` + actorRowCaseIssues,
+	"issue_role_session_holders": `issue_key IN ` + actorRowCaseIssues,
+	"asks":                       `id IN ` + actorRowCaseAsks,
+	"ask_followers":              `ask_id IN ` + actorRowCaseAsks,
+	"comments":                   `id IN ` + actorRowCaseComments,
+	"comment_deliveries":         `comment_id IN ` + actorRowCaseComments,
+	"messages":                   `id IN ` + actorRowCaseMessages,
+	"message_deliveries":         `message_id IN ` + actorRowCaseMessages,
+	"check_results":              `id IN ` + actorRowCaseResults,
+	"check_result_retractions":   `result_id IN ` + actorRowCaseResults,
+	"graph_nodes":                `project_key = $2`,
+	"graph_tuples":               `(from_kind, from_id) IN (SELECT kind, id FROM graph_nodes WHERE project_key = $2)`,
+	"handoffs":                   `issue_key IN ` + actorRowCaseIssues,
+	"project_controllers":        `project_key = $2`,
+	"architecture_sources":       `project_key = $2`,
+	"spec_sources":               `project_key = $2`,
+	"legion_settings":            `project = $2`,
+	"delivery_settings":          `singleton`,
+	"delivery_session_groups":    `name ILIKE '%' || $3 || '%'`,
+	"priority_nodes":             `id ILIKE '%' || $3 || '%'`,
+	"priority_tuples":            `from_id ILIKE '%' || $3 || '%'`,
+	"workflow_nodes":             `id IN ` + actorRowCaseWorkflow,
+	"workflow_tuples":            `from_id IN ` + actorRowCaseWorkflow,
 }
 
-func actorRowOwnsValue(t *testing.T, stack *identifierRoleStack, rec *actorRowRecord, src actorRowSource, val any) bool {
+// actorRowOwnsValue reports whether a row this case owns holds val in src: the column equal to it,
+// or, where contains is true, the column's text carrying it, as a lens finding's node id carries
+// the lens and the block it names. A time is read from its text on both sides, so a stored
+// nanosecond the database rounds is rounded alike.
+func actorRowOwnsValue(t *testing.T, stack *identifierRoleStack, rec *actorRowRecord, src actorRowSource, val string, contains bool) bool {
 	t.Helper()
 	owned, ok := actorRowOwnedBy[src.table]
 	if !ok || !isSafeSQLIdent(src.table) || !isSafeSQLIdent(src.column) {
@@ -561,9 +740,12 @@ func actorRowOwnsValue(t *testing.T, stack *identifierRoleStack, rec *actorRowRe
 	if src.expr != "" {
 		expr = src.expr
 	}
-	cmp := expr + `::text = $1::text`
-	if src.time {
-		cmp = expr + ` = $1::timestamptz`
+	cmp := `(` + expr + `)::text = $1::text`
+	switch {
+	case src.time:
+		cmp = `(` + expr + `) = ($1::text)::timestamptz`
+	case contains:
+		cmp = `strpos((` + expr + `)::text, $1::text) > 0`
 	}
 	var found bool
 	// $2-$4 are typed before the rule reads them: a rule that names none of them (the delivery
@@ -621,7 +803,7 @@ var (
 	actorRowCommentSources = actorRowJoin(
 		[]actorRowSource{
 			actorRowID("comments", "id"), actorRowID("artifacts", "id"), actorRowID("artifact_versions", "id"),
-			actorRowID("comment_deliveries", "envelope_id"),
+			actorRowID("comment_deliveries", "envelope_id"), actorRowID("comments", "anchor"),
 		},
 		actorRowTimes("comments", "created_at", "edited_at", "deleted_at", "resolved_at"),
 		actorRowTimes("comment_deliveries", "created_at", "claimed_at"),
@@ -634,6 +816,11 @@ var (
 	actorRowIssueSources = actorRowJoin(
 		[]actorRowSource{actorRowID("artifacts", "id")},
 		actorRowTimes("issues", "created_at", "updated_at", "claimed_at"),
+	)
+	actorRowRoleHolderSources = actorRowJoin(
+		actorRowIssueSources,
+		actorRowTimes("issue_role_session_holders", "recorded_at"),
+		actorRowTimes("issue_role_holders", "recorded_at"),
 	)
 	actorRowGraphSources = actorRowJoin(
 		[]actorRowSource{
@@ -683,7 +870,8 @@ var (
 	)
 )
 
-// --- Seeds: ordinary API writes, with direct SQL only to give a seeded object a lone-CR owner. ---
+// --- Seeds: ordinary API writes; direct SQL only for a precondition no unbound caller can write
+// (a lone-CR owner on a build that stores one, a standing controller, a thread follow). ---
 
 func (c *actorRowCase) seedCall(method, path string, body any, cred identifierCredentialKind, wantStatuses ...int) httpAnswer {
 	c.t.Helper()
@@ -703,6 +891,93 @@ func (c *actorRowCase) seedCall(method, path string, body any, cred identifierCr
 			method, path, c.entry.ID, c.form, c.stack.Role, ans.status, wantStatuses, string(ans.body))
 	}
 	return ans
+}
+
+func (c *actorRowCase) seedCallBearer(method, path string, body any, token string, wantStatuses ...int) httpAnswer {
+	c.t.Helper()
+	h := http.Header{
+		"Authorization": {"Bearer " + token},
+		"Content-Type":  {"application/json"},
+		"User-Agent":    {fmt.Sprintf("ar1-seed-%d", actorRowSeedSeq.Add(1))},
+	}
+	ans := doHTTPRequest(c.t, c.stack.DirectHTTP, method, c.stack.Process.url(path), idRefCanonicalHost, h, actorRowMarshal(c.t, body))
+	if !slices.Contains(wantStatuses, ans.status) {
+		c.t.Fatalf("seed %s %s (%s/%s on %s): status=%d want %v body=%s",
+			method, path, c.entry.ID, c.form, c.stack.Role, ans.status, wantStatuses, string(ans.body))
+	}
+	return ans
+}
+
+// mintNoScopeToken mints a personal agent token that holds no scope: a credential that acts for
+// the person and proves no session, yet holds no person scope, as the no-person-credential branch
+// of a node write takes it. A node such a token writes has that person as its author.
+func (c *actorRowCase) mintNoScopeToken() string {
+	c.t.Helper()
+	ans := c.seedCall(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		"name":   "actor row " + c.tag,
+		"scopes": []string{},
+	}, credPersonCookie, http.StatusOK, http.StatusCreated)
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
+		c.t.Fatalf("decode minted token on %s: err=%v", c.stack.Role, err)
+	}
+	return out.Token
+}
+
+type actorRowListenerKey struct {
+	stack   *identifierRoleStack
+	session string
+}
+
+var actorRowListenerSessions sync.Map
+
+// registerListenerSession subscribes sessionID on the stack's native listener in the shape the
+// reply-path captures (e7052d0b, capture-reply-paths.go.txt) registered each owner with: the
+// delivery modes it takes and the topics it follows. A send to it is then taken, so its attempt
+// stands sent, and a subscriber removal finds its topic. It is never given a lone-CR id: the
+// listener refuses one, and no case forces an answer that way.
+func (c *actorRowCase) registerListenerSession(sessionID string, topics []string) {
+	c.t.Helper()
+	key := actorRowListenerKey{stack: c.stack, session: sessionID}
+	if _, done := actorRowListenerSessions.Load(key); done {
+		return
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	body := actorRowMarshal(c.t, map[string]any{
+		"session_id":   sessionID,
+		"dir":          "/work/idref-actor-row",
+		"title":        "actor row session",
+		"host":         "idref-actor-row",
+		"topics":       topics,
+		"capabilities": []string{"aside", "btw", "steer"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + hex.EncodeToString(sum[:6])},
+	})
+	auth := http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}
+	h := auth.Clone()
+	h.Set("Content-Type", "application/json")
+	ans := doHTTPRequest(c.t, c.stack.DirectHTTP, http.MethodPost, c.stack.Listener.url("/v1/interests/subscribe"), "", h, body)
+	if ans.status != http.StatusOK {
+		c.t.Fatalf("%s register listener session for %s/%s: status=%d", c.stack.Role, c.entry.ID, c.form, ans.status)
+	}
+	// The listener lists a session once its registration has landed, which is when a send to it,
+	// or a read of its interest, finds it.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		list := doHTTPRequest(c.t, c.stack.DirectHTTP, http.MethodGet, c.stack.Listener.url("/v1/sessions"), "", auth, "")
+		if list.status == http.StatusOK {
+			sessions, err := parseNativeListenerSessions(list.body)
+			if err == nil && slices.ContainsFunc(sessions, func(s nativeListenerSession) bool { return s.SessionID == sessionID }) {
+				actorRowListenerSessions.Store(key, true)
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatalf("%s listener never listed the session of %s/%s within 15s (status=%d)", c.stack.Role, c.entry.ID, c.form, list.status)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func (c *actorRowCase) seedSQL(query string, args ...any) {
@@ -889,7 +1164,7 @@ func (c *actorRowCase) seedMessage(issueKey string, owned bool) string {
 // listener knows, so attempt 1 is a real delivery that session owns.
 func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target string) {
 	c.t.Helper()
-	c.stack.ensureListenerSession(c.t, actorRowOtherSession)
+	c.registerListenerSession(actorRowOtherSession, []string{})
 	target = "session:" + actorRowOtherSession
 	ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
 		"body":     "A question for the other session.",
@@ -906,7 +1181,7 @@ func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target 
 // listener knows, so attempt 1 is a real delivery that session owns.
 func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	c.t.Helper()
-	c.stack.ensureListenerSession(c.t, actorRowOtherSession)
+	c.registerListenerSession(actorRowOtherSession, []string{})
 	ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
 		"body":     "A message for the other session.",
 		"target":   "session:" + actorRowOtherSession,
@@ -918,16 +1193,16 @@ func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	return id
 }
 
-// seedDirectMessage writes a person's direct message to actorRowOtherSession, which the stack's
-// listener knows, so the send's own first attempt is that session's. No session id holding a
-// control character can own a delivery (model.ParseRoute), so every form of an accept is sent
-// against this delivery a clean session owns.
+// seedDirectMessage writes a person's aside to actorRowOtherSession, which the stack's listener
+// knows, so the send's own first attempt is a fresh one that session owns, as the reply-path
+// captures sent it. No session id holding a control character can own a delivery
+// (model.ParseRoute), so every form of an accept is sent against this delivery a clean session owns.
 func (c *actorRowCase) seedDirectMessage() string {
 	c.t.Helper()
-	c.stack.ensureListenerSession(c.t, actorRowOtherSession)
+	c.registerListenerSession(actorRowOtherSession, []string{})
 	ans := c.seedCall(http.MethodPost, "/api/v1/agents/"+url.PathEscape(actorRowOtherSession)+"/messages", map[string]any{
 		"body":     "A direct message from the person.",
-		"delivery": "steer",
+		"delivery": "aside",
 	}, credPersonCookie, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
 	c.recordSeed("messages.id", id)
@@ -1012,6 +1287,22 @@ func (c *actorRowCase) seedLens(issueKey, kind string) actorRowLens {
 		"kind":  kind,
 		"actor": actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
+	return c.recordLens(ans)
+}
+
+// seedLensAs invokes the lens on a personal token, so the person the token acts for is its author.
+func (c *actorRowCase) seedLensAs(issueKey, kind, token string) actorRowLens {
+	c.t.Helper()
+	ans := c.seedCallBearer(http.MethodPost, "/api/v1/issues/"+issueKey+"/lenses", map[string]any{
+		"on":    "dispatch://" + issueKey + "/spec",
+		"kind":  kind,
+		"actor": actorRowSession(actorRowSeedSession),
+	}, token, http.StatusCreated)
+	return c.recordLens(ans)
+}
+
+func (c *actorRowCase) recordLens(ans httpAnswer) actorRowLens {
+	c.t.Helper()
 	var out actorRowLens
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		c.t.Fatalf("decode seeded lens: err=%v body=%s", err, string(ans.body))

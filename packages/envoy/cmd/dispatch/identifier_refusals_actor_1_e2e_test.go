@@ -682,9 +682,11 @@ func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest
 func (c *actorRowCase) buildArtifactRestore(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	doc := c.seedIssueDoc(issue.Key, c.docName("rst"))
-	// On W, DELETE /api/v1/artifacts/{id} calls actingPerson and removes untouched documents
-	// physically; using person-cookie here keeps the seed succeeding on both W and main.
-	c.seedCall(http.MethodDelete, "/api/v1/artifacts/"+doc.ID, nil, credPersonCookie, http.StatusNoContent)
+	// The restores route does not exist on W (warningBuild: absent), and W deletes only an
+	// untouched document, leaving nothing to restore; delete only on builds that serve restores.
+	if c.stack.Role != "W" {
+		c.seedCall(http.MethodDelete, "/api/v1/artifacts/"+doc.ID, nil, credPersonCookie, http.StatusNoContent)
+	}
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/restores",
 		body:    map[string]any{"actor": c.actorMap()},
@@ -826,14 +828,24 @@ func (c *actorRowCase) buildProjectCreate(path string) identifierBuiltRequest {
 
 func (c *actorRowCase) buildProjectControllerPut(prefix string) identifierBuiltRequest {
 	proj := c.ensureProject()
-	// An unbound bearer cannot publish a non-null controller (ROLE_HOLDER_FORBIDDEN);
-	// session: null exercises the manual clear path that accepts an unbound body actor.
+	// An unbound bearer cannot publish a non-null controller (ROLE_HOLDER_FORBIDDEN), and clearing
+	// an already-null controller writes nothing (project_controller.go:170-173). Seed a clean
+	// standing controller so session: null runs the real clear and records the actor.
+	c.seedSQL(`
+		INSERT INTO project_controllers (project_key, session, written_at)
+		VALUES ($1, $2, now())
+		ON CONFLICT (project_key) DO UPDATE SET session = EXCLUDED.session, written_at = EXCLUDED.written_at
+	`, proj, actorRowSeedSession)
 	return c.built(actorRowReq{
 		path:    prefix + "/projects/" + proj + "/controller",
 		body:    map[string]any{"session": nil, "actor": c.actorMap()},
 		sources: actorRowProjectSources,
-		stored: c.storedCount(`SELECT (SELECT count(*) FROM project_controllers WHERE project_key = $1)
-			+ (SELECT count(*) FROM events WHERE actor->>'id' = $2)`, proj, c.actorID),
+		stored: c.storedCount(`
+			SELECT count(*) FROM project_controllers pc
+			JOIN events e ON e.project_key = pc.project_key
+			WHERE pc.project_key = $1 AND pc.session IS NULL
+			  AND e.type = 'project.controller_changed' AND e.actor->>'id' = $2
+		`, proj, c.actorID),
 	})
 }
 

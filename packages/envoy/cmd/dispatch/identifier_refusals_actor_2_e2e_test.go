@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -548,8 +549,7 @@ func (c *actorRowCase) buildIssueAskCreate(prefix string) identifierBuiltRequest
 }
 
 func (c *actorRowCase) buildArtifactAskCreate(prefix string) identifierBuiltRequest {
-	issue := c.seedIssue()
-	doc := c.seedIssueDoc(issue.Key, c.docName("ask"))
+	doc := c.seedProjectDoc(c.docName("ask"))
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/asks",
 		body:    map[string]any{"question": "Does this section hold?", "actor": c.actorMap()},
@@ -616,10 +616,11 @@ func (c *actorRowCase) buildCommentBodyPutV2() identifierBuiltRequest {
 		c.t.Fatalf("GET /api/v2/comments/%s/body returned no ETag", id)
 	}
 	return c.built(actorRowReq{
-		path:    "/api/v2/comments/" + id + "/body",
-		body:    map[string]any{"body": "Replaced comment body.", "actor": c.actorMap()},
-		headers: http.Header{"If-Match": {etag}},
-		sources: actorRowCommentSources,
+		path:       "/api/v2/comments/" + id + "/body",
+		body:       map[string]any{"body": "Replaced comment body.", "actor": c.actorMap()},
+		headers:    http.Header{"If-Match": {etag}},
+		sources:    actorRowCommentSources,
+		deriveETag: actorRowCommentBodyETag,
 	})
 }
 
@@ -669,8 +670,7 @@ func (c *actorRowCase) buildIssueCommentCreate(prefix string) identifierBuiltReq
 }
 
 func (c *actorRowCase) buildArtifactCommentCreate(prefix string) identifierBuiltRequest {
-	issue := c.seedIssue()
-	doc := c.seedIssueDoc(issue.Key, c.docName("cmt"))
+	doc := c.seedProjectDoc(c.docName("cmt"))
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/comments",
 		body:    map[string]any{"body": "New comment on artifact.", "actor": c.actorMap()},
@@ -791,7 +791,7 @@ func (c *actorRowCase) buildCommentFollower(ownSession, isDelete bool) identifie
 			pathSession = c.actorID
 		}
 		if isDelete && c.form != "only" {
-			c.seedSQL(`INSERT INTO comment_thread_follows (comment_id, session_id) VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING`, commentID, pathSession)
+			c.seedSQL(`INSERT INTO comment_thread_follows (comment_id, session_id, follows) VALUES ($1::uuid, $2, true) ON CONFLICT DO NOTHING`, commentID, pathSession)
 		}
 	}
 	return c.built(actorRowReq{
@@ -807,27 +807,32 @@ func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool
 	if ownSession && c.form != "only" {
 		pathSession = c.actorID
 	}
-	return c.built(actorRowReq{
+	if ownSession && c.form == "ordinary" {
+		c.registerListenerSession(pathSession, []string{"notifications.dispatch.issue." + issue.Key + ".>"})
+	}
+	return c.capturedRemoval(actorRowReq{
 		path:    prefix + "/issues/" + issue.Key + "/subscribers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowIssueSources,
 		stored:  c.verifySubscriberEvent(),
-	})
+	}, issue.Key)
 }
 
 func (c *actorRowCase) buildArtifactSubscriberDelete(prefix string, ownSession bool) identifierBuiltRequest {
-	issue := c.seedIssue()
-	doc := c.seedIssueDoc(issue.Key, c.docName("sub"))
+	doc := c.seedProjectDoc(c.docName("sub"))
 	pathSession := actorRowOtherSession
 	if ownSession && c.form != "only" {
 		pathSession = c.actorID
 	}
-	return c.built(actorRowReq{
+	if ownSession && c.form == "ordinary" {
+		c.registerListenerSession(pathSession, []string{"notifications.dispatch.document." + c.project + "." + doc.Slug + ".>"})
+	}
+	return c.capturedRemoval(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/subscribers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowArtifactSources,
 		stored:  c.verifySubscriberEvent(),
-	})
+	}, doc.ID)
 }
 
 func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleStack, httpAnswer) {
@@ -844,4 +849,70 @@ func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleS
 			t.Fatalf("%s recorded no subscription removal event holding exact actor.id for %s", stack.Role, id)
 		}
 	}
+}
+
+// capturedRemoval builds a subscriber removal and, for an entry the inventory marks needsCapture
+// and a lone-CR form, logs once the case has run what the stack did with the lone-CR session in
+// the path and body, as flags and counts that carry no protected value: each listener call's
+// method, whether its path holds a CR, and its status; the DELETE, warning and error log lines;
+// each subscription event and whether its actor is the one sent; the request-key rows. That
+// answer decides whether the entry has a warning control, and the harness logs only the status of
+// a not-applicable case.
+func (c *actorRowCase) capturedRemoval(r actorRowReq, target string) identifierBuiltRequest {
+	built := c.built(r)
+	if c.entry.Control == nil || !c.entry.Control.NeedsCapture || !c.isLoneCRForm() {
+		return built
+	}
+	t, stack, id, form, wantActor := c.t, c.stack, c.entry.ID, c.form, c.actorID
+	lp := stack.Probes.ListenerProxy
+	lp.mu.Lock()
+	callStart := len(lp.calls)
+	lp.mu.Unlock()
+	outStart := len(stack.Process.Output.String())
+	var keysBefore int
+	if err := stack.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_keys`).Scan(&keysBefore); err != nil {
+		t.Fatalf("count %s request keys: %v", stack.Role, err)
+	}
+	t.Cleanup(func() {
+		lp.mu.Lock()
+		calls := append([]listenerProxyCall(nil), lp.calls[callStart:]...)
+		lp.mu.Unlock()
+		for _, call := range calls {
+			t.Logf("capture %s %s/%s listener: %s path_has_cr=%v -> %d",
+				stack.Role, id, form, call.Method, strings.Contains(strings.ToUpper(call.Path), "%0D") || strings.Contains(call.Path, "\r"), call.Status)
+		}
+		var deleteLines, warnLines, errorLines int
+		for _, line := range strings.Split(stack.Process.Output.String()[outStart:], "\n") {
+			switch {
+			case strings.Contains(line, "method=DELETE"):
+				deleteLines++
+			case strings.Contains(line, "level=WARN"):
+				warnLines++
+			case strings.Contains(line, "level=ERROR"):
+				errorLines++
+			}
+		}
+		t.Logf("capture %s %s/%s dispatch log: delete_lines=%d warn_lines=%d error_lines=%d", stack.Role, id, form, deleteLines, warnLines, errorLines)
+		rows, err := stack.Pool.Query(context.Background(),
+			`SELECT type, actor->>'id' = $2 FROM events WHERE (issue_key = $1 OR artifact_id::text = $1) AND type LIKE 'subscription.%' ORDER BY id`, target, wantActor)
+		if err != nil {
+			t.Fatalf("read %s subscription events: %v", stack.Role, err)
+		}
+		for rows.Next() {
+			var typ string
+			var matches bool
+			if err := rows.Scan(&typ, &matches); err != nil {
+				rows.Close()
+				t.Fatalf("scan %s subscription event: %v", stack.Role, err)
+			}
+			t.Logf("capture %s %s/%s event: %s actor_matches_sent=%v", stack.Role, id, form, typ, matches)
+		}
+		rows.Close()
+		var keysAfter int
+		if err := stack.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_keys`).Scan(&keysAfter); err != nil {
+			t.Fatalf("count %s request keys: %v", stack.Role, err)
+		}
+		t.Logf("capture %s %s/%s request_keys: before=%d after=%d", stack.Role, id, form, keysBefore, keysAfter)
+	})
+	return built
 }
