@@ -21,6 +21,7 @@ interface Limits {
 
 let active: Limits | undefined;
 let inTrial = false;
+let referenceCeiling: number | undefined;
 
 /** Serialization and its internal syntax reads are synchronous. Restore the outer limits when a
  *  nested write finishes, including writes that stop at the construction ceiling. */
@@ -49,8 +50,35 @@ export function standaloneTrial<T>(write: () => T): T {
 /** UTF-16 units a standalone trial may write for each UTF-16 unit of the document's JSON. */
 export const TRIAL_UNITS_PER_INPUT_UNIT = 9;
 
+/** UTF-16 units an image alt reference writing may write for each unit of its fitting proposal. */
+export const REFERENCE_UNITS_PER_PROPOSED_UNIT = 9;
+
 /**
- * The ceiling of the writing about to start: the write's own, or a standalone trial's.
+ * Runs `write`, the escaped image-alt reference that ./image-alt.ts reads beside a plain proposal
+ * that already fits the write, under `REFERENCE_UNITS_PER_PROPOSED_UNIT` times that proposal's
+ * length. The reference and proposal differ only inside image labels:
+ * - the proposal writes each alt unit as at least one unit. The escaper's worst case for an alt
+ *   unit is a six-unit character reference such as `&#x20;`; a punctuation escape or a doubled
+ *   backslash writes two units. The destination and title are the same in both writings.
+ * - a table pads every row to each column's widest cell. A column whose widest cell is an image
+ *   grows by at most that cell's factor, so every padded row and its delimiter grow by at most 9x.
+ * - an escape adds no line ending, so no container prefix repeats more often in the reference.
+ * So the reference is at most 9x the proposal; a reference past this bound does not fit, and the
+ * caller does not use it to choose or refuse another writing.
+ */
+export function referenceTrial<T>(proposedUnits: number, write: () => T): T {
+  const outer = referenceCeiling;
+  referenceCeiling = REFERENCE_UNITS_PER_PROPOSED_UNIT * proposedUnits;
+  try {
+    return write();
+  } finally {
+    referenceCeiling = outer;
+  }
+}
+
+/**
+ * The ceiling of the writing about to start: the write's own, a standalone trial's, or an image
+ * alt reference's (`referenceTrial`).
  *
  * Whether a trial's spelling reads back decides which candidate the writer keeps, so a trial must
  * not stop at the document's ceiling: a stopped trial would let a later candidate in. A trial
@@ -77,7 +105,8 @@ export const TRIAL_UNITS_PER_INPUT_UNIT = 9;
  * candidate.
  */
 export function writingCeiling(ceiling: number | undefined): number | undefined {
-  if (ceiling === undefined || !inTrial || active === undefined) return ceiling;
+  if (ceiling === undefined || active === undefined) return ceiling;
+  if (!inTrial) return referenceCeiling ?? ceiling;
   active.trialCeiling ??= TRIAL_UNITS_PER_INPUT_UNIT * JSON.stringify(active.input).length + 1;
   return active.trialCeiling;
 }

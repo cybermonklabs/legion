@@ -456,7 +456,7 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 			{Type: "text", Text: " after"},
 		}}}}
 	}
-	for _, alt := range []string{"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)", `a&amp;b [x]\y  z.png`} {
+	for _, alt := range []string{"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)", `a&amp;b [x]\y  z.png`, "a*b", "**a*_", "*a**_", "_**a*", "_*a**", "x<y>&z_1.png"} {
 		t.Run(alt, func(t *testing.T) {
 			markdown := mustRender(t, image(alt))
 			back, err := Parse(markdown)
@@ -503,16 +503,41 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	}
 	for alt, want := range map[string]string{
 		"a]b":                       "![a\\]b](https://x.test/i.png) after\n",
-		"a*b":                       "![a\\*b](https://x.test/i.png) after\n",
+		"x<y>&z_1.png":              "![x<y>&z_1.png](https://x.test/i.png) after\n",
 		"Screenshot 2024-01-01.png": "![Screenshot 2024-01-01.png](https://x.test/i.png) after\n",
 		"~b~~":                      "![\\~b\\~\\~](https://x.test/i.png) after\n",
-		"**a*_":                     "![\\*\\*a\\*\\_](https://x.test/i.png) after\n",
-		"*a**_":                     "![\\*a\\*\\*\\_](https://x.test/i.png) after\n",
-		"_**a*":                     "![\\_\\*\\*a\\*](https://x.test/i.png) after\n",
-		"_*a**":                     "![\\_\\*a\\*\\*](https://x.test/i.png) after\n",
 	} {
 		if got := mustRender(t, image(alt)); got != want {
 			t.Fatalf("Render(alt %q) = %q, want %q", alt, got, want)
+		}
+	}
+}
+
+// An alt holding the start of an HTML tag reads back alone, but the text after the image can
+// complete the tag across the image's `](u)`: the alt keeps its escape there, and an image after
+// the completed tag, which reads back plain on its own, keeps its plain alt.
+func TestRenderKeepsImageAltTextWithLaterHTMLClose(t *testing.T) {
+	t.Parallel()
+	image := func(src, alt string) *Node {
+		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
+	}
+	for _, row := range []struct {
+		children []*Node
+		want     string
+	}{
+		{[]*Node{image("u", `<span a="`), {Type: "text", Text: `"> after`}}, "![\\<span a=\"](u)\"> after\n"},
+		{[]*Node{image("v", `<span a="`), {Type: "text", Text: `"> and `}, image("u", "x<y>&z_1.png")}, "![\\<span a=\"](v)\"> and ![x<y>&z_1.png](u)\n"},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.children}}}
+		if got := mustRender(t, doc); got != row.want {
+			t.Fatalf("Render() = %q, want %q", got, row.want)
+		}
+		back, err := Parse(row.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mustRender(t, back); got != row.want {
+			t.Fatalf("Render(Parse(%q)) = %q", row.want, got)
 		}
 	}
 }

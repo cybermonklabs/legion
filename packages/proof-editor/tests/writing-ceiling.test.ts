@@ -111,6 +111,102 @@ test("a write held to the kept writing's length skips a first writing that passe
   });
 });
 
+test("an image whose escaped reference exceeds the ceiling still writes its fitting plain spelling", () => {
+  const picture = {
+    type: "image",
+    attrs: { src: "u", alt: "x<y>&z_1.png", title: null },
+  };
+  const para = { type: "paragraph", content: [picture] };
+  const cell = (type: string) => ({
+    type,
+    attrs: { alignment: "none", colspan: 1, rowspan: 1, colwidth: null },
+    content: [para],
+  });
+  for (const block of [
+    para,
+    {
+      type: "table",
+      content: [
+        { type: "table_header_row", content: [cell("table_header")] },
+        ...Array.from({ length: 20 }, () => ({
+          type: "table_row",
+          content: [cell("table_cell")],
+        })),
+      ],
+    },
+  ]) {
+    const doc = { type: "doc", content: [block] };
+    const unbounded = host.call({ op: "write", doc });
+    if (!("markdown" in unbounded)) throw new Error(JSON.stringify(unbounded));
+    expect(unbounded.markdown).toContain("![x<y>&z_1.png](u)");
+    const ceiling = unbounded.markdown.length - 1;
+    expect(host.call({ op: "write", doc, ceiling })).toEqual(unbounded);
+    expect(host.call({ op: "write", doc, ceiling: ceiling - 1 })).toMatchObject({
+      refusal: { kind: "ceiling" },
+    });
+  }
+});
+
+test("an image reference trial covers the table padding of worst-case escaped labels", () => {
+  const tableOf = (alt: string) => {
+    const cell = (type: string) => ({
+      type,
+      attrs: { alignment: "none", colspan: 1, rowspan: 1, colwidth: null },
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "image", attrs: { src: "u", alt, title: null } }],
+        },
+      ],
+    });
+    return {
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            { type: "table_header_row", content: [cell("table_header")] },
+            ...Array.from({ length: 20 }, () => ({
+              type: "table_row",
+              content: [cell("table_cell")],
+            })),
+          ],
+        },
+      ],
+    };
+  };
+  for (const [alt, plainKept, least] of [
+    ["_".repeat(80), true, 1.5],
+    [" \n".repeat(80), false, 5],
+  ] as const) {
+    const doc = tableOf(alt);
+    writings = [];
+    recording.serializeMarkdown(documentFromJSON(recording.schema, doc));
+    const reference = writings[0];
+    const proposed = writings[1];
+    if (reference === undefined || proposed === undefined) {
+      throw new Error("no image trial was written");
+    }
+    const ratio = reference.length / proposed.length;
+    console.log({
+      alt: alt.slice(0, 4),
+      reference: reference.length,
+      proposed: proposed.length,
+      ratio,
+    });
+    expect(ratio).toBeGreaterThan(least);
+    expect(ratio).toBeLessThanOrEqual(9);
+    const unbounded = host.call({ op: "write", doc });
+    if (!("markdown" in unbounded)) throw new Error(JSON.stringify(unbounded));
+    const kept = unbounded.markdown.length - 1;
+    expect(kept).toBe(plainKept ? proposed.length : reference.length);
+    expect(host.call({ op: "write", doc, ceiling: kept })).toEqual(unbounded);
+    expect(host.call({ op: "write", doc, ceiling: kept - 1 })).toMatchObject({
+      refusal: { kind: "ceiling" },
+    });
+  }
+});
+
 /** A paragraph, or a 20-row table's header, of runs drawn from `next`: words beside U+0085 and
  *  U+000B under strong, emphasis, strikethrough and links, the marks held with either marker. */
 function randomTree(next: (below: number) => number): DocumentJSON {
