@@ -333,6 +333,7 @@ export function useDialog<T extends HTMLElement>({
                 const container = containerRef.current;
                 const selection = window.getSelection();
                 return (
+                  container !== null &&
                   isInnermostDialog(container) &&
                   selection !== null &&
                   selection.rangeCount > 0 &&
