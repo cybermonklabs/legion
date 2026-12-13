@@ -636,15 +636,37 @@ func rowsDelimited(syntax *SyntaxNode) bool {
 }
 
 func syntheticTableHeader(width int) (string, error) {
-	cells := make([]*Node, width)
-	for index := range cells {
-		cells[index] = &Node{Type: "table_header", Children: []*Node{{
+	headers := make([]*Node, width)
+	body := make([]*Node, width)
+	for index := range headers {
+		headers[index] = &Node{Type: "table_header", Children: []*Node{{
 			Type: "paragraph", Children: []*Node{{Type: "text", Text: "header"}},
 		}}}
+		body[index] = &Node{Type: "table_cell", Children: []*Node{{
+			Type: "paragraph", Children: []*Node{{Type: "text", Text: "row"}},
+		}}}
 	}
-	return Render(&Node{Type: "doc", Children: []*Node{{
-		Type: "table", Children: []*Node{{Type: "table_header_row", Children: cells}},
+	rendered, err := Render(&Node{Type: "doc", Children: []*Node{{
+		Type: "table", Children: []*Node{
+			{Type: "table_header_row", Children: headers},
+			{Type: "table_row", Children: body},
+		},
 	}}})
+	if err != nil {
+		return "", err
+	}
+	syntax, err := ReadSyntax(rendered)
+	if err != nil {
+		return "", err
+	}
+	if len(syntax.Children) != 1 || syntax.Children[0].Type != "table" || len(syntax.Children[0].Children) < 2 {
+		return "", fmt.Errorf("pmdoc: synthetic table header read back as no table")
+	}
+	bodyStart := syntax.Children[0].Children[1].From
+	if bodyStart <= 0 || bodyStart > len(rendered) {
+		return "", fmt.Errorf("pmdoc: synthetic table header has no body row offset")
+	}
+	return rendered[:bodyStart], nil
 }
 
 // opensWithAParagraph reports whether this typed block's schema content begins with a paragraph,

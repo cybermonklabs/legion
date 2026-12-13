@@ -115,6 +115,7 @@ test("server-tree first screen precedes parser requests and the first edit loads
     FIRST_SCREEN
   );
   expect(firstScreen, "the server tree's first screen was never marked").toBeDefined();
+  // The poll above waited for the parser to load; this reads every request that started.
   for (const request of await parserRequests(page)) {
     expect(
       request.startTime,
@@ -618,6 +619,7 @@ test("the built bundle and the two source trees hold no Markdown parse or write 
   page,
 }) => {
   await page.goto("/");
+  // The entry scripts are in the served HTML, which goto's load event has already parsed.
   const entries = await page.evaluate(() =>
     [...document.querySelectorAll("script[src]")].map((script) => script.getAttribute("src") ?? "")
   );
@@ -1376,6 +1378,7 @@ test("a GitHub card draws each sample as the server's display tree of the same t
     const preview = turn.locator(".dispatch-markdown:not([data-markdown-pending])").nth(1);
     // A body whose textblocks are all empty paints nothing, so its preview stands with no size.
     await soft(preview, `${name}: the GitHub card's body`).toBeAttached();
+    // The soft attachment wait above has passed or failed, so zero here means it never drew.
     if ((await preview.count()) === 0) continue;
     const read = inlineReadings(await drawnReadings(preview));
     records.push(
@@ -1645,6 +1648,7 @@ test("a draft's reference pill reads each sample's words as the server's display
     const drawn = await settledValue(
       `${name}: the draft's pills to ${target.key}`,
       async () => {
+        // settledValue reads this list again until two reads agree, so one read decides nothing.
         const shown = await pills.evaluateAll((links) =>
           links.map((link, at) => ({ at, href: link.getAttribute("href") ?? "" }))
         );
