@@ -27,6 +27,7 @@ import {
   clusterHooks,
   PROJECT,
   START_MS,
+  serverOf,
   sessionUser,
   startSession,
 } from "../../test/native/session-harness";
@@ -313,7 +314,14 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
     const clock = drivenClock(START_MS);
     const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
     const controls: AgentStreamControl[] = [];
-    session = await startSession({ cluster, user: CONTROL, clock, host, controls });
+    session = await startSession({
+      cluster,
+      user: CONTROL,
+      clock,
+      host,
+      controls,
+      servers: [serverOf(harness)],
+    });
     const watch = JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "watch" });
     const subject = agentStreamControlSubject(CONTROL.sid);
     harness.publish(

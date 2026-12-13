@@ -42,6 +42,7 @@ import {
   readPosition,
   requestsAnswered,
   START_MS,
+  serverOf,
   sessionUser,
   startSession,
   storeCopy,
@@ -161,10 +162,14 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
   });
 
   /** A session of `user` on a driven clock and a host of its own, which follows `follows`, closed
-   *  by the teardown. */
+   *  by the teardown. With `servers` it dials those alone. */
   async function begin(
     user: NativeSessionUser,
-    options: { readonly controls?: AgentStreamControl[]; readonly follows?: readonly string[] } = {}
+    options: {
+      readonly controls?: AgentStreamControl[];
+      readonly follows?: readonly string[];
+      readonly servers?: readonly string[];
+    } = {}
   ) {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({
@@ -179,6 +184,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       host,
       periods,
       ...(options.controls === undefined ? {} : { controls: options.controls }),
+      ...(options.servers === undefined ? {} : { servers: options.servers }),
     });
     sessions.push(session);
     return { clock, host, session };
@@ -388,8 +394,10 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
 
   test("a replyless watch and a replay with a reply reach the host's control callback, and a replyless replay is dropped", async () => {
     const controls: AgentStreamControl[] = [];
+    // The row sends its controls as soon as the session has started, with no fence before them.
     const { session } = await begin(CONTROLS, {
       controls,
+      servers: [serverOf(harness)],
     });
     const control = agentStreamControlSubject(CONTROLS.sid);
     harness.publish(control, JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "replay" }));

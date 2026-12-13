@@ -401,18 +401,20 @@ export const UNANSWERED_ROLE_READS: NativeRoleReads = {
 };
 
 /** The options `startSession` starts `user`'s session with: the cluster, the driven clock and
- *  `start.token`, TOKEN unless given. */
+ *  `start.token`, TOKEN unless given. The connection options are the ones a host gives: the
+ *  servers and the context's credentials, with no inbox prefix, which the library sets itself. */
 export function sessionOptions(start: SessionStart): NativeSessionOptions {
   const { cluster, user } = start;
   const token = start.token ?? TOKEN;
   if (tokenAnswerContextId(token, user.sid) !== user.ctx) {
     throw new Error(`session ${user.sid} is declared with a context its token does not give it`);
   }
+  const { inboxPrefix: _inboxPrefix, ...connection } = cluster.sessionOptions(user.sid, user.ctx);
   return {
     session: user.sid,
     tokenAnswer: token,
     connection: {
-      ...cluster.sessionOptions(user.sid, user.ctx),
+      ...connection,
       ...(start.servers === undefined ? {} : { servers: [...start.servers], noRandomize: true }),
     },
     host: start.host,
@@ -453,6 +455,17 @@ export async function fence(
     JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "watch" })
   );
   await until("the fence's watch", () => controls.length > before);
+}
+
+/**
+ * The URL of the server `connection` is on. A session that dials it alone confirms its
+ * subscriptions there before its start resolves, so a control `connection` publishes from then on
+ * reaches it. Through another server it can be lost: core NATS drops a message that server has no
+ * interest for yet, and the session's interest reaches it later. Envoy's relay sends its watch again
+ * at every re-arm, which repairs that loss outside a test.
+ */
+export function serverOf(connection: NatsConnection): string {
+  return `nats://${connection.getServer()}`;
 }
 
 /** A connection of `user`'s session account user, added to `open` for the teardown, that holds
