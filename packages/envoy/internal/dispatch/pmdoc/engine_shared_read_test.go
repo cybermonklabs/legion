@@ -449,15 +449,28 @@ func TestNoFrontMatterReadsKeepTheirTreePlacesAndElements(t *testing.T) {
 					}
 					types, syntaxTypes, elements := []string{"hr", "heading"}, []string{"thematicBreak", "heading"}, 7
 					spans := []mdengine.BlockSpan{{Path: []int{0}, From: start, To: start + 3}, {Path: []int{1}, From: start + 3 + len(row.ending), To: end}}
+					wantDoc := `{"type":"doc","content":[{"type":"hr"},{"type":"heading","attrs":{"id":"","level":2},"content":[{"type":"text","text":"x"}]}]}`
 					if inline {
 						types, syntaxTypes, elements = []string{"paragraph"}, []string{"paragraph"}, 6
 						spans = []mdengine.BlockSpan{{Path: []int{0}, From: start, To: end}}
+						wantDoc = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"--- x ---"}]}]}`
+						if row.ending == "\r\n" {
+							wantDoc = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"---\r x\r ---"}]}]}`
+						}
 					} else if frontmatter {
 						types, syntaxTypes, elements = []string{"frontmatter"}, []string{"yaml"}, 0
 						spans = []mdengine.BlockSpan{{Path: []int{0}, From: start, To: end}}
+						wantDoc = `{"type":"doc","content":[{"type":"frontmatter","content":[{"type":"text","text":"---\nx\n---"}]}]}`
 					}
 					if len(reading.doc.Children) != len(types) || reading.syntax == nil || len(reading.syntax.Children) != len(types) || len(reading.spans) != len(spans) || reading.elements != elements {
 						t.Fatalf("frontmatter=%t inline=%t: tree=%+v syntax=%+v spans=%+v elements=%d, want %v and %d elements", frontmatter, inline, reading.doc, reading.syntax, reading.spans, reading.elements, types, elements)
+					}
+					if reading.syntax.From != start || reading.syntax.To != len(markdown) {
+						t.Errorf("syntax root=[%d,%d), want [%d,%d)", reading.syntax.From, reading.syntax.To, start, len(markdown))
+					}
+					gotDoc, err := reading.doc.JSON()
+					if err != nil || string(gotDoc) != wantDoc {
+						t.Errorf("frontmatter=%t inline=%t: document=%s error=%v, want %s", frontmatter, inline, gotDoc, err, wantDoc)
 					}
 					for index, typ := range types {
 						block, syntax, span := reading.doc.Children[index], reading.syntax.Children[index], reading.spans[index]
@@ -466,16 +479,9 @@ func TestNoFrontMatterReadsKeepTheirTreePlacesAndElements(t *testing.T) {
 							t.Errorf("frontmatter=%t inline=%t block %d: type=%s syntax=%+v span=%+v, want %s %s %+v", frontmatter, inline, index, block.Type, syntax, span, typ, syntaxTypes[index], want)
 						}
 					}
-					wantText := "--- x ---"
-					if row.ending == "\r\n" {
-						wantText = "---\r x\r ---"
-					}
-					if inline && TextContent(reading.doc) != wantText {
-						t.Errorf("inline text=%q, want %q", TextContent(reading.doc), wantText)
-					}
 				}
 			}
-			refused := row.mark + strings.Join([]string{"---", "::leaf", "---", ""}, row.ending)
+			refused := row.mark + strings.Join([]string{"---", "::leaf", "", "---", ""}, row.ending)
 			_, err := readMarkdown(refused, readOptions{at: fromStart, syntax: true})
 			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "line 2") {
 				t.Errorf("content read: %v, want the line-2 schema refusal", err)
