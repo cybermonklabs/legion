@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -58,6 +59,7 @@ type privateNamesRecord struct {
 	DefaultBranch      string                            `json:"default_branch"`
 	DefaultBranchError string                            `json:"default_branch_error,omitempty"`
 	Groups             []privateNamesGroup               `json:"groups"`
+	LaterGroups        []privateNamesGroup               `json:"later_groups,omitempty"`
 	Bases              map[string]privateNamesBase       `json:"bases"`
 	CheckRuns          map[string][]privateNamesCheckRun `json:"check_runs"`
 	CheckRunErrors     map[string]string                 `json:"check_run_errors,omitempty"`
@@ -83,6 +85,33 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 		return err
 	}
 	r.Groups = groups.Groups
+	day, err := time.Parse(time.DateOnly, o.day)
+	if err != nil {
+		return err
+	}
+	hasPrivateRow := false
+	for _, group := range r.Groups {
+		for _, row := range group.LeftOut {
+			if row.Reason == string(mergebot.LeftOutCheckNotPassed) && row.Check == mergebot.PrivateNamesCheck {
+				hasPrivateRow = true
+			}
+		}
+	}
+	for day = day.AddDate(0, 0, 1); hasPrivateRow && !day.After(time.Now().UTC()); day = day.AddDate(0, 0, 1) {
+		var later struct {
+			Groups []privateNamesGroup `json:"groups"`
+		}
+		if err := c.dispatchGet(ctx, "groups", o.repo, day.Format(time.DateOnly), &later); err != nil {
+			return err
+		}
+		if later.Groups == nil {
+			return fmt.Errorf("groups for %s are unreadable", day.Format(time.DateOnly))
+		}
+		if len(later.Groups) != 0 {
+			r.LaterGroups = later.Groups
+			break
+		}
+	}
 	readBase := func(number int) {
 		if number <= 0 {
 			return
@@ -102,7 +131,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 			readBase(member.Number)
 		}
 		for _, row := range group.LeftOut {
-			if row.Reason != "check_not_passed" || row.Check != "private-names" {
+			if row.Reason != string(mergebot.LeftOutCheckNotPassed) || row.Check != mergebot.PrivateNamesCheck {
 				continue
 			}
 			readBase(row.Number)
@@ -115,7 +144,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 			if _, ok := r.CheckRunErrors[row.Head]; ok {
 				continue
 			}
-			path := "/repos/" + o.repo + "/commits/" + url.PathEscape(row.Head) + "/check-runs?check_name=private-names&filter=all"
+			path := "/repos/" + o.repo + "/commits/" + url.PathEscape(row.Head) + "/check-runs?check_name=" + url.QueryEscape(mergebot.PrivateNamesCheck) + "&filter=all"
 			runs, err := pageList[privateNamesCheckRun](ctx, c, path, "check_runs")
 			if err != nil {
 				r.CheckRunErrors[row.Head] = err.Error()
@@ -132,7 +161,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 
 func (c *apiClient) privateNamesBase(ctx context.Context, repo string, number int) (privateNamesBase, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	const query = `query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){baseRefName timelineItems(itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT],first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on BaseRefChangedEvent{createdAt previousRefName currentRefName} ... on AutomaticBaseChangeSucceededEvent{createdAt oldBase newBase}}}}}}`
+	const query = `query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){baseRefName timelineItems(itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT,HEAD_REF_FORCE_PUSHED_EVENT],first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on BaseRefChangedEvent{createdAt previousRefName currentRefName} ... on AutomaticBaseChangeSucceededEvent{createdAt oldBase newBase} ... on HeadRefForcePushedEvent{createdAt}}}}}}`
 	base := privateNamesBase{Events: []privateNamesBaseEvent{}}
 	var after *string
 	seen := map[string]bool{}
@@ -183,16 +212,20 @@ func privateNamesBaseAt(base privateNamesBase, pass time.Time) (string, error) {
 	if base.Error != "" || base.Events == nil || base.BaseRefName == "" {
 		return "", fmt.Errorf("base timeline is unreadable: %s", base.Error)
 	}
+	pass = pass.Truncate(time.Second)
 	var first time.Time
 	old := ""
 	for _, event := range base.Events {
 		if event.CreatedAt.IsZero() {
 			return "", fmt.Errorf("base-change event has no time")
 		}
-		if event.CreatedAt.Equal(pass) {
+		if event.Type == "HeadRefForcePushedEvent" {
+			continue
+		}
+		if event.CreatedAt.Truncate(time.Second).Equal(pass) {
 			return "", fmt.Errorf("base changed at the pass")
 		}
-		if !event.CreatedAt.After(pass) || (!first.IsZero() && !event.CreatedAt.Before(first)) {
+		if !event.CreatedAt.Truncate(time.Second).After(pass) || (!first.IsZero() && !event.CreatedAt.Before(first)) {
 			continue
 		}
 		first = event.CreatedAt
@@ -214,6 +247,22 @@ func privateNamesBaseAt(base privateNamesBase, pass time.Time) (string, error) {
 	return base.BaseRefName, nil
 }
 
+func privateNamesRecentDeparture(base privateNamesBase, defaultBranch string, pass time.Time) bool {
+	for _, event := range base.Events {
+		old := ""
+		switch event.Type {
+		case "BaseRefChangedEvent":
+			old = event.PreviousRefName
+		case "AutomaticBaseChangeSucceededEvent":
+			old = event.OldBase
+		}
+		if old == defaultBranch && !event.CreatedAt.Before(pass.Add(-delivery.WindowReconcileInterval)) && event.CreatedAt.Before(pass.Truncate(time.Second)) {
+			return true
+		}
+	}
+	return false
+}
+
 func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time) (bool, error) {
 	var deciding *privateNamesCheckRun
 	for i := range runs {
@@ -224,12 +273,15 @@ func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time)
 		if run.Name != mergebot.PrivateNamesCheck || run.HeadSHA != head {
 			return false, fmt.Errorf("check run %d does not match private-names at the judged head", run.ID)
 		}
-		if run.StartedAt != nil && run.StartedAt.After(pass) {
+		if run.StartedAt != nil && run.StartedAt.Truncate(time.Second).After(pass.Truncate(time.Second)) {
 			continue
 		}
 		if deciding == nil || run.ID > deciding.ID {
 			deciding = run
 		}
+	}
+	if deciding != nil && deciding.StartedAt != nil && deciding.StartedAt.Truncate(time.Second).Equal(pass.Truncate(time.Second)) {
+		return false, fmt.Errorf("check run %d started in the pass's second", deciding.ID)
 	}
 	if deciding == nil || deciding.StartedAt == nil || deciding.Status != "completed" || cievidence.Conclusion(deciding.Conclusion).Class() != cievidence.ClassPass {
 		return false, nil
@@ -237,7 +289,29 @@ func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time)
 	if deciding.CompletedAt == nil || deciding.CompletedAt.IsZero() {
 		return false, fmt.Errorf("successful check run %d has no completion time", deciding.ID)
 	}
-	return deciding.CompletedAt.Before(pass.Add(-5 * time.Minute)), nil
+	return !deciding.CompletedAt.Add(time.Second).After(pass.Add(-delivery.WindowReconcileInterval)), nil
+}
+
+func privateNamesBound(next *privateNamesGroup, base privateNamesBase, pass time.Time, number int, head string) (time.Time, bool) {
+	if next == nil || !next.PassAt.After(pass) {
+		return time.Time{}, false
+	}
+	matches := false
+	for _, member := range next.Members {
+		matches = matches || member.Number == number && member.Head == head
+	}
+	for _, row := range next.LeftOut {
+		matches = matches || row.Number == number && row.Head == head
+	}
+	if !matches {
+		return time.Time{}, false
+	}
+	for _, event := range base.Events {
+		if event.CreatedAt.IsZero() || (!event.CreatedAt.Before(pass.Truncate(time.Second)) && !event.CreatedAt.After(next.PassAt)) {
+			return time.Time{}, false
+		}
+	}
+	return next.PassAt, true
 }
 
 func checkPrivateNames(r *privateNamesRecord, _ options) result {
@@ -256,6 +330,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	}
 	mainRead, mainWrong, mainUnknown := 0, 0, 0
 	stackedStaged, stackedWrong, stackedUnknown := 0, 0, 0
+	noBound := 0
 	baseAt := func(group privateNamesGroup, number int, head string) (string, error) {
 		if number <= 0 || head == "" || group.PassAt.IsZero() {
 			return "", fmt.Errorf("missing pull request number, head or pass time")
@@ -269,7 +344,13 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 		}
 		return privateNamesBaseAt(base, group.PassAt)
 	}
-	for _, group := range r.Groups {
+	for i, group := range r.Groups {
+		var next *privateNamesGroup
+		if i+1 < len(r.Groups) {
+			next = &r.Groups[i+1]
+		} else if len(r.LaterGroups) != 0 {
+			next = &r.LaterGroups[0]
+		}
 		for _, member := range group.Members {
 			base, err := baseAt(group, member.Number, member.Head)
 			if err != nil {
@@ -280,7 +361,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 			}
 		}
 		for _, row := range group.LeftOut {
-			if row.Reason != "check_not_passed" {
+			if row.Reason != string(mergebot.LeftOutCheckNotPassed) {
 				continue
 			}
 			if row.Check == "" {
@@ -288,8 +369,12 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				out.unread("group %s left-out #%d: check is unreadable", group.ID, row.Number)
 				continue
 			}
-			if row.Check != "private-names" {
+			if row.Check != mergebot.PrivateNamesCheck {
 				continue
+			}
+			bound, bounded := privateNamesBound(next, r.Bases[strconv.Itoa(row.Number)], group.PassAt, row.Number, row.Head)
+			if !bounded {
+				noBound++
 			}
 			base, err := baseAt(group, row.Number, row.Head)
 			if err != nil {
@@ -298,6 +383,11 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				continue
 			}
 			if base != r.DefaultBranch {
+				if privateNamesRecentDeparture(r.Bases[strconv.Itoa(row.Number)], r.DefaultBranch, group.PassAt) {
+					mainUnknown++
+					out.unread("group %s left-out #%d: base changed from default branch within the observation margin", group.ID, row.Number)
+					continue
+				}
 				stackedWrong++
 				out.fail("group %s stacked #%d was left out for private-names", group.ID, row.Number)
 				continue
@@ -314,6 +404,14 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				out.unread("group %s left-out #%d: %v", group.ID, row.Number, err)
 				continue
 			}
+			if !wrong && bounded {
+				wrong, err = privateNamesWrong(runs, row.Head, bound)
+				if err != nil {
+					mainUnknown++
+					out.unread("group %s left-out #%d at bound: %v", group.ID, row.Number, err)
+					continue
+				}
+			}
 			mainRead++
 			if wrong {
 				mainWrong++
@@ -323,6 +421,10 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	}
 	out.summary = append(out.summary,
 		fmt.Sprintf("main-based private-names left-outs: %d read, %d wrong, %d UNKNOWN", mainRead, mainWrong, mainUnknown),
-		fmt.Sprintf("stacked heads: %d staged, %d left out for private-names, %d UNKNOWN", stackedStaged, stackedWrong, stackedUnknown))
+		fmt.Sprintf("stacked heads: %d staged, %d left out for private-names, %d UNKNOWN", stackedStaged, stackedWrong, stackedUnknown),
+		fmt.Sprintf("rows with no bounding row: %d", noBound))
+	if mainRead+mainWrong+mainUnknown+stackedStaged+stackedWrong+stackedUnknown == 0 {
+		out.unread("no private-names row or stacked member to judge for %s", r.Day)
+	}
 	return out
 }

@@ -39,14 +39,14 @@ func TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := requiredCheckDifference(string(data), mergebot.RepositoryRequiredChecks); err != nil {
+	if err := requiredCheckDifference(string(data), mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err != nil {
 		t.Fatal(err)
 	}
 	changed := strings.Replace(string(data), `"private-names")`, `"private-names", "legion-verdict")`, 1)
-	if err := requiredCheckDifference(changed, mergebot.RepositoryRequiredChecks); err == nil || !strings.Contains(err.Error(), "legion-verdict") {
+	if err := requiredCheckDifference(changed, mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err == nil || !strings.Contains(err.Error(), "legion-verdict") {
 		t.Fatalf("extra check control: %v", err)
 	}
-	if err := requiredCheckDifference("not a list", mergebot.RepositoryRequiredChecks); err == nil || !strings.Contains(err.Error(), "workflow_paths.py holds no REQUIRED_CHECKS line") {
+	if err := requiredCheckDifference("not a list", mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err == nil || !strings.Contains(err.Error(), "workflow_paths.py holds no REQUIRED_CHECKS line") {
 		t.Fatalf("missing line control: %v", err)
 	}
 }

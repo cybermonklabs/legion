@@ -71,11 +71,10 @@ type Member struct {
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
-// delivery rank as the window read it at that pass, which tells a read whether its caller may see
-// the pull request's issue, and why the group leaves it out, as a code (Reason). Check is the name
-// of the check that has not passed for LeftOutCheckNotPassed, Behind the lower pull request it
-// waits for for LeftOutWaitsForLayer, and Fact the fact not read for LeftOutFactNotRead (one of
-// the LeftOutFact names); each is empty, or zero, for every other reason.
+// head as judged, its delivery rank, and why the group leaves it out (Reason). A pull request
+// absent from the snapshot has no head. Check names the check that has not passed for
+// LeftOutCheckNotPassed, Behind the lower pull request for LeftOutWaitsForLayer, and Fact the
+// fact not read for LeftOutFactNotRead; each is empty, or zero, for every other reason.
 type LeftOut struct {
 	Number int
 	Head   string

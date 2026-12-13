@@ -80,7 +80,7 @@ var subcommands = []subcommand{
 		collectWriter, checkWriter),
 	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
 		collectGoal, checkGoal),
-	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's groups.\nEvidence: Dispatch groups, GitHub base-change timelines and check runs at each omitted head.",
+	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
 		collectPrivateNames, checkPrivateNames),
 }
 

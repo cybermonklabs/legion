@@ -29,6 +29,8 @@ func readFixture[T any](t *testing.T, sub, name string) T {
 	return value
 }
 
+func stagingObject(r map[string]any, key string) map[string]any { return r[key].(map[string]any) }
+
 func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 	t.Helper()
 	z := zip.NewWriter(w)
