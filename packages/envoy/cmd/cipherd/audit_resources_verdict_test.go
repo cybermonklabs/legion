@@ -129,11 +129,12 @@ type resourceRSS struct {
 	CapStaged bool
 }
 
-// resourceRSSVerdict judges rss-delta. Only an observed OOM or growth over 65536 KiB fails. A
-// missing reset, baseline or peak is UNKNOWN; so is growth within the bound when the export did
-// not complete and serve, or when no fill of the measured legacy reads staged the cap's
-// FillFragments fragments.
-func resourceRSSVerdict(m resourceRSS) (auditStatus, string) {
+// resourceRSSDelta judges one reader's resident-memory growth across an export. Only an observed
+// OOM or growth over 65536 KiB fails. A missing reset, baseline or peak is UNKNOWN; so is growth
+// within the bound when the export did not complete and serve. It leaves out rss-delta's
+// cap-staged premise (resourceRSSVerdict), which the stop control's fills, ended early on purpose,
+// need not meet (exportLargeStop).
+func resourceRSSDelta(m resourceRSS) (auditStatus, string) {
 	if m.OOM {
 		return auditFail, "the reader was OOM-killed"
 	}
@@ -150,7 +151,17 @@ func resourceRSSVerdict(m resourceRSS) (auditStatus, string) {
 		return auditFail, "peak VmHWM minus idle VmRSS is over 65536 KiB"
 	case !m.Viable:
 		return auditUnknown, "the export did not complete with every ordinary request served"
-	case !m.CapStaged:
+	}
+	return auditPass, ""
+}
+
+// resourceRSSVerdict judges rss-delta: resourceRSSDelta, where growth within the bound is UNKNOWN
+// also when no fill of the measured legacy reads staged the cap's FillFragments fragments.
+func resourceRSSVerdict(m resourceRSS) (auditStatus, string) {
+	if status, why := resourceRSSDelta(m); status != auditPass {
+		return status, why
+	}
+	if !m.CapStaged {
 		return auditUnknown, "no fill of the measured legacy reads staged the fill cap's fragments"
 	}
 	return auditPass, ""

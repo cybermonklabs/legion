@@ -508,27 +508,24 @@ func exportPlannedFills(fills []exportFill, before int) (bool, string) {
 // them (exportPlannedFills). Lines that do not all appear in time are a departure too, so the
 // fault is withheld rather than injected where the layout may not have put its site.
 func exportAwaitPlannedFills(broker func() *brokerProcess, id int64, read uint64, before int) (bool, string) {
-	why := "the broker had not started"
-	deadline := time.Now().Add(exportFillLineWait)
-	for {
-		if b := broker(); b != nil {
-			var fills []exportFill
-			for _, f := range exportLogFills(b.Log())[id] {
-				if f.Read == read && f.Fill < before {
-					fills = append(fills, f)
-				}
-			}
-			ok, reason := exportPlannedFills(fills, before)
-			if ok || len(fills) >= before-1 {
-				return ok, reason
-			}
-			why = reason
+	ok, why := false, "the broker had not started"
+	if !auditWait(exportFillLineWait, func() bool {
+		b := broker()
+		if b == nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			return false, "the broker logged no line of each fill before the fault's: " + why
+		var fills []exportFill
+		for _, f := range exportLogFills(b.Log())[id] {
+			if f.Read == read && f.Fill < before {
+				fills = append(fills, f)
+			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		ok, why = exportPlannedFills(fills, before)
+		return ok || len(fills) >= before-1
+	}) {
+		return false, "the broker logged no line of each fill before the fault's: " + why
 	}
+	return ok, why
 }
 
 // exportFillsOnTime counts the successful fills of fills, those numbered through through or every
