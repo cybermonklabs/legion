@@ -169,8 +169,11 @@ function source(node: Node): string {
  *  its literal box. A quote that must be refused names, after a box, the text the tree holds where
  *  the chosen item's own text stands, so that only a reading of that text as the item's task
  *  could select it: the item's own words, else its source (a textless task's empty comment), else
- *  the source of the first block after it that holds any, whose literal box, if any, becomes the
- *  quote's box. With no list item, the quote names the document's first such source. */
+ *  the source of the first block after it that holds any. That block's leading box stays in its
+ *  text, since the finder takes the quote's first box as the selector and matches the text after
+ *  it, except where the block is a task's first paragraph, whose source spells that task's own box:
+ *  that box becomes the quote's box. With no list item, the quote names the document's first such
+ *  source. */
 export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   const candidates: { node: Node; path: number[]; prefix: string }[] = [];
   // Every node in document order, with the source of each that holds inline content.
@@ -216,16 +219,27 @@ export function taskBoxQuote(entry: Entry): TaskBoxQuote {
       chosen === undefined
         ? -1
         : order.findIndex(({ path }) => path === [...chosen.path, 0].join("."));
-    own = order.slice(opening + 1).find((node) => (node.source ?? "") !== "")?.source ?? "";
-    if (/^\[[ xX]\]/.test(own)) {
+    const next = order.slice(opening + 1).find((node) => (node.source ?? "") !== "");
+    own = next?.source ?? "";
+    const path = next === undefined || next.path === "" ? [] : next.path.split(".").map(Number);
+    const holder = path.length === 0 ? undefined : at(entry.pm_json, path.slice(0, -1));
+    const taskOpening =
+      holder?.type === "list_item" &&
+      typeof holder.attrs?.checked === "boolean" &&
+      path.at(-1) === 0;
+    if (taskOpening && /^\[[ xX]\]/.test(own)) {
       box = own.slice(0, 3);
       own = own.slice(3).trim();
     }
   }
   const word = `TASKFORM_${entry.name.replaceAll(/[^A-Za-z0-9]/g, "_")}`;
-  let quote = own === "" ? `${prefix}${box}` : `${prefix}${box} ${own}`;
-  if (positive === undefined && literal !== undefined) quote = `${prefix}${first.slice(0, 3)}`;
   const selected = positive !== undefined || literal !== undefined;
+  // The finder reads a quote's backticks and `**` as code and strong delimiters and refuses one
+  // left open (pmdoc's UnbalancedInlineMark), so a refused quote escapes the tree's own to keep
+  // them its text.
+  const said = selected ? own : own.replaceAll(/[\\`*]/g, "\\$&");
+  let quote = said === "" ? `${prefix}${box}` : `${prefix}${box} ${said}`;
+  if (positive === undefined && literal !== undefined) quote = `${prefix}${first.slice(0, 3)}`;
   const withText = selected ? `${prefix}${isTask ? `${box} ` : ""}${word}` : word;
   return { chosen, first, positive: positive !== undefined, quote, selected, word, withText };
 }
