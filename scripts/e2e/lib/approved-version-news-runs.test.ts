@@ -363,7 +363,8 @@ function scratchCheckout(dir: string, history: History) {
       "package testwait\n\nfunc Context() {}\n\nfunc Receive[T any]() {}\n",
     "packages/daemon/internal/daemon/supervisor.go":
       "package daemon\n\ntype overrides struct {\n\tsupervising func(*supervisor)\n}\n\nfunc (s *supervisor) drained() {}\n",
-    "packages/daemon/internal/stream/listener.go": "package stream\n\nfunc (l *Listener) Drain() {}\n",
+    "packages/daemon/internal/stream/listener.go":
+      "package stream\n\nfunc (l *Listener) Drain() {}\n",
     "packages/daemon/internal/api/contracts.go":
       "package api\n\nfunc DaemonAPIVersion() int { return 1 }\n",
     [reviewerPrompt]: unmarked,

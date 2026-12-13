@@ -631,7 +631,8 @@ const headSeams: Record<string, string> = {
     "package api\n\ntype HandoffCompleteRequest struct {\n\tPlanRating *int\n}\n",
   "packages/daemon/internal/testwait/testwait.go":
     "package testwait\n\nfunc Context() {}\n\nfunc Receive[T any]() {}\n",
-  "packages/daemon/internal/stream/listener.go": "package stream\n\nfunc (l *Listener) Drain() {}\n",
+  "packages/daemon/internal/stream/listener.go":
+    "package stream\n\nfunc (l *Listener) Drain() {}\n",
 };
 
 /** Writes FILES, each a path under TREE and its text, into TREE. */
