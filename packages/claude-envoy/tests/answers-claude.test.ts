@@ -12,6 +12,8 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
+import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
 import {
   exerciseRealTakeRetention,
   expectReference,
@@ -661,6 +663,11 @@ describe("over NATS", () => {
     setup.standin.reference = routes
     setup.env["ENVOY_URL"] = setup.standin.base
     setup.env["ENVOY_NATS_URL"] = natsUrl()
+    // With Envoy on, Claude Code's mod polls this session's server, and a headless Claude Code
+    // starts a turn queued behind another, and exits, only once the poll in flight comes back:
+    // up to 5 s at the default hold, several times a row (`MOD_POLL_HOLD_VARIABLE`). 250 ms is
+    // the mod's own shortest poll pass (`POLL_FLOOR_MS` in `hooks/mod.ts`).
+    setup.env[MOD_POLL_HOLD_VARIABLE] = "250"
     return { ...setup, routes }
   }
 
@@ -1145,6 +1152,9 @@ describe("over NATS", () => {
     async () => {
       const began = performance.now()
       const setup = await realSetUp()
+      // The row waits for the still-running notice, which the router sends once the command has
+      // run `COMMAND_WAITING_MS`, 10 s, unless the variable names a shorter wait.
+      setup.env[COMMAND_WAITING_VARIABLE] = "500"
       const keep = preservedItems(setup.session)
       setup.routes.items = keep
       const host = streamSession(setup, ["--session-id", setup.session])

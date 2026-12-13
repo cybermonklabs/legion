@@ -145,9 +145,6 @@ type Runtime struct {
 	// that serves the test database keeps the cluster on, nil while the cluster stays in the
 	// testpg emptyDir.
 	testPostgresDisk *resource.Quantity
-	// controllerWatchedWorkflows is Options.ControllerWatchedWorkflows as the controller's address
-	// record holds it (watchedWorkflowsValue), computed once; no variable carries it.
-	controllerWatchedWorkflows string
 	// prepushRepositories is Options.PrepushRepositories as every launcher role's Secret holds it
 	// under PrepushRepositoriesKey (ghconfig.RenderPrepushRepositories), rendered once: a launch
 	// writes it and a refresh holds the Secret to it.
@@ -223,6 +220,11 @@ type Runtime struct {
 	cacheConfig       RepositoryCache
 	cacheRepositories func() []ghrepo.Repository
 	cacheDial         func(ctx context.Context, network, address string) (net.Conn, error)
+	// gitBaseURL and gitCA are Options.GitBaseURL and Options.GitCA, which an issue pod's
+	// workspace-init and a repository cache's pod are given (gitOriginEnvironment,
+	// withGitOriginCA); "" and nil add nothing to either pod.
+	gitBaseURL string
+	gitCA      []byte
 
 	// lifetime is the informers' context; a read no single caller waits for
 	// (readLauncherCredential) ends with it.
@@ -561,7 +563,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
+		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
@@ -577,7 +579,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
+		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {
@@ -669,6 +671,9 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 // (patientDynamic, patientKube).
 func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.dyn, r.kube, r.lifetime = patientDynamic{c.requests.dyn, r}, patientKube{c.requests.kube, r}, ctx
+	// Kill reports outlive a launcher connection, but not the runtime that received them.
+	// No launcher can connect before startup has set this lifetime and wait clock.
+	r.launchers.memoryKills.ctx, r.launchers.memoryKills.clock = ctx, r.clock
 	sandboxes := c.informers.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 	pods := c.informers.kube.CoreV1().Pods(r.namespace)
 	services := c.informers.kube.CoreV1().Services(r.namespace)
