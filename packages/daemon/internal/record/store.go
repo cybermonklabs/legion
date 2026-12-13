@@ -6076,20 +6076,27 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // notices as they come due. That is what lets a transition apply at once and hold only the start.
 // The publish kind is written in as an SQL literal, as the pause rule's kinds are
 // (pauseFreeClause), so no statement's parameters move.
+//
+// Each probe of another row of the issue also names the row's project. An issue's rows all have
+// its project, so the probe reads no other row; but the project-keyed indexes then get their key,
+// and no plan can answer a probe through outbox_project_kind_due or outbox_project_kind by kind
+// alone, skipping over the project column and reading every project's rows of that kind, as the
+// custom plans did wherever the statistics said no lifecycle row exists
+// (TestTheDueReadsProbeOnlyTheirOwnProject). outboxLaneFree and heldRowsSQL's waits_on do the same.
 var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from outbox older
-			where older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
+			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
 		and not (outbox.kind = $2 and exists (select 1 from outbox publish
-			where publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
+			where publish.project = outbox.project and publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox branch
-			where branch.kind = $4 and branch.issue = outbox.issue and branch.id < outbox.id))
+			where branch.project = outbox.project and branch.kind = $4 and branch.issue = outbox.issue and branch.id < outbox.id))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox teardown
-			where teardown.kind = $6 and teardown.issue = outbox.issue and (teardown.id < outbox.id
+			where teardown.project = outbox.project and teardown.kind = $6 and teardown.issue = outbox.issue and (teardown.id < outbox.id
 				or exists (select 1 from issue_releases mark
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
-			where earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
+			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and
@@ -6104,7 +6111,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 // (HeldRows) is this rule negated, so what it shows held is exactly what the lanes hold back.
 // Board rows are not under it: their lane runs them as they come due.
 const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 from outbox running
-			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1))`
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1))`
 
 // outboxPauseFree is the rule that a row a project's pause holds (pauseHolds) waits while an open
 // pause names its project (decision 9 of dispatch://INFRA-3759). A row's project is the Dispatch
@@ -6591,7 +6598,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 // outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
 // parameter: the outboxDueArgs position is unchanged.
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
-			where running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
 		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
 		and outbox.kind in ` + lifecycleKindInList + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
