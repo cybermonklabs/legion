@@ -1663,20 +1663,28 @@ func TestTouchingMarksKeepANoncharacterWithoutExtendingItsMark(t *testing.T) {
 	t.Parallel()
 	var names []string
 	var trees []*Node
-	for _, character := range []rune{'\ufdd0', '\U0001fffe'} {
+	for _, character := range []string{"\ufdd0", "\ufdd0\u0085", "\U0001fffe"} {
 		for _, kinds := range [][2]string{{"strong", "emphasis"}, {"emphasis", "strong"}} {
 			for _, block := range []string{"", "list_item", "blockquote"} {
-				name := fmt.Sprintf("%U between %s in %s", character, kinds[0], block)
+				name := fmt.Sprintf("%+q between %s in %s", character, kinds[0], block)
 				marked := func(text, kind string) treeRun {
 					return treeRun{Text: text, Marks: []treeMark{{Type: kind, Marker: "*"}}}
 				}
 				runs := []treeRun{
 					marked(".", kinds[0]),
-					marked(string(character), kinds[1]),
+					marked(character, kinds[1]),
 					marked(".", kinds[0]),
 				}
 				names = append(names, name)
-				trees = append(trees, runsParagraph(t, name, runs, block))
+				tree := runsParagraph(t, name, runs, block)
+				if block == "list_item" {
+					list := tree.Children[0]
+					list.Attrs = decodeNodeAttrs("bullet_list", map[string]any{"spread": false}, false, false)
+					list.Children[0].Attrs = decodeNodeAttrs("list_item", map[string]any{
+						"checked": nil, "label": "•", "listType": "bullet", "spread": false,
+					}, false, false)
+				}
+				trees = append(trees, tree)
 			}
 		}
 	}
