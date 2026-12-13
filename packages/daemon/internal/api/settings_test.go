@@ -106,6 +106,7 @@ var settingsEmitted = map[string]string{
 	"Config.WorkerBackends":                          "worker_backends",
 	"Config.RoleConfigFiles":                         "role_config_files",
 	"Config.RolePromptFiles":                         "role_prompt_files (paths only, never the words the files hold)",
+	"Config.Models":                                  "models",
 	"Config.WorkerStallBackstops":                    "worker_stall_backstop_hours",
 	"Config.RepositoryRenames":                       "repository_renames",
 	"Runtime.Name":                                   "runtime.name",
@@ -251,6 +252,8 @@ var settingsExcluded = map[string]string{
 	"PodConfig.ServiceAccount":           "runtime.kubernetes.pod: the operator's ServiceAccount, which the issue pods run as, and the controller's pod and a cache's pod where their own keys name none, and which each such pod reads from its own spec",
 	"PodConfig.ControllerServiceAccount": "runtime.kubernetes.pod: the operator's ServiceAccount the controller's pod runs as in place of service_account, which that pod reads from its own spec",
 	"Kubernetes.PluginsFromBinary":       "derived: where the settled plugins pair came from, not a setting",
+	"Tmux.PaneUser":                      "runtime.tmux.pane_user: the name of a Unix account on the daemon's own host, which `GET /legion/v1/state` authenticates nobody to read; no pod and no plugin acts on it, and the panes that run as it are told their user by their own `whoami`",
+	"Config.ConfigFile":                  "derived: the absolute path of the operator's own legion.yaml on the daemon's host, recorded by the loader only where the file holds a key the daemon must later ask about by path (postgres_dsn or an inline private_key, which the pane user's boot probe reads for), and no legion.yaml key names it",
 	"Config.Warnings":                    "not a setting: the loader's own lines for the operator about a key the file still sets and this daemon no longer reads, the warned keys among them (config.warnedKeys), which `legion start` logs and `legion config check` prints",
 	"Project.CommitIssueTrailerRepos":    "a deployment's own repositories, named by a route that authenticates nobody (GET /legion/v1/state)",
 	"Project.WatchedWorkflows":           "a deployment's own repositories and their workflows, named by a route that authenticates nobody (GET /legion/v1/state)",
@@ -418,7 +421,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
-		"hooks", "roles", "role_types",
+		"hooks", "roles", "role_types", "models",
 	}
 	top := keysOf(t, encoded)
 	assertKeys(t, "settings", top, wantTop)
@@ -792,6 +795,34 @@ func TestSettingsOfRolePromptFilesShowsPathsNotContents(t *testing.T) {
 	}
 }
 
+// The settings serve the models a role of an owner's plan may name (config.Config.ListedModels)
+// under `models`: the file's `models`, then each model a role of `roles` names that `models` lacks,
+// in the file's order. A deployment whose only model is a role's serves that model, the list the
+// owner is told and register_plan judges a plan by. A file with no such model carries no such key.
+func TestSettingsOfServesTheListedModels(t *testing.T) {
+	const checker = "roles: {checker: {type: testing, prompt_file: checker.md, model: m-two}}\n"
+	for _, tc := range []struct{ name, file, want string }{
+		{name: "the key", file: "models: [m-one]\n", want: `["m-one"]`},
+		{name: "a role's model alone", file: checker, want: `["m-two"]`},
+		{name: "the key, then a role's model", file: "models: [m-one]\n" + checker, want: `["m-one","m-two"]`},
+	} {
+		encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+tc.file)))
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if got := string(keysOf(t, encoded)["models"]); got != tc.want {
+			t.Errorf("%s: models = %s, want %s: %s", tc.name, got, tc.want, encoded)
+		}
+	}
+	none, err := json.Marshal(SettingsOf(minimalSettingsConfig(t)))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if raw, present := keysOf(t, none)["models"]; present {
+		t.Errorf("models = %s for a file that lists none, want absent", raw)
+	}
+}
+
 // The settings show omp_launch_prefix as its program and how many arguments follow
 // (omplaunch.PrefixShown), never an argument: here a made-up token an `env` prefix sets.
 func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
@@ -836,10 +867,11 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 }
 
 // The settings show a role's model as written, and a model that holds a token's run in any case
-// (redact.TokenShaped) as its key `roles.<name>.model` alone: the loader takes any string there,
-// a credential pasted where the model goes among them, and the state route serves the settings to
-// any caller. The bytes hold no 8-character piece of either token. The tokens are made up, and
-// joined so that no scanner of this file reads one.
+// (redact.TokenShaped) as its key `roles.<name>.model` alone, on the role and among the listed
+// models (config.Config.ModelsShown): the loader takes any string there, a credential pasted
+// where the model goes among them, and the state route serves the settings to any caller. The
+// bytes hold no 8-character piece of either token. The tokens are made up, and joined so that no
+// scanner of this file reads one.
 func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
 	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"roles:\n"+
@@ -852,6 +884,9 @@ func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
 	}
 	if want := []string{"roles.checker.model", "roles.audit.model", "critic-model"}; !slices.Equal(models, want) {
 		t.Errorf("settings.roles[].model = %q, want %q", models, want)
+	}
+	if want := []string{"roles.checker.model", "roles.audit.model", "critic-model"}; !slices.Equal(settings.Models, want) {
+		t.Errorf("settings.models = %q, want %q", settings.Models, want)
 	}
 	encoded, err := json.Marshal(settings)
 	if err != nil {

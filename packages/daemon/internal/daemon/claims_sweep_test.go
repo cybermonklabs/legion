@@ -78,13 +78,13 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	machine.Wait()
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
-	s.refreshStalePlugins(live, "sweep")
+	s.refreshStalePlugins(ctx, live, "sweep")
 	mu.Lock()
 	if len(admitted) != 0 {
 		t.Errorf("a refresh handed the live claims alone admitted %v, want nothing: this case proves nothing", admitted)
 	}
 	mu.Unlock()
-	s.refreshStalePlugins(claims, "sweep")
+	s.refreshStalePlugins(ctx, claims, "sweep")
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(admitted, []claim.Token{token}) {
@@ -135,10 +135,11 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	sup.store = traced
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: traced,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: claim.RoleImplementer, Generation: issue.Generation, Phase: issue.Phase, Task: "Implement it.", NeedsSlot: true}, time.Now()))
