@@ -330,7 +330,8 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, js, _ := freshSubjectsClient(t)
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, js, _ := freshSubjectsClient(t, WithClock(fake))
 	conn := client.ConnectedConn()
 	if conn == nil {
 		t.Fatal("the client is not connected")
@@ -471,9 +472,9 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	}
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	// The client's core publish waits to the test's give-up (WithCorePublishWait), and the client
-	// sets no request wait, so the read the relay leaves unanswered keeps firstStreamSubjectsRead.
-	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithCorePublishWait(UntilGiveUp(t)))
+	// The client's dial, handshake and core publish wait to the test's give-up. It sets no request
+	// wait or client clock, so the unanswered read keeps firstStreamSubjectsRead on the real clock.
+	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithCorePublishWait(UntilGiveUp(t)), WithConnectTimeout(UntilGiveUp(t)))
 	relay.Arm(1)
 	// judgement is the answer of the judgement that starts the read the relay leaves unanswered,
 	// and when it came.
@@ -542,7 +543,8 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, _, _ := freshSubjectsClient(t)
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, _, _ := freshSubjectsClient(t, WithClock(fake))
 	conn := client.ConnectedConn()
 	if conn == nil {
 		t.Fatal("the client is not connected")

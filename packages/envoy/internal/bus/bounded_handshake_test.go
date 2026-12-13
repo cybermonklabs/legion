@@ -769,7 +769,7 @@ func (d *doneWatch) Done() <-chan struct{} {
 func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	t.Parallel()
 	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
-	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait), WithConnectTimeout(UntilGiveUp(t)))
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.publish.%d", time.Now().UnixNano())
 	var published atomic.Int64

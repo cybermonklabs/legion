@@ -176,7 +176,7 @@ func requireLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay
 func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	// Not parallel: the call must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithConnectTimeout(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 		t.Fatalf("no consumer name for %s", session)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", name))
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait))...)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait), WithConnectTimeout(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}

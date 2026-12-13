@@ -24,8 +24,10 @@ Later periodic, direct and judgement reads keep their existing bounds.
 
 `TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects` gives its client a stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock` before construction.
 It still requires the constructor's snapshot before publishing.
+`TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt` and `TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate` each supply their own stationary clock in the same way.
+Their initial reads use `readInitialDeployedSubjects`, without another readiness wait or clock movement.
 `freshSubjectsClient` applies `answered` defaults before caller options, with no default client clock.
-`TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead` keeps its omitted request wait and real bound.
+`TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead` keeps its omitted request wait, real client clock and `firstStreamSubjectsRead` bound.
 
 `WithClock` also runs the 250 ms gap between judgements' rereads of the deployed stream's subjects (`streamSubjectsRereadGap`).
 The reread's start and end timestamps and both transport-age checks use that same clock.
@@ -81,6 +83,17 @@ A row that reads exactly one reconnect, or holds a handshake, gives its connecti
 `WithConnectTimeout` also sets the direct and SOCKS5 dial bounds and applies to `Dial`; a shorter caller deadline still wins.
 Set `WithConnectTimeout` before constructing the client or calling `Dial` to own the initial direct or SOCKS5 dial and handshake.
 `testnats.OwnConnectTimeout` changes only later handshake attempts on an existing connection.
+
+These clients receive `WithConnectTimeout(UntilGiveUp(t))` in their constructor options, before the initial dial and native handshake:
+
+- `TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect`: its stream owner and session-consumers client.
+
+- `TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead`: its direct `freshSubjectsClientVia` client.
+
+- `TestAnAdHocPublishNATSDeniesReturnsTheDenial`: its authenticated client.
+
+- `TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing`: its `heldHandshakeClient` client.
+
 The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`, sets `WithConnectTimeout` to its give-up and always awaits the abandoned connection's close callbacks before reading its error log.
 
 `heldHandshakeClient` prepends `WithWriteDeadline(UntilGiveUp(t))` before caller options on its own client.
@@ -223,6 +236,12 @@ A direct `keepStream` pass takes a context ending at the test's give-up (`testwa
 A context shared by a direct start and keeper pass carries both that deadline and `answeredStart`'s guard.
 Under `-timeout 0`, `answeredStart` leaves the bus's own guard in place.
 A row that tests a bound itself keeps that bound, and a row that owns a fake keeps its clock.
+
+`lostStreamRead` constructs its stream owner with a separate stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock`.
+The owner's setup start and read bounds run on that clock.
+`ConnectLettingRetries` bounds that custom-clock constructor by the shared wait without moving the clock.
+The consumers' existing fake still runs that client's lost read, overlap and subjects refresh.
+The rows move only the consumers' clock through the overlap, not the owner's setup clock.
 
 `TestALostRequestFailsAtTheReconnectWhileEveryConnectionLineIsHeld` keeps its logger held from construction.
 Its setup uses a client-owned `WithClock` fake wrapped by `movedAtTheGiveUp` and a `WithoutRealClockBound` context.

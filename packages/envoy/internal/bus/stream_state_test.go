@@ -37,7 +37,8 @@ type lostRead struct {
 // relay that drops the first STREAM.INFO of the notification stream it is armed for, starts
 // session A's read of the stream's identity on it, and returns once that read's request is out and
 // dropped: a read whose answer will never come, on a connection that stays up. Both clients'
-// JetStream requests and starts wait to the test's give-up (answered). The consumers' client takes
+// JetStream requests and starts wait to the test's give-up (answered). The owner's setup uses a
+// separate stationary WithClock fake, wrapped by movedAtTheGiveUp. The consumers' client takes
 // a fake for its own clock (WithClock) that stands at the lost read's start, so that read's wait,
 // the time left to the give-up, and the overlap behind it each end only where the row moves the
 // fake, or at the give-up (movedAtTheGiveUp). Its reads of the deployed stream's subjects tick on
@@ -46,7 +47,8 @@ type lostRead struct {
 func lostStreamRead(t *testing.T) lostRead {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	ownerClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	owner, err := ConnectLettingRetries(t, ConnectOwningStream, []string{uri}, answered(t, WithClock(ownerClock))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

@@ -264,7 +264,7 @@ func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedTopic, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithWriteDeadline(UntilGiveUp(t)))...)
+	client, err := Connect([]string{uri}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithWriteDeadline(UntilGiveUp(t)), WithConnectTimeout(UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
