@@ -34,6 +34,7 @@ go_test(
         "open_refusals_test.go",
         "open_test.go",
         "refusal_text_test.go",
+        "servicebindings_test.go",
         "stored_principals_test.go",
     ],
     data = glob(["testdata/**"]) + [
