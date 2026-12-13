@@ -15,6 +15,11 @@ body: |-
   member's `400 INVALID_QUERY`; a request that names no read at all is `400 INVALID_QUERY`, and
   one that names more than 256 is `400 CAP_EXCEEDED`. The reads run 6 at a time, each on a
   connection of its own.
+  A member whose single read answers a server fault (`5xx`) writes an access-log line of its
+  own, with that read's route, path and status and `member_of` naming the read of several, as
+  that read sent alone would; a member whose single read panics ends the whole request as a
+  panicking handler ends its own, its line marked `aborted=true`, and the panic names the read's
+  path without its query.
   The web app's document view, past version view and priority description send their link
   titles and the question maps of their ask blocks through it, in requests of at most 256 reads
   and 12,000 characters of query string, every request one kind. Each send fills every request

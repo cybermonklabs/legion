@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -345,5 +346,204 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 				t.Errorf("%s: %s answered the cut token\n%s\nin the read of several, and alone\n%s", version, read, got, want)
 			}
 		}
+	}
+}
+
+// A member whose single read panics ends only the request it is a member of, as net/http ends a
+// single read whose handler panics, and not the process: the members run on worker goroutines,
+// where nothing recovers a panic, so the handler raises the member's panic again on the request's
+// own goroutine once every member settled. There net/http recovers it, and the access log marks the
+// request aborted. The other member is still read. A panic with http.ErrAbortHandler itself is
+// raised as itself, which net/http aborts without a log line; an error that wraps it is not that
+// sentinel to net/http, so it is raised as any other panic is. The panic names the read by its path
+// alone: the query its client wrote, which the access log leaves out, stays out of the line net/http
+// logs too. A panic net/http logs is raised over an abort another member raised first: the last row
+// fills every worker slot with an exact abort before its panicking member, which errgroup starts
+// only once a slot is free, so after an abort was held. The single reads are stand-in routes, some
+// of which panic on purpose.
+func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
+	wrapped := fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)
+	for _, c := range []struct {
+		panicked any
+		aborts   int
+	}{
+		{panicked: "the member's read broke"},
+		{panicked: http.ErrAbortHandler},
+		{panicked: wrapped},
+		{panicked: "the member's read broke", aborts: referenceReadsAtOnce},
+	} {
+		panicked := c.panicked
+		logged := captureDebugLog(t)
+		s := &server{}
+		var calmRead atomic.Bool
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
+			id := r.PathValue("id")
+			if strings.HasPrefix(id, "aborts-") {
+				panic(http.ErrAbortHandler)
+			}
+			if id == "panics" {
+				panic(panicked)
+			}
+			calmRead.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"comment":{"id":"calm"}}`))
+		})
+		s.referenceReads = mux
+		row := madeUpRow()
+		row.Query, row.List = referenceReadsQuery{}, listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax}
+		route := madeUpV2Route(row)
+		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
+			decoded, err := decodeV2Request(r, route)
+			if err != nil {
+				t.Errorf("decode the read of several records: %v", err)
+				return
+			}
+			s.listReferenceReads(w, decoded)
+		})
+		caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
+		reads := make([]string, 0, c.aborts+2)
+		for index := range c.aborts {
+			reads = append(reads, fmt.Sprintf("/api/v1/comments/aborts-%d", index))
+		}
+		reads = append(reads, "/api/v1/comments/panics?as_of=query-marker", "/api/v1/comments/calm")
+		request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", reads...), nil).WithContext(caller)
+		response := httptest.NewRecorder()
+		recovered := func() (value any) {
+			defer func() { value = recover() }()
+			handler.ServeHTTP(response, request)
+			return nil
+		}()
+
+		if panicked == http.ErrAbortHandler {
+			if recovered != http.ErrAbortHandler {
+				t.Errorf("a member that aborted raised %v on the request's goroutine, want http.ErrAbortHandler", recovered)
+			}
+		} else {
+			member, ok := recovered.(*memberPanic)
+			if !ok || member.path != "/api/v1/comments/panics" || member.value != panicked {
+				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
+			}
+			message := member.Error()
+			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
+				t.Errorf("the raised panic reads %q, want the member's value and the stack it panicked on", message)
+			}
+			if strings.Contains(message, "query-marker") {
+				t.Errorf("the raised panic reads %q, which carries the member's query", message)
+			}
+		}
+		if !calmRead.Load() {
+			t.Errorf("%v: the other member was not read", panicked)
+		}
+		if response.Body.Len() != 0 {
+			t.Errorf("%v: answered %q, want no answer for a request a member's panic ended", panicked, response.Body.String())
+		}
+		if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], "aborted=true") || !strings.Contains(lines[0], " status=500 ") || strings.Contains(lines[0], "query-marker") {
+			t.Errorf("%v: request lines %q, want one marked aborted=true with status=500 and no member query", panicked, lines)
+		}
+	}
+}
+
+// When several members panic, the request raises the first panic held, except that a panic net/http
+// logs replaces a held http.ErrAbortHandler, which net/http aborts without a log line and so would
+// hide the other member's fault. A request sets only the order in which an abort is held first
+// (TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest): this holds the panics in each order itself.
+func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
+	t.Parallel()
+	abort := &memberPanic{path: "/api/v1/comments/aborts", value: http.ErrAbortHandler}
+	secondAbort := &memberPanic{path: "/api/v1/comments/aborts-too", value: http.ErrAbortHandler}
+	broke := &memberPanic{path: "/api/v1/comments/broke", value: "the member's read broke"}
+	alsoBroke := &memberPanic{path: "/api/v1/comments/also-broke", value: "another member's read broke"}
+	wrapped := &memberPanic{path: "/api/v1/comments/gave-up", value: fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)}
+	for _, c := range []struct {
+		name  string
+		order []*memberPanic
+		want  *memberPanic
+	}{
+		{"an abort, then a panic", []*memberPanic{abort, broke}, broke},
+		{"an abort, then an error that wraps the abort", []*memberPanic{abort, wrapped}, wrapped},
+		{"a panic, then an abort", []*memberPanic{broke, abort}, broke},
+		{"two panics", []*memberPanic{broke, alsoBroke}, broke},
+		{"two aborts", []*memberPanic{abort, secondAbort}, abort},
+	} {
+		var held atomic.Pointer[memberPanic]
+		for _, p := range c.order {
+			p.holdIn(&held)
+		}
+		if got := held.Load(); got != c.want {
+			t.Errorf("%s: held the panic of %s, want that of %s", c.name, got.path, c.want.path)
+		}
+	}
+}
+
+// A member whose single read answers a server fault shows in the access log as that single read
+// does when sent alone: a line of its own, with the read's route and its status, beside the
+// request's own line, which reads 200, so monitoring that reads the log's statuses still sees it.
+// A member answered below 500 writes no line. The single reads are stand-in routes on the mux the
+// members run through, one of which answers 503.
+func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
+	logged := captureDebugLog(t)
+	s := &server{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.PathValue("id") == "busy" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"DATABASE_BUSY","error":"the database is busy"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"comment":{"id":"fine"}}`))
+	})
+	s.referenceReads = mux
+	row := madeUpRow()
+	row.Query, row.List = referenceReadsQuery{}, listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax}
+	route := madeUpV2Route(row)
+	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
+		decoded, err := decodeV2Request(r, route)
+		if err != nil {
+			t.Errorf("decode the read of several records: %v", err)
+			return
+		}
+		s.listReferenceReads(w, decoded)
+	})
+	caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
+	request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/busy?view=full", "/api/v1/comments/fine"), nil).WithContext(caller)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("answered %d %s, want 200 with both members", response.Code, response.Body.String())
+	}
+	lines := accessLines(t, logged)
+	var members, requests []string
+	for _, line := range lines {
+		if strings.Contains(line, " member_of=") {
+			members = append(members, line)
+		} else {
+			requests = append(requests, line)
+		}
+	}
+	if len(requests) != 1 || !strings.Contains(requests[0], " route=/api/v2/reference-reads ") || !strings.Contains(requests[0], " status=200 ") {
+		t.Errorf("request lines %q, want the read of several's one line with status=200", requests)
+	}
+	if len(members) != 1 {
+		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
+	}
+	for _, want := range []string{
+		" method=GET ",
+		" route=/api/v1/comments/{id} ",
+		" path=/api/v1/comments/busy ",
+		" status=503 ",
+		" elapsed_ms=",
+		" member_of=/api/v2/reference-reads",
+	} {
+		if !strings.Contains(members[0], want) {
+			t.Errorf("member line %q does not carry %q", members[0], want)
+		}
+	}
+	if strings.Contains(members[0], "view=full") || strings.Contains(members[0], " db_ms=") {
+		t.Errorf("member line %q carries the read's query or a store time, which stays on the request's line", members[0])
 	}
 }

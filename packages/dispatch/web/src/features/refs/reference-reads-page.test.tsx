@@ -3,8 +3,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
+import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { ArtifactWithTrees, Ask, AskRead, ReferenceQuestions, Version } from "../../api/types";
+import type {
+  ArtifactWithTrees,
+  Ask,
+  AskRead,
+  GraphReferences,
+  ReferenceQuestions,
+  Version,
+} from "../../api/types";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import {
@@ -61,8 +69,9 @@ function answerReads() {
   );
 }
 
-/** One task after the loader could have flushed. Used only to assert that a pause held a read,
- *  after its query is observed fetching. It is not a delay that decides when a fact must arrive. */
+/** One task after the loader could have flushed. Used only to assert that the loader sent nothing:
+ *  that a pause or a hold kept a read back after its query is observed fetching, or that a window
+ *  focus asked for no read. It is not a delay that decides when a fact must arrive. */
 async function afterLoaderTurn(): Promise<void> {
   await act(async () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -126,6 +135,50 @@ test("a page with no document opens its margin reads at mount", async () => {
   } finally {
     view.unmount();
     client.clear();
+    reads.mockRestore();
+  }
+});
+
+// A page that gathers its reads keeps each record it reads fresh by events
+// (`readTogetherOptions`), so a tab shown again past the app's staleness, with no event, sends no
+// read of several records again for the comments it draws, and each keeps what it drew.
+test("a tab shown again with no event sends no batched read again for the Conversation page's healthy comments", async () => {
+  const client = appClient();
+  const ids = ["conversation-first", "conversation-second", "conversation-third"];
+  const reads = answerReads();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/conversation">
+        <MarginReadTogether gathered>
+          {ids.map((id) => (
+            <Record id={id} key={id} />
+          ))}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => {
+      for (const id of ids) expect(view.getByLabelText(id)).toHaveTextContent(id);
+    });
+    expect(reads.mock.calls).toEqual([
+      [
+        [
+          "/api/v1/comments/conversation-first",
+          "/api/v1/comments/conversation-second",
+          "/api/v1/comments/conversation-third",
+        ],
+      ],
+    ]);
+    const sent = reads.mock.calls.length;
+    await focusPastStaleness(client);
+    await afterLoaderTurn();
+    expect(reads.mock.calls.slice(sent)).toEqual([]);
+    for (const id of ids) expect(view.getByLabelText(id)).toHaveTextContent(id);
+  } finally {
+    view.unmount();
+    client.clear();
+    restoreWindowFocus();
     reads.mockRestore();
   }
 });
@@ -416,8 +469,9 @@ test("a question map whose read failed is read again on a window focus through t
   const body = within(view.container);
   try {
     await waitFor(() => expect(client.getQueryState(mapKey)?.status).toBe("error"));
-    expect(client.getQueryState(mapKey)?.error).toMatchObject({ status: 503 });
     expect(reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]);
+    expect(getReferenceQuestions).not.toHaveBeenCalled();
+    expect(client.getQueryState(mapKey)?.error).toMatchObject({ status: 503 });
     await waitFor(() => expect(view.container).toHaveTextContent("Holding on #q2."));
     expect(body.queryByRole("link")).toBeNull();
     const sent = reads.mock.calls.length;
@@ -518,5 +572,156 @@ test("the ask a #id names, whose read failed, is read again on a window focus th
     reads.mockRestore();
     getReferenceQuestions.mockRestore();
     getAsk.mockRestore();
+  }
+});
+
+/** A comment that mounts on the page while a text's question map is still out. */
+const LATE_COMMENT = "c-late";
+const LATE_READ = `/api/v1/comments/${LATE_COMMENT}`;
+
+// A text that writes a `#id` holds the page's reads while its question map is out
+// (`useTextReferences`), so a read another reference makes meanwhile waits, and the ask the map
+// names, which only that answer can name, goes with it - and with the read of the document the
+// map is bound to - in the page's one last request rather than each in a request of its own.
+test("a read made while a text's question map is out waits, and goes in one request with the ask the map names", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const bodies: { readonly [read: string]: unknown } = {
+    ...Q2_BODIES,
+    [LATE_READ]: {
+      comment: { ...comment, body: "A late comment.", id: LATE_COMMENT },
+      replies: [],
+    },
+  };
+  const { promise: mapAnswered, resolve: answerTheMap } = Promise.withResolvers<void>();
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
+    if (paths.includes(COMMENT_MAP_READ)) await mapAnswered;
+    return {
+      items: paths.map((read) => ({ body: bodies[read], read, status: 200 })),
+      limit: paths.length,
+      offset: 0,
+      total: paths.length,
+    } as never;
+  });
+  const tree = (late: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        <MarginReadTogether gathered>
+          <MarkdownBody markdown="Holding on #q2." source={source} />
+          {late ? <Record id={LATE_COMMENT} /> : null}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(false));
+  const body = within(view.container);
+  try {
+    await waitFor(() => expect(reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]));
+    view.rerender(tree(true));
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", LATE_COMMENT])?.fetchStatus).toBe("fetching")
+    );
+    await afterLoaderTurn();
+    expect(reads).toHaveBeenCalledTimes(1);
+    answerTheMap();
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(1));
+    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [COMMENT_MAP_READ],
+      [DOCUMENT_MAP_READ, LATE_READ, Q2_ASK_READ].sort(),
+    ]);
+    await waitFor(() => expect(body.getByRole("link").textContent).toBe(Q2_ASK.question));
+    await waitFor(() =>
+      expect(view.getByLabelText(LATE_COMMENT).textContent).toBe("A late comment.")
+    );
+    expect(reads).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    client.clear();
+    reads.mockRestore();
+  }
+});
+
+/** A comment a text links with a shortened id, and the whole id the graph read of that prefix
+ *  answers. */
+const SHORTENED = "dispatch://CORE-1/comment/5e6f7a8b";
+const SHORTENED_WHOLE = "5e6f7a8b-0000-4000-8000-000000000009";
+const SHORTENED_READ = `/api/v1/comments/${SHORTENED_WHOLE}`;
+
+// A text that writes a shortened id holds the page's reads while that id's graph read is out
+// (`useTextReferences`), so a read another reference makes meanwhile waits, and the record the
+// graph read names, which only that answer can name, goes with it in the page's one last request.
+test("a read made while a text's shortened id is out waits, and goes in one request with the record its graph read names", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const graphRead = Promise.withResolvers<GraphReferences>();
+  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
+    reference === SHORTENED
+      ? graphRead.promise
+      : Promise.reject(
+          new Error(`the page read the graph of ${reference}, which this row does not answer`)
+        )
+  );
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(
+    async (paths) =>
+      ({
+        items: paths.map((read) => {
+          const id = read.slice(read.lastIndexOf("/") + 1);
+          return {
+            body: { comment: { ...comment, body: id, id }, replies: [] },
+            read,
+            status: 200,
+          };
+        }),
+        limit: paths.length,
+        offset: 0,
+        total: paths.length,
+      }) as never
+  );
+  const tree = (late: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        <MarginReadTogether gathered>
+          <MarkdownBody markdown={`See ${SHORTENED}.`} />
+          {late ? <Record id={LATE_COMMENT} /> : null}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(false));
+  try {
+    await waitFor(() =>
+      expect(getReferences.mock.calls.map(([reference]) => reference)).toEqual([SHORTENED])
+    );
+    view.rerender(tree(true));
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", LATE_COMMENT])?.fetchStatus).toBe("fetching")
+    );
+    await afterLoaderTurn();
+    expect(reads).not.toHaveBeenCalled();
+    await act(async () => {
+      graphRead.resolve({
+        edges: [],
+        node: graphNode({
+          id: SHORTENED_WHOLE,
+          kind: "comment",
+          ref: `dispatch://CORE-1/comment/${SHORTENED_WHOLE}`,
+        }),
+      });
+    });
+    await waitFor(() => expect(reads).toHaveBeenCalled());
+    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [LATE_READ, SHORTENED_READ].sort(),
+    ]);
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", SHORTENED_WHOLE])?.status).toBe("success")
+    );
+    await waitFor(() => expect(view.getByLabelText(LATE_COMMENT).textContent).toBe(LATE_COMMENT));
+    expect(reads).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    getReferences.mockRestore();
+    reads.mockRestore();
   }
 });

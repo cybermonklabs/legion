@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
 
@@ -140,15 +142,28 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	listed := pageOf(query.Read, query.pageQuery)
 	ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
 	answers := make([]referenceRead, len(listed.Items))
+	var panicked atomic.Pointer[memberPanic]
 	var group errgroup.Group
 	group.SetLimit(referenceReadsAtOnce)
 	for index, read := range listed.Items {
 		group.Go(func() error {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					escaped, _, _ := strings.Cut(read, "?")
+					(&memberPanic{path: escaped, value: recovered, stack: debug.Stack()}).holdIn(&panicked)
+				}
+			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)
 			return nil
 		})
 	}
 	_ = group.Wait()
+	// net/http recovers a handler's panic only on the request's own goroutine, so a member's panic,
+	// held until every member settled, is raised again here: it ends this request, as it ends the
+	// single read it came from, and not the process.
+	if p := panicked.Load(); p != nil {
+		p.raise()
+	}
 	// A member whose read met its client's close says so for the request (readAnswer is an
 	// accesslog.Part) and marks nothing; the request is marked here, on its handler's goroutine,
 	// so its line reads 499 with one debug line, as a single read its client closed does.
@@ -166,20 +181,25 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 // carries the Retry-After the answer wrote, and no other header. w is the request's own writer,
 // which the member's answer reads the client's close from (readAnswer). Every path writes a
 // status: a refusal and a failure through writeHandlerError, and a read that wrote none, or no
-// JSON, through the server fault below.
+// JSON, through the server fault below. A member of a read this route answers writes the access
+// line its single read would write when it answers a server fault (accesslog.Member).
 func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) referenceRead {
+	started := s.clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
-	sub, refusal := referenceReadRequest(ctx, r, read, s.referenceReads)
+	sub, route, refusal := referenceReadRequest(ctx, r, read, s.referenceReads)
 	if refusal != nil {
 		s.writeHandlerError(answer, r, refusal)
-	} else if readCtx, err := store.ForConcurrentRead(sub.Context()); err != nil {
-		s.writeHandlerError(answer, r, err)
 	} else {
-		s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
-		if !json.Valid(answer.body.Bytes()) {
-			answer = &readAnswer{header: http.Header{}, request: w}
-			s.writeHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+		if readCtx, err := store.ForConcurrentRead(sub.Context()); err != nil {
+			s.writeHandlerError(answer, r, err)
+		} else {
+			s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
+			if !json.Valid(answer.body.Bytes()) {
+				answer = &readAnswer{header: http.Header{}, request: w}
+				s.writeHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+			}
 		}
+		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.clock().Now().Sub(started), answer.body.Len())
 	}
 	return referenceRead{
 		Read:       read,
@@ -190,14 +210,15 @@ func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 }
 
 // referenceReadRequest is the request one member's single read runs as: a copy of r on ctx that
-// names read, a path under /api/v1 and its query, whose route the mux holds; or the refusal of a
-// read that is none of those, which writes no other member's answer. The path must be written as
-// the mux reads it, with no segment to clean, since a path the mux would redirect names no read.
-func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, error) {
+// names read, a path under /api/v1 and its query, whose route the mux holds, with that route's
+// pattern as its access line names it; or the refusal of a read that is none of those, which
+// writes no other member's answer. The path must be written as the mux reads it, with no segment
+// to clean, since a path the mux would redirect names no read.
+func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, string, error) {
 	target, err := url.Parse(read)
 	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil || target.Fragment != "" ||
 		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
-		return nil, referenceReadRefusal(read)
+		return nil, "", referenceReadRefusal(read)
 	}
 	sub := r.Clone(ctx)
 	sub.Method = http.MethodGet
@@ -208,10 +229,11 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 	for _, header := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
 		sub.Header.Del(header)
 	}
-	if _, pattern := mux.Handler(sub); pattern == "" {
-		return nil, referenceReadRefusal(read)
+	_, pattern := mux.Handler(sub)
+	if pattern == "" {
+		return nil, "", referenceReadRefusal(read)
 	}
-	return sub, nil
+	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
 }
 
 // referenceReadRefusal is the 400 INVALID_QUERY of one member that names no single read this route
@@ -250,5 +272,49 @@ func (a *readAnswer) Write(p []byte) (int, error) {
 func (a *readAnswer) WriteHeader(status int) {
 	if a.status == 0 {
 		a.status = status
+	}
+}
+
+// memberPanic is a panic one member's single read raised on its worker goroutine: the read's path,
+// without the query its client wrote, which the access log leaves out too, the value it panicked
+// with, and that goroutine's stack, which the request's goroutine that raises it again (raise) no
+// longer has.
+type memberPanic struct {
+	path  string
+	value any
+	stack []byte
+}
+
+func (p *memberPanic) Error() string {
+	return fmt.Sprintf("the single read %s panicked: %v\n\n%s", p.path, p.value, p.stack)
+}
+
+// raise panics with what the member panicked with as net/http reads it: http.ErrAbortHandler
+// itself as itself, which aborts the answer with no log line, and any other value, an error that
+// wraps that sentinel included (net/http compares with the sentinel, not errors.Is), as this panic,
+// whose message names the read and its own stack in the line net/http logs.
+func (p *memberPanic) raise() {
+	if p.aborts() {
+		panic(http.ErrAbortHandler)
+	}
+	panic(p)
+}
+
+func (p *memberPanic) aborts() bool {
+	return p.value == http.ErrAbortHandler
+}
+
+// holdIn keeps p as the panic the request raises, unless one is held already: the first panic held
+// stays, except that a panic net/http logs replaces a held http.ErrAbortHandler, which net/http
+// would abort without a log line and so hide the other member's fault.
+func (p *memberPanic) holdIn(held *atomic.Pointer[memberPanic]) {
+	for {
+		current := held.Load()
+		if current != nil && (p.aborts() || !current.aborts()) {
+			return
+		}
+		if held.CompareAndSwap(current, p) {
+			return
+		}
 	}
 }

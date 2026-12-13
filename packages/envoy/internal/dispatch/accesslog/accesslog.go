@@ -780,6 +780,51 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// Member writes the line of one member of a read of several single reads (api's
+// listReferenceReads) whose single read answered a server fault (5xx), beside the line of the
+// request it is a member of, which reads 200: the route and status that single read's own line
+// would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
+// that request, whose line names it as member_of and whose caller, host, address, peer and user
+// agent the member's line repeats. route is the single read's registered pattern and path its
+// escaped path, with no query; written is the member's answer in bytes, and elapsed its own time.
+// The member's store time stays on the request's line, which counted it, so this line carries none.
+// A member that answered below 500 writes no line, and nor does a member of a request its client
+// closed, whose own line reads StatusClientClosed for them all.
+func Member(r *http.Request, route, path string, status int, elapsed time.Duration, written int) {
+	if status < http.StatusInternalServerError {
+		return
+	}
+	kind, id, credential, enclosing := KindAnonymous, "", "", ""
+	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
+		if errors.Is(rec.request.Err(), context.Canceled) {
+			return
+		}
+		rec.mu.Lock()
+		kind, id, credential = rec.kind, rec.id, rec.credential
+		rec.mu.Unlock()
+		enclosing = rec.route
+	}
+	attrs := []any{
+		"method", http.MethodGet,
+		"route", route,
+		"path", Clip(path),
+		"caller_kind", kind,
+		"caller", Clip(id),
+		"host", Clip(r.Host),
+		"address", Clip(auth.ForwardedAddress(r)),
+		"peer", peerAddress(r),
+		"user_agent", Clip(r.UserAgent()),
+		"status", status,
+		"elapsed_ms", elapsed.Milliseconds(),
+		"bytes", written,
+		"member_of", enclosing,
+	}
+	if credential != "" {
+		attrs = append(attrs, "credential", credential)
+	}
+	slog.Info(Message, attrs...)
+}
+
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
