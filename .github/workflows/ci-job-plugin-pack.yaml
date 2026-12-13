@@ -1,16 +1,21 @@
 name: CI job plugin-pack
 
-# Named daemon proofs share this file because ci.yaml may call no more reusable workflows
-# (.github/scripts/check-workflow-files.sh, rule 5).
-# Each ci.yaml caller passes its own id as `job`, and only that job's steps run
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# The steps of three jobs, `.github/workflows/ci.yaml#plugin-pack`,
+# `.github/workflows/ci.yaml#step-models-chain` and `.github/workflows/ci.yaml#dispatch-floor`, in
+# one file.
+# ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
+# `needs: changes` and the whole `if:` that decides whether its steps run. So the `if:` each job
+# here carries only picks the job named for the caller. The three share a file because ci.yaml may
+# call no more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5). They are also
+# the nearest set: each runs named tests of packages/daemon's internal/daemon off the same
+# go-daemon cache family, plugin-pack's and step-models-chain's on the real Oh My Pi.
+# `.github/workflows/release.yaml#legion_floor` calls this file's dispatch-floor job too.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
@@ -184,13 +189,10 @@ jobs:
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
   # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
-  # daemon-go
-  # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
+  # daemon-go.
   step-models-chain:
     if: inputs.job == 'step-models-chain'
-    # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone
-    # (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
-    # "Runners").
+    # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone.
     runs-on: ubuntu-24.04
     # The step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that names
     # the pane it waited for before the runner cancels the job. Around it are the Bun install, the
@@ -201,7 +203,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports:
@@ -252,7 +254,7 @@ jobs:
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -343,8 +345,24 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # why: .github/ci-notes/ci.md#the-daemons-dispatch-floor
-  # release.yaml also calls this job without a configured plan for bazel-test to read.
+  # The daemon's Dispatch floor. The first proof step runs TestDispatchFloorLive alone, through
+  # //scripts:dispatch_floor_test, and the control step runs //scripts:dispatch_floor_control_test,
+  # which passes --negative-control. Both targets run scripts/e2e/dispatch-floor.sh from the
+  # checkout; scripts/e2e/docs/dispatch-floor.md says what each proves and what fails the control.
+  # No untagged test and no other live proof runs in this job.
+  #
+  # The catalog's dispatch-floor entry (.github/ci/configurations.json) is native: the two proof
+  # targets and //.github/ci/jobs:dispatch-floor_steps, which declares the setup actions, service
+  # checks, historical builder and report action, give the plan the job's graph admission, and the
+  # proof steps run `bazel test` on the two targets themselves. A bazel-test step would refuse to
+  # run without a configured plan of the same run, and release.yaml, which also calls this job,
+  # makes none. The targets are tagged no-cache, so every CI or release call runs its own proof.
+  # The changes job's dispatch_floor output has no lane-label term, so a matching pull request, the
+  # first merge-group attempt or the daily full run runs the proof. No proof step reads a reporting
+  # credential, so only the report step needs what ci.yaml's caller grants beyond contents: read.
+  # The job restores go-daemon and the floor build and saves neither
+  # (.github/ci-notes/ci-caches.md#the-fixed-dispatch-floor); release.yaml's call is
+  # .github/ci-notes/release.md#the-dispatch-floor-gates-only-the-legion-release.
   dispatch-floor:
     if: inputs.job == 'dispatch-floor'
     name: dispatch-floor-proof
@@ -355,7 +373,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
         env:
           POSTGRES_PASSWORD: ci
         ports:
@@ -388,7 +406,7 @@ jobs:
           cache: false
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: the proof
       # compiles internal/daemon's e2e-tagged driver with the host go.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
