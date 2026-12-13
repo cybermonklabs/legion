@@ -614,7 +614,7 @@ check "keeps it a failure" \
 
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
-# A stable proof job (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers) is
+# A stable proof job is
 # one other job such a file may hold an `if:` on: it declares no configured group, its steps
 # are the checkout and the evaluation of .github/actions/ci-unit-result alone, and its `if:` is
 # `!cancelled()` and a producing job of the file planning its proof, an output that job writes from
@@ -633,7 +633,6 @@ check "keeps it a failure" \
 # dependency and plan condition (case_proof_consumer below). It waits for its producer, but reads
 # its artifacts through the shared evaluator rather than running tests again or only forwarding a
 # result.
-# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 # gate_facts <caller> <legs job> <removed job> [<workflows directory>]: one line of facts read off
 # ci.yaml and the file the caller calls: whether ci-ok needs the caller, the file, the job ids of
 # the file whose `if:` is anything but a test of its own units' presence in `bazel_units` (each a
