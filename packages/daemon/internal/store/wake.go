@@ -74,11 +74,10 @@ func (p *PodRecords) ClaimByToken(ctx context.Context, tx pgx.Tx, token string) 
 // ClaimBySession is the claim that keeps session, the session a listener's report names a message
 // was sent to, and whether this daemon's project holds one. A released claim keeps its session
 // id, which is what lets a message addressed to that session find the pod that must come back
-// for it.
+// for it. It reads one session's claim, so it is no project read: a wake of a session takes the
+// tree of the claim that holds it (treelock.ForSessions), and a write to a claim of another tree
+// trips the write fence.
 func (p *PodRecords) ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return supervise.Claim{}, false, err
-	}
 	// The digest is claims_session's key and the literal `session <> ''` its predicate, so a
 	// generic plan of this statement can read the index; `session = $2` keeps the answer exact.
 	return p.listenerClaim(ctx, tx, `and md5(session) = md5($2) and session = $2 and session <> ''`, session, "session")
@@ -906,10 +905,8 @@ func (p *PodRecords) ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue 
 // release stops a role's process before it records the claim as released, so a wake report that
 // comes in that gap finds this claim and no released one. Workflow's listenerWake reads this
 // first, and the claim of that session in any state (ClaimBySession) only when this finds none.
+// Like ClaimBySession, it reads one session's claim and is no project read.
 func (p *PodRecords) ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, time.Time, bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return supervise.Claim{}, time.Time{}, false, err
-	}
 	return claimInRelease(ctx, tx, `md5(c.session) = md5($2) and c.session = $2 and c.session <> ''`, p.project, session, "session")
 }
 
