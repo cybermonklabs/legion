@@ -82,15 +82,21 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		held[at] = hold.held()
 	}
 	facts := record.CloseFacts{
-		Repo: issue.Repo, Merge: issue.Merge, Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
-		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "", Defects: defects,
-		OpenChange: record.OnNextChange(issue),
+		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
+		Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
+		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
+		Defects: defects, OpenChange: record.OnNextChange(issue),
 	}
 	view := closeView{facts: facts, members: members, holds: holds}
 	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
 		var answer record.CheckReadAnswer
 		if err := json.Unmarshal(read.Answer, &answer); err == nil {
 			view.answer = &answer
+			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
+			if err != nil {
+				return closeView{}, err
+			}
+			view.facts.Merges = scoped.Merges
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}
