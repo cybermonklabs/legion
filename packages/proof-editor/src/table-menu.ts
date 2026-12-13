@@ -113,14 +113,13 @@ function marginsOf(frame: HTMLElement): Margins {
   };
 }
 
-/** Sets `frame`'s margins to `margins`, none for 0, and answers whether they changed. */
-function setMargins(frame: HTMLElement, margins: Margins): boolean {
+/** Avoid a margin write feeding the resize observer when the required room is unchanged. */
+function setMargins(frame: HTMLElement, margins: Margins): void {
   const left = margins.left === 0 ? "" : `${margins.left}px`;
   const right = margins.right === 0 ? "" : `${-margins.right}px`;
-  if (frame.style.marginLeft === left && frame.style.marginRight === right) return false;
+  if (frame.style.marginLeft === left && frame.style.marginRight === right) return;
   frame.style.marginLeft = left;
   frame.style.marginRight = right;
-  return true;
 }
 
 /**
@@ -153,7 +152,7 @@ class ControlGutters {
     private readonly view: EditorView,
     private readonly box: HTMLElement,
     private readonly control: HTMLButtonElement,
-    /** Draws the control again once a margin moved, since it stands beside its table. */
+    /** A wrapping or closing table bar can move a row while its gutter stays unchanged. */
     private readonly moved: () => void
   ) {
     this.editorWindow = view.dom.ownerDocument.defaultView;
@@ -185,13 +184,12 @@ class ControlGutters {
     this.due = this.editorWindow.requestAnimationFrame(() => {
       this.due = undefined;
       const tables = drawsTableMenu(this.view) ? editorTableFrames(this.view) : [];
-      if (this.give(tables)) this.moved();
+      this.give(tables);
+      this.moved();
     });
   };
 
-  /** Gives each of `tables` the room it needs now and takes the margin off every other table
-   *  the last reading gave room to; answers whether a margin moved. */
-  private give(tables: readonly EditorTableFrame[]): boolean {
+  private give(tables: readonly EditorTableFrame[]): void {
     // An editable the page does not lay out, hidden while it builds, has no room to read: the
     // resize that shows it reads it again.
     const laidOut = tables.length > 0 && this.view.dom.getClientRects().length > 0;
@@ -206,15 +204,13 @@ class ControlGutters {
       const free = Math.floor(clip.right - (box.right - given.right));
       return { left, right: Math.max(0, Math.min(left, free)) };
     });
-    let moved = false;
     for (const table of this.given) {
-      if (!tables.includes(table)) moved = setMargins(table.frame, { left: 0, right: 0 }) || moved;
+      if (!tables.includes(table)) setMargins(table.frame, { left: 0, right: 0 });
     }
     tables.forEach(({ frame }, index) => {
-      moved = setMargins(frame, needs[index] ?? { left: 0, right: 0 }) || moved;
+      setMargins(frame, needs[index] ?? { left: 0, right: 0 });
     });
     this.given = tables;
-    return moved;
   }
 }
 

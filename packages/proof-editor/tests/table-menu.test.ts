@@ -530,6 +530,21 @@ test("B15: a framed table keeps the control's room where the page's gutter is to
       await resize();
       expect(margins()).toEqual(["18px", "-18px"]);
       expect(writes, "a resize that changes nothing writes nothing").toBe(0);
+      const row = frame.table.rows[2];
+      let rowTop = 100;
+      row.getBoundingClientRect = () => new window.DOMRect(0, rowTop, 200, 30);
+      view.dispatch(view.state.tr);
+      const beforeReflow = view.state;
+      const controlTop = Number.parseFloat(control.style.top);
+      rowTop += 52;
+      await resize();
+      expect(margins(), "vertical reflow changes no gutter").toEqual(["18px", "-18px"]);
+      expect(
+        Number.parseFloat(control.style.top),
+        "a resize follows the row even when the gutter stays the same"
+      ).toBe(controlTop + 52);
+      expect(view.state, "repositioning dispatches no transaction").toBe(beforeReflow);
+      expect(writes, "repositioning writes no frame margin").toBe(0);
       pageRight = 380;
       // A clipping ancestor can extend past the viewport; the viewport still limits the room.
       const box = control.parentElement;
