@@ -164,8 +164,8 @@ func listingCount(t *testing.T, document listedDocument) int {
 // listing that write recorded, so each block's reading is compared between a version and the one
 // before it: versions that only respell keep a block's changed version, a real change takes the
 // version that made it, and a change followed by an exact revert takes the reverting version. Those
-// three rows run on a document above the deferral bound, where this build's own uploads defer: each
-// leaves the block index owed and records its listing. A version with no listing, an earlier
+// three rows run on a document above the deferral bound, as does an upload of this build there,
+// which leaves the block index owed and records its listing. A version with no listing, an earlier
 // build's, carries only the rows whose blocks read the same in their places there; each other row
 // takes a new version, dated by the version its text stands since, even where the latest version
 // holds the row's bytes again. Every row ends with the latest version indexed and no listing left.
@@ -220,10 +220,20 @@ func TestTheReconciliationIndexesEachRecordedVersionInOrder(t *testing.T) {
 			name:   "a change and then its exact revert take the reverting version",
 			filler: deferBlockIndexBlocks,
 			versions: []stored{
-				{upload: reworded},
-				{upload: thisBuild},
+				{markdown: reworded, blocks: rewordedBlocks, stamp: pmdoc.RendererVersion},
+				{markdown: thisBuild, blocks: thisBuildBlocks, stamp: pmdoc.RendererVersion},
 			},
 			closing: 3, others: 1,
+		},
+		{
+			// An upload gives the paragraph it rewords a new id, so this row shows the write path
+			// deferring and listing; the rows above, whose listings keep the ids, show the comparison.
+			name:   "this build's upload above the bound defers, lists its blocks and is indexed in order",
+			filler: deferBlockIndexBlocks,
+			versions: []stored{
+				{upload: reworded},
+			},
+			closing: 2, others: 1,
 		},
 		{
 			name: "an unlisted version that changes a block, then its revert, gives the block a new version",
