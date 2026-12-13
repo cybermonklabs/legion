@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -94,9 +93,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A priority or parent PATCH takes the deployment dependency lock before any owner lock. "+
 			"Child creation and status-option unlinks take the same dependency lock, keeping priority and parent links stable through commit and descendant issue.updated events. "+
 			"The parent-status rule checks changed pairs only. A status change checks the parent and direct children, and a parent change checks the new parent. "+
-			"Repeating the current status changes no pair. A refused close can settle documents before a spec-writer or scope refusal. "+
-			"A source-side move check follows same-project descendants carrying legion for up to %d levels, when Legion does not run the moved issue itself. "+
-			"parent=null is the separate detach form. A move naming a new parent applies both source-side and destination-side checks. "+
+			"Repeating the current status changes no pair. parent=null is the separate detach form. "+
 			"Closing resolves each open ask with kind withdrawn, the closer as actor and reason Withdrawn by the close of <KEY>. "+
 			"Each ask.resolved precedes issue.closed. Answered and resolved asks remain unchanged, and closing records no answer or approval. "+
 			"The live document reflects resolution. During mixed releases its ask block stores state=resolved. "+
@@ -139,7 +136,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A conflict reports the status the planned writes would leave, with relation parent or child and only visible conflicting issues. "+
 			"An invalid trusted-proxy X-Forwarded-For chain is 400 FORWARDED_FOR_INVALID. Development sign-in can answer 421 HOST_MISMATCH. "+
 			"An unsafe cookie or IAP request without Authorization from another origin or a former address is refused 403. "+
-			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, parentDepthCap, refs.IssueDepthCap,
+			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, parentDepthCap,
 			countInWords(parentLockAttempts, "attempt")),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
