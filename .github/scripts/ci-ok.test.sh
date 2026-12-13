@@ -276,7 +276,7 @@ for event in pull_request workflow_dispatch; do
   run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" "$event"
   check "$event: passes" "$(is "$status" 0)"
   check "$event: prints why it is not selected" \
-    "$(contains "$out" "^worker-image: skipped (not selected: it runs only on merge_group or schedule, and this run is $event)\$")"
+    "$(contains "$out" "^worker-image: skipped (not selected: it runs on merge_group, schedule or a staging dispatch, and this run is $event)\$")"
   check "$event: reports no error" "$(is "$(contains "$out" '::error::')" false)"
 done
 echo "case: a staging dispatch requires merge-group-only work"
