@@ -63,6 +63,8 @@ const (
 	ScopeP0 = "p0"
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// It needs no person mark and bypasses no access, P0 or parent rule.
+	// A marked controller's broker token holds it alone and creates only in its own project
+	// (api's refuseIssueCreateWithoutScope).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 

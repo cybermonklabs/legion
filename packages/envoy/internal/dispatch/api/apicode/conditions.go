@@ -284,9 +284,8 @@ var (
 	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
-	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding no
-	// issue-create scope, independent of the actor the request body names.
-	IssueCreateWithoutScope = Condition{"issue creation without the issue-create scope"}
+	// The body cannot override the credential's grant or its controller project binding.
+	IssueCreateWithoutScope = Condition{"issue creation without the issue-create scope, or with issue-create bound to another project"}
 	// AgentArtifactListWithoutMessagesScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the messages scope.
 	AgentArtifactListWithoutMessagesScope = Condition{"agent conversation's file list without the messages scope"}
