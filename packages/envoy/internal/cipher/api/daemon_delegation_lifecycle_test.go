@@ -1,0 +1,196 @@
+package api_test
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestDaemonDelegationTradeAfterPodStops(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures the missing-evidence refusal after sweep.
+	for _, state := range []string{"released", "expired", "swept"} {
+		t.Run(state, func(t *testing.T) {
+			capture := &logtest.Recorder{}
+			logtest.SetDefault(t, capture)
+			f := ciphertest.NewDelegationRig(t)
+			podForm := ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, f.Subject.Account, f.Subject.PodUID), f.Subject.Session)
+			pod := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, podForm)
+			if pod.Status != http.StatusOK || pod.AccessToken == "" {
+				t.Fatalf("ordinary pod before %s = %d %s, want 200", state, pod.Status, pod.Body)
+			}
+			requireDaemonDelegationToken(t, f.Response)
+			if state == "released" {
+				releaseDelegationSubject(t, f)
+			} else {
+				delegationExec(t, f.Broker, `update oauth_pod_sessions set expires_at = now() - interval '1 second' where session = $1`, f.Subject.Session)
+				if state == "swept" {
+					if err := oauthstore.New(f.Broker.Store.Pool).Sweep(testwait.Context(t)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var transient int
+			if err := f.Broker.Store.Pool.QueryRow(testwait.Context(t),
+				`select count(*) from oauth_pod_sessions where session = $1`, f.Subject.Session).Scan(&transient); err != nil {
+				t.Fatal(err)
+			}
+			wantTransient := 1
+			if state == "swept" {
+				wantTransient = 0
+			}
+			if transient != wantTransient {
+				t.Errorf("transient registrations after %s = %d, want %d", state, transient, wantTransient)
+			}
+			if got, want := delegationEvidence(t, f.Broker, f.Subject.Session),
+				ciphertest.DelegationDaemonAccount+" "+ciphertest.DelegationAccount; got != want {
+				t.Fatalf("permanent evidence after %s = %q, want %q", state, got, want)
+			}
+			response := f.Trade(t, f.Subject.Session)
+			requireDaemonDelegationToken(t, response)
+			assertDaemonDelegationIdentity(t, f, f.Subject, response, time.Now())
+			if state == "swept" {
+				delegationExec(t, f.Broker, `update pod_session_registrars set verified_account = null where session_name = $1`, f.Subject.Session)
+				requireDelegationRefusal(t, f.Broker, capture, f.Broker.URL, f.Daemon.Key,
+					ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), "invalid_grant", "DELEGATION_SUBJECT_EVIDENCE_MISSING",
+					ciphertest.DelegationDaemonSession, "register", "verified", "pod")
+				delegationExec(t, f.Broker, `update pod_session_registrars set verified_account = $2 where session_name = $1`, f.Subject.Session, f.Subject.Account)
+				requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+			}
+		})
+	}
+}
+
+func TestDaemonDelegationReleasedPodExchange(t *testing.T) {
+	t.Parallel()
+	f := ciphertest.NewDelegationRig(t)
+	form := ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, f.Subject.Account, f.Subject.PodUID), f.Subject.Session)
+	before := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, form)
+	if before.Status != http.StatusOK || before.AccessToken == "" {
+		t.Fatalf("ordinary pod before release = %d %s, want 200", before.Status, before.Body)
+	}
+	releaseDelegationSubject(t, f)
+	beforeCounts := delegationTokenCounts(t, f.Broker)
+	after := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, form)
+	refusal := decode[daemonDelegationRefusal](t, after.Body)
+	if after.Status != http.StatusBadRequest || refusal.Error != "invalid_grant" ||
+		after.AccessToken != "" || after.RefreshToken != "" || !strings.Contains(refusal.Description, f.Subject.Session) ||
+		strings.HasPrefix(refusal.Description, oauthwire.PodSessionNotRegistered+":") {
+		t.Fatalf("released pod's own exchange = %d %s, want permanent invalid_grant naming the released session", after.Status, after.Body)
+	}
+	if afterCounts := delegationTokenCounts(t, f.Broker); afterCounts != beforeCounts {
+		t.Errorf("released pod exchange changed token rows from %v to %v", beforeCounts, afterCounts)
+	}
+	if got := decode[map[string]any](t, f.Broker.RawIntrospect(t, before.AccessToken)); got["active"] != true {
+		t.Errorf("release revoked an already-issued pod token: %v", got)
+	}
+}
+
+func releaseDelegationSubject(t *testing.T, f *ciphertest.DelegationRig) {
+	t.Helper()
+	status, body := f.Broker.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions/release",
+		map[string]string{"Authorization": "Bearer " + f.Broker.MintAccountToken(t, f.Subject.Registrar, time.Hour)},
+		map[string]any{"sessions": []string{f.Subject.Session}})
+	got := decode[map[string]any](t, body)
+	if status != http.StatusOK || got["sessions"] != float64(1) || got["released"] != float64(1) {
+		t.Fatalf("release = %d %s, want one session and one released registration", status, body)
+	}
+}
+
+func TestDaemonDelegationTradeSubjectService(t *testing.T) {
+	t.Parallel()
+	f := ciphertest.NewDelegationRig(t)
+	subject := f.RegisterSubject(t, "acme-service-agent", ciphertest.DelegationServiceAccount)
+	ordinary := ciphertest.TokenForm(t, f.Broker.URL, subject.Key,
+		ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, subject.Account, subject.PodUID), subject.Session))
+	if ordinary.Status != http.StatusOK || ordinary.AccessToken == "" {
+		t.Fatalf("personless job's ordinary exchange = %d %s, want 200", ordinary.Status, ordinary.Body)
+	}
+	control := decode[map[string]any](t, f.Broker.RawIntrospect(t, ordinary.AccessToken))
+	if control["service"] != ciphertest.DelegationServiceAccount || control["person"] != nil {
+		t.Fatalf("ordinary personless subject identity = %v, want its service account and no person", control)
+	}
+	response := f.Trade(t, subject.Session)
+	requireDaemonDelegationToken(t, response)
+	assertDaemonDelegationIdentity(t, f, subject, response, time.Now())
+}
+
+func TestDaemonDelegationTradeShorterConfiguredLifetime(t *testing.T) {
+	t.Parallel()
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithAccessLifetime(2*time.Minute))
+	requireDaemonDelegationToken(t, f.Response)
+	if f.Response.ExpiresIn > 120 {
+		t.Errorf("delegation lives %d seconds with a 120-second access lifetime", f.Response.ExpiresIn)
+	}
+}
+
+func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
+	// Not parallel: logtest.SetDefault captures the delegated-token-as-actor refusal.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := ciphertest.NewDelegationRig(t)
+	requireDaemonDelegationToken(t, f.Response)
+	for _, row := range []struct {
+		name string
+		form url.Values
+	}{
+		{"refresh", url.Values{"grant_type": {"refresh_token"}, "client_id": {oauthwire.ExchangeClientID}, "refresh_token": {f.Response.AccessToken}}},
+		{"ordinary_access_token_subject", url.Values{
+			"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
+			"subject_token": {f.Response.AccessToken}, "subject_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
+			"session": {f.Subject.Session},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := delegationTokenCounts(t, f.Broker)
+			response := ciphertest.TokenForm(t, f.Broker.URL, f.Daemon.Key, row.form)
+			got := decode[daemonDelegationRefusal](t, response.Body)
+			if response.Status < 400 || response.Status >= 500 || got.Error == "" || response.AccessToken != "" || response.RefreshToken != "" {
+				t.Errorf("delegated token %s = %d %s, want refusal without credentials", row.name, response.Status, response.Body)
+			}
+			if after := delegationTokenCounts(t, f.Broker); after != before {
+				t.Errorf("refused %s changed token rows from %v to %v", row.name, before, after)
+			}
+		})
+	}
+	t.Run("redelegation", func(t *testing.T) {
+		subject := f.RegisterSubject(t, "acme-no-delegation-chain", ciphertest.DelegationAccount)
+		requireDelegationRefusal(t, f.Broker, capture, f.Broker.URL, f.Daemon.Key,
+			ciphertest.DelegationForm(subject.Session, f.Response.AccessToken), "invalid_grant", "DELEGATION_ACTOR_NOT_A_DAEMON", f.Subject.Session, "daemon")
+	})
+}
+
+func TestDaemonDelegationEdgeRefusal(t *testing.T) {
+	t.Parallel()
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
+	assertDelegationEdgeRefusal(t, f)
+}
+
+func TestDaemonDelegationTradeEdgeControl(t *testing.T) {
+	t.Parallel()
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
+	requireDaemonDelegationToken(t, f.Response)
+	assertDelegationEdgeRefusal(t, f)
+}
+
+func assertDelegationEdgeRefusal(t *testing.T, f *ciphertest.DelegationRig) {
+	t.Helper()
+	before := delegationTokenCounts(t, f.Broker)
+	status, body := postEdge(t, f.Broker.EdgeURL, "/v1/oauth/token",
+		ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken),
+		map[string]string{"X-Forwarded-For": forwardedFor("", "203.0.113.90")})
+	if status != http.StatusBadRequest || body["error"] != "unsupported_grant_type" || body["code"] != "EDGE_GRANT_REFUSED" ||
+		body["access_token"] != nil || body["refresh_token"] != nil {
+		t.Errorf("registered-session delegation through edge = %d %v, want unchanged EDGE_GRANT_REFUSED and no tokens", status, body)
+	}
+	if after := delegationTokenCounts(t, f.Broker); after != before {
+		t.Errorf("edge refusal changed token rows from %v to %v", before, after)
+	}
+}

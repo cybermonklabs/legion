@@ -212,12 +212,15 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease          time.Duration
-	maxConns       int
-	minters        map[string]requests.Minter
-	accessLifetime time.Duration
-	personPods     []personPod
-	projectAccess  *projectaccess.Client
+	lease               time.Duration
+	maxConns            int
+	minters             map[string]requests.Minter
+	accessLifetime      time.Duration
+	personPods          []personPod
+	exchangeAccounts    string
+	exchangeJobAccounts string
+	podRegistrars       api.PodRegistrars
+	projectAccess       *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
@@ -589,6 +592,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for _, pod := range []string{WorkerAccount, ExchangeRolesAccount, ExchangeAccount} {
 		podRegistrars[api.PodRegistrar{Registrar: DaemonAccount, Pod: pod}] = struct{}{}
 	}
+	for pair := range config.podRegistrars {
+		podRegistrars[pair] = struct{}{}
+		serviceLogins[pair.Registrar] = enroll.ServiceLogin{Service: "legion-daemon"}
+	}
 	// Projects is set below only when the rig holds a Dispatch client: config.projectAccess is a
 	// *projectaccess.Client, and a nil one put in the interface field is a non-nil Access that
 	// panics at its first read, so a rig with no client would ask Dispatch on every enrollment.
@@ -596,7 +603,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	booted := newIdentities(t, issuer, nil, nil)
+	booted := newIdentities(t, issuer, nil, nil, map[string]string{
+		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
+		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
+	})
 	identities := booted.Registry
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -757,7 +767,7 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
 // no sign-in domain. A second cluster issuer names the two first and second, both taken by the
 // exchange (WithSecondCluster).
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer) identityboot.Boot {
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -769,6 +779,13 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
 			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
+	}
+	for _, listing := range listings {
+		for setting, value := range listing {
+			if value != "" {
+				env[setting] = value
+			}
+		}
 	}
 	if secondCluster != nil {
 		env["BROKER_K8S_OIDC_ISSUER"] = "first=" + issuer.URL() + ",second=" + secondCluster.URL()
