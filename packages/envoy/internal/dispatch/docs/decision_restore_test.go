@@ -1198,8 +1198,10 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 		t.Fatalf("leave a fleet of one build: %v", err)
 	}
 	typeOver(t, alice, "Spec", retitled)
-	waitFor(t, roomWait(t), "the spec's room to take alice's keystroke", func() bool {
-		return strings.Contains(residentRoomMarkdown(t, issue.service, issue.spec), retitled)
+	// The comment's version takes the stored document. The room holds a keystroke before its update
+	// observer counts the append that waitForLandedAppends waits for.
+	waitFor(t, roomWait(t), "the store to hold alice's keystroke", func() bool {
+		return strings.Contains(storedMarkdown(t, issue.database, issue.spec), retitled)
 	})
 	waitForLandedAppends(t, issue.service, issue.spec)
 
