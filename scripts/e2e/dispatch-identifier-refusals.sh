@@ -11,6 +11,8 @@
 #     [BASE_BIN=<path>] [BASE_COMMIT=<40-hex>] [BASE_CLI=<bin/dispatch.ts>] \
 #     [WARNING_BIN=<path>] [WARNING_COMMIT=<40-hex>] [WARNING_CLI=<bin/dispatch.ts>] \
 #     [LISTENER_BIN=<path>] [BASE_LISTENER_BIN=<path>] [WARNING_LISTENER_BIN=<path>] \
+#     [APIHOST_BIN=<path>] [BASE_APIHOST_BIN=<path>] [WARNING_APIHOST_BIN=<path>] \
+#     [PRESTAGE_SEED_BIN=<path>] \
 #     [ISSUER_BIN=<dev-oidc-issuer>] \
 #     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
@@ -34,6 +36,8 @@ check=setup
 tests=(TestIdentifierRefusalsLive)
 compat_list_version="w-to-b-compatibility-list-md@v1"
 default_warning_commit="6cece6d2631cdcae657df24b08c873a9acc6e08d"
+prestage_seed_commit="02efb736c39624d5fc8333c724dfe20a36082655"
+apihost_harness_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt"
 
 begin() {
   check=$1
@@ -66,6 +70,10 @@ warning_cli=${WARNING_CLI:-}
 listener_bin=${LISTENER_BIN:-}
 base_listener_bin=${BASE_LISTENER_BIN:-}
 warning_listener_bin=${WARNING_LISTENER_BIN:-}
+apihost_bin=${APIHOST_BIN:-}
+base_apihost_bin=${BASE_APIHOST_BIN:-}
+warning_apihost_bin=${WARNING_APIHOST_BIN:-}
+prestage_seed_bin=${PRESTAGE_SEED_BIN:-}
 issuer_bin=${ISSUER_BIN:-}
 warning_only=${WARNING_ONLY:-0}
 production_mode=${PRODUCTION_MODE:-0}
@@ -84,6 +92,7 @@ for name in "${inherited[@]}"; do
 done
 
 work=''
+apihost_tmp_dirs=()
 failed=''
 skipped=''
 passed_count=0
@@ -94,6 +103,9 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  for tmp_dir in "${apihost_tmp_dirs[@]}"; do
+    [ -n "$tmp_dir" ] && rm -rf "$tmp_dir"
+  done
   if [ -n "$work" ]; then
     if [ -n "$evidence_dir" ] && [ -f "$work/manifest.json" ]; then
       mkdir -p "$evidence_dir"
@@ -164,6 +176,8 @@ db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "the tests create and drop isolated databases there" ||
   fail "$db_host"
 
+[ -r "$apihost_harness_src" ] || fail "API-host harness source missing: $apihost_harness_src"
+
 for pair in \
   "DISPATCH_BIN:$dispatch_bin" \
   "BASE_BIN:$base_bin" \
@@ -171,6 +185,10 @@ for pair in \
   "LISTENER_BIN:$listener_bin" \
   "BASE_LISTENER_BIN:$base_listener_bin" \
   "WARNING_LISTENER_BIN:$warning_listener_bin" \
+  "APIHOST_BIN:$apihost_bin" \
+  "BASE_APIHOST_BIN:$base_apihost_bin" \
+  "WARNING_APIHOST_BIN:$warning_apihost_bin" \
+  "PRESTAGE_SEED_BIN:$prestage_seed_bin" \
   "ISSUER_BIN:$issuer_bin"; do
   val=${pair#*:}
   if [ -n "$val" ]; then
@@ -197,7 +215,7 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   is_full_sha "$dispatch_commit" || fail "DISPATCH_COMMIT '$dispatch_commit' is not a 40-char commit SHA"
 fi
 
-if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ]; then
+if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ] || [ "$mode" = "production" ]; then
   is_full_sha "$warning_commit" || fail "WARNING_COMMIT '$warning_commit' is not a 40-char commit SHA"
 fi
 
@@ -255,6 +273,38 @@ resolve_tree() {
       return 0
     fi
   fi
+  if git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null &&
+    [ "$(git -C "$root" config --get extensions.partialClone 2>/dev/null || true)" = "" ]; then
+    mkdir -p "$dest"
+    local archive="$work/trees/$role-$commit.tar"
+    git -C "$root" archive --format=tar "$commit" -o "$archive" || fail "git archive failed for $role ($commit)"
+    resolved_archive_sha=$(file_sha256 "$archive")
+    tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
+    rm -f "$archive"
+    resolved_tree=$dest
+    return 0
+  fi
+  local remote_url=""
+  remote_url=$(git -C "$root" remote get-url github 2>/dev/null || true)
+  if [ -z "$remote_url" ]; then
+    remote_url=$(git -C "$root" remote get-url origin 2>/dev/null || true)
+  fi
+  if [ -n "$remote_url" ]; then
+    local fetch_repo="$work/trees/fetch-$role"
+    mkdir -p "$fetch_repo" "$dest"
+    git -C "$fetch_repo" init -q --bare || fail "git init failed for $role ($commit)"
+    git -C "$fetch_repo" remote add origin "$remote_url" || fail "git remote add failed for $role ($commit)"
+    git -C "$fetch_repo" fetch -q --no-tags --depth 1 origin "$commit" ||
+      fail "git fetch --depth 1 by SHA failed for $role ($commit)"
+    local archive="$work/trees/$role-$commit.tar"
+    git -C "$fetch_repo" archive --format=tar FETCH_HEAD -o "$archive" || fail "git archive failed for $role ($commit)"
+    resolved_archive_sha="fetched:$(file_sha256 "$archive")"
+    tar -xf "$archive" -C "$dest" || fail "tar extract failed for $role ($commit)"
+    rm -f "$archive" "$fetch_repo" 2>/dev/null || true
+    rm -rf "$fetch_repo"
+    resolved_tree=$dest
+    return 0
+  fi
   if git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null; then
     mkdir -p "$dest"
     local archive="$work/trees/$role-$commit.tar"
@@ -265,7 +315,7 @@ resolve_tree() {
     resolved_tree=$dest
     return 0
   fi
-  fail "cannot locate commit $commit for role $role (not HEAD, not RT_SECOND_ROOT, not in local git history)"
+  fail "cannot locate commit $commit for role $role (not HEAD, not RT_SECOND_ROOT, not in local git history or remote)"
 }
 
 build_dispatch_bin() {
@@ -282,6 +332,91 @@ build_listener_bin() {
     fail "building ./cmd/listener from $commit failed"
 }
 
+go_package_source_sha256() {
+  local tree=$1 pkg_spec=$2 exclude_pkg_dir=${3:-}
+  python3 - "$tree" "$pkg_spec" "$exclude_pkg_dir" <<'PY'
+import hashlib, os, subprocess, sys
+
+tree, pkg_spec, exclude_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+envoy_dir = os.path.join(tree, "packages", "envoy")
+fmt = "{{.Dir}}\t{{range .GoFiles}}{{.}} {{end}}\t{{range .CgoFiles}}{{.}} {{end}}\t{{range .EmbedFiles}}{{.}} {{end}}"
+out = subprocess.check_output(
+    ["go", "-C", envoy_dir, "list", "-deps", "-f", fmt, pkg_spec],
+    text=True,
+)
+exclude_real = os.path.realpath(exclude_dir) if exclude_dir else ""
+tree_real = os.path.realpath(tree)
+files = set()
+for line in out.splitlines():
+    parts = line.split("\t")
+    if len(parts) < 4:
+        continue
+    d = os.path.realpath(parts[0])
+    if (exclude_real and d == exclude_real) or not (d == tree_real or d.startswith(tree_real + os.sep)):
+        continue
+    for bucket in parts[1:4]:
+        for name in bucket.split():
+            full = os.path.join(d, name)
+            if os.path.isfile(full):
+                files.add((os.path.relpath(full, tree_real), full))
+for extra in ("packages/envoy/go.mod", "packages/envoy/go.sum", "go.work", "go.work.sum"):
+    full = os.path.join(tree_real, extra)
+    if os.path.isfile(full):
+        files.add((extra, full))
+outer = hashlib.sha256()
+for rel, full in sorted(files):
+    inner = hashlib.sha256()
+    with open(full, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            inner.update(chunk)
+    outer.update(f"{rel}\0{inner.hexdigest()}\n".encode("utf-8"))
+print(outer.hexdigest())
+PY
+}
+
+apihost_version_m_revision() {
+  local bin=$1
+  local line
+  line=$(go version -m "$bin" 2>/dev/null | grep -E $'^\tbuild\tvcs\.revision=' | head -n 1 || true)
+  if [ -n "$line" ]; then
+    printf '%s' "${line#$'\t'}"
+    return 0
+  fi
+  line=$(go version -m "$bin" 2>/dev/null | grep -E $'^\tbuild\t-ldflags=' | head -n 1 || true)
+  if [ -n "$line" ]; then
+    printf 'vcs.revision=absent; %s' "${line#$'\t'}"
+    return 0
+  fi
+  printf 'unavailable'
+}
+
+# prepare_apihost copies the harness under a temporary package path inside TREE so it compiles
+# against that revision's own internal packages without mutating committed source.
+prepared_apihost_src_sha=""
+prepared_apihost_rev=""
+prepare_apihost() {
+  local tree=$1 commit=$2 out=$3 do_build=$4
+  local pkg_dir pkg_name ldflags rc=0
+  prepared_apihost_src_sha=""
+  prepared_apihost_rev=""
+  pkg_dir=$(mktemp -d "$tree/packages/envoy/cmd/apihost-harness-XXXXXXXX") ||
+    fail "creating temporary API-host harness package under $tree failed"
+  apihost_tmp_dirs+=("$pkg_dir")
+  pkg_name=$(basename "$pkg_dir")
+  cp "$apihost_harness_src" "$pkg_dir/main.go" || {
+    rm -rf "$pkg_dir"
+    fail "copying API-host harness source into $pkg_dir failed"
+  }
+  prepared_apihost_src_sha=$(go_package_source_sha256 "$tree" "./cmd/$pkg_name" "$pkg_dir") || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$do_build" = "1" ]; then
+    ldflags="-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit"
+    go -C "$tree/packages/envoy" build -ldflags "$ldflags" -o "$out" "./cmd/$pkg_name" || rc=$?
+  fi
+  rm -rf "$pkg_dir"
+  [ "$rc" -eq 0 ] || fail "preparing API-host harness against revision $commit failed"
+  prepared_apihost_rev=$(apihost_version_m_revision "$out")
+}
+
 if [ -z "$issuer_bin" ]; then
   issuer_bin="$work/bin/dev-oidc-issuer"
   go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer ||
@@ -292,13 +427,15 @@ fi
 
 w_archive_sha="" b_archive_sha="" h_archive_sha=""
 w_tree="" b_tree="" h_tree=""
+w_apihost_src_sha="" b_apihost_src_sha="" h_apihost_src_sha=""
+w_apihost_rev="" b_apihost_rev="" h_apihost_rev=""
+prestage_tree="" prestage_archive_sha="" prestage_src_sha="" prestage_rev=""
+prod_w_seed_commit="" prod_w_seed_archive_sha="" prod_w_seed_apihost_bin="" prod_w_seed_src_sha="" prod_w_seed_rev=""
 
 if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
-  if [ -z "$dispatch_bin" ] || [ -z "$listener_bin" ] || [ -z "$dispatch_cli" ]; then
-    resolve_tree "head" "$dispatch_commit" "$work/trees/head"
-    h_tree=$resolved_tree
-    h_archive_sha=$resolved_archive_sha
-  fi
+  resolve_tree "head" "$dispatch_commit" "$work/trees/head"
+  h_tree=$resolved_tree
+  h_archive_sha=$resolved_archive_sha
   if [ -z "$dispatch_bin" ]; then
     dispatch_bin="$work/bin/envoy-dispatch-head"
     build_dispatch_bin "$h_tree" "$dispatch_commit" "$dispatch_bin"
@@ -311,6 +448,15 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   else
     listener_bin=$(abs_path "$listener_bin")
   fi
+  if [ -z "$apihost_bin" ]; then
+    apihost_bin="$work/bin/apihost-harness-head"
+    prepare_apihost "$h_tree" "$dispatch_commit" "$apihost_bin" 1
+  else
+    apihost_bin=$(abs_path "$apihost_bin")
+    prepare_apihost "$h_tree" "$dispatch_commit" "$apihost_bin" 0
+  fi
+  h_apihost_src_sha=$prepared_apihost_src_sha
+  h_apihost_rev=$prepared_apihost_rev
   if [ -z "$dispatch_cli" ]; then
     dispatch_cli="$h_tree/packages/envoy-client/bin/dispatch.ts"
   fi
@@ -319,20 +465,22 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
 fi
 
 if [ "$mode" = "complete" ]; then
-  if [ "$base_commit" = "$dispatch_commit" ] && [ -z "$base_bin" ] && [ -z "$base_listener_bin" ]; then
+  if [ "$base_commit" = "$dispatch_commit" ] && [ -z "$base_bin" ] && [ -z "$base_listener_bin" ] && [ -z "$base_apihost_bin" ]; then
     b_tree=$h_tree
     b_archive_sha=$h_archive_sha
     base_bin="$work/bin/envoy-dispatch-base"
     base_listener_bin="$work/bin/envoy-listener-base"
+    base_apihost_bin="$work/bin/apihost-harness-base"
     cp "$dispatch_bin" "$base_bin"
     cp "$listener_bin" "$base_listener_bin"
+    cp "$apihost_bin" "$base_apihost_bin"
+    b_apihost_src_sha=$h_apihost_src_sha
+    b_apihost_rev=$h_apihost_rev
     [ -n "$base_cli" ] || base_cli=$dispatch_cli
   else
-    if [ -z "$base_bin" ] || [ -z "$base_listener_bin" ] || [ -z "$base_cli" ]; then
-      resolve_tree "base" "$base_commit" "$work/trees/base"
-      b_tree=$resolved_tree
-      b_archive_sha=$resolved_archive_sha
-    fi
+    resolve_tree "base" "$base_commit" "$work/trees/base"
+    b_tree=$resolved_tree
+    b_archive_sha=$resolved_archive_sha
     if [ -z "$base_bin" ]; then
       base_bin="$work/bin/envoy-dispatch-base"
       build_dispatch_bin "$b_tree" "$base_commit" "$base_bin"
@@ -345,6 +493,15 @@ if [ "$mode" = "complete" ]; then
     else
       base_listener_bin=$(abs_path "$base_listener_bin")
     fi
+    if [ -z "$base_apihost_bin" ]; then
+      base_apihost_bin="$work/bin/apihost-harness-base"
+      prepare_apihost "$b_tree" "$base_commit" "$base_apihost_bin" 1
+    else
+      base_apihost_bin=$(abs_path "$base_apihost_bin")
+      prepare_apihost "$b_tree" "$base_commit" "$base_apihost_bin" 0
+    fi
+    b_apihost_src_sha=$prepared_apihost_src_sha
+    b_apihost_rev=$prepared_apihost_rev
     if [ -z "$base_cli" ]; then
       base_cli="$b_tree/packages/envoy-client/bin/dispatch.ts"
     fi
@@ -354,11 +511,9 @@ if [ "$mode" = "complete" ]; then
 fi
 
 if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ]; then
-  if [ -z "$warning_bin" ] || [ -z "$warning_listener_bin" ] || [ -z "$warning_cli" ]; then
-    resolve_tree "warning" "$warning_commit" "$work/trees/warning"
-    w_tree=$resolved_tree
-    w_archive_sha=$resolved_archive_sha
-  fi
+  resolve_tree "warning" "$warning_commit" "$work/trees/warning"
+  w_tree=$resolved_tree
+  w_archive_sha=$resolved_archive_sha
   if [ -z "$warning_bin" ]; then
     warning_bin="$work/bin/envoy-dispatch-warning"
     build_dispatch_bin "$w_tree" "$warning_commit" "$warning_bin"
@@ -371,11 +526,51 @@ if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ]; then
   else
     warning_listener_bin=$(abs_path "$warning_listener_bin")
   fi
+  if [ -z "$warning_apihost_bin" ]; then
+    warning_apihost_bin="$work/bin/apihost-harness-warning"
+    prepare_apihost "$w_tree" "$warning_commit" "$warning_apihost_bin" 1
+  else
+    warning_apihost_bin=$(abs_path "$warning_apihost_bin")
+    prepare_apihost "$w_tree" "$warning_commit" "$warning_apihost_bin" 0
+  fi
+  w_apihost_src_sha=$prepared_apihost_src_sha
+  w_apihost_rev=$prepared_apihost_rev
   if [ -z "$warning_cli" ]; then
     warning_cli="$w_tree/packages/envoy-client/bin/dispatch.ts"
   fi
   [ -r "$warning_cli" ] || fail "WARNING_CLI=$warning_cli is not readable"
   warning_cli=$(abs_path "$warning_cli")
+fi
+
+if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
+  resolve_tree "prestage-seed" "$prestage_seed_commit" "$work/trees/prestage-seed"
+  prestage_tree=$resolved_tree
+  prestage_archive_sha=$resolved_archive_sha
+  prestage_src_sha=$(go_package_source_sha256 "$prestage_tree" "./cmd/dispatch") ||
+    fail "hashing ./cmd/dispatch source at $prestage_seed_commit failed"
+  if [ -z "$prestage_seed_bin" ]; then
+    prestage_seed_bin="$work/bin/envoy-dispatch-prestage-seed"
+    build_dispatch_bin "$prestage_tree" "$prestage_seed_commit" "$prestage_seed_bin"
+  else
+    prestage_seed_bin=$(abs_path "$prestage_seed_bin")
+  fi
+  prestage_rev=$(apihost_version_m_revision "$prestage_seed_bin")
+fi
+
+if [ "$mode" = "production" ]; then
+  resolve_tree "warning-seed" "$warning_commit" "$work/trees/warning-seed"
+  prod_w_seed_commit=$warning_commit
+  prod_w_seed_archive_sha=$resolved_archive_sha
+  if [ -z "$warning_apihost_bin" ]; then
+    warning_apihost_bin="$work/bin/apihost-seeder-warning"
+    prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 1
+  else
+    warning_apihost_bin=$(abs_path "$warning_apihost_bin")
+    prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 0
+  fi
+  prod_w_seed_apihost_bin=$warning_apihost_bin
+  prod_w_seed_src_sha=$prepared_apihost_src_sha
+  prod_w_seed_rev=$prepared_apihost_rev
 fi
 
 build_seconds=$((SECONDS - build_start))
@@ -384,10 +579,12 @@ build_seconds=$((SECONDS - build_start))
 manifest="$work/manifest.json"
 python3 - "$manifest" \
   "$mode" "$compat_list_version" "$checkout_head" "$incorporated_main" "$dev_selector" "$base_equals_head_dev_mode" \
-  "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" \
-  "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" \
-  "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" \
-  "$issuer_bin" "$build_seconds" "$go_test_timeout" <<'PY'
+  "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" "$warning_apihost_bin" "$w_apihost_src_sha" "$w_apihost_rev" \
+  "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" "$base_apihost_bin" "$b_apihost_src_sha" "$b_apihost_rev" \
+  "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
+  "$prestage_seed_commit" "$prestage_archive_sha" "$prestage_seed_bin" "$prestage_src_sha" "$prestage_rev" \
+  "$prod_w_seed_commit" "$prod_w_seed_archive_sha" "$prod_w_seed_apihost_bin" "$prod_w_seed_src_sha" "$prod_w_seed_rev" \
+  "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" <<'PY'
 import hashlib, json, os, sys
 
 def sha(path):
@@ -400,13 +597,17 @@ def sha(path):
     return h.hexdigest()
 
 (out, mode, compat, head, inc_main, dev_sel, base_eq_head,
- w_c, w_d, w_l, w_cli, w_arch,
- b_c, b_d, b_l, b_cli, b_arch,
- h_c, h_d, h_l, h_cli, h_arch,
- issuer, build_s, go_timeout) = sys.argv[1:]
+ w_c, w_d, w_l, w_cli, w_arch, w_ah, w_ah_src, w_ah_rev,
+ b_c, b_d, b_l, b_cli, b_arch, b_ah, b_ah_src, b_ah_rev,
+ h_c, h_d, h_l, h_cli, h_arch, h_ah, h_ah_src, h_ah_rev,
+ pre_c, pre_arch, pre_bin, pre_src, pre_rev,
+ pw_c, pw_arch, pw_bin, pw_src, pw_rev,
+ ah_harness_src, issuer, build_s, go_timeout) = sys.argv[1:]
 
-def role_obj(commit, dbin, lbin, cli, arch):
-    if not commit:
+harness_sha = sha(ah_harness_src)
+
+def role_obj(commit, dbin, lbin, cli, arch, ah_bin, ah_src_sha, ah_rev):
+    if not commit or not dbin:
         return None
     return {
         "commit": commit,
@@ -417,6 +618,42 @@ def role_obj(commit, dbin, lbin, cli, arch):
         "listener_sha256": sha(lbin),
         "cli_path": cli,
         "cli_sha256": sha(cli),
+        "apihost_harness": {
+            "label": f"api-host harness against revision {commit} (not cmd/dispatch, not serving image)",
+            "source_sha256": ah_src_sha,
+            "harness_bytes_sha256": harness_sha,
+            "executable_path": ah_bin,
+            "executable_sha256": sha(ah_bin),
+            "go_version_m_revision": ah_rev,
+        },
+    }
+
+def prestage_seeder_obj():
+    if not pre_bin:
+        return None
+    return {
+        "label": f"pre-first-stage seeding build (normal cmd/dispatch at {pre_c}; isolated fixture DB writer only, not W/B/H/P, not serving proof)",
+        "commit": pre_c,
+        "archive_source": pre_arch,
+        "source_sha256": pre_src,
+        "harness_bytes_sha256": None,
+        "executable_path": pre_bin,
+        "executable_sha256": sha(pre_bin),
+        "go_version_m_revision": pre_rev,
+    }
+
+def prod_warning_seeder_obj():
+    if not pw_bin:
+        return None
+    return {
+        "label": f"warning-stage fixture seeder only (api-host harness against {pw_c}; isolated fixture DB writer only in production mode, not a compared role, not cmd/dispatch, not serving proof)",
+        "commit": pw_c,
+        "archive_source": pw_arch,
+        "source_sha256": pw_src,
+        "harness_bytes_sha256": harness_sha,
+        "executable_path": pw_bin,
+        "executable_sha256": sha(pw_bin),
+        "go_version_m_revision": pw_rev,
     }
 
 doc = {
@@ -428,11 +665,16 @@ doc = {
     "incorporated_main": inc_main,
     "build_seconds": int(build_s),
     "go_test_timeout": go_timeout,
+    "apihost_harness_bytes_sha256": harness_sha,
     "issuer_sha256": sha(issuer),
     "roles": {
-        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch),
-        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch),
-        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch),
+        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_ah, w_ah_src, w_ah_rev),
+        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_ah, b_ah_src, b_ah_rev),
+        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_ah, h_ah_src, h_ah_rev),
+    },
+    "seeding_builds": {
+        "pre_first_stage_dispatch": prestage_seeder_obj(),
+        "warning_apihost_seeder": prod_warning_seeder_obj(),
     },
 }
 with open(out, "w", encoding="utf-8") as f:
@@ -472,6 +714,11 @@ fi
     IDENTIFIER_REFUSALS_E2E_LISTENER_BIN="$listener_bin" \
     IDENTIFIER_REFUSALS_E2E_BASE_LISTENER_BIN="$base_listener_bin" \
     IDENTIFIER_REFUSALS_E2E_WARNING_LISTENER_BIN="$warning_listener_bin" \
+    IDENTIFIER_REFUSALS_E2E_W_APIHOST_BIN="$warning_apihost_bin" \
+    IDENTIFIER_REFUSALS_E2E_B_APIHOST_BIN="$base_apihost_bin" \
+    IDENTIFIER_REFUSALS_E2E_H_APIHOST_BIN="$apihost_bin" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_BIN="$prestage_seed_bin" \
+    IDENTIFIER_REFUSALS_E2E_PRESTAGE_SEED_COMMIT="$prestage_seed_commit" \
     IDENTIFIER_REFUSALS_E2E_ISSUER_BIN="$issuer_bin" \
     IDENTIFIER_REFUSALS_E2E_EVIDENCE_DIR="${evidence_dir:-$work/evidence}" \
     IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \
