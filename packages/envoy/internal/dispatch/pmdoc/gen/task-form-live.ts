@@ -4,7 +4,7 @@
 // The live editor reads a soft break as hardbreak{isInline: true}, drawn as a space, where the
 // headless engine reads a space. tiesToPmJson replaces only those breaks and joins texts with
 // the same marks; every other field is exact. task-form-live-main.json keeps MAIN's raw capture
-// unchanged, and CORRECTED names only readings this branch changes on purpose.
+// unchanged, and CORRECTED names only readings the head changes on purpose.
 //
 // gen.ts derives the current live-policy tree through the head's documentFromJSON(schema, json)
 // and withNullAlignmentsAsNone. The derivation may add only absent plan_task size/skills/docs as
@@ -283,8 +283,8 @@ interface LiveFixture {
  * Each input's live-policy tree, from MAIN's unchanged raw readings (mainReadings), pmJson,
  * the head's live reader and gen.ts's schema-and-alignment derivation (deriveLiveTree).
  * Both derived trees must tie exactly, apart from the live soft-break reading; the derivation
- * itself may change only the fields assertLiveDerivation permits. CORRECTED still names only
- * deliberate reading changes, and REFUSED still names every live refusal.
+ * itself may change only the fields assertLiveDerivation permits. CORRECTED names only deliberate
+ * reading changes, and REFUSED names every live refusal.
  */
 export function liveFixtures(
   inputs: readonly TaskFormInput[],

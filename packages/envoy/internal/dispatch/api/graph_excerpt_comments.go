@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // A checked or unchecked task whose first paragraph is empty is written with the box and the
@@ -321,17 +322,18 @@ func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, piece bool, sou
 	return displaymodel.DisplayTree(pmdoc.DisplayJSONWithout(markdown, mode, hidden))
 }
 
-// pieceHidden is markdown spelled as a piece is read (pmdoc.PieceMarkdown) and hidden moved past
-// the line feed the spelling puts in front of a leading U+FEFF. The spelled read keeps that
-// character as the first of the text, where a read of the cut alone drops it as a byte order mark,
-// so a comment the cut's reading takes as a task form's can stand in a paragraph of the spelled
-// read: a Start the spelled reading takes as no form's is shown, as that reading draws it.
+// pieceHidden is markdown spelled as a piece is read (pmdoc.PieceMarkdown) and hidden moved to where
+// each Start stands in that spelling. A read of the cut alone drops a leading U+FEFF as a byte order
+// mark (pmdoc.ReadTaskFormComments), where the spelling keeps that character as the first of the
+// text behind a line feed, so each Start moves past both. The spelled read reads the character as
+// text, so a comment the cut's reading takes as a task form's can stand in a paragraph of the
+// spelled read: a Start the spelled reading takes as no form's is shown, as that reading draws it.
 func pieceHidden(markdown string, hidden []int) (string, []int) {
 	spelled := pmdoc.PieceMarkdown(markdown)
-	lead := len(spelled) - len(markdown)
-	if lead == 0 {
+	if len(spelled) == len(markdown) {
 		return markdown, hidden
 	}
+	lead := len(spelled) - len(markdown) + len(text.ByteOrderMark)
 	form := map[int]bool{}
 	for _, place := range pmdoc.ReadTaskFormComments(spelled).Comments {
 		form[place.Start] = place.Form

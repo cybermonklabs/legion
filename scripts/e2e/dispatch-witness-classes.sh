@@ -112,8 +112,8 @@ src=$work/source
 dispatch_witness_check source dispatch_witness_prepare_source
 # A failed source reconstruction cannot produce a correctly labelled build.
 if ((failed != 0)); then exit "$failed"; fi
-# The last argument is the directory under $src that dispatch_driver_playwright runs the witness
-# spec in, against which the harness's relative file reads resolve.
+# The argument `packages/dispatch` is the directory under $src that dispatch_driver_playwright runs
+# the witness spec in, against which the harness's relative file reads resolve.
 dispatch_witness_check overlay-closure env DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit" \
   bun "$root/scripts/e2e/lib/witness-closure.ts" "$src" "$work/harness-files.txt" "$out/overlay-files.txt" "$out" \
   packages/dispatch "${entry_patterns[@]}"

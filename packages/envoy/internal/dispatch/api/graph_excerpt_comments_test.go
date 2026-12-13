@@ -25,6 +25,14 @@ const (
 	taskFormHead = taskFormTask + "\n"
 )
 
+// markedTask is taskFormTask behind a byte order mark, and markedLater a paragraph and then that
+// task, both behind the mark: a whole text drops the mark and reads each task, a piece reads the
+// mark as its first character.
+const (
+	markedTask  = "\ufeff" + taskFormTask
+	markedLater = "\ufeffWords.\n\n" + taskFormTask
+)
+
 // taskFormFixture is a text the tests below cut: its name and its text.
 type taskFormFixture struct{ name, text string }
 
@@ -288,38 +296,43 @@ func drawnTask(node drawnNode) (*drawnNode, bool) {
 
 // requireExcerptDrawing requires of excerpt that its text is text byte for byte and that its tree
 // is the display tree of text with the comments at hidden left out (pmdoc.DisplayJSONWithout),
-// which with none left out is the tree the cut alone draws, the comment's html node in it. A tree
-// that leaves comments out holds no html node, and its task keeps its box, its checked state and
-// its empty first paragraph, and blocks blocks after it.
-func requireExcerptDrawing(t *testing.T, excerpt graphExcerptRead, text string, hidden []int, blocks int) {
+// which with none left out is the tree the cut alone draws, the comment's html node in it. A piece,
+// a document block's cut, is read as a piece is (pmdoc.PieceMarkdown), and hidden is in that
+// spelling. A tree that leaves comments out holds no html node, and its task keeps its box, its
+// checked state and its empty first paragraph, and blocks blocks after it.
+func requireExcerptDrawing(t *testing.T, name string, excerpt graphExcerptRead, text string, piece bool, hidden []int, blocks int) {
 	t.Helper()
 	if excerpt.Text != text {
-		t.Fatalf("the excerpt is %q, want the stored cut %q byte for byte", excerpt.Text, text)
+		t.Fatalf("%s: the excerpt is %q, want the stored cut %q byte for byte", name, excerpt.Text, text)
 	}
-	want := sameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, hidden))
+	read := text
+	if piece {
+		read = pmdoc.PieceMarkdown(text)
+	}
+	want := sameShape(t, pmdoc.DisplayJSONWithout(read, pmdoc.DisplayLatest, hidden))
 	if got := sameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
-		t.Fatalf("the excerpt's tree is\n\t%s\nwant\n\t%s", got, want)
+		t.Fatalf("%s: the excerpt's tree is\n\t%s\nwant\n\t%s", name, got, want)
 	}
 	var tree drawnNode
 	if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
-		t.Fatalf("decode the excerpt's tree: %v", err)
+		t.Fatalf("%s: decode the excerpt's tree: %v", name, err)
 	}
 	task, html := drawnTask(tree)
 	switch {
 	case len(hidden) == 0 && !html:
-		t.Fatalf("the excerpt's tree %s holds no html node, want the comment drawn as the cut alone draws it", excerpt.TextTree)
+		t.Fatalf("%s: the excerpt's tree %s holds no html node, want the comment drawn as the cut alone draws it", name, excerpt.TextTree)
 	case len(hidden) == 0:
 	case html || task == nil || len(task.Content) != 1+blocks || task.Content[0].Type != "paragraph" || len(task.Content[0].Content) != 0:
-		t.Fatalf("the excerpt's tree %s, want a task with its box, an empty first paragraph and %d blocks after it, and no html node", excerpt.TextTree, blocks)
+		t.Fatalf("%s: the excerpt's tree %s, want a task with its box, an empty first paragraph and %d blocks after it, and no html node", name, excerpt.TextTree, blocks)
 	}
 }
 
 // The reference graph's read draws each graph excerpt's task-form comment as its cut or the proven
 // text it was cut from decides, over a real database. A project document's blocks hold stored cuts
-// the block-cut hook writes, each with the text it was cut from, and two asks' questions are cut
-// at the read, 240 runes into each, right after a comment. A comment cites every block and both
-// asks, and a second comment cites the blocks decided on their cuts and the asks, and each is read
-// from with the trees.
+// the block-cut hook writes, each with the text it was cut from; two asks' questions are cut at the
+// read, 240 runes into each, right after a comment, and two more start with a byte order mark. A
+// comment cites every block and every ask, and a second comment cites the blocks decided on their
+// cuts and the asks, and each is read from with the trees.
 //
 // Decided on their cuts, an unchecked task before a quote, a task before a heading over a table row
 // wider than its header, and the same before a text the weighed element limit refuses are each
@@ -334,6 +347,11 @@ func requireExcerptDrawing(t *testing.T, excerpt graphExcerptRead, text string, 
 // logs one excerpt event in each read. The first read reads every block's text it needs in one
 // statement, and the second, whose every excerpt is decided on its cut or is an ask's head, sends
 // none.
+//
+// A byte order mark is dropped where the display read drops it. An ask's question is a whole text,
+// so a task on its first line after the mark, and a later task after it, are left out; a document
+// block's cut is a piece, whose leading U+FEFF is text, so a task on that line is a plain paragraph
+// whose comment is kept, and a later task after it is left out.
 func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *testing.T) {
 	t.Parallel()
 	records := &logtest.Recorder{}
@@ -352,6 +370,8 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		misses        map[string][]int64
 	}{
 		{name: "an unchecked task before a quote, on its cut", excerpt: "- [ ] <!-- -->\n  > KEEP\n", text: text("- [ ] <!-- -->\n  > KEEP\n"), onCut: true, hidden: []int{6}, blocks: 1},
+		{name: "a piece's byte order mark before the task, on its cut", excerpt: markedTask, text: text(markedTask), onCut: true},
+		{name: "a later task after a piece's byte order mark, on its cut", excerpt: markedLater, text: text(markedLater), onCut: true, hidden: []int{len("\n\ufeffWords.\n\n- [x] ")}, blocks: 1},
 		{name: "a table row wider than its header, on its cut", excerpt: taskFormTask, text: text(taskFormHead + "  | H |\n  | - |\n  | a | EXTRA |\n"), onCut: true, hidden: []int{6}, blocks: 1},
 		{name: "the weighed element limit, on its cut", excerpt: taskFormTask, text: text(weighed), onCut: true, hidden: []int{6}, blocks: 1},
 		{name: "on its proven whole text", excerpt: "- [x] <!-- -->", text: text(taskFormTask), hidden: []int{6}},
@@ -390,12 +410,15 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 	}
 	padding := strings.Repeat("a", 240-len("\n\n- [x] <!-- -->"))
 	asks := []struct {
-		name   string
-		ask    model.Ask
-		hidden []int
+		name, excerpt string
+		ask           model.Ask
+		hidden        []int
+		blocks        int
 	}{
-		{"an ask's head before a heading", createReferenceAPIAsk(t, handler, issue.Key, padding+"\n\n"+taskFormTask), []int{len(padding + "\n\n- [x] ")}},
-		{"an ask's head before words", createReferenceAPIAsk(t, handler, issue.Key, padding+"\n\n- [x] <!-- --> words\n"), nil},
+		{"an ask's head before a heading", padding + "\n\n- [x] <!-- -->", createReferenceAPIAsk(t, handler, issue.Key, padding+"\n\n"+taskFormTask), []int{len(padding + "\n\n- [x] ")}, 0},
+		{"an ask's head before words", padding + "\n\n- [x] <!-- -->", createReferenceAPIAsk(t, handler, issue.Key, padding+"\n\n- [x] <!-- --> words\n"), nil, 0},
+		{"an ask's byte order mark before the task", markedTask, createReferenceAPIAsk(t, handler, issue.Key, markedTask), []int{len("- [x] ")}, 1},
+		{"a later task after an ask's byte order mark", markedLater, createReferenceAPIAsk(t, handler, issue.Key, markedLater), []int{len("Words.\n\n- [x] ")}, 1},
 	}
 	for _, ask := range asks {
 		cited := "dispatch://" + issue.Key + "/ask/" + ask.ask.ID
@@ -435,10 +458,10 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		t.Helper()
 		for _, ask := range asks {
 			excerpt, found := excerpts[ask.ask.ID]
-			if !found || !strings.HasSuffix(excerpt.Text, "- [x] <!-- -->") {
-				t.Fatalf("%s: the excerpt is %q (found %v), want the question's head cut right after the comment", ask.name, excerpt.Text, found)
+			if !found {
+				t.Fatalf("%s: the read lists no excerpt of the ask: %+v", ask.name, excerpts)
 			}
-			requireExcerptDrawing(t, excerpt, excerpt.Text, ask.hidden, 0)
+			requireExcerptDrawing(t, ask.name, excerpt, ask.excerpt, false, ask.hidden, ask.blocks)
 			if events := excerptEventsOf(logged, ask.ask.ID); events.excerpts != 1 || len(events.misses) != 0 {
 				t.Fatalf("%s: the read logged %+v, want one excerpt event and no miss", ask.name, events)
 			}
@@ -451,13 +474,14 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		if texts != 1 {
 			t.Errorf("the read sent %d statements of whole texts, want one for every excerpt that needs a whole text", texts)
 		}
+		requireAsks(t, excerpts, logged)
 		for index, row := range rows {
 			node := document.RefKey + "#" + blocks[index].ID
 			excerpt, found := excerpts[node]
 			if !found {
 				t.Fatalf("%s: the read lists no excerpt of %s: %+v", row.name, node, excerpts)
 			}
-			requireExcerptDrawing(t, excerpt, row.excerpt, row.hidden, row.blocks)
+			requireExcerptDrawing(t, row.name, excerpt, row.excerpt, true, row.hidden, row.blocks)
 			events := excerptEventsOf(logged, node)
 			t.Logf("observed: %s logged %d excerpt events and the misses %v", row.name, events.excerpts, events.misses)
 			if events.excerpts != 1 || len(events.misses) != len(row.misses) {
@@ -469,7 +493,6 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 				}
 			}
 		}
-		requireAsks(t, excerpts, logged)
 	})
 	t.Run("excerpts decided on their cuts and asks' heads", func(t *testing.T) {
 		excerpts, texts, logged := read(t, createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(onCut, " and ")))
@@ -477,16 +500,16 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		if texts != 0 {
 			t.Errorf("the read sent %d statements of whole texts, want none", texts)
 		}
+		requireAsks(t, excerpts, logged)
 		for index, row := range rows {
 			if !row.onCut {
 				continue
 			}
 			node := document.RefKey + "#" + blocks[index].ID
-			requireExcerptDrawing(t, excerpts[node], row.excerpt, row.hidden, row.blocks)
+			requireExcerptDrawing(t, row.name, excerpts[node], row.excerpt, true, row.hidden, row.blocks)
 			if events := excerptEventsOf(logged, node); events.excerpts != 1 || len(events.misses) != 0 {
 				t.Fatalf("%s: the read logged %+v, want one excerpt event and no miss", row.name, events)
 			}
 		}
-		requireAsks(t, excerpts, logged)
 	})
 }
