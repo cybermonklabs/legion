@@ -9,6 +9,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -117,6 +118,9 @@ type landingCitations struct {
 	// leading-mark meanings cannot suppress one another.
 	texts map[string]struct{}
 	err   error
+	// Retained comment lists need addresses, not the summaries those addresses name.
+	recording bool
+	recorded  []string
 }
 
 // newLandingCitations is no citation yet, read with server's origins.
@@ -149,11 +153,19 @@ func (c *landingCitations) cite(words string) {
 		c.err = err
 		return
 	}
+	c.add(addresses)
+}
+
+func (c *landingCitations) add(addresses []string) {
 	for _, address := range addresses {
 		if _, held := c.seen[address]; held {
 			continue
 		}
 		c.seen[address] = struct{}{}
+		if c.recording {
+			c.recorded = append(c.recorded, address)
+			continue
+		}
 		ref, err := parseRequestRef(address, c.server.deps.Origins)
 		if err != nil {
 			continue
@@ -199,6 +211,48 @@ func (c *landingCitations) comments(comments []shapedComment) {
 func (c *landingCitations) comment(comment *shapedComment) {
 	c.cite(comment.Body)
 	c.replyBlock(comment.ReplyBlock)
+}
+
+// Summaries cannot share the comment list's validator: a target can be retitled without a write
+// to the comments that cite it.
+type landingCommentCitations struct {
+	addresses []string
+	err       error
+}
+
+func (s *server) readCommentCitations(encoded []byte, comments []shapedComment) (landingCommentCitations, error) {
+	citations := s.newLandingCitations()
+	citations.recording = true
+	if comments != nil {
+		citations.comments(comments)
+	} else {
+		// The ordinary route can fill the byte cache first. Only citation texts need decoding.
+		var texts []struct {
+			Body       string            `json:"body"`
+			ReplyBlock *model.ReplyBlock `json:"reply_block"`
+		}
+		if err := json.Unmarshal(encoded, &texts); err != nil {
+			return landingCommentCitations{}, err
+		}
+		for _, text := range texts {
+			citations.cite(text.Body)
+			if text.ReplyBlock != nil {
+				citations.replyBlock(&replyBlockRead{ReplyBlock: *text.ReplyBlock})
+			}
+		}
+	}
+	return landingCommentCitations{addresses: citations.recorded, err: citations.err}, nil
+}
+
+func (c *landingCitations) commentCitations(cited *landingCommentCitations) {
+	if cited == nil || c.err != nil {
+		return
+	}
+	if cited.err != nil {
+		c.err = cited.err
+		return
+	}
+	c.add(cited.addresses)
 }
 
 // messages adds what each thread's root and then its replies cite, and the excerpts of the blocks
@@ -367,7 +421,7 @@ func (c *landingCitations) inboxPage(page *landingInboxPage) {
 	for _, ask := range reads.DocumentAsks {
 		c.ask(ask.Ask)
 	}
-	c.comments(reads.Comments)
+	c.commentCitations(reads.commentCitations)
 	c.messages(reads.Messages)
 	c.agentConversations(reads.AgentMessages)
 	if read := reads.AskThread; read != nil {

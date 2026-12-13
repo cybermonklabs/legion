@@ -343,13 +343,15 @@ type landingInboxOpenedReads struct {
 	DocumentAsks []shapedAsk `json:"document_asks"`
 	// Comments is a comment thread's owner's comments: GET /api/v1/issues/{issue_key}/comments,
 	// or GET /api/v1/artifacts/{artifact_id}/comments for a thread on no issue.
-	Comments []shapedComment `json:"comments"`
+	Comments json.RawMessage `json:"comments" required:"true"`
 	// Messages is GET /api/v1/issues/{issue_key}/messages with no page, for a message thread.
 	Messages []messageRead `json:"messages"`
 	// AskThread is GET /api/v1/asks/{id} for an ask's thread, whose id is the ask's.
 	AskThread *askRead `json:"ask_thread"`
 	// AgentMessages is GET /api/v1/agents/{session_id}/messages, for an Agent row.
 	AgentMessages []agentConversationRead `json:"agent_messages"`
+
+	commentCitations *landingCommentCitations
 }
 
 // landingDocumentPage is what a project document's page draws before it paints.

@@ -120,16 +120,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	var reads any
 	var err error
 	if page == nil {
-		var comments []model.Comment
-		comments, err = s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, owner, artifactFilter)
-		if err == nil {
-			_, err = s.commentsAtTheCut(r.Context(), comments, elementsOf(""), trees)
-		}
-		if err == nil {
-			reader := s.readDisplayTrees(r.Context(), trees)
-			reads = shapedComments(comments, reader)
-			reader.resolve()
-		}
+		reads, err = s.readCommentList(r.Context(), owner, artifactFilter, trees)
 	} else {
 		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
 	}
@@ -213,6 +204,20 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 			page.limit, before, page.author, page.person)
 	}
 	return s.listETag(hash, trees)
+}
+
+func (s *server) readCommentList(ctx context.Context, owner owner, artifactFilter string, trees bool) ([]shapedComment, error) {
+	comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, owner, artifactFilter)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.commentsAtTheCut(ctx, comments, elementsOf(""), trees); err != nil {
+		return nil, err
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	reads := shapedComments(comments, reader)
+	reader.resolve()
+	return reads, nil
 }
 
 // loadOwnerComments is every comment of owner, oldest first, with what hydrateCommentSideTables

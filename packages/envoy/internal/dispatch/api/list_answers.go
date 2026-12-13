@@ -37,6 +37,9 @@ import (
 // is what goes on the wire, and one shared entry would mean compressing on every gzip read or
 // expanding on every read without it, which is the work the cache exists to remove. The cost is
 // one body held twice at most, under a bound that holds whole answers anyway.
+//
+// The landing also keeps the citation addresses derived from a comment list under this bound.
+// Its complete comments reuse the plain route entry, so the cache holds no second comment list.
 
 // listAnswerCacheBytes bounds the answers kept here. 64 MiB holds the warm lists of a few
 // thousand issues at the size the trees make them, which is every list a deployment's readers
@@ -62,26 +65,24 @@ const (
 	eventFeedRoute     = http.MethodGet + " /api/v1/issues/{key}/events"
 )
 
-// listAnswerKey is everything that decides one list answer's bytes. The ETag carries what the
-// answer is made of - for the feed the issue's event sequence and the paging query, for the
-// comment list the answer's own bytes - and, for both, the trees variant, the display parser
-// version and the build (listETag), so a deploy of any kind and a caller that changes its header
-// both land on keys of their own. Beside it the key names the route and its owner, which the
-// ETag of neither list carries, and the content coding the caller takes, which decides whether
-// the entry holds the compressed form or the plain one.
+// listAnswerKey names a route, owner, validator and content coding. The validator includes the
+// trees variant, parser version and build (listETag), so different readings never share bytes.
+// citations distinguishes the landing's derived addresses from the comment answer itself;
+// both use the same watermark, so a write cannot leave the landing citing an earlier body.
 //
 // The owner is the owner exactly as the request spelled it, which a signed-in caller chooses and
 // which is as long as it likes to make it, so the bytes of the key are charged to the entry that
 // holds it (listAnswerEntrySize) and an answer for an owner no row holds is never kept at all
 // (writeListAnswer).
 type listAnswerKey struct {
-	route string
-	owner string
-	etag  string
-	gzip  bool
+	route     string
+	owner     string
+	etag      string
+	gzip      bool
+	citations bool
 }
 
-// listAnswerBytes is one answer exactly as it goes on the wire, under the coding its key names.
+// listAnswerBytes is an immutable encoding: a wire answer, or its derived citation addresses.
 type listAnswerBytes []byte
 
 // listAnswerCache is the answers one server keeps, with a count of those it has written. The
@@ -100,16 +101,20 @@ func newListAnswerCache() *listAnswerCache {
 // takes a nil cache, which is a server a test built directly (directServer) rather than one
 // register mounted: such a server keeps nothing and makes every answer the long way.
 func (c *listAnswerCache) answer(w http.ResponseWriter, key listAnswerKey) bool {
-	if c == nil {
-		return false
-	}
-	kept, held := c.Get(key)
+	kept, held := c.load(key)
 	if !held {
 		return false
 	}
 	writeListAnswerBytes(w, key.gzip, kept)
 	c.writes.Add(1)
 	return true
+}
+
+func (c *listAnswerCache) load(key listAnswerKey) (listAnswerBytes, bool) {
+	if c == nil {
+		return nil, false
+	}
+	return c.Get(key)
 }
 
 // keep puts the bytes of one answer under its key, charged what the whole entry holds. The value

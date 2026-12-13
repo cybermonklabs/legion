@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -14,6 +15,60 @@ import (
 // the page reads none.
 type landingInboxThreads struct {
 	threads, dismissed *landingDatabasePart[*displaymodel.MyRepliesResponse]
+}
+
+type landingCommentRead struct {
+	body      json.RawMessage
+	citations *landingCommentCitations
+}
+
+// Sharing the route's validator and retained bytes avoids rebuilding a whole owner on every
+// browser navigation. Citation addresses share that validator and the existing byte bound;
+// neither a second comment list nor parsed comment trees are retained.
+func (s *server) readLandingComments(ctx context.Context, owner owner, trees bool) (*landingCommentRead, error) {
+	basis, err := s.readCommentListBasis(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	name := deref(owner.ArtifactID)
+	if owner.IssueKey != nil {
+		name = *owner.IssueKey
+	}
+	key := listAnswerKey{route: commentListRoute, owner: name, etag: s.commentListETag(owner, "", basis, trees, nil)}
+	encoded, kept := s.listAnswers.load(key)
+	var comments []shapedComment
+	if !kept {
+		if comments, err = s.readCommentList(ctx, owner, "", trees); err != nil {
+			return nil, err
+		}
+		if encoded, err = encodeListAnswer(comments); err != nil {
+			return nil, err
+		}
+		if basis.ownerHeld {
+			s.listAnswers.keep(key, encoded)
+		}
+	}
+	cited := key
+	cited.citations = true
+	if addresses, held := s.listAnswers.load(cited); held {
+		read := &landingCommentRead{body: json.RawMessage(encoded), citations: &landingCommentCitations{}}
+		if err := json.Unmarshal(addresses, &read.citations.addresses); err != nil {
+			return nil, err
+		}
+		return read, nil
+	}
+	citations, err := s.readCommentCitations(encoded, comments)
+	if err != nil {
+		return nil, err
+	}
+	if basis.ownerHeld && citations.err == nil {
+		addresses, err := json.Marshal(citations.addresses)
+		if err != nil {
+			return nil, err
+		}
+		s.listAnswers.keep(cited, addresses)
+	}
+	return &landingCommentRead{body: json.RawMessage(encoded), citations: &citations}, nil
 }
 
 // startLandingInboxThreads starts the Inbox page's reads of the caller's threads, which getLanding
@@ -102,8 +157,8 @@ func (s *server) landingInboxOpened(viewer string, inbox []inboxAsk, threads, di
 // carries where it is one of the issue's (landingInboxOpenedDocument), so the document waits on the
 // issue's read, and its text and its blocks wait on the document.
 //
-// The artifact, the document's own asks and the comments are shaped over one reader, as the
-// document page shapes its own (landingDocumentPage), so they are one read of the stored trees.
+// The comments reuse their route's retained bytes and watermark. The artifact and the document's
+// own asks share a display-tree reader, as the document page shapes its own (landingDocumentPage).
 func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller model.Actor, row inboxPickRow, kept, trees bool) *landingInboxOpenedReads {
 	pool := s.deps.Store.Pool
 	reads := &landingInboxOpenedReads{}
@@ -200,17 +255,17 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 	}
 	// The owner's whole list, read as everyReader, as the comments routes read it (getLanding
 	// says why): the issue's where the thread is on one, else its document's.
-	startComments := func() *landingDatabasePart[[]model.Comment] {
+	startComments := func() *landingDatabasePart[*landingCommentRead] {
 		owner := documentOwner(deref(reads.ArtifactID))
 		if reads.IssueKey != nil {
 			owner = issueOwner(*reads.IssueKey)
 		}
-		return startLandingDatabasePart(parts, "inbox.opened_reads.comments", func(ctx context.Context) ([]model.Comment, error) {
-			return s.loadOwnerComments(ctx, pool, everyReader, owner, "")
+		return startLandingDatabasePart(parts, "inbox.opened_reads.comments", func(ctx context.Context) (*landingCommentRead, error) {
+			return s.readLandingComments(ctx, owner, trees)
 		})
 	}
 	var messages *landingDatabasePart[[]messageRead]
-	var comments *landingDatabasePart[[]model.Comment]
+	var comments *landingDatabasePart[*landingCommentRead]
 	switch {
 	case thread == nil:
 	case thread.Kind == "message":
@@ -239,7 +294,9 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 	reads.Asks = asks.wait()
 	reads.DocumentAsks = shapedAsks(documentAsks.wait(), reader)
 	reads.Messages = messages.wait()
-	reads.Comments = shapedComments(comments.wait(), reader)
+	if read := comments.wait(); read != nil {
+		reads.Comments, reads.commentCitations = read.body, read.citations
+	}
 	reader.resolve()
 	return reads
 }

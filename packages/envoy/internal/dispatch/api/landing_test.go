@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -2602,5 +2603,107 @@ func TestLandingDocumentCitationsKeepGraphExcerptsAsPieces(t *testing.T) {
 		}
 		assertSameJSON(t, "the cited document's summary", citations.Documents[0].Summary,
 			getBody(t, handler, "/api/v1/projects/LAND/artifacts/"+document.Slug+"/summary"))
+	}
+}
+
+func TestLandingInboxCommentsShareTheRouteAnswerAndInvalidateWithItsWatermark(t *testing.T) {
+	t.Parallel()
+	for _, trees := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+			createTestProject(t, handler, "LAND")
+			issue := createSpecIssue(t, handler, "LAND", "The dismissed thread's owner.\n")
+			first := createSpecIssue(t, handler, "LAND", "The first citation.\n")
+			second := createSpecIssue(t, handler, "LAND", "The replacement citation.\n")
+			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The selected thread."}, "alice")
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+			outside := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Elsewhere: " + first.Key}, "alice")
+			rowID := "reply:" + root.ID
+			if n := dismissRows(t, handler, database, "alice", rowID); n != 1 {
+				t.Fatalf("dismiss %s = %d, want 1", rowID, n)
+			}
+			const target = "/api/v1/landing?page=inbox&show=dismissed&column=1"
+			route := commentListOf(issue.Key)
+			options := listReadOptions{trees: trees}
+			read := func() (json.RawMessage, json.RawMessage) {
+				t.Helper()
+				inbox := landingFrom(t, target, listRead(t, handler, target, options)).partOf(t, "inbox")
+				if string(inbox["opened"]) != strconv.Quote(rowID) {
+					t.Fatalf("opened=%s, want %s", inbox["opened"], rowID)
+				}
+				reads := membersOf(t, "opened_reads", inbox["opened_reads"])
+				var comments []model.Comment
+				if err := json.Unmarshal(reads["comments"], &comments); err != nil || len(comments) != 3 {
+					t.Fatalf("comments=%s (%v), want all three owner comments", reads["comments"], err)
+				}
+				return reads["comments"], inbox["cited"]
+			}
+			requireRoute := func(comments json.RawMessage) {
+				t.Helper()
+				before := served.listAnswers.answered()
+				answer := listRead(t, handler, route, options)
+				listETagOf(t, answer, "the comments route after the landing")
+				if !bytes.Equal(bytes.TrimSpace(comments), bytes.TrimSpace(answer.Body.Bytes())) {
+					t.Fatalf("landing comments differ from the complete route:\nlanding %s\nroute %s", comments, answer.Body.Bytes())
+				}
+				if served.listAnswers.answered() != before+1 {
+					t.Fatal("the route rebuilt the comment list the landing already read")
+				}
+			}
+			requireCitation := func(cited json.RawMessage, want, absent string) {
+				t.Helper()
+				var targets struct{ Issues []landingCitedEntry }
+				if err := json.Unmarshal(cited, &targets); err != nil {
+					t.Fatal(err)
+				}
+				keys := make([]string, len(targets.Issues))
+				for index, target := range targets.Issues {
+					keys[index] = target.Key
+				}
+				if !slices.Contains(keys, want) || slices.Contains(keys, absent) {
+					t.Fatalf("cited issues=%v, want %s and not %s", keys, want, absent)
+				}
+			}
+			comments, cited := read()
+			requireRoute(comments)
+			requireCitation(cited, first.Key, second.Key)
+			warm, warmCited := read()
+			if !bytes.Equal(warm, comments) || !bytes.Equal(warmCited, cited) {
+				t.Fatal("an unchanged landing changed its comments or their citations")
+			}
+
+			requireEdit(t, "replace the unselected comment's citation",
+				editCommentAs(t, handler, outside.ID, "Elsewhere: "+second.Key, nil, nil))
+			listETagOf(t, listRead(t, handler, route, options), "the route before the landing")
+			changed, changedCited := read()
+			requireRoute(changed)
+			requireCitation(changedCited, second.Key, first.Key)
+			if bytes.Equal(changed, comments) {
+				t.Fatal("the landing kept the comment list from before the edit")
+			}
+
+			lastSeq := issueLastSeq(t, database, issue.Key)
+			if _, err := database.Pool.Exec(context.Background(), `
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, 'session:s1', 'steer', 's1')
+			`, outside.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := issueLastSeq(t, database, issue.Key); got != lastSeq {
+				t.Fatalf("the mention moved last_seq from %d to %d; this must exercise watermark-only invalidation", lastSeq, got)
+			}
+			mentioned, mentionedCited := read()
+			requireRoute(mentioned)
+			requireCitation(mentionedCited, second.Key, first.Key)
+			var rows []model.Comment
+			if err := json.Unmarshal(mentioned, &rows); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(rows, func(comment model.Comment) bool {
+				return comment.ID == outside.ID && len(comment.Mentions) == 1 && comment.Mentions[0].Target == "session:s1"
+			}) {
+				t.Fatalf("the landing lost the new mention: %s", mentioned)
+			}
+		})
 	}
 }
