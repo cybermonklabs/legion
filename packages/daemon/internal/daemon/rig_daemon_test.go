@@ -262,8 +262,9 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 	t.Helper()
 	natsURL := workflowNATS(t)
 	// The proof creates the stream the daemon consumes before Dispatch starts.
-	// Dispatch reconciles that stream to its own settings as it starts, and a create of the
-	// test's settings after that is refused as a stream already in use.
+	// startScratchDispatchOn then reconciles it to the listener's settings through
+	// testnatsstream.Provision; creating it with the test's settings after that is refused as a
+	// stream already in use.
 	proof := newLiveProofOn(t, natsURL)
 	standIn := newDoneByChecksGitHub(t)
 	dispatchOptions := scratchDispatchOptions{natsURL: natsURL, github: standIn.url}

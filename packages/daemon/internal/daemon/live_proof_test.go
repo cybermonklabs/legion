@@ -106,11 +106,11 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 }
 
 // newLiveProofWith is newLiveProofOn that creates the stream the daemon's intake consumes only
-// where createStream is set, and migrates the store only where migrate is set: a run whose
-// Dispatch publishes its events on natsURL (a scratch Dispatch with its events on) reconciles the
-// stream itself, and one created beside it by another configuration is refused; and a run that
-// upgrades a store an earlier release migrated builds that store itself, which the daemon's boot
-// then migrates.
+// where createStream is set, and migrates the store only where migrate is set:
+// startScratchDispatchOn provisions the stream through testnatsstream.Provision before Dispatch
+// publishes its events on natsURL, so creating it here with another configuration is refused;
+// a run that upgrades a store an earlier release migrated builds that store itself, which the
+// daemon's boot then migrates.
 func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
 	cfg := workflowConfig(t, natsURL)
@@ -121,7 +121,7 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 }
 
 // newLiveProofWithConfig is newLiveProofWith over cfg, a configuration its caller built, such as
-// one with a store of its own: the stream it creates or keeps is on cfg's first broker.
+// one with a store of its own: any stream it creates is on cfg's first broker.
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
 	t.Helper()
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
