@@ -198,7 +198,6 @@ The consumer evaluates the producer's artifacts through `.github/actions/ci-unit
 Its five-minute job limit covers checkout, artifact downloads and evidence evaluation, not test execution.
 The job posts no separate check run: its native job result is the proof, and the called workflow's combined result includes its failure.
 
-`.github/scripts/ci-ok.test.sh` recognizes an evidence-only consumer by its evaluator, proof, dependency and plan condition.
-It holds no unit, waits for one producer in its file, and runs on `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where that output is the producer's plan state for the proof it evaluates.
+The consumer holds no unit, waits for one producer in its file, and runs on `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where that output is the producer's plan state for the proof it evaluates.
 Its steps may only check out the repository and run the evaluator with that proof, the caller's changes and that producer's result.
 
