@@ -617,7 +617,12 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       {blockDeletion !== null ? (
         <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
       ) : text === undefined || text.trim() === "" ? null : (
-        <Body markdown={text} source={source} tree={textTree} wholeText={targetTextIsWhole(route)} />
+        <Body
+          markdown={text}
+          source={source}
+          tree={textTree}
+          wholeText={targetTextIsWhole(route)}
+        />
       )}
     </>
   );
