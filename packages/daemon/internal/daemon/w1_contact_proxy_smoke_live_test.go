@@ -187,6 +187,7 @@ func TestR1RigDaemonAPIProxySmokeLive(t *testing.T) {
 	}) {
 		t.Fatal("the applied ready's lost answer was not recorded")
 	}
+	w1CoreIdle(r, token)
 	marker := "R1-RIG-READ-" + randomSuffix(t)
 	call := model.arm(marker, map[string]any{"op": "read_record"}, false)
 	r.legionClaims("deliver", "--claim", string(token), "--task", marker+": use legion read_record, then wait.")
