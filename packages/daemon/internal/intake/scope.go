@@ -178,6 +178,14 @@ func typeScope(fact Fact) treelock.Scope {
 			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Ancestor}, IssueKeys: []string{f.Ancestor}}
 		}
 		return treelock.ForIssues(f.Issue)
+	case ClaimReady:
+		return claimScope(f.Issue)
+	case ClaimFailed:
+		return claimScope(f.Issue)
+	case ClaimLaunched:
+		return claimScope(f.Issue)
+	case PlanGiven:
+		return claimScope(f.Issue)
 	case DispatchArtifact:
 		// Its handler reads every step of another root that rests on the document (workflow's
 		// basisArtifact), which the ancestor guard allows under the key of the document's issue:
@@ -226,6 +234,15 @@ func pullRequestScope(repo string, number int) treelock.Scope {
 
 func pullRequestIfRecorded(repo string, number int) treelock.Scope {
 	return treelock.ForPullRequestIfRecorded(treelock.PullRequestRef{Repo: repo, Number: number})
+}
+
+// claimScope is the scope of a fact of a claim of issue: the issue's tree where the record holds
+// it, the tree of each claim of the issue, read before the take, and the issue's own key. A claim
+// fact writes its claim's rows, in the claim's tree, and an operator tree's root has claims and no
+// issue the record holds, whose own rows (its plan's) the write fence passes under that key
+// (INFRA-6726's architect's rule: the trees it writes).
+func claimScope(issue string) treelock.Scope {
+	return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{issue}, ClaimsOfIssues: []string{issue}, IssueKeys: []string{issue}}
 }
 
 // ShowsLeave says whether the update shows its issue leaving R1's first condition, the condition
