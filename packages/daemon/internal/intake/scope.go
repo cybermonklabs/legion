@@ -198,6 +198,11 @@ func typeScope(fact Fact) treelock.Scope {
 		// (their pending-basis seeds and notices), so it holds their trees, read before its take.
 		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key},
 			Resting: &treelock.RestingRef{Artifacts: []string{f.ArtifactID}}}
+	case BasisChangesRead:
+		// Its handler tells the architect of the step's basis ancestor, an issue of another tree
+		// (workflow's tellBasisChanges): it holds that tree, read before the take.
+		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue},
+			Resting: &treelock.RestingRef{StepsOf: []string{f.Issue}}}
 	case DispatchAskClosed:
 		// A request's close ends the steps pending on it, of any tree (GatesByPendingAsk): it holds
 		// their trees, read before its take, and its root's tree where the record holds the root.
