@@ -447,7 +447,7 @@ With `DISPATCH_TEST_HOOKS=1`, `POST /api/v1/events/_test/publish` takes `{type, 
 It accepts any type of `DISPATCH_EVENT_TYPES` and answers `{id, seq, type}`, so a browser test can make an event of a type that no single write of the harness makes.
 The event log and the live feed carry it as they carry any event of that type.
 The hook accepts a cookie, trusted header or bearer, and `actor` names the session a bearer that proves none writes as, as on every write.
-It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `references.published` and `user_agent_state.updated`, which the server writes with no owner.
+It takes exactly one owner, an `issue` or a `project` of a kind the type's writers append it on, or neither for `priority.updated`, `references.published` and `user_agent_state.updated`, which the server writes with no owner.
 A `message.*` event takes an issue or neither, never a project; with neither, its payload must address a session.
 The server embeds `packages/contracts/schemas/dispatch-event-payloads.schema.json` and reads `payload` with its type's contract.
 It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.

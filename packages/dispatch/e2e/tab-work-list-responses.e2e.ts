@@ -16,8 +16,11 @@ const MIB = 1024 * 1024;
 const LARGE_KEY = "GET /large-list?limit=200";
 const ABORTED_KEY = "GET /aborted-list?limit=200";
 const OVERFLOW_KEY = "GET /overflow-list?limit=200";
+const CACHED_KEY = "GET /cached-list?limit=200";
+const CACHED_ETAG = '"cached-list-201"';
 
 interface ListServer {
+  readonly cachedRequests: { ifNoneMatch: string | undefined; status: number }[];
   origin: string;
   readonly gets: string[];
   largeBytes: number;
@@ -34,6 +37,7 @@ const test = base.extend<{ lists: ListServer }>({
         if (aborted === undefined) throw new Error("the streamed response has not started");
         aborted.destroy();
       },
+      cachedRequests: [],
       gets: [],
       largeBytes: 0,
       origin: "",
@@ -49,6 +53,20 @@ const test = base.extend<{ lists: ListServer }>({
         return;
       }
       response.setHeader("Content-Type", "application/json");
+      if (path === "/cached-list") {
+        const ifNoneMatch = request.headers["if-none-match"];
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("ETag", CACHED_ETAG);
+        response.once("finish", () => {
+          lists.cachedRequests.push({ ifNoneMatch, status: response.statusCode });
+        });
+        if (ifNoneMatch === CACHED_ETAG) {
+          response.writeHead(304).end();
+        } else {
+          response.end(JSON.stringify({ items: Array.from({ length: 201 }, (_, id) => ({ id })) }));
+        }
+        return;
+      }
       if (path === "/large-list") {
         // Each row has enough payload that 201 rows exceed the default 20 MiB CDP resource
         // buffer. The server changes its next answer, so replaying cannot count this body.
@@ -130,6 +148,55 @@ test("an original 201-item body still exceeds 200 after the same URL answers 1, 
       expect(Math.max(...capture.reads().map((read) => read.itemsAnswered ?? 0))).toBeGreaterThan(
         LIST_LIMIT
       );
+    } finally {
+      await capture.close();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("a cached 201-item body still exceeds 200 after a 304 revalidation, without a counting GET", async ({
+  browser,
+  lists,
+}) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const capture = await captureListResponses(page, "agents", (key) => key === CACHED_KEY);
+    try {
+      await page.goto(lists.origin);
+      const original = await page.evaluate(async () => {
+        const response = await fetch("/cached-list?limit=200");
+        const body = await response.json();
+        return body.items.length;
+      });
+      expect(original).toBe(201);
+      await expect
+        .poll(() => capture.reads())
+        .toEqual([{ itemsAnswered: 201, key: CACHED_KEY, page: "agents" }]);
+      expect(lists.cachedRequests).toEqual([{ ifNoneMatch: undefined, status: 200 }]);
+      expect(lists.gets).toEqual(["/cached-list"]);
+
+      const revalidated = await page.evaluate(async () => {
+        const response = await fetch("/cached-list?limit=200");
+        const body = await response.json();
+        return body.items.length;
+      });
+      expect(revalidated).toBe(201);
+      await expect
+        .poll(() => capture.reads())
+        .toEqual([
+          { itemsAnswered: 201, key: CACHED_KEY, page: "agents" },
+          { itemsAnswered: 201, key: CACHED_KEY, page: "agents" },
+        ]);
+      await capture.settle();
+      expect(lists.cachedRequests).toEqual([
+        { ifNoneMatch: undefined, status: 200 },
+        { ifNoneMatch: CACHED_ETAG, status: 304 },
+      ]);
+      expect(lists.gets).toEqual(["/cached-list", "/cached-list"]);
+      expect(capture.reads()[1]?.itemsAnswered).toBeGreaterThan(LIST_LIMIT);
     } finally {
       await capture.close();
     }

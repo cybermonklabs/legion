@@ -49,8 +49,12 @@ type publishTestEventAnswer struct {
 type publishedOwners int
 
 const (
-	// issueOrProjectOwner is the zero value: the rule of every type publishedPayloads gives no other.
-	issueOrProjectOwner publishedOwners = iota
+	// unruledOwner is the zero value, so an entry that names no owners is refused rather than taken
+	// as one owner kind.
+	unruledOwner publishedOwners = iota
+	issueOnlyOwner
+	projectOnlyOwner
+	issueOrProjectOwner
 	// noOwner is a type the broker files under a key it reads from the payload
 	// (events.EventOwnerKey).
 	noOwner
@@ -59,33 +63,92 @@ const (
 	issueOrNoOwner
 )
 
-// publishedPayload is how the hook appends the payload of one type that the broker reads as a Go
-// type: the owners the type takes, and decode, which reads the payload into that Go type.
+// The broker requires Go payload types where it reads owner keys or ask identities itself;
+// the remaining payloads stay JSON objects so their readers see the values the hook received.
 type publishedPayload struct {
 	owners publishedOwners
 	decode func(payload json.RawMessage) (any, error)
 }
 
-// publishedPayloads are the types whose payload the broker requires to be a Go type of its own:
-// ask.opened's model.AskEventPayload, whose opened_event_id the insert records
-// (events.Broker.QueueAppend); the types it appends with no owner - a priority's write, a late
-// document index's publication and a viewer's state on one session - whose key it reads from that
-// type (events.EventOwnerKey); and the message events, appended on the message's issue, or, for a
-// message on no issue, with no owner under the session the message addresses. Every other payload
-// is appended as the JSON object it was given, which every reader decodes as it decodes a stored
-// payload.
+// Owner kinds follow the append sites, not the project a payload's document belongs to:
+// ownerForArtifact and documentAskEvent select IssueKey or ArtifactID, never ProjectKey.
 var publishedPayloads = map[string]publishedPayload{
-	"ask.opened":               {decode: decodeEventPayload[model.AskEventPayload]},
-	"priority.updated":         {owners: noOwner, decode: decodeEventPayload[model.PriorityEventPayload]},
-	"references.published":     {owners: noOwner, decode: decodeEventPayload[model.ReferencesPublishedEventPayload]},
-	"user_agent_state.updated": {owners: noOwner, decode: decodeEventPayload[model.UserAgentStateEventPayload]},
-	"message.created":          {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.answered":         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.edited":           {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.deleted":          {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
-	"message.delivery":         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageDeliveryEventPayload]},
-	"message.accepted":         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageAcceptedEventPayload]},
-	"message.withdrawn":        {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageWithdrawnEventPayload]},
+	"architecture.sync_failed":                 {owners: projectOnlyOwner},
+	"architecture.synced":                     {owners: projectOnlyOwner},
+	"artifact.approved":                       {owners: issueOnlyOwner},
+	"artifact.changes_requested":              {owners: issueOnlyOwner},
+	"artifact.created":                        {owners: issueOnlyOwner},
+	"artifact.human_edited":                   {owners: issueOnlyOwner},
+	"artifact.removed":                        {owners: issueOnlyOwner},
+	"artifact.renamed":                        {owners: issueOnlyOwner},
+	"artifact.restored":                       {owners: issueOnlyOwner},
+	"artifact.version":                        {owners: issueOnlyOwner},
+	"ask.anchor_refreshed":                    {owners: issueOnlyOwner},
+	"ask.answered":                            {owners: issueOnlyOwner},
+	"ask.asked_of":                            {owners: issueOnlyOwner},
+	"ask.edited":                              {owners: issueOnlyOwner},
+	"ask.follower_added":                      {owners: issueOnlyOwner},
+	"ask.follower_removed":                    {owners: issueOnlyOwner},
+	"ask.handed_back":                         {owners: issueOnlyOwner},
+	"ask.opened":                              {owners: issueOnlyOwner, decode: decodeEventPayload[model.AskEventPayload]},
+	"ask.resolved":                            {owners: issueOnlyOwner},
+	"ask.rewrite_failed":                      {owners: issueOnlyOwner},
+	"ask.rewriting":                           {owners: issueOnlyOwner},
+	"block.invalid":                           {owners: issueOnlyOwner},
+	"block.repaired":                          {owners: issueOnlyOwner},
+	"child.added":                             {owners: issueOnlyOwner},
+	"child.removed":                           {owners: issueOnlyOwner},
+	"child.status":                            {owners: issueOnlyOwner},
+	"comment.anchor_refreshed":                {owners: issueOnlyOwner},
+	"comment.answered":                        {owners: issueOnlyOwner},
+	"comment.created":                         {owners: issueOnlyOwner},
+	"comment.deleted":                         {owners: issueOnlyOwner},
+	"comment.delivery":                        {owners: issueOnlyOwner},
+	"comment.edited":                          {owners: issueOnlyOwner},
+	"comment.reopened":                        {owners: issueOnlyOwner},
+	"comment.resolved":                        {owners: issueOnlyOwner},
+	"decision.kept":                           {owners: issueOnlyOwner},
+	"deploy.recorded":                         {owners: issueOnlyOwner},
+	"document.retired":                        {owners: issueOnlyOwner},
+	"handoff.recorded":                        {owners: issueOnlyOwner},
+	"issue.claimed":                           {owners: issueOnlyOwner},
+	"issue.closed":                            {owners: issueOnlyOwner},
+	"issue.created":                           {owners: issueOnlyOwner},
+	"issue.deployed":                          {owners: issueOnlyOwner},
+	"issue.pull_request_attribution_changed":  {owners: issueOnlyOwner},
+	"issue.pull_request_closed":               {owners: issueOnlyOwner},
+	"issue.released":                          {owners: issueOnlyOwner},
+	"issue.role_holders_changed":              {owners: issueOnlyOwner},
+	"issue.updated":                           {owners: issueOnlyOwner},
+	"message.accepted":                        {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageAcceptedEventPayload]},
+	"message.answered":                        {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.created":                         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.deleted":                         {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.delivery":                        {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageDeliveryEventPayload]},
+	"message.edited":                          {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageEventPayload]},
+	"message.withdrawn":                       {owners: issueOrNoOwner, decode: decodeEventPayload[model.MessageWithdrawnEventPayload]},
+	"priority.updated":                        {owners: noOwner, decode: decodeEventPayload[model.PriorityEventPayload]},
+	"project.access_changed":                  {owners: projectOnlyOwner},
+	"project.controller_changed":              {owners: projectOnlyOwner},
+	"project.created":                         {owners: projectOnlyOwner},
+	"project.updated":                         {owners: projectOnlyOwner},
+	"references.published":                    {owners: noOwner, decode: decodeEventPayload[model.ReferencesPublishedEventPayload]},
+	"result.recorded":                         {owners: issueOnlyOwner},
+	"result.retracted":                        {owners: issueOnlyOwner},
+	"role.undelivered":                        {owners: issueOrProjectOwner},
+	"settings.architecture_source.updated":    {owners: projectOnlyOwner},
+	"settings.project_default_assignee.updated": {owners: projectOnlyOwner},
+	"settings.repo_project.updated":           {owners: projectOnlyOwner},
+	"settings.spec_source.updated":            {owners: projectOnlyOwner},
+	"subscription.remove_requested":           {owners: issueOnlyOwner},
+	"subscription.removed":                    {owners: issueOnlyOwner},
+	"suggestion.accepted":                     {owners: issueOnlyOwner},
+	"suggestion.rejected":                     {owners: issueOnlyOwner},
+	"thread.follower_added":                   {owners: issueOnlyOwner},
+	"thread.follower_removed":                 {owners: issueOnlyOwner},
+	"user_agent_state.updated":                {owners: noOwner, decode: decodeEventPayload[model.UserAgentStateEventPayload]},
+	"user_state.updated":                      {owners: projectOnlyOwner},
+	"user_thread_state.updated":               {owners: projectOnlyOwner},
 }
 
 // decodeEventPayload reads payload into T, refusing a member T does not declare, so the Go type
@@ -261,7 +324,12 @@ func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("type must be an event type Dispatch writes (DISPATCH_EVENT_TYPES): %q is not one", input.Type))
 		return
 	}
-	rule := publishedPayloads[input.Type]
+	rule, ruled := publishedPayloads[input.Type]
+	if !ruled || rule.owners == unruledOwner {
+		writeError(w, r, apicode.EventTypeInput,
+			fmt.Sprintf("%s has no owner rule in the test hook (publishedPayloads)", input.Type))
+		return
+	}
 	switch {
 	case input.Issue != nil && input.Project != nil:
 		writeError(w, r, apicode.EventOwnerInput, "an event has one owner: name its issue or its project, not both")
@@ -274,7 +342,15 @@ func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.EventOwnerInput,
 			fmt.Sprintf("%s takes an issue or no owner: name an issue or neither, not a project", input.Type))
 		return
-	case rule.owners == issueOrProjectOwner && input.Issue == nil && input.Project == nil:
+	case rule.owners == issueOnlyOwner && input.Project != nil:
+		writeError(w, r, apicode.EventOwnerInput,
+			fmt.Sprintf("%s takes an issue, not a project", input.Type))
+		return
+	case rule.owners == projectOnlyOwner && input.Issue != nil:
+		writeError(w, r, apicode.EventOwnerInput,
+			fmt.Sprintf("%s takes a project, not an issue", input.Type))
+		return
+	case rule.owners != noOwner && rule.owners != issueOrNoOwner && input.Issue == nil && input.Project == nil:
 		writeError(w, r, apicode.EventOwnerInput,
 			fmt.Sprintf("%s is appended on its owner: name its issue or its project", input.Type))
 		return

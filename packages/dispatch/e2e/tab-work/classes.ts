@@ -723,7 +723,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   ),
   "deploy.recorded": hook(
     "deploy.recorded",
-    "project",
+    "subject",
     ofA("deploy.recorded"),
     internal("delivery/deploy_fan_out.go#fanOutBatch")
   ),
@@ -1028,7 +1028,7 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   ),
   "user_thread_state.updated": hook(
     "user_thread_state.updated",
-    "subject",
+    "project",
     ofA("user_thread_state.updated"),
     "its write (api/inbox_read.go#markInboxReadThreads) marks only threads the reader holds unread, and the shape seeds no thread that waits unread on the reader, so the write could make no event"
   ),

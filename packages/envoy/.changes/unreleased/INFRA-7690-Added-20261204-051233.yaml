@@ -4,7 +4,7 @@ body: |-
   `POST /api/v2/_test/events/publish` take `{type, issue?, project?, payload, actor?}` and append
   one event of any type of `DISPATCH_EVENT_TYPES` through the server's own event write, so the event
   log and the live feed carry it as any event of that type, and answer `{id, seq, type}`.
-  The event takes exactly one of `issue` and `project`, or neither for
+  The event takes only the `issue` or `project` owner its type's writers use, or neither for
   `priority.updated`, `references.published` and `user_agent_state.updated`; a `message.*` event
   takes an issue or neither, never a project, and with neither its payload addresses a
   session. Its payload is one that its type's contract reads

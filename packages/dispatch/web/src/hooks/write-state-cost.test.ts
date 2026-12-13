@@ -13,19 +13,13 @@ import { createElement, type ReactNode } from "react";
 import { signedInClient } from "../__tests__/reloaded-write";
 import { ApiError, api } from "../api/client";
 import { heldSends, useHeldSendsTo, useHeldSendsUnder } from "../features/conversation/held-sends";
+import { useComposerSend } from "../features/conversation/useComposerSend";
+import { useAsksTakenOut } from "../features/inbox/outstanding-answers";
 import { useBoardMoves } from "../features/project/board-moves";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { plainWrite, type Write, type Writes, writesOf } from "../features/writes/write-store";
 import { useSending } from "./useSending";
 
-// What holding writes and reading pending writes cost the mutation cache, and what one change of
-// the app's write store (`features/writes/write-store.ts`) costs the store's readers. The holders
-// are the app's own write hooks, each written as a surface writes it: options built inline, so each
-// render hands the hook a new options object, new functions and a new `mutationKey` array of the
-// same hash. The readers are the app's own: its reader of pending writes (`useSending`), the
-// reader of held comment edits each thread card has (`useHeldSendsUnder`), and each session's
-// reader of its held sends (`useHeldSendsTo`).
-//
 // The file imports only modules that a build whose readers search the whole cache
 // (`MutationCache.findAll`) has too, so it measures such a build unchanged: the index those
 // readers read through instead (`api/pending-writes.ts`) is loaded where the build has one
@@ -34,9 +28,9 @@ import { useSending } from "./useSending";
 // only the writes it picks is counted through its picks too, and through each write its lookup
 // for a pick reads (`countStoreReads`).
 
-/** The `useKeyedWrite` holders and the `useBoardMoves` holders the first row draws again. */
 const KEYED_HOLDERS = 500;
-const BOARD_HOLDERS = 500;
+const BOARD_HOLDERS = 250;
+const COMPOSER_HOLDERS = 250;
 
 /** The holder whose write the second row settles: the first one pressed, whose request goes out
  *  while every later press waits its turn behind it (`KeyedWriteHolder`). */
@@ -85,13 +79,21 @@ function BoardMovesHolder({ index, rig }: { index: number; rig: HolderRig }): nu
   return null;
 }
 
+function ComposerSendHolder({ index, rig }: { index: number; rig: HolderRig }): null {
+  useComposerSend(holderKey(index), {
+    landed: () => undefined,
+    refused: () => undefined,
+  });
+  rig.drawn(index);
+  return null;
+}
+
 function KeyedWriteHolders({ count, rig }: { count: number; rig: HolderRig }): ReactNode {
   return Array.from({ length: count }, (_, index) =>
     createElement(KeyedWriteHolder, { index, key: index, rig })
   );
 }
 
-/** The first row's holders: the `useKeyedWrite` holders, then the `useBoardMoves` holders. */
 function MixedHolders({ rig }: { rig: HolderRig }): ReactNode {
   return [
     ...Array.from({ length: KEYED_HOLDERS }, (_, index) =>
@@ -101,11 +103,13 @@ function MixedHolders({ rig }: { rig: HolderRig }): ReactNode {
       const index = KEYED_HOLDERS + at;
       return createElement(BoardMovesHolder, { index, key: `board-${index}`, rig });
     }),
+    ...Array.from({ length: COMPOSER_HOLDERS }, (_, at) => {
+      const index = KEYED_HOLDERS + BOARD_HOLDERS + at;
+      return createElement(ComposerSendHolder, { index, key: `composer-${index}`, rig });
+    }),
   ];
 }
 
-/** A reader of holder `index`'s pending writes, its key written inline as a surface writes it;
- *  it puts what it reads in `readings`. */
 function PendingReader({ index, readings }: { index: number; readings: boolean[] }): null {
   readings[index] = useSending(holderKey(index)).sending;
   return null;
@@ -115,6 +119,26 @@ function PendingReaders({ count, readings }: { count: number; readings: boolean[
   return Array.from({ length: count }, (_, index) =>
     createElement(PendingReader, { index, key: index, readings })
   );
+}
+
+interface IncomingReading {
+  readonly preparing: boolean;
+  readonly sending: boolean;
+  readonly takenOut: boolean;
+}
+
+function IncomingReaders({ readings }: { readings: IncomingReading[] }): null {
+  const composer = useComposerSend(["write-state-cost", "incoming-composer"], {
+    landed: () => undefined,
+    refused: () => undefined,
+  });
+  const takenOut = useAsksTakenOut();
+  readings[0] = {
+    preparing: composer.preparingFocus !== undefined,
+    sending: composer.sending,
+    takenOut: takenOut("unrelated-ask", 0),
+  };
+  return null;
 }
 
 function withClient(client: QueryClient) {
@@ -305,14 +329,70 @@ async function costOfSettle(holders: number, pendingWrites: PendingWrites): Prom
 
 const total = ({ findAll, index }: Reads): number => findAll + index;
 
-/** `reads` as the rows print them: each part, then their sum. */
 function describeReads(reads: Reads): string {
   return `${reads.findAll} by findAll + ${reads.index} through the index = ${total(reads)}`;
 }
 
+/** Builds the cached mutations without React holders, so the incoming consumers are the phase's
+ *  only mutation readers and any read it counts is a scan of mutations they do not read. */
+async function expectIncomingReadersSkipUnrelated(pendingWrites: PendingWrites): Promise<void> {
+  const client = signedInClient();
+  const cache = client.getMutationCache();
+  const first = Promise.withResolvers<Renamed>();
+  const unanswered = Promise.withResolvers<never>().promise;
+  const requests = Array.from({ length: 1000 }, (_, index) =>
+    cache
+      .build(client, {
+        mutationFn: () => (index === SETTLED ? first.promise : unanswered),
+        mutationKey: holderKey(index),
+        networkMode: "always",
+      })
+      .execute(undefined)
+  );
+  const readings: IncomingReading[] = [];
+  const readers = render(createElement(IncomingReaders, { readings }), {
+    wrapper: withClient(client),
+  });
+  try {
+    expect(cache.getAll().map((mutation) => mutation.state.status)).toEqual(
+      Array.from({ length: 1000 }, () => "pending")
+    );
+    expect(readings).toEqual([{ preparing: false, sending: false, takenOut: false }]);
+    const counted = countReads(client, pendingWrites);
+    try {
+      await act(async () => {
+        first.resolve({ name: "renamed" });
+        await requests[SETTLED];
+      });
+    } finally {
+      counted.stop();
+    }
+    console.log(
+      "incoming empty-key phase: 0 pressed React write holders, 1 unpressed useComposerSend " +
+        "holder, 1 useAsksTakenOut consumer, 3 mutation-cache readers " +
+        "(composer useSending, composer preparation focus, asks taken out), " +
+        `${cache.getAll().length} cached mutations`
+    );
+    for (const { event, reads } of counted.told) {
+      console.log(`incoming empty-key phase: ${describeEvent(event)}: ${describeReads(reads)}`);
+    }
+    expect(cache.getAll().map((mutation) => mutation.state.status)).toEqual(
+      Array.from({ length: 1000 }, (_, index) => (index === SETTLED ? "success" : "pending"))
+    );
+    expect(readings).toEqual([{ preparing: false, sending: false, takenOut: false }]);
+    expect(counted.told.map(({ event }) => describeEvent(event))).toEqual([
+      `updated (success) of ${hashKey(holderKey(SETTLED))}`,
+    ]);
+    for (const { reads } of counted.told) expect(total(reads)).toBe(0);
+  } finally {
+    readers.unmount();
+    client.clear();
+  }
+}
+
 test("re-rendering 1,000 write holders whose options mean the same notifies the mutation cache 0 times", () => {
   const client = signedInClient();
-  const draws = Array.from({ length: KEYED_HOLDERS + BOARD_HOLDERS }, () => 0);
+  const draws = Array.from({ length: KEYED_HOLDERS + BOARD_HOLDERS + COMPOSER_HOLDERS }, () => 0);
   const rig: HolderRig = {
     drawn: (index) => {
       draws[index] = (draws[index] ?? 0) + 1;
@@ -335,10 +415,14 @@ test("re-rendering 1,000 write holders whose options mean the same notifies the 
   for (const { type } of events) byType.set(type, (byType.get(type) ?? 0) + 1);
   const types = [...byType].map(([type, count]) => `, ${count} ${type}`).join("");
   console.log(
-    `${KEYED_HOLDERS} useKeyedWrite and ${BOARD_HOLDERS} useBoardMoves holders drawn again: ` +
+    `${KEYED_HOLDERS} useKeyedWrite, ${BOARD_HOLDERS} useBoardMoves and ` +
+      `${COMPOSER_HOLDERS} useComposerSend holders drawn again: ` +
       `${events.length} mutation-cache events${types}`
   );
-  expect(draws).toEqual(Array.from({ length: KEYED_HOLDERS + BOARD_HOLDERS }, () => 2));
+  expect(draws).toHaveLength(1000);
+  expect(draws).toEqual(
+    Array.from({ length: KEYED_HOLDERS + BOARD_HOLDERS + COMPOSER_HOLDERS }, () => 2)
+  );
   expect(events).toHaveLength(0);
 });
 
@@ -375,6 +459,7 @@ test("one mutation-cache event with N write holders, N readers of pending writes
   for (const { told } of [small, large]) {
     expect(told.map(({ event }) => describeEvent(event))).toEqual(answered);
   }
+  await expectIncomingReadersSkipUnrelated(pendingWrites);
 });
 
 /** What the readers of a write store read while it told them of one change. */

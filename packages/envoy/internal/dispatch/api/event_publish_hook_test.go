@@ -49,17 +49,106 @@ var hookOwnerlessTypes = map[string]bool{
 	"user_agent_state.updated": true,
 }
 
+// hookMessageTypes are the message events, which messageEvent appends on the message's issue, or
+// with no owner for a message on no issue.
+var hookMessageTypes = map[string]bool{
+	"message.accepted":  true,
+	"message.answered":  true,
+	"message.created":   true,
+	"message.deleted":   true,
+	"message.delivery":  true,
+	"message.edited":    true,
+	"message.withdrawn": true,
+}
+
+// hookProjectOwnedTypes are the types whose writers append them on a project: the architecture
+// importer, the project and settings routes, and a viewer's issue and thread state. The removed
+// repository-project writer used a project too.
+var hookProjectOwnedTypes = map[string]bool{
+	"architecture.sync_failed":                  true,
+	"architecture.synced":                       true,
+	"project.access_changed":                    true,
+	"project.controller_changed":                true,
+	"project.created":                           true,
+	"project.updated":                           true,
+	"settings.architecture_source.updated":      true,
+	"settings.project_default_assignee.updated": true,
+	"settings.repo_project.updated":             true,
+	"settings.spec_source.updated":              true,
+	"user_state.updated":                        true,
+	"user_thread_state.updated":                 true,
+}
+
+// hookIssueOwnedTypes are the types whose writers append them on an issue, or on a document that
+// an issue owns (ownerForArtifact, documentAskEvent). role.undelivered copies its source event's
+// owner, so its row here publishes on the issue and its own row publishes on both.
+var hookIssueOwnedTypes = map[string]bool{
+	"artifact.approved":                      true,
+	"artifact.changes_requested":             true,
+	"artifact.created":                       true,
+	"artifact.human_edited":                  true,
+	"artifact.removed":                       true,
+	"artifact.renamed":                       true,
+	"artifact.restored":                      true,
+	"artifact.version":                       true,
+	"ask.anchor_refreshed":                   true,
+	"ask.answered":                           true,
+	"ask.asked_of":                           true,
+	"ask.edited":                             true,
+	"ask.follower_added":                     true,
+	"ask.follower_removed":                   true,
+	"ask.handed_back":                        true,
+	"ask.opened":                             true,
+	"ask.resolved":                           true,
+	"ask.rewrite_failed":                     true,
+	"ask.rewriting":                          true,
+	"block.invalid":                          true,
+	"block.repaired":                         true,
+	"child.added":                            true,
+	"child.removed":                          true,
+	"child.status":                           true,
+	"comment.anchor_refreshed":               true,
+	"comment.answered":                       true,
+	"comment.created":                        true,
+	"comment.deleted":                        true,
+	"comment.delivery":                       true,
+	"comment.edited":                         true,
+	"comment.reopened":                       true,
+	"comment.resolved":                       true,
+	"decision.kept":                          true,
+	"deploy.recorded":                        true,
+	"document.retired":                       true,
+	"handoff.recorded":                       true,
+	"issue.claimed":                          true,
+	"issue.closed":                           true,
+	"issue.created":                          true,
+	"issue.deployed":                         true,
+	"issue.pull_request_attribution_changed": true,
+	"issue.pull_request_closed":              true,
+	"issue.released":                         true,
+	"issue.role_holders_changed":             true,
+	"issue.updated":                          true,
+	"result.recorded":                        true,
+	"result.retracted":                       true,
+	"role.undelivered":                       true,
+	"subscription.remove_requested":          true,
+	"subscription.removed":                   true,
+	"suggestion.accepted":                    true,
+	"suggestion.rejected":                    true,
+	"thread.follower_added":                  true,
+	"thread.follower_removed":                true,
+}
+
 // hookOwnerOf is the owner the first row publishes eventType with payload on: none for a type the
 // broker appends with no owner, the issue a message event's payload names (none where it names
-// none), as messageEvent appends it, the project for a type whose writers append it on a project
-// (the architecture importer, the project and settings routes, a viewer's state and Inbox reads),
-// and the issue for every other.
+// none), as messageEvent appends it, and the project or the issue its writers append it on. A
+// type none of these lists names fails the test.
 func hookOwnerOf(t *testing.T, eventType string, payload json.RawMessage, issue, project string) map[string]string {
 	t.Helper()
 	switch {
 	case hookOwnerlessTypes[eventType]:
 		return nil
-	case strings.HasPrefix(eventType, "message."):
+	case hookMessageTypes[eventType]:
 		var message struct {
 			IssueKey *string `json:"issue_key"`
 		}
@@ -70,12 +159,13 @@ func hookOwnerOf(t *testing.T, eventType string, payload json.RawMessage, issue,
 			return nil
 		}
 		return map[string]string{"issue": *message.IssueKey}
-	case strings.HasPrefix(eventType, "architecture."), strings.HasPrefix(eventType, "project."),
-		strings.HasPrefix(eventType, "settings."), eventType == "user_state.updated",
-		eventType == "user_thread_state.updated":
+	case hookProjectOwnedTypes[eventType]:
 		return map[string]string{"project": project}
+	case hookIssueOwnedTypes[eventType]:
+		return map[string]string{"issue": issue}
 	}
-	return map[string]string{"issue": issue}
+	t.Fatalf("hookOwnerOf names no owner for %s: add it to the list of the writers' owner kind", eventType)
+	return nil
 }
 
 // eventPayloadFixture is one entry of packages/contracts/fixtures/event-payloads.json: a payload of
@@ -452,6 +542,14 @@ func treeKey(t *testing.T, key string) [2]string {
 func TestTheEventPublishHook(t *testing.T) {
 	t.Parallel()
 
+	t.Run("every contract type has an owner rule", func(t *testing.T) {
+		for _, eventType := range contracts.DispatchEventTypes {
+			if rule, ruled := publishedPayloads[eventType]; !ruled || rule.owners == unruledOwner {
+				t.Errorf("%s has no owner rule in publishedPayloads", eventType)
+			}
+		}
+	})
+
 	t.Run("publishes every contract type at both route versions, and the feed and the log carry each", func(t *testing.T) {
 		rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
 		// ACME and ACME-1 are the project and the issue the fixture's payloads name.
@@ -597,6 +695,41 @@ func TestTheEventPublishHook(t *testing.T) {
 		}
 	})
 
+	t.Run("role.undelivered publishes on either writer owner with its next sequence", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+		issue := createPlainIssue(t, handler, "ACME")
+		payload := eventPayloadFixtures(t)["role.undelivered"]
+		ctx := context.Background()
+		for _, owner := range []map[string]string{{"issue": issue}, {"project": "ACME"}} {
+			for _, path := range publishHookPaths {
+				var previous int
+				if err := database.Pool.QueryRow(ctx, `
+					select last_seq from issues where key = $1
+					union all select last_seq from projects where key = $2
+				`, owner["issue"], owner["project"]).Scan(&previous); err != nil {
+					t.Fatalf("read the sequence of owner %v: %v", owner, err)
+				}
+				answer := requirePublished(t, path, publishHook(t, handler, path, publishBody("role.undelivered", owner, payload)))
+				var issueKey, artifactID, projectKey, eventType string
+				var seq int
+				if err := database.Pool.QueryRow(ctx, `
+					select coalesce(issue_key, ''), coalesce(artifact_id::text, ''), coalesce(project_key, ''), seq, type
+					from events where id = $1
+				`, answer.ID).Scan(&issueKey, &artifactID, &projectKey, &seq, &eventType); err != nil {
+					t.Fatalf("read the published role.undelivered event %d: %v", answer.ID, err)
+				}
+				if issueKey != owner["issue"] || projectKey != owner["project"] || artifactID != "" {
+					t.Errorf("POST %s stored role.undelivered event %d on issue=%q artifact=%q project=%q, want owner %v",
+						path, answer.ID, issueKey, artifactID, projectKey, owner)
+				}
+				if answer.Type != "role.undelivered" || eventType != "role.undelivered" || answer.Seq != previous+1 || seq != previous+1 {
+					t.Errorf("POST %s answered %+v and stored type=%s seq=%d, want role.undelivered at owner %v sequence %d",
+						path, answer, eventType, seq, owner, previous+1)
+				}
+			}
+		}
+	})
+
 	t.Run("a type outside the list is refused at both versions", func(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 		issue := createPlainIssue(t, handler, "ACME")
@@ -692,6 +825,8 @@ func TestTheEventPublishHook(t *testing.T) {
 				publishBody("comment.created", nil, comment),
 				publishBody("artifact.removed", nil, fixtures["artifact.removed"]),
 				publishBody("artifact.restored", nil, fixtures["artifact.restored"]),
+				publishBody("project.created", map[string]string{"issue": issue}, fixtures["project.created"]),
+				publishBody("artifact.removed", map[string]string{"project": "ACME"}, fixtures["artifact.removed"]),
 			} {
 				requireHookRefusal(t, handler, path, body, http.StatusBadRequest, "EVENT_OWNER_INPUT", "")
 			}

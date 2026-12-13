@@ -10,8 +10,8 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Description: "Test hook: {type, issue?, project?, payload, actor?} appends one event of type, any type of " +
 		"DISPATCH_EVENT_TYPES, through the server's own event write, so the event log and the live feed carry it as " +
-		"any event of that type, and answers {id, seq, type}. It takes exactly one of issue and project, the owner " +
-		"of the event, or neither for priority.updated, references.published and user_agent_state.updated; a " +
+		"any event of that type, and answers {id, seq, type}. It takes exactly one owner, an issue or a project of " +
+		"a kind the type's writers append it on, or neither for priority.updated, references.published and user_agent_state.updated; a " +
 		"message.* event takes an issue or neither, never a project, and with neither its payload " +
 		"addresses a session. It takes a payload that its type's contract reads (packages/contracts/schemas/" +
 		"dispatch-event-payloads.schema.json); 400 EVENT_TYPE_INPUT, EVENT_OWNER_INPUT or EVENT_PAYLOAD_INPUT " +
