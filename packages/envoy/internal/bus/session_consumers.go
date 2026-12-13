@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -60,12 +61,12 @@ const (
 )
 
 // inactiveThresholdMargin is what InactiveThresholdFor adds to the sweep's worst bound, so the
-// threshold stands above that bound rather than level with it: 15 minutes, three passes of the
+// threshold stands above that bound rather than level with it: 15 minutes, three intervals of the
 // sweep's default period (cmd/listener defaultSessionConsumerSweepInterval, 5 minutes). The
-// bound counts one sweep pass, and a session needs more than one when a pass fails its call,
-// when a pass spends its cap of 256 deletes on older consumers, or when the listener is
-// restarted between passes; those three passes are what the consumer must survive for its floor
-// to be recorded.
+// bound counts one interval, and a session needs more than one when a pass fails its call, when
+// a pass spends its cap of 256 deletes on older consumers, when a delete fails and is tried again
+// by name at the next interval, or when the listener is restarted between intervals; those three
+// intervals are what the consumer must survive for its floor to be recorded.
 const inactiveThresholdMargin = 15 * time.Minute
 
 // InactiveThresholdFor is the inactive threshold a listener running these windows gives every
@@ -75,12 +76,15 @@ const inactiveThresholdMargin = 15 * time.Minute
 //
 // The inequality it keeps is threshold > recordLife + reapInterval + sweepInterval, and each
 // term is a window the sweep waits out. A listener that dies with its sessions stops their pulls
-// at once, so the server's clock starts there, while another listener's sweep deletes a
-// consumer only once the session's record has left the envoy_sessions bucket: recordLife after
-// that session's last registration, which is how long the record can stand (the caller passes
-// the larger of session.GoneHorizon and the bucket's MaxAge, since either can be the one that
-// drops it last); then up to one reapInterval, the session reaper's period, before the pass that
-// drops it runs; then up to one sweepInterval before the sweep that deletes the consumer runs.
+// at once, so the server's clock starts there, while another listener deletes a consumer only
+// once the session's record has left the envoy_sessions bucket: recordLife after that session's
+// last registration, which is how long the record can stand (the caller passes the larger of
+// session.GoneHorizon and the bucket's MaxAge, since either can be the one that drops it last);
+// then up to one reapInterval, the session reaper's period, before the pass that drops it runs;
+// then up to one sweepInterval, since each way the record leaves is acted on within one interval
+// of the sweep: the reaper's delete takes the consumer with the record, or keeps the name of a
+// consumer whose delete failed for the next interval's delete by that name, and a record the
+// bucket's MaxAge drops arms the next pass of the sweep, which lists and deletes the consumer.
 // The margin above them is inactiveThresholdMargin.
 //
 // Why the inequality matters is what the two deletes differ in: the sweep records the consumer's
@@ -877,8 +881,9 @@ func (state sessionStreamState) firstStart() uint64 {
 // a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
 // reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
 // with it. A delete whose resume record could not be published returns 0 with its error and deletes
-// nothing: the sweep reaches that session again next pass, so no consumer is deleted with its
-// position unrecorded. A delete whose record landed and whose own call then failed returns that
+// nothing: the listener tries the delete again by the consumer's name at its next sweep interval
+// (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
+// unrecorded. A delete whose record landed and whose own call then failed returns that
 // recorded floor with its error.
 //
 // Dropping the consumer's pending start (RestartAtFloor) goes before the delete, and that order
@@ -887,6 +892,36 @@ func (state sessionStreamState) firstStart() uint64 {
 // find missing at that pending start, whatever the caller asked for, and nothing would delete
 // that consumer again, the session's entry being gone already.
 func (s *SessionConsumers) Delete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
+	return s.deleteSession(ctx, sessionID, listed)
+}
+
+// consumerReplyWitness records replies to one operation without changing its context's
+// deadline, cancellation or other values.
+type consumerReplyWitness struct {
+	context.Context
+	replied atomic.Bool
+}
+
+type consumerReplyWitnessKey struct{}
+
+func (w *consumerReplyWitness) Value(key any) any {
+	if _, ok := key.(consumerReplyWitnessKey); ok {
+		return w
+	}
+	return w.Context.Value(key)
+}
+
+// DeleteAnswered is Delete with a report of whether the server answered a consumer API
+// request made by this operation. A not-found reply counts; a grant refusal or cleanup that
+// needs no consumer request does not. answered is independent of the returned error.
+func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered bool, err error) {
+	w := &consumerReplyWitness{Context: ctx}
+	floor, err = s.deleteSession(w, sessionID, listed)
+	return floor, w.replied.Load(), err
+}
+
+// deleteSession is the shared cleanup for Delete and DeleteAnswered.
+func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
 	if s.fresh != nil {
 		return s.freshDelete(ctx, sessionID, listed)
 	}
@@ -1102,9 +1137,34 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 	return err
 }
 
+// ConsumerCallAnswered reports whether the server has answered a consumer API request on this
+// handle's client (consumerRequest). An API error, such as consumer not found, counts: the reply
+// proves the connection's user could publish that request. The record belongs to the client and
+// stays true once set. A grant refusal (ErrConsumerNotGranted) or a request the marker gate keeps
+// unsent (ErrMarkerUnread) records nothing.
+//
+// A Delete answered without a consumer API request proves nothing: an id the fixed naming rule
+// refuses (SessionConsumerName), a key the fresh naming rule refuses (consumernames.CheckKey), or
+// a fresh selection record with no current consumer leaves the record unchanged.
+func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
+
+// consumerListPage is one page of the consumer list ($JS.API.CONSUMER.LIST): the fields of
+// nats-server v2.15.1's JSApiConsumerListResponse (server/jetstream_api.go:905-911) a reader of
+// the pages takes. Consumers holds the records the server answered; Missing the names of consumers
+// it holds and could not answer; and Offline, name to reason, the consumers it reports offline,
+// whose names are in Missing too. A clustered server reports each position of its page in those
+// fields. For a consumer all of whose peers are offline it puts a stand-in record in Consumers,
+// with the consumer's config, created time and cluster but an empty name, beside the consumer's
+// name in Missing (server/jetstream_cluster.go:12091-12100), and a consumer whose own answer and an
+// offline answer both reach it is in Consumers and in Offline and Missing (12125-12135). A single
+// server reports an offline consumer in Offline and Missing and an answered one in Consumers, and
+// reports a consumer that closed between its listing and its info in no field
+// (server/jetstream_api.go:5523-5538, server/consumer.go:3546-3548).
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing"`
+	Offline   map[string]string         `json:"offline"`
 	Error     *jetstream.APIError       `json:"error"`
 }
 
@@ -1122,9 +1182,15 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
-// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.10.29 answers 256 consumers a page),
-// so a listener that starts relaying every session at once reads them in a few requests rather
-// than one info each (KeepListed). A list the NATS user may not make is ErrConsumerNotGranted.
+// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.15.1 answers up to 256 consumers a
+// page, JSApiListLimit, which a single server counts in answered records alone, beside the offline
+// names it passed before the 256th), so a listener that starts relaying every session at once
+// reads them in a few requests rather than one info each (KeepListed). A consumer a page reports
+// missing or offline (eachListedConsumer) is not listed: a relay restarts such a session's consumer
+// with its own read (RestartAtFloor), and the listener's sweep reaches it only at a pass whose list
+// the server answers it in, which never comes for a consumer a server reports offline for a config
+// it does not support (server/jetstream.go:1354-1367). A list the NATS user may not make is
+// ErrConsumerNotGranted.
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
 	if s.fresh != nil {
 		return s.freshList(ctx)
@@ -1142,19 +1208,51 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 }
 
 // eachListedConsumer hands each consumer of the stream to each, in the order the paged consumer
-// list ($JS.API.CONSUMER.LIST) answers them, until a page is empty or the list's total is reached.
-// A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
+// list ($JS.API.CONSUMER.LIST) answers them: each answered record whose name is not empty and that
+// no name in the page's Missing or Offline names, once a page. So each is handed neither a
+// consumer the server could not read nor the stand-in of one whose peers are all offline, whose
+// name is empty (consumerListPage).
+//
+// A page's positions are the distinct names, empty ones aside, across its Consumers, Missing and
+// Offline together, and the next page is asked at the offset past them. A page whose positions are
+// all missing therefore moves the read on to the consumers after it rather than ending it, and a
+// stand-in counts one position, its name in Missing, not a second for its record. The read ends
+// once the offset reaches the list's total, which is how it ends at the page past a list's end (a
+// clustered server's empty page reports a total of 0, server/jetstream_cluster.go:12049-12053, and
+// a single server clamps the offset to the total it reports, server/jetstream_api.go:5517-5520), or
+// at a page that names no consumer at all, which a single server answers when every consumer of the
+// page closed between its listing and their info, while its total still counts them. A list the
+// NATS user may not make is ErrConsumerNotGranted (consumerRequest).
 func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
+	positions := map[string]struct{}{}
 	for offset := 0; ; {
 		page, err := s.listConsumerPage(ctx, offset)
 		if err != nil {
 			return err
 		}
+		clear(positions)
+		for _, name := range page.Missing {
+			if name != "" {
+				positions[name] = struct{}{}
+			}
+		}
+		for name := range page.Offline {
+			if name != "" {
+				positions[name] = struct{}{}
+			}
+		}
 		for _, info := range page.Consumers {
+			if info == nil || info.Name == "" {
+				continue
+			}
+			if _, counted := positions[info.Name]; counted {
+				continue
+			}
+			positions[info.Name] = struct{}{}
 			each(info)
 		}
-		offset += len(page.Consumers)
-		if len(page.Consumers) == 0 || offset >= page.Total {
+		offset += len(positions)
+		if len(positions) == 0 || offset >= page.Total {
 			return nil
 		}
 	}
@@ -1795,10 +1893,11 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) error {
 }
 
 // consumerRequest sends request, JSON or nothing when nil, to a consumer API subject and decodes the
-// answer into response. It is every consumer API request of this package: the session consumers'
-// and the adoption check's (ConsumerAdoptable). A request the server refuses under the connection's
-// grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a request the gate
-// does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
+// answer into response. The session consumers' create, update, info, delete and paged list requests,
+// the grant probe and the adoption check all go through it. A request the server refuses under the
+// connection's grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a
+// request the gate does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
+// A reply records the answered call before decoding it (SessionConsumers.ConsumerCallAnswered).
 func (c *Client) consumerRequest(ctx context.Context, subject string, request, response any) error {
 	var data []byte
 	if request != nil {
@@ -1813,6 +1912,10 @@ func (c *Client) consumerRequest(ctx context.Context, subject string, request, r
 	}
 	if err != nil {
 		return err
+	}
+	c.consumerAnswered.Store(true)
+	if w, ok := ctx.Value(consumerReplyWitnessKey{}).(*consumerReplyWitness); ok {
+		w.replied.Store(true)
 	}
 	if err := json.Unmarshal(reply.Data, response); err != nil {
 		return fmt.Errorf("bus: read the answer of %s: %w", subject, err)
