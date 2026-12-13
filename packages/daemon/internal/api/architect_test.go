@@ -457,7 +457,7 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(_ context.Context, key, _ string) error {
+func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
 	r.taken = append(r.taken, "PostMessage "+key)
 	return nil
 }
@@ -650,6 +650,10 @@ func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _, _ s
 func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder) error {
 	r.taken = append(r.taken, "PutRoleHolders "+key)
 	return nil
+}
+
+func (r *statusRecorder) ForwardMerges(context.Context, string, string, string, string) (dispatch.ForwardMergeAnswer, error) {
+	panic("the architect API does not read forward merges")
 }
 
 var _ dispatch.Client = (*statusRecorder)(nil)

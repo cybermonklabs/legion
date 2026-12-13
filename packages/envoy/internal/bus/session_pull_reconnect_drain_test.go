@@ -18,7 +18,7 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 	owner, consumers := sessionConsumersOnStream(t)
 	const session = "ses_reconnect_during_drain"
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(forgedWait(t), session, []string{agent}, 0); err != nil {
+	if _, err := consumers.Ensure(rowWait(t), session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
@@ -52,7 +52,7 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 		returned int
 		err      error
 	}
-	live, cancelLive := context.WithCancel(forgedWait(t))
+	live, cancelLive := context.WithCancel(rowWait(t))
 	released := make(chan answer, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() {

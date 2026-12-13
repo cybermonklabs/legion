@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/omplaunch",
@@ -37,6 +38,7 @@ go_test(
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
     embed = [":capabilities"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities/capabilitiestest",
@@ -44,5 +46,6 @@ go_test(
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
     ],
 )

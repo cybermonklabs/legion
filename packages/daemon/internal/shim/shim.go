@@ -100,14 +100,19 @@ func init() {
 	programbound.Register(&warmUpDrainFloor)
 }
 
-// Clock is the time the shim waits on: the backoff between dials and the grace before a kill.
+// Clock is the time the shim waits on: dial backoff, kill grace and command budgets.
 type Clock interface {
 	After(d time.Duration) <-chan time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 type realClock struct{}
 
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, d)
+}
 
 // Config is one shim's resolved flags. Every refusal belongs to the readers in config.go and has
 // happened before Run: Run dials, and spawns once acked.

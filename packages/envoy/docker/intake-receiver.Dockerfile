@@ -8,6 +8,7 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
+COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/consumernames/*.go ./consumernames/
 COPY packages/envoy/internal/buildversion/*.go ./internal/buildversion/
 COPY packages/envoy/internal/clock/*.go ./internal/clock/

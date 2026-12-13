@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The ask gate now reports an ask block whose opening line ends in spaces or tabs
+  (`:::ask{#window}` then two spaces), which Dispatch now opens as an ask, as the browser editor
+  does. `dispatch artifact` still refuses such a line with the spaces it holds named, since
+  Dispatch stores the line without them.
+time: 2026-12-11T04:00:00Z
+custom:
+    Issue: typed-block-parity

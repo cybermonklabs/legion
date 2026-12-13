@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Use one canonical task-agent catalog and each role's pinned skill row, with no legacy catalog
+  or project selector. Controller filtering, the re-read of open records and tool deadlines apply
+  to every controller. The daemon-launched controller marks its startup turn as pending before
+  it claims its role, so an early Dispatch request cannot start a turn before its startup prompt.
+  The legion tool's description of ready_for_update says that the reviewer pushes only the
+  commits its role text lets it push, since a reviewer may push a fix that changes no behaviour.
+time: 2026-12-05T19:46:54Z
+custom:
+  Issue: pr7332
