@@ -12,6 +12,7 @@ import type {
   SessionContext,
 } from "./context";
 import {
+  acceptSuggestionCommand,
   commentCommand,
   deleteCommentCommand,
   deleteMessageCommand,
@@ -20,6 +21,8 @@ import {
   followCommand,
   followersCommand,
   messageCommand,
+  rejectSuggestionCommand,
+  reopenCommentCommand,
   resolveCommentCommand,
   sendToAgentCommand,
   suggestCommand,
@@ -30,6 +33,7 @@ import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
   artifactDryRun,
+  artifactRenameCommand,
   docEditCommand,
   docReadCommand,
   planApproveCommand,
@@ -201,7 +205,10 @@ export const dispatchCommands: Record<HandWrittenToolName, DispatchCommand> = {
   dispatch_open_asks: readingOnSession(openAsksCommand),
   dispatch_comment: acting(commentCommand),
   dispatch_suggest: acting(suggestCommand),
+  dispatch_accept_suggestion: acting(acceptSuggestionCommand),
+  dispatch_reject_suggestion: acting(rejectSuggestionCommand),
   dispatch_resolve_comment: acting(resolveCommentCommand),
+  dispatch_reopen_comment: acting(reopenCommentCommand),
   dispatch_edit_comment: acting(editCommentCommand),
   dispatch_delete_comment: acting(deleteCommentCommand),
   dispatch_edit_message: acting(editMessageCommand),
@@ -227,6 +234,7 @@ export const dispatchCommands: Record<HandWrittenToolName, DispatchCommand> = {
     documentFields: ["content"],
     documentPathField: "path",
   },
+  dispatch_artifact_rename: acting(artifactRenameCommand),
   dispatch_handoff_write: acting(handoffWriteCommand),
   dispatch_handoff_read: acting(handoffReadCommand),
   dispatch_steps: acting(stepsCommand),
@@ -255,6 +263,6 @@ export const dispatchCommands: Record<HandWrittenToolName, DispatchCommand> = {
 export function dispatchCommandOf(name: string): DispatchCommand | undefined {
   const spec = dispatchToolSpecs.find((candidate) => candidate.name === name);
   if (spec === undefined) return undefined;
-  if ("routes" in spec) return acting(routeCommand(spec.routes));
+  if ("routes" in spec) return acting(routeCommand(spec));
   return dispatchCommands[spec.name];
 }

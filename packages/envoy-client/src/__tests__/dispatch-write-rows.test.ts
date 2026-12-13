@@ -301,9 +301,29 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.nameArtifactVersion("doc-1", { summary: "Named", actor }),
   },
   {
+    method: "renameArtifact",
+    route: "PATCH /api/v1/artifacts/{id}",
+    call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+  },
+  {
     method: "resolveComment",
     route: "POST /api/v1/comments/{id}/resolve",
     call: (client) => client.resolveComment("comment-1", actor),
+  },
+  {
+    method: "reopenComment",
+    route: "POST /api/v1/comments/{id}/reopen",
+    call: (client) => client.reopenComment("comment-1", actor),
+  },
+  {
+    method: "acceptSuggestion",
+    route: "POST /api/v1/comments/{id}/accept",
+    call: (client) => client.acceptSuggestion("comment-1", actor),
+  },
+  {
+    method: "rejectSuggestion",
+    route: "POST /api/v1/comments/{id}/reject",
+    call: (client) => client.rejectSuggestion("comment-1", actor),
   },
   {
     method: "editComment",
@@ -344,30 +364,34 @@ const CASES: readonly WriteRowCase[] = [
   {
     method: "callRoute",
     route: "PATCH /api/v1/priorities/{id}",
-    call: (client) =>
-      client.callRoute(
-        { method: "PATCH", path: "/api/v1/priorities/{id}" },
-        ["api", "v1", "priorities", "ship-it"],
-        { body: { title: "Ship it", actor } }
-      ),
+    call: async (client) =>
+      (
+        await client.callRoute(
+          { method: "PATCH", path: "/api/v1/priorities/{id}" },
+          ["api", "v1", "priorities", "ship-it"],
+          { body: { title: "Ship it", actor } }
+        )
+      ).answer,
   },
   {
     method: "callRouteStoringNothing",
     route: "POST /api/v1/issues/{key}/results/dry-run",
-    call: (client) =>
-      client.callRoute(
-        { method: "POST", path: "/api/v1/issues/{key}/results/dry-run" },
-        ["api", "v1", "issues", "ACME-1", "results", "dry-run"],
-        {
-          body: {
-            check: "k1",
-            role: "implementer",
-            verdict: "pass",
-            commit: "1".repeat(40),
-            actor,
-          },
-        }
-      ),
+    call: async (client) =>
+      (
+        await client.callRoute(
+          { method: "POST", path: "/api/v1/issues/{key}/results/dry-run" },
+          ["api", "v1", "issues", "ACME-1", "results", "dry-run"],
+          {
+            body: {
+              check: "k1",
+              role: "implementer",
+              verdict: "pass",
+              commit: "1".repeat(40),
+              actor,
+            },
+          }
+        )
+      ).answer,
   },
   {
     method: "invokeLens",

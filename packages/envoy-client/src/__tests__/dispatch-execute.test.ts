@@ -3021,12 +3021,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-    // The Legion daemon owns the status of an issue it runs: Dispatch refuses a status this
-    // session writes where DISPATCH_LEGION_STATUS_SCOPE is on, and otherwise the daemon undoes
-    // it, so neither answer may send it to issue-update.
+    // The Legion daemon owns the status of an issue it runs and undoes a status this session
+    // writes, so neither answer may send it to issue-update.
     const claimed = await run({ issue: "DSP-1" });
     expect(claimed.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(claimed.text).not.toContain("issue-update");
     expect(claimed.text).toContain(
@@ -3035,7 +3034,7 @@ describe("executeDispatchTool", () => {
 
     const released = await run({ issue: "DSP-1", release: true });
     expect(released.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(released.text).not.toContain("issue-update");
     expect(released.text).not.toContain("now reach you directly");
@@ -22146,14 +22145,17 @@ async function runCorrection(
     readonly method: string;
     readonly pathname: string;
     readonly body: unknown;
+    readonly ifMatch?: string;
   }> = [];
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     const method = init?.method ?? "GET";
+    const ifMatch = new Headers(init?.headers).get("If-Match");
     requests.push({
       method,
       pathname,
       body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+      ...(ifMatch === null ? {} : { ifMatch }),
     });
     return response(answer(pathname, method));
   };
@@ -22171,12 +22173,15 @@ async function runCorrection(
   return { result, requests };
 }
 
-test("edits a comment through its reference and claims nothing of the body it replaced", async () => {
+test("edits a comment through PATCH with carried blocks and base_revision but no ETag precondition", async () => {
+  const blocks = [{ id: "b2", from: 0 }];
   const { result, requests } = await runCorrection(
     "dispatch_edit_comment",
     {
       comment: `dispatch://DSP-42/comment/${correctedComment}`,
       body: "corrected text",
+      blocks,
+      base_revision: 7,
     },
     (pathname, method) => {
       if (pathname !== `/api/v1/comments/${correctedComment}`) {
@@ -22190,7 +22195,7 @@ test("edits a comment through its reference and claims nothing of the body it re
   );
 
   expect(result).toEqual({
-    text: `Edited comment ${correctedComment} on DSP-42.`,
+    text: `Edited comment ${correctedComment} on DSP-42 through PATCH without an ETag precondition.`,
     details: { issue: "DSP-42", comment: correctedComment },
   });
   expect(requests).toEqual([
@@ -22201,6 +22206,8 @@ test("edits a comment through its reference and claims nothing of the body it re
       pathname: `/api/v1/comments/${correctedComment}`,
       body: {
         body: "corrected text",
+        blocks,
+        base_revision: 7,
         actor: {
           kind: "session",
           id: "session-42",
@@ -22209,6 +22216,111 @@ test("edits a comment through its reference and claims nothing of the body it re
       },
     },
   ]);
+});
+
+test("dispatch edit-comment with etag sends PUT and If-Match and reads the body singleton", async () => {
+  const blocks = [{ id: "b2", from: 0 }];
+  const etag = '"7-body"';
+  const { result, requests } = await runCorrection(
+    "dispatch_edit_comment",
+    { comment: correctedComment, body: "corrected text", blocks, etag },
+    (pathname, method) => {
+      expect(`${method} ${pathname}`).toBe(`PUT /api/v2/comments/${correctedComment}/body`);
+      return {
+        id: correctedComment,
+        body: "corrected text",
+        indexed: true,
+        blocks: [{ id: "b2", from: 0, to: 14, text: "corrected text" }],
+      };
+    }
+  );
+
+  expect(requests).toEqual([
+    {
+      method: "PUT",
+      pathname: `/api/v2/comments/${correctedComment}/body`,
+      ifMatch: etag,
+      body: {
+        body: "corrected text",
+        blocks,
+        actor: {
+          kind: "session",
+          id: "session-42",
+          origin: expect.objectContaining({ host: "omp", cwd: "/workspace" }),
+        },
+      },
+    },
+  ]);
+  expect(result).toEqual({
+    text: `Saved comment ${correctedComment} through conditional PUT with If-Match ${etag}.`,
+    details: { comment: correctedComment, route: "PUT /api/v2/comments/{id}/body" },
+  });
+});
+
+test("dispatch edit-comment with etag never falls back to PATCH when the body route is absent", async () => {
+  for (const code of ["NOT_FOUND", "NO_ROUTE"]) {
+    const requests: Array<{ method: string; pathname: string; ifMatch: string | null }> = [];
+    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const pathname = new URL(String(url)).pathname;
+      const method = init?.method ?? "GET";
+      requests.push({ method, pathname, ifMatch: new Headers(init?.headers).get("If-Match") });
+      if (method === "PATCH") return response(commentRow());
+      return response({ code, error: `no route for ${method} ${pathname}` }, 404);
+    };
+    await expect(
+      executeDispatchTool({
+        tool: "dispatch_edit_comment",
+        args: { comment: correctedComment, body: "corrected text", etag: '"7-body"' },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-42",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        sleep: async () => {},
+        fetchImpl: fetchImpl as typeof fetch,
+      })
+    ).rejects.toThrow(
+      "This Dispatch (http://dispatch.test) has no PUT /api/v2/comments/{id}/body. " +
+        "Nothing was written, and the command did not fall back to PATCH."
+    );
+    expect(requests.length).toBeGreaterThan(0);
+    for (const request of requests) {
+      expect(request).toEqual({
+        method: "PUT",
+        pathname: `/api/v2/comments/${correctedComment}/body`,
+        ifMatch: '"7-body"',
+      });
+    }
+  }
+});
+
+test("dispatch edit-comment refuses etag with base_revision before making any request", async () => {
+  let requests = 0;
+  const fetchImpl = async (): Promise<Response> => {
+    requests++;
+    return response(commentRow());
+  };
+  await expect(
+    executeDispatchTool({
+      tool: "dispatch_edit_comment",
+      args: {
+        comment: correctedComment,
+        body: "corrected text",
+        blocks: [{ id: "b2", from: 0 }],
+        etag: '"7-body"',
+        base_revision: 7,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    })
+  ).rejects.toThrow("Send etag or base_revision, not both");
+  expect(requests).toBe(0);
 });
 
 test("deletes a comment by bare id and says no read of it gives its body again", async () => {
@@ -22724,7 +22836,9 @@ test("an edit an older build takes does not say Dispatch keeps the body it repla
 
   // The whole text the command prints: no code path writes a sentence about the body the edit
   // replaced, so a check that such a sentence is absent could never fail.
-  expect(result.text).toBe(`Edited comment ${correctedComment} on DSP-42.`);
+  expect(result.text).toBe(
+    `Edited comment ${correctedComment} on DSP-42 through PATCH without an ETag precondition.`
+  );
 });
 
 // An empty comment id puts the request at /api/v1/comments/, and a Dispatch of this release

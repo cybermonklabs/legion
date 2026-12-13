@@ -262,6 +262,10 @@ bun_test(
         # pre-mortem conversion retired by its slug, its whole id and a pinned version, and prints
         # that it is retired, while the issue's lists leave it out and a write to it is refused.
         ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        # A conditional comment edit over the real CLI and a real Dispatch: `dispatch edit-comment`
+        # sends the ETag `dispatch read-comment-body` printed as If-Match on the body PUT, and a
+        # second edit at that same tag is refused with nothing written.
+        ("comment_body_etag", "src/__tests__/comment-body-etag.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
         ("result_role", "src/__tests__/result-role.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
     ]
 ]

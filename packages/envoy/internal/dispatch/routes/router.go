@@ -228,8 +228,6 @@ type AppContextOptions struct {
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
@@ -392,7 +390,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentPublisher:           opts.AgentPublisher,
 		AgentSecretsURL:          opts.AgentSecretsURL,
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
-		LegionStatusScope:        opts.LegionStatusScope,
 		IssueCreateScope:         opts.IssueCreateScope,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,

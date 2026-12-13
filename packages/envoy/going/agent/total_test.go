@@ -105,3 +105,29 @@ func TestASavedListOfEitherShapeReadsAsItsAnswer(t *testing.T) {
 		})
 	}
 }
+
+// TestAToolThatPrintsItsETagTellsTheModelTheTag: the ETag a route answered reaches the model on
+// the head line of a call of a tool whose spec prints it (PrintsETag), dispatch_read_comment_body,
+// whose tag dispatch_edit_comment's etag names, and ReadSavedResult reads the tag and the body
+// back as the server answered them. A call of a tool whose spec does not print it is told no tag,
+// though its route answered one, as every /api/v2 JSON read does.
+func TestAToolThatPrintsItsETagTellsTheModelTheTag(t *testing.T) {
+	const tag = `"3-4f2a"`
+	body := []byte(`{"id":"c1","body":"Alpha.","indexed":true,"blocks":[]}`)
+	answer := agentwire.CallAnswer{Status: http.StatusOK, Body: body, ETag: tag}
+	if spec, held := dispatchTool("dispatch_read_comment_body"); !held || !spec.PrintsETag {
+		t.Fatalf("dispatch_read_comment_body's spec is %+v (held %t), want it to print its ETag", spec, held)
+	}
+	result := resultText(agentwire.CallRequest{Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: "dispatch_read_comment_body"}, answer)
+	if want := storedDataNote + "\nstep 2, call 1: status 200; ETag: " + tag + "\n" + string(body); result != want {
+		t.Fatalf("the model is told %q, want %q", result, want)
+	}
+	saved, err := ReadSavedResult(savedTool(t, "dispatch_read_comment_body", result))
+	if err != nil || saved.ETag != tag || saved.Status != http.StatusOK || string(saved.Body) != string(body) {
+		t.Fatalf("the saved step reads as %+v (%v), want the tag %s and the body as answered", saved, err, tag)
+	}
+	other := resultText(agentwire.CallRequest{Step: 2, Call: 2, Kind: agentwire.KindRoute, Tool: "dispatch_read_comment_blocks"}, answer)
+	if strings.Contains(other, "ETag") || !strings.HasPrefix(other, storedDataNote+"\nstep 2, call 2: status 200\n") {
+		t.Fatalf("a tool that prints no ETag is told %q, want no tag on its head line", other)
+	}
+}

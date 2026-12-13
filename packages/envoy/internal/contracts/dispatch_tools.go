@@ -49,6 +49,9 @@ type ToolField struct {
 // DispatchTool is a CLI or person-only tool as its spec declares it.
 // Validation holds its cross-field rule's words, empty when no rule is declared.
 // Routes holds route bindings, empty for a command implemented by hand.
+// PrintsETag is the spec's printsETag: the ETag its route answers is told beside its answer,
+// since a later conditional write names it, as dispatch_edit_comment's etag names the ETag of
+// dispatch_read_comment_body.
 type DispatchTool struct {
 	Name        string          `json:"name"`
 	Label       ToolLabel       `json:"label"`
@@ -57,6 +60,7 @@ type DispatchTool struct {
 	Example     json.RawMessage `json:"example"`
 	Validation  string          `json:"validation,omitempty"`
 	Routes      []ToolRoute     `json:"routes,omitempty"`
+	PrintsETag  bool            `json:"prints_etag,omitempty"`
 }
 
 // ToolLabel holds the words the command bar shows for a tool call.

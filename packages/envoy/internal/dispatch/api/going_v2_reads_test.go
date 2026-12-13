@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -193,7 +196,9 @@ func TestTheBarReadsV2MergeBotReportsAsItsCaller(t *testing.T) {
 // /api/v2/comments/{id}/body (goingExcludedThrough dispatch_edit_comment) to what the two writes do:
 // both run editCommentAs after correctionActor, so the bar's edit and the direct PUT are refused to
 // a caller who is not the author (403 NOT_AUTHOR) and on a deleted comment (409 POST_DELETED),
-// and each writes the author's new body, which the body read then answers.
+// each writes the author's new body, which the body read then answers, and each keeps the id of a
+// block moved and reworded where it carries the block ids: the bar's edit at the revision the
+// bar's dispatch_read_comment_blocks answered, the PUT at the ETag of its body read.
 func TestTheBarsCommentEditMeetsTheCommentBodyPutsNeed(t *testing.T) {
 	t.Parallel()
 	rig := newGoingWritesRig(t)
@@ -248,6 +253,54 @@ func TestTheBarsCommentEditMeetsTheCommentBodyPutsNeed(t *testing.T) {
 	if body := stored(t); body != "Alice's words through PUT." {
 		t.Fatalf("after alice's PUT the body reads %q", body)
 	}
+
+	t.Run("a block moved and reworded keeps its id", func(t *testing.T) {
+		const first = "Alpha.\n\nBeta.\n\nGamma."
+		const saved = "Alpha.\n\nGamma.\n\nBeta, said otherwise."
+		const layout = "b1@1 b3@1 b2@2"
+		throughBar := createThreadComment(t, rig.mux, issue.Key, map[string]any{"body": first}, "alice")
+		throughPut := createThreadComment(t, rig.mux, issue.Key, map[string]any{"body": first}, "alice")
+
+		doer := rig.served.goingDoer(goingBarPerson("alice", goingTestRun), testServerURL)
+		sends, err := goingReadSends(context.Background(), "dispatch_read_comment_blocks", map[string]any{"comment": throughBar.ID}, goingReader{doer: doer}, testOrigins)
+		if err != nil || len(sends) != 1 {
+			t.Fatalf("prepare the bar's read of the comment's blocks: %v, %v", sends, err)
+		}
+		status, answer := goingInProcessSend(t, doer, sends[0])
+		var read model.ItemBlocks
+		if err := json.Unmarshal([]byte(answer), &read); status != http.StatusOK || err != nil || read.Revision == nil ||
+			!read.Indexed || len(read.Blocks) != 3 || read.Blocks[1].ID != "b2" {
+			t.Fatalf("the bar's read of the comment's blocks answered %d %s (%v), want its revision and its three blocks, b2 second", status, answer, err)
+		}
+		blocks := []any{}
+		for _, block := range carriedBlocks("b1", 0, "b3", 8, "b2", 16) {
+			blocks = append(blocks, block)
+		}
+		response, err := bar("alice").Do(context.Background(), "dispatch_edit_comment", map[string]any{
+			"comment": throughBar.ID, "body": saved, "blocks": blocks, "base_revision": *read.Revision,
+		})
+		if err != nil {
+			t.Fatalf("the bar's edit with carried blocks: %v", err)
+		}
+		edited, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("the bar's edit with carried blocks answered %d %s (%v), want 200", response.StatusCode, edited, err)
+		}
+		requireCommentBlocks(t, rig.database, throughBar.ID, "the bar's edit with carried blocks", layout, 2)
+		requireCommentBlockText(t, rig.database, throughBar.ID, "b2", 2, new("Beta, said otherwise."))
+
+		_, etag := commentBodyRead(t, rig.mux, throughPut.ID)
+		putAnswer := httptest.NewRecorder()
+		rig.mux.ServeHTTP(putAnswer, commentBodyPutRequest(t, throughPut.ID, "alice", []string{etag}, map[string]any{
+			"body": saved, "blocks": carriedBlocks("b1", 0, "b3", 8, "b2", 16),
+		}))
+		if putAnswer.Code != http.StatusOK {
+			t.Fatalf("the PUT with carried blocks answered %d %s, want 200", putAnswer.Code, putAnswer.Body.String())
+		}
+		requireCommentBlocks(t, rig.database, throughPut.ID, "the PUT with carried blocks", layout, 2)
+		requireCommentBlockText(t, rig.database, throughPut.ID, "b2", 2, new("Beta, said otherwise."))
+	})
 
 	if deleted := dispatchRequest(t, rig.mux, http.MethodDelete, "/api/v2/comments/"+comment.ID, nil, "alice"); deleted.Code != http.StatusOK {
 		t.Fatalf("delete the comment: %d %s", deleted.Code, deleted.Body.String())
@@ -313,4 +366,216 @@ func TestTheBarRefusesV2ReadsWhenItsGrantEnds(t *testing.T) {
 			"/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, nil, cookie)
 		assertRankRouteRefusal(t, direct, http.StatusUnauthorized, "NO_IDENTITY")
 	})
+}
+
+// TestTheBarsCommentBodyReadGivesTheModelItsETag: the bar's read of a comment's body through
+// dispatch_read_comment_body answers the route's JSON unchanged and the ETag the route answered
+// beside it, the very tag GET /api/v2/comments/{id}/body answers, and the run's model is told that
+// tag on the result's head line, so a later conditional edit can name it.
+func TestTheBarsCommentBodyReadGivesTheModelItsETag(t *testing.T) {
+	t.Parallel()
+	rig := newGoingPlanRig(t)
+	issue := rig.issue(t, "Holds a comment whose body the bar reads")
+	comment := rig.thread(t, issue, "Alpha.\n\nBeta.", false)
+	_, etag := commentBodyRead(t, rig.mux, comment)
+	direct := dispatchRequest(t, rig.mux, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil, "alice")
+	if direct.Code != http.StatusOK || direct.Header().Get("ETag") != etag {
+		t.Fatalf("the direct read answered %d under ETag %q, want 200 under %s", direct.Code, direct.Header().Get("ETag"), etag)
+	}
+
+	run, token := rig.working(t, "alice", "read the comment's body under a lease")
+	answer, err := rig.call(goingRouteCall(run, token, 1, 1, "dispatch_read_comment_body", map[string]any{"comment": comment}))
+	rig.exec(t, `update going_runs set state = 'stopped', lease_token = null, lease_owner = null, lease_ends_at = null where id = $1::uuid`, run)
+	if err != nil || answer.Status != http.StatusOK || answer.ETag != etag {
+		t.Fatalf("the bar's read answered %+v (%v), want 200 under ETag %s", answer, err, etag)
+	}
+	if string(answer.Body) != direct.Body.String() {
+		t.Fatalf("the bar's read answered the body %s, want the route's own JSON %s", answer.Body, direct.Body.String())
+	}
+
+	const words = "what does the comment's body hold, with its tag"
+	rig.loop.script.set(words, func(n int) agenttest.Reply {
+		if n == 1 {
+			return toolCall("call_tool", map[string]any{"tool": "dispatch_read_comment_body", "arguments": map[string]any{"comment": comment}})
+		}
+		return answered("Read.")
+	})
+	looped := rig.begin(t, goingLoopRun{login: "alice", words: words})
+	if record := rig.ended(t, looped, time.Minute); record.state != "done" {
+		t.Fatalf("the run ended %s with %q, want done", record.state, record.reason)
+	}
+	head := ": status 200; ETag: " + etag + "\n"
+	if results := rig.toolResults(t, looped); len(results) != 1 || !strings.Contains(results[0], head) {
+		t.Fatalf("the run saved the results %q, want one holding %q", results, head)
+	}
+	if told := rig.loop.fake.Asking(words); len(told) != 2 || !strings.Contains(strings.Join(told[1].ToolResults(), "\n"), head) {
+		t.Fatalf("the model was not told the read's ETag %s: %d model calls", etag, len(told))
+	}
+}
+
+// TestABarCommentEditHeldToItsETag: a plan row of dispatch_edit_comment that names etag is held
+// to that tag under the comment's owner lock, as PUT /api/v2/comments/{id}/body holds its
+// If-Match. At the tag the comment answers, the edit is written and Undo puts back the body it
+// replaced. At a tag another save moved since, or one an index of the comment's blocks moved at
+// the same revision, the row fails with the route's 409 PRECONDITION_FAILED and nothing is
+// written: the body, its blocks and revision, its history and the issue's comment.edited events
+// stand, no landing is recorded and the run offers no Undo. A body the comment already holds, at
+// its tag, is answered 200 with nothing written and no landing, so the run offers no Undo of it.
+func TestABarCommentEditHeldToItsETag(t *testing.T) {
+	t.Parallel()
+	rig := newGoingPlanRig(t)
+	issue := rig.issue(t, "Holds comments edited at their tags")
+	landed := func(t *testing.T, run string) int {
+		t.Helper()
+		return rig.count(t, `select count(*) from going_landings where run_id = $1::uuid and phase = 'do'`, run)
+	}
+	// approvedRun is a run of alice's words whose plan is change, approved whole, answered once
+	// it ended, whatever its row came to.
+	approvedRun := func(t *testing.T, words string, change map[string]any) string {
+		t.Helper()
+		rig.loop.script.set(words, func(n int) agenttest.Reply {
+			if n == 1 {
+				return proposing(change)
+			}
+			return answered("Done.")
+		})
+		run := rig.begin(t, goingLoopRun{login: "alice", words: words})
+		rig.waiting(t, run)
+		rig.answer(t, run, "approve", map[string]any{"plan": 1})
+		rig.ended(t, run, time.Minute)
+		return run
+	}
+	editAt := func(id, body, etag string) map[string]any {
+		return goingChange("dispatch_edit_comment", map[string]any{"comment": id, "body": body, "etag": etag})
+	}
+	refused := func(t *testing.T, run, before, id string) {
+		t.Helper()
+		row := rig.plan(t, run).Rows[0]
+		if row.State != "failed" || row.Result == nil || row.Result.Status != http.StatusConflict || row.Result.Code != apicode.PreconditionFailed.V1Name() {
+			t.Fatalf("the row is %s with %+v, want it failed, 409 %s", row.State, row.Result, apicode.PreconditionFailed.V1Name())
+		}
+		if after := commentBodyState(t, rig.mux, rig.database, issue, id); after != before {
+			t.Fatalf("the refused edit left the comment at\n\t%s\nwant it as it stood:\n\t%s", after, before)
+		}
+		if count := landed(t, run); count != 0 {
+			t.Fatalf("the refused edit recorded %d landings, want none", count)
+		}
+		rig.requireNeverUndoable(t, run, "after the refused edit")
+	}
+
+	t.Run("at the tag the comment answers the edit is written, and Undo puts back the body it replaced", func(t *testing.T) {
+		id := rig.thread(t, issue, "The ferry leaves at noon.", false)
+		_, etag := commentBodyRead(t, rig.mux, id)
+		rig.undoneOnce(t, "move the ferry to one at the tag it read", editAt(id, "The ferry leaves at one.", etag))
+		if body := goingPostCases[0].body(t, rig, id); body != "The ferry leaves at noon." {
+			t.Fatalf("the comment reads %q after Undo, want the body the conditional edit replaced", body)
+		}
+	})
+
+	t.Run("at a tag another save moved nothing is written and the run is told 409", func(t *testing.T) {
+		id := rig.thread(t, issue, "The barge sails at dawn.", false)
+		_, etag := commentBodyRead(t, rig.mux, id)
+		rig.fixture(t, "alice", http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": "The barge sails at dusk."})
+		before := commentBodyState(t, rig.mux, rig.database, issue, id)
+		run := approvedRun(t, "move the barge to noon at the tag it read before the other save", editAt(id, "The barge sails at noon.", etag))
+		refused(t, run, before, id)
+	})
+
+	t.Run("at a tag an index of its blocks moved at the same revision nothing is written and the run is told 409", func(t *testing.T) {
+		id := rig.thread(t, issue, "Alpha.\n\nBeta.", false)
+		oweCommentIndex(t, rig.database, id)
+		owed, owedETag := commentBodyRead(t, rig.mux, id)
+		if owed.Indexed || len(owed.Blocks) != 0 {
+			t.Fatalf("the read while owed answers indexed %v, blocks %s; want not indexed, with no blocks", owed.Indexed, describeBodyBlocks(owed.Blocks))
+		}
+		indexOwedComment(t, rig.database, id)
+		if _, indexed := commentBodyRead(t, rig.mux, id); indexed == owedETag {
+			t.Fatalf("the index left the body at ETag %s, the one read while owed, want it moved", owedETag)
+		}
+		before := commentBodyState(t, rig.mux, rig.database, issue, id)
+		run := approvedRun(t, "reword beta at the tag read while its blocks were owed", editAt(id, "Alpha.\n\nBeta, reworded.", owedETag))
+		refused(t, run, before, id)
+	})
+
+	t.Run("a body the comment already holds, at its tag, writes nothing and leaves nothing to undo", func(t *testing.T) {
+		id := rig.thread(t, issue, "The tide turns at six.", false)
+		_, etag := commentBodyRead(t, rig.mux, id)
+		before := commentBodyState(t, rig.mux, rig.database, issue, id)
+		run := rig.ran(t, "keep the tide at six at the tag it read", editAt(id, "The tide turns at six.", etag))
+		if row := rig.plan(t, run).Rows[0]; row.State != "done" || row.Result == nil || row.Result.Status != http.StatusOK {
+			t.Fatalf("the row is %s with %+v, want it done, 200", row.State, row.Result)
+		}
+		if after := commentBodyState(t, rig.mux, rig.database, issue, id); after != before {
+			t.Fatalf("the unchanged edit left the comment at\n\t%s\nwant it as it stood:\n\t%s", after, before)
+		}
+		if count := landed(t, run); count != 0 {
+			t.Fatalf("the unchanged edit recorded %d landings, want none", count)
+		}
+		rig.requireNeverUndoable(t, run, "after the unchanged edit")
+	})
+}
+
+// TestANetworkCommentPatchSetsNoETagCondition: the condition the bar's conditional edit carries
+// rides on its in-process context alone (goingCondition.CommentBodyETag), so a PATCH
+// /api/v1/comments/{id} off the network that names a tag - in an If-Match header, or in an etag
+// member of its body, which the route does not declare and so ignores (decodeJSON) - is answered
+// as the same PATCH without it: 200, the comment as the edit left it with the body it replaced
+// beside it, written over a save that moved the tag it names.
+func TestANetworkCommentPatchSetsNoETagCondition(t *testing.T) {
+	t.Parallel()
+	rig := newGoingWritesRig(t)
+	issue := createInteractionIssue(t, rig.mux, "DEMO", "Comments patched off the network", "Context\n")
+	// patched makes a comment, reads its tag, moves the tag with another save, and answers the
+	// PATCH that names the stale tag as name says, and the comment's id.
+	patched := func(t *testing.T, name string) (*httptest.ResponseRecorder, string) {
+		t.Helper()
+		comment := createThreadComment(t, rig.mux, issue.Key, map[string]any{"body": "The first words."}, "alice")
+		_, stale := commentBodyRead(t, rig.mux, comment.ID)
+		rig.fixture(t, "alice", http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{"body": "The other save's words."})
+		input := map[string]any{"body": "The last words."}
+		if name == "an etag member" {
+			input["etag"] = stale
+		}
+		request := newDispatchRequest(t, http.MethodPatch, "/api/v1/comments/"+comment.ID, input, "alice")
+		if name == "an If-Match header" {
+			request.Header.Set("If-Match", stale)
+		}
+		response := httptest.NewRecorder()
+		rig.mux.ServeHTTP(response, request)
+		return response, comment.ID
+	}
+	members := func(t *testing.T, response *httptest.ResponseRecorder) []string {
+		t.Helper()
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("the PATCH answered %s: %v", response.Body.String(), err)
+		}
+		return slices.Sorted(maps.Keys(answer))
+	}
+	control, _ := patched(t, "no tag")
+	if control.Code != http.StatusOK {
+		t.Fatalf("the PATCH naming no tag answered %d %s, want 200", control.Code, control.Body.String())
+	}
+	for _, name := range []string{"an If-Match header", "an etag member"} {
+		t.Run(name, func(t *testing.T) {
+			response, id := patched(t, name)
+			if response.Code != control.Code || !slices.Equal(members(t, response), members(t, control)) {
+				t.Fatalf("the PATCH naming a stale tag in %s answered %d %s, want %d with the members %v, as the PATCH naming none",
+					name, response.Code, response.Body.String(), control.Code, members(t, control))
+			}
+			var edited struct {
+				Body     string `json:"body"`
+				Previous struct {
+					Body string `json:"body"`
+				} `json:"previous"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &edited); err != nil ||
+				edited.Body != "The last words." || edited.Previous.Body != "The other save's words." {
+				t.Fatalf("the PATCH answered the body %q replacing %q (%v), want the last words over the other save's", edited.Body, edited.Previous.Body, err)
+			}
+			if stored, _ := commentBodyRead(t, rig.mux, id); stored.Body != "The last words." {
+				t.Fatalf("the comment reads %q, want the PATCH's words written over the other save", stored.Body)
+			}
+		})
+	}
 }

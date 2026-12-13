@@ -1,4 +1,4 @@
-import type { DispatchToolRoute } from "@legion/contracts";
+import type { DispatchToolRoute, DispatchToolSpec } from "@legion/contracts";
 import { gatedWriteRefusal } from "./api";
 import type { CommandContext, DispatchToolResult, ToolArguments } from "./context";
 import { withWriteRecipients } from "./results";
@@ -27,16 +27,19 @@ export function boundRoute(
  * its path filled by its argument, each query argument the call names sent as a query parameter
  * under its own name, and, for every method but GET, a JSON body of each body argument the call
  * names, under its own name, with the session's actor beside them. The answer is the route's JSON
- * body, printed compact. A route but GET carries the answer's recipients (`write_recipients`) in
- * the result's details, and prints the answer as it came, as `dispatch api` does: an answer that
- * names none, from an older server or a route that stores nothing, adds nothing. AskGate reviews
- * no such command, so in a session whose AskGate reviews Dispatch writes, a route but GET is
- * refused before anything is sent, as `dispatch api` refuses one there (`gatedWriteRefusal`): no
- * such command writes what `dispatch api` may not.
+ * body, printed compact, and the answer's ETag, where it names one, goes in the result's details
+ * (`details.etag`) and not the text. A spec that sets `printsETag` adds a line `ETag: <tag>` after
+ * a GET's JSON. A route but GET carries the answer's recipients (`write_recipients`) in the
+ * result's details, and prints the answer as it came, as `dispatch api` does: an answer that names
+ * none, from an older server or a route that stores nothing, adds nothing. AskGate reviews no such
+ * command, so in a session whose AskGate reviews Dispatch writes, a route but GET is refused before
+ * anything is sent, as `dispatch api` refuses one there (`gatedWriteRefusal`): no such command
+ * writes what `dispatch api` may not.
  */
 export async function callBoundRoute(
   context: Pick<CommandContext, "client" | "args" | "actor" | "input">,
-  routes: readonly DispatchToolRoute[]
+  routes: readonly DispatchToolRoute[],
+  printsETag = false
 ): Promise<DispatchToolResult> {
   const { client, args, actor, input } = context;
   const route = boundRoute(routes, args);
@@ -71,17 +74,24 @@ export async function callBoundRoute(
     }
     body["actor"] = actor;
   }
-  const answer = await client.callRoute(route, path, { body, query });
+  const { answer, etag } = await client.callRoute(route, path, { body, query });
+  const json = answer === undefined ? "" : JSON.stringify(answer);
   const result = {
-    text: answer === undefined ? "" : JSON.stringify(answer),
-    details: { route: `${route.method} ${route.path}`, answer },
+    text:
+      printsETag && route.method === "GET" && etag !== undefined ? `${json}\nETag: ${etag}` : json,
+    details: {
+      route: `${route.method} ${route.path}`,
+      answer,
+      ...(etag === undefined ? {} : { etag }),
+    },
   };
   return route.method === "GET" ? result : withWriteRecipients(result, answer, { json: true });
 }
 
-/** The command of a spec that binds its routes: its route called as `callBoundRoute` calls it. */
+/** The command of a spec that binds its routes: its route called as `callBoundRoute` calls it,
+ *  with the ETag line where the spec sets `printsETag`. */
 export function routeCommand(
-  routes: readonly DispatchToolRoute[]
+  spec: Pick<DispatchToolSpec, "printsETag"> & { readonly routes: readonly DispatchToolRoute[] }
 ): (context: CommandContext) => Promise<DispatchToolResult> {
-  return (context) => callBoundRoute(context, routes);
+  return (context) => callBoundRoute(context, spec.routes, spec.printsETag === true);
 }

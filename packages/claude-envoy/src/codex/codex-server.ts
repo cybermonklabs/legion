@@ -302,6 +302,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "architecture-source": SESSION_COMMAND,
   "architecture-sync": SESSION_COMMAND,
   artifact: SESSION_COMMAND,
+  "artifact-rename": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   broadcast: SESSION_COMMAND,
   "check-app-installation": SESSION_COMMAND,

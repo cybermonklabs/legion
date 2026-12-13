@@ -526,10 +526,14 @@ export const dispatchRouteToolSpecs = [
       past: "Read the body of the comment {comment}",
     },
     example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
-    description: `Read a comment's body and its block index in one snapshot: id, body, indexed and blocks with ids, UTF-16 offsets and text. Deleted comments answer an empty body. ${AS_DATA}`,
+    description:
+      "Read a comment's body and its block index in one snapshot: id, body, indexed and blocks with ids, UTF-16 offsets and text. " +
+      'The ETag of that snapshot follows the JSON on a line "ETag: <tag>": dispatch edit-comment --etag <tag> writes only while the comment still answers it. ' +
+      `Deleted comments answer an empty body. ${AS_DATA}`,
     arguments: (z) => ({ comment: z.string().describe(COMMENT_ID) }),
     strict: true,
     routes: get("/api/v2/comments/{id}/body", { params: { id: "comment" } }),
+    printsETag: true,
   },
   {
     name: "dispatch_read_role_holder_sessions",
@@ -624,7 +628,7 @@ export const dispatchRouteToolSpecs = [
       project: z.string().describe(PROJECT_KEY),
       status: z.array(z.string()).describe("Keep any of these lifecycle statuses.").optional(),
       parent: z.string().describe("Keep the direct children of this issue key.").optional(),
-      label: z.array(z.string()).describe("Keep issues with any of these labels.").optional(),
+      label: z.array(z.string()).describe("Keep issues carrying every label named.").optional(),
       priority: z
         .array(z.enum(["0", "1", "2", "3", "none"]))
         .describe("Keep any of these resolved priorities; none keeps no resolved priority.")
@@ -635,7 +639,9 @@ export const dispatchRouteToolSpecs = [
         .optional(),
       own: z
         .boolean()
-        .describe("With advances, keep only priorities the issue itself carries.")
+        .describe(
+          "With advances, keep issues that name a matching priority themselves that no issue above them carries."
+        )
         .optional(),
       route_status: z
         .enum(["live", "holder_unresponsive", "no_holder", "unknown"])
@@ -2562,21 +2568,6 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/comments/{id}/blocks", { params: { id: "comment" } }),
   },
   {
-    name: "dispatch_reopen_comment",
-    label: {
-      kind: "write",
-      verb: "reopen",
-      present: "Reopening the comment {comment}",
-      past: "Reopened the comment {comment}",
-    },
-    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
-    description:
-      "Reopen a resolved comment thread, named by its root comment (a reply, or a comment under an ask, is refused), so it shows as open again. Undo resolves it again.",
-    arguments: (z) => ({ comment: z.string().describe(COMMENT_ID) }),
-    strict: true,
-    routes: send("POST", "/api/v1/comments/{id}/reopen", { params: { id: "comment" }, body: [] }),
-  },
-  {
     name: "dispatch_redeliver_comment",
     label: {
       kind: "write",
@@ -2655,36 +2646,6 @@ export const dispatchRouteToolSpecs = [
       params: { id: "comment" },
       body: ["attempt", "body", "error", "reply_to_block", "target"],
     }),
-  },
-  {
-    name: "dispatch_accept_suggestion",
-    label: {
-      kind: "write",
-      verb: "accept",
-      present: "Accepting the suggestion {comment}",
-      past: "Accepted the suggestion {comment}",
-    },
-    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
-    description:
-      "Accept a suggestion: its change is written into the document as its next version and the suggestion is resolved. Undo does not take the change back out.",
-    arguments: (z) => ({ comment: z.string().describe("The suggestion's comment id.") }),
-    strict: true,
-    routes: send("POST", "/api/v1/comments/{id}/accept", { params: { id: "comment" }, body: [] }),
-  },
-  {
-    name: "dispatch_reject_suggestion",
-    label: {
-      kind: "write",
-      verb: "reject",
-      present: "Rejecting the suggestion {comment}",
-      past: "Rejected the suggestion {comment}",
-    },
-    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
-    description:
-      "Reject a suggestion: the document stays as it is and the suggestion is resolved. Its writer is told at once, so it is not undone.",
-    arguments: (z) => ({ comment: z.string().describe("The suggestion's comment id.") }),
-    strict: true,
-    routes: send("POST", "/api/v1/comments/{id}/reject", { params: { id: "comment" }, body: [] }),
   },
   {
     name: "dispatch_list_document_events",

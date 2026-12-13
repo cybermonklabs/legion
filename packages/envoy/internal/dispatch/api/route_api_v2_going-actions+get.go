@@ -21,7 +21,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"and the graph relations its verbs write. A route's body is the fixed part of " +
 			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT " +
 			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action " +
-			"is sent to neither. " +
+			"is sent in neither body. A route a call takes by whether it names an argument carries that " +
+			"argument (when_argument) and when_present, true for the calls that name it and false for those " +
+			"that do not. A route's headers name each request header it sends and the argument whose value " +
+			"the header carries, which no body carries, and its description says both: a dispatch_edit_comment " +
+			"call naming etag takes PUT /api/v2/comments/{id}/body and sends etag as If-Match, and one naming " +
+			"none takes PATCH /api/v2/comments/{id}. " +
 			"A review records an approval or a changes request in a person's name, " +
 			"dispatch_project_update turns a check of a project on or off, and the loop that proposes operations " +
 			"must never propose either. The actions are on one page unless the " +

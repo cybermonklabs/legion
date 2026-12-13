@@ -198,6 +198,9 @@ package contracts
         `Routes: []ToolRoute{\n${routes.map((route) => `${renderToolRoute(route)},`).join("\n")}\n}`
       );
     }
+    if (spec.printsETag === true) {
+      parts.push("PrintsETag: true");
+    }
     // Keep labels separate from the descriptions and examples above.
     parts.push(`Label: ${renderToolLabel(spec.label)}`);
     const next = specs[index + 1];

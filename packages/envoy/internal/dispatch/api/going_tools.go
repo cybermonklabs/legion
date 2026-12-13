@@ -1008,13 +1008,33 @@ var goingWriteTools = map[string]goingWriteTool{
 	},
 	// A thread the run reopened is resolved again by its undo, while it is still open.
 	"dispatch_reopen_comment": {
-		Observe: goingObserver.commentResolvedBy, Undo: goingUndoReverse, UndoRoutes: []string{goingCommentResolve},
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/reopen",
+			Path:       map[string]string{"id": "comment"},
+			Translate:  goingTranslateCommentID,
+			UndoRoutes: []string{goingCommentResolve},
+		}},
+		Observe: goingObserver.commentResolvedBy, Undo: goingUndoReverse,
 		Class: goingClassField, Event: "comment.reopened",
 	},
 	// An accepted suggestion's change is the document's next version, which no route takes back
 	// out, and a rejection reaches the suggestion's writer when it is made.
-	"dispatch_accept_suggestion": {Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.accepted"},
-	"dispatch_reject_suggestion": {Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.rejected"},
+	"dispatch_accept_suggestion": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/accept",
+			Path:      map[string]string{"id": "comment"},
+			Translate: goingTranslateCommentID,
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.accepted",
+	},
+	"dispatch_reject_suggestion": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/reject",
+			Path:      map[string]string{"id": "comment"},
+			Translate: goingTranslateCommentID,
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.rejected",
+	},
 	// A document's name before the rename is not read, and no route brings back a removed
 	// document or takes a version back out.
 	"dispatch_rename_document":  {Undo: goingUndoNotUndone, Class: goingClassField, Event: "artifact.renamed"},
@@ -1334,8 +1354,7 @@ const (
 	// refused, and so is a person's token, whether it proves its own session, names its own or
 	// names the daemon's; a bearer that proves no session, acts for no person and names the
 	// daemon's in its body, such as the shared token, is taken for the daemon (daemonWrite,
-	// isIssueDaemon), except on the role-holder publication with Deps.LegionStatusScope on, which
-	// passes only a credential that holds legion-status.
+	// isIssueDaemon).
 	goingExcludedDaemon
 	// goingExcludedDaemonUngated is the kind of PUT /api/v1/issues/{key}/design-gates and PUT
 	// /api/v1/projects/{key}/gated-steps, the two publications R12 names beside the role-holder
@@ -1455,7 +1474,7 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"POST /api/v1/projects/{key}/results":                           {kind: goingExcludedNoPerson},
 	"POST /api/v1/issues/{key}/status-change":                       goingExcludedThrough(goingIssueUpdateTool, goingExcludedStatusChange),
 	"POST /api/v1/issues/{key}/status-writes":                       goingExcludedThrough(goingIssueUpdateTool, "the PATCH's status write marked with a UUID its caller reads back from the event: the bar writes the same status through its update row, whose landing records the write as the run's"),
-	"PUT /api/v2/comments/{id}/body":                                goingExcludedThrough("dispatch_edit_comment", "the same author-only body replacement through editCommentAs and correctionActor; the bar uses its existing v1 edit tool and write-back undo rather than the dashboard editor's If-Match save"),
+	"PUT /api/v2/comments/{id}/body":                                goingExcludedThrough("dispatch_edit_comment", "the same author-only body replacement through editCommentAs and correctionActor: carried block ids, and with etag the PUT's precondition, the body and block index read under the comment's lock and held to that ETag (409 PRECONDITION_FAILED with nothing written where another save or a block index moved it), the blocks' base revision taken from that read, and a body equal to the stored one writing nothing; the bar's edit carries etag on its in-process PATCH condition, never a header or member another build ignores, and keeps the PATCH's answer with the replaced body, which Undo writes back. Left out: the PUT's answer, the written body under its new ETag, which a later edit takes from another dispatch_read_comment_body"),
 	"POST /api/v1/live/_test/disconnect":                            {kind: goingExcludedTestHook},
 	"POST /api/v1/live/_test/rotate":                                {kind: goingExcludedTestHook},
 	"POST /api/v1/artifacts/_test/quiesce":                          {kind: goingExcludedTestHook},

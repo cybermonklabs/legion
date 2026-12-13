@@ -55,8 +55,23 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 	if err != nil {
 		return model.Artifact{}, owner{}, err
 	}
+	if err := refuseNoProjectDocument(r, artifact); err != nil {
+		return model.Artifact{}, owner{}, err
+	}
+	return artifact, documentOwner(artifact.ID), nil
+}
+
+// refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
+// for one that is: an issue's document is 400 ARTIFACT_LINKED naming its issue, and a file of an
+// agent's conversation 400 ARTIFACT_AGENT_OWNED naming its session. documentOwnerFromRequest asks it
+// of the artifact it loads. The subscriber lists, and a removal by a caller that removes without
+// the person scope, ask it only once they have held the caller to the artifact's project
+// (seenDocument), so an issue's key reaches no such caller there that does not see the issue's
+// project; a person's removal reads the artifact by its id alone (removedDocument), so its
+// ARTIFACT_LINKED names the issue to the person whatever projects they see.
+func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
-		return model.Artifact{}, owner{}, errorf(
+		return errorf(
 			apicode.ArtifactLinked,
 			"artifact belongs to issue %s; use %s/issues/%s/...",
 			*artifact.IssueKey,
@@ -65,13 +80,13 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 		)
 	}
 	if artifact.SessionID != nil {
-		return model.Artifact{}, owner{}, errorf(
+		return errorf(
 			apicode.ArtifactAgentOwned,
 			"artifact belongs to agent %s's conversation, which holds files and images only: it has no comments, asks, events or subscribers, which belong to an issue's or a project's documents",
 			*artifact.SessionID,
 		)
 	}
-	return artifact, documentOwner(artifact.ID), nil
+	return nil
 }
 
 // loadProject reads the project row, every column model.Project carries but the open-ask count,

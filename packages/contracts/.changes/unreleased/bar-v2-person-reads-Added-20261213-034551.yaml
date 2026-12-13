@@ -7,6 +7,11 @@ body: |-
   dispatch_list_project_issues, dispatch_read_forward_merge and dispatch_read_source_map.
   Each uses the generic route-backed command; the shadow command's text and JSON output
   do not change.
+  dispatch_read_comment_body sets the new printsETag spec field, so its command prints the
+  route's ETag on a line after its JSON. The field also reaches the Dispatch server, whose
+  command bar tells its model the tag for the same tools. dispatch_edit_comment takes etag,
+  refused beside base_revision: blocks sent with etag take the revision of the read that
+  answered it.
 time: 2026-12-13T03:45:51Z
 custom:
   Issue: bar-v2-person-reads

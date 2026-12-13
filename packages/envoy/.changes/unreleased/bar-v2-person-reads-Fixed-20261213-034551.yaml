@@ -5,9 +5,20 @@ body: |-
   It also reads each other v2-only person route through a bound tool: artifact versions,
   a comment's body, every role-holder session, an issue's step runs, Legion admission
   blocks, lens kinds, a project's issues, a forward-merge proof and a dashboard source map.
-  A comment-body PUT is reached through the existing comment edit, and the daemon-only
-  role-holder publication stays left out. Route coverage follows equivalent version mounts
-  and refuses an uncovered v2-only person route instead of excluding every v2 route.
+  The bar's comment edit now takes blocks with base_revision, the revision the comment's blocks
+  read answers, so a moved or reworded block keeps its id as a comment-body PUT keeps it. It also
+  takes etag, the ETag the bar's dispatch_read_comment_body read answers, which the model is told
+  beside that read's answer: the edit is then held to that tag under the comment's lock, as the
+  PUT holds its If-Match, so an edit over a save or a block index made since the read is refused
+  409 PRECONDITION_FAILED with nothing written, blocks take the revision of that read, and a body
+  equal to the stored one writes nothing and leaves nothing for Undo. A conditional edit still
+  answers the replaced body, which Undo writes back. The tag rides on the bar's in-process
+  request alone: PATCH /api/v1/comments/{id} off the network answers an If-Match header or an
+  etag member as before, by writing the edit. GET /api/v2/going-actions gives
+  dispatch_edit_comment a second row, PUT /api/v2/comments/{id}/body, which a call naming etag
+  takes, sending the tag as If-Match. The daemon-only role-holder publication stays left out.
+  Route coverage follows equivalent version mounts and refuses an uncovered v2-only person route
+  instead of excluding every v2 route.
 time: 2026-12-13T03:45:51Z
 custom:
   Issue: bar-v2-person-reads

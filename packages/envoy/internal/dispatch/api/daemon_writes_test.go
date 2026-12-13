@@ -40,192 +40,181 @@ import (
 // 403 ACTOR_SESSION_MISMATCH, whose text names no session and points at GET /api/v1/whoami, which
 // names the session the token proves; the same token naming its own session is answered the
 // gate's 404, so the 403 refuses the actor and not the path. The stand-in runs for neither.
-// That holds with DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token
-// naming its session or with its own broker token, and on, where it writes with its own broker
-// token, which holds legion-status and proves its session.
+// The daemon writes with the shared token naming its session or with its own broker token, which
+// holds legion-status and proves its session.
 func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 	t.Parallel()
-	for _, setting := range []struct {
+	rig := newBrokerTokenRig(t)
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+		"key": brokerTestProject, "name": "Broker",
+	}); created.Code != http.StatusCreated {
+		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
+	}
+	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "title": "A run of steps", "force": true,
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create an issue as a person: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created).Key
+
+	caller := newBrokerCaller(t)
+	personScoped := liveNamedToken(caller.jkt)
+	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	rig.broker.Says("a-person-scoped-token", personScoped)
+	personScopedDaemon := personScoped
+	personScopedDaemon.Session = legionDaemonSessionPrefix + brokerTestProject
+	rig.broker.Says("a-person-scoped-token-of-the-daemons-session", personScopedDaemon)
+	rig.broker.Says("the-daemon-token", liveDaemonToken(caller.jkt))
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+	scopeless := personalTokenHolding(t, rig.database)
+
+	// credential is one caller of the walk: its name, and the request it sends a path.
+	type credential struct {
 		name string
-		on   bool
-	}{{"with DISPATCH_LEGION_STATUS_SCOPE off", false}, {"with DISPATCH_LEGION_STATUS_SCOPE on", true}} {
-		t.Run(setting.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newBrokerTokenRigOn(t, testServerOptions{legionStatusScope: setting.on})
-			if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
-				"key": brokerTestProject, "name": "Broker",
-			}); created.Code != http.StatusCreated {
-				t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
-			}
-			created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": brokerTestProject, "title": "A run of steps", "force": true,
-			})
-			if created.Code != http.StatusCreated {
-				t.Fatalf("create an issue as a person: status=%d body=%s", created.Code, created.Body.String())
-			}
-			issue := decodeBody[model.Issue](t, created).Key
+		send func(t *testing.T, method, path string) *http.Request
+	}
+	persons := []credential{
+		{"a browser sign-in", func(t *testing.T, method, path string) *http.Request {
+			return withPerson(brokerRequest(t, method, path, map[string]any{}, "", ""), brokerTestPerson)
+		}},
+		{"a personal token holding person, naming its own session", func(t *testing.T, method, path string) *http.Request {
+			return brokerRequest(t, method, path, map[string]any{"actor": sessionActor()}, "Bearer "+personal, "")
+		}},
+		// A person's own token names a session of its holder's choosing, so it may name the
+		// daemon's: the gate must refuse it all the same, since the token proves no daemon.
+		{"a personal token holding person, naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
+			return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer "+personal, "")
+		}},
+		// A token holding no scope still names its owner, so the gate refuses it for acting
+		// for a person, not for the person scope it does not hold.
+		{"a personal token holding no scope, naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
+			return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer "+scopeless, "")
+		}},
+		{"a broker token acting for its person", func(t *testing.T, method, path string) *http.Request {
+			return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{})
+		}},
+		// It proves the session the daemon's own broker token proves, so the gate refuses it for
+		// the person scope it holds alone.
+		{"a broker token holding person, proving the daemon's session", func(t *testing.T, method, path string) *http.Request {
+			return caller.presenting(t, method, path, "a-person-scoped-token-of-the-daemons-session", map[string]any{})
+		}},
+	}
+	daemons := []credential{
+		{"the daemon's own broker token", func(t *testing.T, method, path string) *http.Request {
+			return caller.presenting(t, method, path, "the-daemon-token", map[string]any{})
+		}},
+		{"the shared token naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
+			return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer agent-token", "")
+		}},
+	}
+	// The broker token acting for its person, which proves the session brokerTestSession,
+	// with a body whose actor names another session, and one whose actor names that session.
+	namingAnother := credential{"a broker token acting for its person, naming another session", func(t *testing.T, method, path string) *http.Request {
+		return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{"actor": sessionActor()})
+	}}
+	namingItsOwn := credential{"a broker token acting for its person, naming its own session", func(t *testing.T, method, path string) *http.Request {
+		return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{"actor": map[string]any{"kind": "session", "id": brokerTestSession}})
+	}}
 
-			caller := newBrokerCaller(t)
-			personScoped := liveNamedToken(caller.jkt)
-			personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
-			rig.broker.Says("a-person-scoped-token", personScoped)
-			personScopedDaemon := personScoped
-			personScopedDaemon.Session = legionDaemonSessionPrefix + brokerTestProject
-			rig.broker.Says("a-person-scoped-token-of-the-daemons-session", personScopedDaemon)
-			rig.broker.Says("the-daemon-token", liveDaemonToken(caller.jkt))
-			personal := personalTokenHolding(t, rig.database, model.ScopePerson)
-			scopeless := personalTokenHolding(t, rig.database)
-
-			// credential is one caller of the walk: its name, and the request it sends a path.
-			type credential struct {
-				name string
-				send func(t *testing.T, method, path string) *http.Request
-			}
-			persons := []credential{
-				{"a browser sign-in", func(t *testing.T, method, path string) *http.Request {
-					return withPerson(brokerRequest(t, method, path, map[string]any{}, "", ""), brokerTestPerson)
-				}},
-				{"a personal token holding person, naming its own session", func(t *testing.T, method, path string) *http.Request {
-					return brokerRequest(t, method, path, map[string]any{"actor": sessionActor()}, "Bearer "+personal, "")
-				}},
-				// A person's own token names a session of its holder's choosing, so it may name the
-				// daemon's: the gate must refuse it all the same, since the token proves no daemon.
-				{"a personal token holding person, naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
-					return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer "+personal, "")
-				}},
-				// A token holding no scope still names its owner, so the gate refuses it for acting
-				// for a person, not for the person scope it does not hold.
-				{"a personal token holding no scope, naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
-					return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer "+scopeless, "")
-				}},
-				{"a broker token acting for its person", func(t *testing.T, method, path string) *http.Request {
-					return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{})
-				}},
-				// It proves the session the daemon's own broker token proves, so the gate refuses it for
-				// the person scope it holds alone.
-				{"a broker token holding person, proving the daemon's session", func(t *testing.T, method, path string) *http.Request {
-					return caller.presenting(t, method, path, "a-person-scoped-token-of-the-daemons-session", map[string]any{})
-				}},
-			}
-			daemons := []credential{
-				{"the daemon's own broker token", func(t *testing.T, method, path string) *http.Request {
-					return caller.presenting(t, method, path, "the-daemon-token", map[string]any{})
-				}},
-			}
-			if !setting.on {
-				daemons = append(daemons, credential{"the shared token naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
-					return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer agent-token", "")
-				}})
-			}
-			// The broker token acting for its person, which proves the session brokerTestSession,
-			// with a body whose actor names another session, and one whose actor names that session.
-			namingAnother := credential{"a broker token acting for its person, naming another session", func(t *testing.T, method, path string) *http.Request {
-				return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{"actor": sessionActor()})
-			}}
-			namingItsOwn := credential{"a broker token acting for its person, naming its own session", func(t *testing.T, method, path string) *http.Request {
-				return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{"actor": map[string]any{"kind": "session", "id": brokerTestSession}})
-			}}
-
-			walked := map[apiVersion]int{}
-			for _, route := range rig.served.routes() {
-				if route.DaemonWrites == nil {
+	walked := map[apiVersion]int{}
+	for _, route := range rig.served.routes() {
+		if route.DaemonWrites == nil {
+			continue
+		}
+		walked[route.Version]++
+		name := route.Method + " " + route.Pattern
+		key, missing, notFound := issue, "NOPE-404", apicode.IssueNotFound
+		if strings.HasPrefix(strings.TrimPrefix(route.Pattern, versionPrefix(route.Version)), "/projects/{key}") {
+			key, missing, notFound = brokerTestProject, "NOPE", apicode.ProjectNotFound
+		}
+		path := strings.NewReplacer("{key}", key, "{id}", uuid.NewString()).Replace(route.Pattern)
+		if strings.Contains(path, "{") {
+			t.Fatalf("%s: the walk fills {key} and {id} alone, and %s holds another wildcard: fill it here", name, path)
+		}
+		nowhere := strings.NewReplacer("{key}", missing, "{id}", uuid.NewString()).Replace(route.Pattern)
+		ran := 0
+		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			ran++
+			w.WriteHeader(http.StatusNoContent)
+		}
+		// On a mux of its own, as register mounts it, so the path's values reach the gate.
+		mux := http.NewServeMux()
+		mux.HandleFunc(name, rig.served.routeHandler(route))
+		serve := func(request *http.Request) *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			return response
+		}
+		daemon, refused := legionDaemonSessionOf(key), route.DaemonWrites.code().Name()
+		t.Run(name, func(t *testing.T) {
+			for _, person := range persons {
+				before := ran
+				response := serve(person.send(t, route.Method, path))
+				if response.Code != http.StatusForbidden || ran != before {
+					t.Errorf("%s: status=%d body=%s with its handler run %d times, want 403 %s and no run",
+						person.name, response.Code, response.Body.String(), ran-before, refused)
 					continue
 				}
-				walked[route.Version]++
-				name := route.Method + " " + route.Pattern
-				key, missing, notFound := issue, "NOPE-404", apicode.IssueNotFound
-				if strings.HasPrefix(strings.TrimPrefix(route.Pattern, versionPrefix(route.Version)), "/projects/{key}") {
-					key, missing, notFound = brokerTestProject, "NOPE", apicode.ProjectNotFound
+				code, text := refusalOf(t, response)
+				if code != refused {
+					t.Errorf("%s: refused %s (%s), want %s", person.name, code, text, refused)
 				}
-				path := strings.NewReplacer("{key}", key, "{id}", uuid.NewString()).Replace(route.Pattern)
-				if strings.Contains(path, "{") {
-					t.Fatalf("%s: the walk fills {key} and {id} alone, and %s holds another wildcard: fill it here", name, path)
-				}
-				nowhere := strings.NewReplacer("{key}", missing, "{id}", uuid.NewString()).Replace(route.Pattern)
-				ran := 0
-				route.Handler = func(w http.ResponseWriter, _ *http.Request) {
-					ran++
-					w.WriteHeader(http.StatusNoContent)
-				}
-				// On a mux of its own, as register mounts it, so the path's values reach the gate.
-				mux := http.NewServeMux()
-				mux.HandleFunc(name, rig.served.routeHandler(route))
-				serve := func(request *http.Request) *httptest.ResponseRecorder {
-					response := httptest.NewRecorder()
-					mux.ServeHTTP(response, request)
-					return response
-				}
-				daemon, refused := legionDaemonSessionOf(key), route.DaemonWrites.code().Name()
-				t.Run(name, func(t *testing.T) {
-					for _, person := range persons {
-						before := ran
-						response := serve(person.send(t, route.Method, path))
-						if response.Code != http.StatusForbidden || ran != before {
-							t.Errorf("%s: status=%d body=%s with its handler run %d times, want 403 %s and no run",
-								person.name, response.Code, response.Body.String(), ran-before, refused)
-							continue
-						}
-						code, text := refusalOf(t, response)
-						if code != refused {
-							t.Errorf("%s: refused %s (%s), want %s", person.name, code, text, refused)
-						}
-						if !strings.Contains(text, daemon) {
-							t.Errorf("%s: the refusal %q does not name the session %s, which writes %s", person.name, text, daemon, path)
-						}
-					}
-					for _, writer := range daemons {
-						before := ran
-						if response := serve(writer.send(t, route.Method, path)); response.Code != http.StatusNoContent || ran != before+1 {
-							t.Errorf("%s: status=%d body=%s with its handler run %d times, want the gate to pass it to the handler once",
-								writer.name, response.Code, response.Body.String(), ran-before)
-						}
-					}
-					// A path naming no issue, or no project, holds no record the gate keeps: the gate
-					// answers it 404 itself, as the handler would, and the handler does not run, so no
-					// object made after the gate's read takes a write the gate refused. missing sends
-					// person's request to that path, wants it refused with status and the code want and
-					// the handler not run, and answers the refusal's text, with false where it was not
-					// that refusal.
-					missing := func(person credential, status int, want string) (string, bool) {
-						before := ran
-						response := serve(person.send(t, route.Method, nowhere))
-						if response.Code != status || ran != before {
-							t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want %d %s and no run",
-								person.name, nowhere, response.Code, response.Body.String(), ran-before, status, want)
-							return "", false
-						}
-						code, text := refusalOf(t, response)
-						if code != want {
-							t.Errorf("%s at %s: refused %s (%s), want %s", person.name, nowhere, code, text, want)
-							return "", false
-						}
-						return text, true
-					}
-					for _, person := range persons {
-						missing(person, http.StatusNotFound, notFound.Name())
-					}
-					if route.Version != apiV2 {
-						return
-					}
-					// An actor that does not resolve is refused before the gate reads the issue: the
-					// token that proves one session, naming another as its actor, is 403
-					// ACTOR_SESSION_MISMATCH at the path that names nothing. Its text names no session:
-					// it points at GET /api/v1/whoami, which names the credential's session. The same
-					// token naming its own session is the gate's 404 there, so the 403 answers the
-					// actor it names.
-					if text, ok := missing(namingAnother, http.StatusForbidden, apicode.ActorSessionMismatch.Name()); ok &&
-						(!strings.Contains(text, "GET /api/v1/whoami") || strings.Contains(text, brokerTestSession)) {
-						t.Errorf("%s at %s: the refusal %q, want a pointer to GET /api/v1/whoami without naming %s, the session the token proves",
-							namingAnother.name, nowhere, text, brokerTestSession)
-					}
-					missing(namingItsOwn, http.StatusNotFound, notFound.Name())
-				})
-			}
-			for _, version := range []apiVersion{apiV1, apiV2} {
-				if walked[version] == 0 {
-					t.Fatalf("no route %s serves states DaemonWrites, so the walk held no gate there", versionPrefix(version))
+				if !strings.Contains(text, daemon) {
+					t.Errorf("%s: the refusal %q does not name the session %s, which writes %s", person.name, text, daemon, path)
 				}
 			}
+			for _, writer := range daemons {
+				before := ran
+				if response := serve(writer.send(t, route.Method, path)); response.Code != http.StatusNoContent || ran != before+1 {
+					t.Errorf("%s: status=%d body=%s with its handler run %d times, want the gate to pass it to the handler once",
+						writer.name, response.Code, response.Body.String(), ran-before)
+				}
+			}
+			// A path naming no issue, or no project, holds no record the gate keeps: the gate
+			// answers it 404 itself, as the handler would, and the handler does not run, so no
+			// object made after the gate's read takes a write the gate refused. missing sends
+			// person's request to that path, wants it refused with status and the code want and
+			// the handler not run, and answers the refusal's text, with false where it was not
+			// that refusal.
+			missing := func(person credential, status int, want string) (string, bool) {
+				before := ran
+				response := serve(person.send(t, route.Method, nowhere))
+				if response.Code != status || ran != before {
+					t.Errorf("%s at %s, which names nothing: status=%d body=%s with its handler run %d times, want %d %s and no run",
+						person.name, nowhere, response.Code, response.Body.String(), ran-before, status, want)
+					return "", false
+				}
+				code, text := refusalOf(t, response)
+				if code != want {
+					t.Errorf("%s at %s: refused %s (%s), want %s", person.name, nowhere, code, text, want)
+					return "", false
+				}
+				return text, true
+			}
+			for _, person := range persons {
+				missing(person, http.StatusNotFound, notFound.Name())
+			}
+			if route.Version != apiV2 {
+				return
+			}
+			// An actor that does not resolve is refused before the gate reads the issue: the
+			// token that proves one session, naming another as its actor, is 403
+			// ACTOR_SESSION_MISMATCH at the path that names nothing. Its text names no session:
+			// it points at GET /api/v1/whoami, which names the credential's session. The same
+			// token naming its own session is the gate's 404 there, so the 403 answers the
+			// actor it names.
+			if text, ok := missing(namingAnother, http.StatusForbidden, apicode.ActorSessionMismatch.Name()); ok &&
+				(!strings.Contains(text, "GET /api/v1/whoami") || strings.Contains(text, brokerTestSession)) {
+				t.Errorf("%s at %s: the refusal %q, want a pointer to GET /api/v1/whoami without naming %s, the session the token proves",
+					namingAnother.name, nowhere, text, brokerTestSession)
+			}
+			missing(namingItsOwn, http.StatusNotFound, notFound.Name())
 		})
+	}
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		if walked[version] == 0 {
+			t.Fatalf("no route %s serves states DaemonWrites, so the walk held no gate there", versionPrefix(version))
+		}
 	}
 }
