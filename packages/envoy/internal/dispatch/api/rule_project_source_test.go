@@ -3995,13 +3995,16 @@ func graphNodeArmProblems(name, arms string, intervalLocks bool) []string {
 // procedural proof below starts at all transaction roots, not just the HTTP routes.
 func everyWriterOfAClearedTableHoldsTheOwnerOrRoomLock(t *testing.T, i *ruleProjectInventory) {
 	tables := map[string]bool{}
+	var removal []string
 	for _, clear := range artifactRemovalClears(model.Artifact{}) {
+		removal = append(removal, clear.statement)
 		for _, m := range projectDelete.FindAllStringSubmatch(clear.statement, -1) {
 			tables[m[1]] = true
 		}
 	}
 	for s := range projectStatements(t, false) {
 		if s.Path == "internal/dispatch/refs/documents.go" && s.Function == "ForgetDocument" {
+			removal = append(removal, s.SQL)
 			for _, m := range projectDelete.FindAllStringSubmatch(s.SQL, -1) {
 				tables[m[1]] = true
 			}
@@ -4010,10 +4013,12 @@ func everyWriterOfAClearedTableHoldsTheOwnerOrRoomLock(t *testing.T, i *ruleProj
 	for _, table := range []string{"doc_compaction_owed", "refs_grammar_owed", "refs_forms_owed", "reference_excerpt_backoff"} {
 		delete(tables, table)
 	} // no RLS or lookup, hence no artifact lock
+	rows := clearedRowFilters(removal, tables)
 	fixture := parseRuleProjectFixture(t, "cleared_writer_control.go.txt")
-	sourcetest.RequireControl(t, "FillDocumentSearch without room locks", clearedWriterProblems([]sourcetest.Source{fixture}, nil, tables))
+	sourcetest.RequireControl(t, "FillDocumentSearch without room locks", clearedWriterProblems([]sourcetest.Source{fixture}, nil, tables, rows))
 	t.Run("forwarded_error_flow", testClearedWriterErrorFlow)
-	reportProjectProblems(t, clearedWriterProblems(sourceFacts(t).sources, sourceFacts(t).constants, tables, copyLockGraph(t)))
+	t.Run("row_source_flow", testClearedWriterRowFlow)
+	reportProjectProblems(t, clearedWriterProblems(sourceFacts(t).sources, sourceFacts(t).constants, tables, rows, copyLockGraph(t)))
 	_ = i
 }
 
@@ -4109,9 +4114,149 @@ func run(skip bool) error {
 }
 `,
 			}, "control/api")
-			problems := clearedWriterProblems(graph.sources, nil, map[string]bool{"document_search": true}, graph)
+			problems := clearedWriterProblems(graph.sources, nil, map[string]bool{"document_search": true}, nil, graph)
 			if got := len(problems) != 0; got != control.problems {
 				t.Errorf("cleared writer problems = %v, want finding=%t", problems, control.problems)
+			}
+		})
+	}
+}
+
+func testClearedWriterRowFlow(t *testing.T) {
+	t.Helper()
+	const artifactRows = "delete from refs where from_kind = 'artifact' and from_id = $1"
+	rowProblems := func(t *testing.T, code string, removal ...string) []string {
+		t.Helper()
+		graph := sourceInventoryLockGraph(t, map[string]string{
+			"control/store": `package store
+type Batch struct{}
+func (b *Batch) Queue(label, sql string, args ...any) {}
+func RunWrite(write func(*Batch) error) error { return write(&Batch{}) }
+func QueueAsOwner(b *Batch, queue func(*Batch)) { queue(b) }
+`,
+			"control/api": `package api
+import "control/store"
+type kind string
+const (
+	message kind = "message"
+	artifact kind = "artifact"
+)
+type replacement struct{ fromKind, fromID string }
+type repair struct {
+	kind kind
+	owed bool
+	refs replacement
+}
+func planReplace(fromKind, fromID string) (replacement, error) {
+	return replacement{fromKind: fromKind, fromID: fromID}, nil
+}
+func plan(k kind, id string) (repair, error) {
+	r := repair{kind: k, owed: true}
+	var err error
+	if r.refs, err = planReplace(string(k), id); err != nil {
+		return repair{}, err
+	}
+	return r, nil
+}
+func (r replacement) queue(b *store.Batch) {
+	store.QueueAsOwner(b, func(b *store.Batch) {
+		b.Queue("write reference", "insert into refs (from_kind, from_id) select $1, $2", r.fromKind, r.fromID)
+	})
+}
+func (r repair) write() error {
+	if !r.owed {
+		return nil
+	}
+	return store.RunWrite(func(b *store.Batch) error {
+		r.refs.queue(b)
+		return nil
+	})
+}
+func retarget(r *repair) { r.refs.fromKind = string(artifact) }
+func sharedMessagePath(id string) error {
+	r, err := plan(message, id)
+	if err != nil { return err }
+	return r.write()
+}
+` + code,
+		}, "control/api")
+		tables := map[string]bool{"refs": true}
+		return clearedWriterProblems(graph.sources, nil, tables, clearedRowFilters(removal, tables), graph)
+	}
+	for _, control := range []struct {
+		name, run string
+		removal   []string
+		problems  bool
+	}{
+		{"message source", "r, err := plan(message, id); if err != nil { return err }; return r.write()", []string{artifactRows}, false},
+		{"artifact source", "r, err := plan(artifact, id); if err != nil { return err }; return r.write()", []string{artifactRows}, true},
+		{"mixed source", "k := message; if skip { k = artifact }; r, err := plan(k, id); if err != nil { return err }; return r.write()", []string{artifactRows}, true},
+		{"unknown source", "r, err := plan(given, id); if err != nil { return err }; return r.write()", []string{artifactRows}, true},
+		{"zero or message source", "var r repair; if skip { r, _ = plan(message, id) }; return r.write()", []string{artifactRows}, false},
+		{"captured message source", "r, err := plan(message, id); if err != nil { return err }; write := func() error { return r.write() }; return write()", []string{artifactRows}, false},
+		{"removal without row literal", "r, err := plan(message, id); if err != nil { return err }; return r.write()", []string{"delete from refs where from_id = $1"}, true},
+		{"second removal of message rows", "r, err := plan(message, id); if err != nil { return err }; return r.write()", []string{artifactRows, "delete from refs where from_kind = 'message'"}, true},
+		{"removal restricted through its alias", "r, err := plan(message, id); if err != nil { return err }; return r.write()", []string{"delete from refs r using sources s where r.from_kind = 'artifact' and r.from_id = s.id"}, false},
+		{"removal restricted by a USING relation", "r, err := plan(message, id); if err != nil { return err }; return r.write()", []string{"delete from refs using sources s where s.from_kind = 'artifact' and refs.from_id = s.id"}, true},
+		{"unqualified column beside a USING relation", "r, err := plan(message, id); if err != nil { return err }; return r.write()", []string{"delete from refs using sources where from_kind = 'artifact'"}, true},
+		{"literal message row", "return store.RunWrite(func(b *store.Batch) error { b.Queue(\"write\", \"insert into refs (from_kind, from_id) values ('message', $1)\", id); return nil })", []string{artifactRows}, false},
+		{"literal artifact row", "return store.RunWrite(func(b *store.Batch) error { b.Queue(\"write\", \"insert into refs (from_kind, from_id) values ('message', $1), ('artifact', $1)\", id); return nil })", []string{artifactRows}, true},
+		{"cast can change the source kind", "return store.RunWrite(func(b *store.Batch) error { b.Queue(\"write\", \"insert into refs (from_kind, from_id) values ('artifact-extra'::varchar(8), $1)\", id); return nil })", []string{artifactRows}, true},
+		{"conflict update of its own source's row", "return store.RunWrite(func(b *store.Batch) error { b.Queue(\"write\", \"insert into refs (from_kind, from_id) values ($1, $2) on conflict (from_kind, from_id) do update set from_id = excluded.from_id\", string(message), id); return nil })", []string{artifactRows}, false},
+		{"conflict update of another source's row", "return store.RunWrite(func(b *store.Batch) error { b.Queue(\"write\", \"insert into refs (from_kind, from_id) values ($1, $2) on conflict (from_id) do update set from_id = excluded.from_id\", string(message), id); return nil })", []string{artifactRows}, true},
+		{"conflict update to an artifact row", "return store.RunWrite(func(b *store.Batch) error { b.Queue(\"write\", \"insert into refs (from_kind, from_id) values ($1, $2) on conflict (from_kind, from_id) do update set from_kind = 'artifact'\", string(message), id); return nil })", []string{artifactRows}, true},
+		{"reassigned after capture", "r, err := plan(message, id); if err != nil { return err }; write := func() error { return r.write() }; r, err = plan(artifact, id); if err != nil { return err }; return write()", []string{artifactRows}, true},
+		{"assigned in closure", "r, err := plan(message, id); if err != nil { return err }; func() { r.refs.fromKind = string(artifact) }(); return r.write()", []string{artifactRows}, true},
+		{"address taken", "r, err := plan(message, id); if err != nil { return err }; retarget(&r); return r.write()", []string{artifactRows}, true},
+		{"overwritten in loop", "r, err := plan(message, id); for skip { r, err = plan(artifact, id); break }; if err != nil { return err }; return r.write()", []string{artifactRows}, true},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			problems := rowProblems(t, "func run(skip bool, given kind, id string) error { "+control.run+" }\n", control.removal...)
+			if got := len(problems) != 0; got != control.problems {
+				t.Errorf("cleared writer problems = %v, want finding=%t", problems, control.problems)
+			}
+		})
+	}
+	t.Run("one writer through two source kinds", func(t *testing.T) {
+		problems := rowProblems(t, `func messageRoot(id string) error { r, err := plan(message, id); if err != nil { return err }; return r.write() }
+func artifactRoot(id string) error { r, err := plan(artifact, id); if err != nil { return err }; return r.write() }
+`, artifactRows)
+		if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "on the path api.artifactRoot ") }) ||
+			slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "api.messageRoot") }) {
+			t.Errorf("only the artifact-source root writes a row the removal clears: %v", problems)
+		}
+	})
+	for _, control := range []struct {
+		name, kind, afterCapture string
+		problems                 bool
+	}{
+		{"returned message closure", "message", "", false},
+		{"returned artifact closure", "artifact", "", true},
+		{"returned unknown closure", "given", "", true},
+		{"returned mixed closure", "given", "", true},
+		{"returned overwritten capture", "message", "r, err = plan(artifact, id)", true},
+		{"returned escaped capture", "message", "retarget(&r)", true},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			code := `func returnedWriter(k kind, id string) (int, func() error, error) {
+	r, err := plan(k, id)
+	if err != nil { return 0, nil, err }
+	send := func() error { return r.write() }
+	` + control.afterCapture + `
+	return 0, send, nil
+}
+func run(skip bool, given kind, id string) error {
+	`
+			if control.name == "returned mixed closure" {
+				code += "given = message; if skip { given = artifact }; "
+			}
+			code += "_, send, err := returnedWriter(" + control.kind + `, id)
+	if err != nil { return err }
+	return send()
+}`
+			problems := rowProblems(t, code, artifactRows)
+			if got := len(problems) != 0; got != control.problems {
+				t.Errorf("returned-closure row findings = %v, want finding=%t", problems, control.problems)
 			}
 		})
 	}
@@ -4120,33 +4265,85 @@ func run(skip bool) error {
 type clearedLockError struct {
 	held, nonNil bool
 }
+
+// clearedValue is what the walk knows of a string or a struct value: a string that equals none
+// of the removal's row literals (excluded), or a struct's fields, where a field absent from
+// fields holds its zero value if zero is set and is unknown otherwise. A nil value is unknown.
+type clearedValue struct {
+	excluded, zero bool
+	fields         map[*types.Var]*clearedValue
+}
 type clearedLockState struct {
 	held, live bool
 	errors     map[types.Object]clearedLockError
-}
-type clearedLockKey struct {
-	fn   *lockFunction
-	held bool
-}
-type clearedLockWalk struct {
-	graph     *lockGraph
-	constants map[string]string
-	tables    map[string]bool
-	named     map[string][]*lockFunction
-	active    map[clearedLockKey]bool
-	done      map[clearedLockKey]bool
-	result    map[clearedLockKey]bool
-	problems  []string
-	stack     []string
-	sentinels map[types.Object]bool
+	values     map[types.Object]*clearedValue
 }
 
-func clearedWriterProblems(sources []sourcetest.Source, constants map[string]string, tables map[string]bool, graphs ...*lockGraph) []string {
-	w := &clearedLockWalk{constants: constants, tables: tables, named: map[string][]*lockFunction{}, active: map[clearedLockKey]bool{}, done: map[clearedLockKey]bool{}, result: map[clearedLockKey]bool{}}
+// clearedLockKey is one invocation of fn: the lock held on entry and the values it was called
+// with (contextKey), so that a call with one source kind decides nothing for another.
+type clearedLockKey struct {
+	fn      *lockFunction
+	held    bool
+	context string
+}
+
+// clearedRows is, for each cleared table, the rows each of the removal's deletes from it clears:
+// those holding, in every column the delete compares, one of its literals.
+type clearedRows map[string][]map[string]map[string]bool
+
+// clearedFrame is one walk of a function's body: the values each call in it returned, and the
+// join of the values its returns return.
+type clearedFrame struct {
+	fn       *lockFunction
+	arity    int
+	results  map[*ast.CallExpr][]*clearedValue
+	returns  []*clearedValue
+	returned bool
+}
+type clearedLockWalk struct {
+	graph        *lockGraph
+	constants    map[string]string
+	tables       map[string]bool
+	rows         clearedRows
+	rowLiterals  map[string]bool
+	named        map[string][]*lockFunction
+	active       map[clearedLockKey]bool
+	done         map[clearedLockKey]bool
+	result       map[clearedLockKey]bool
+	returns      map[clearedLockKey][]*clearedValue
+	problems     []string
+	stack        []string
+	sentinels    map[types.Object]bool
+	signatures   map[*lockFunction]*types.Signature
+	literalOf    map[*lockFunction]*ast.FuncLit
+	captures     map[*ast.FuncLit][]types.Object
+	untracked    map[types.Object]bool
+	addressed    map[types.Object][][]*types.Var
+	lastAssign   map[types.Object]token.Pos
+	literalRoots map[*lockFunction]bool
+	constructed  map[*lockFunction]bool
+}
+
+func clearedWriterProblems(sources []sourcetest.Source, constants map[string]string, tables map[string]bool, rows clearedRows, graphs ...*lockGraph) []string {
+	w := &clearedLockWalk{
+		constants: constants, tables: tables, rows: rows, rowLiterals: map[string]bool{}, named: map[string][]*lockFunction{},
+		active: map[clearedLockKey]bool{}, done: map[clearedLockKey]bool{}, result: map[clearedLockKey]bool{}, returns: map[clearedLockKey][]*clearedValue{},
+		literalRoots: map[*lockFunction]bool{}, constructed: map[*lockFunction]bool{},
+	}
+	for _, predicates := range rows {
+		for _, predicate := range predicates {
+			for _, literals := range predicate {
+				for literal := range literals {
+					w.rowLiterals[literal] = true
+				}
+			}
+		}
+	}
 	var functions []*lockFunction
 	if len(graphs) > 0 {
 		w.graph = graphs[0]
 		w.sentinels = w.provenSentinels()
+		w.scanFunctions()
 		functions = w.graph.functions
 	} else {
 		for _, source := range sources {
@@ -4169,6 +4366,7 @@ func clearedWriterProblems(sources []sourcetest.Source, constants map[string]str
 			}
 		}
 	}
+	var roots []*lockFunction
 	for _, fn := range functions {
 		root := !called[fn]
 		for _, call := range ownCalls(fn) {
@@ -4178,7 +4376,20 @@ func clearedWriterProblems(sources []sourcetest.Source, constants map[string]str
 			}
 		}
 		if root {
-			w.function(fn, false)
+			roots = append(roots, fn)
+			if w.literalOf[fn] != nil {
+				w.literalRoots[fn] = true
+			}
+		}
+	}
+	for _, fn := range roots {
+		if !w.literalRoots[fn] {
+			w.function(fn, false, nil)
+		}
+	}
+	for _, fn := range roots {
+		if w.literalRoots[fn] && !w.constructed[fn] {
+			w.function(fn, false, nil)
 		}
 	}
 	return w.problems
@@ -4189,18 +4400,22 @@ func (w *clearedLockWalk) callees(call *ast.CallExpr) []*lockFunction {
 	}
 	return w.named[functionLeaf(call.Fun)]
 }
-func (w *clearedLockWalk) function(fn *lockFunction, held bool) bool {
-	key := clearedLockKey{fn, held}
+func (w *clearedLockWalk) function(fn *lockFunction, held bool, context map[types.Object]*clearedValue) (bool, []*clearedValue) {
+	key := clearedLockKey{fn, held, w.contextKey(context)}
 	if w.done[key] {
-		return w.result[key]
+		return w.result[key], w.returns[key]
 	}
 	if w.active[key] {
-		return held
+		return held, nil
 	}
 	w.active[key] = true
 	w.stack = append(w.stack, fn.name)
+	frame := &clearedFrame{fn: fn, results: map[*ast.CallExpr][]*clearedValue{}}
+	if signature := w.signatures[fn]; signature != nil {
+		frame.arity = signature.Results().Len()
+	}
 	var returns []bool
-	out := w.statements(fn, fn.body.List, clearedLockState{held: held, live: true}, &returns)
+	out := w.statements(frame, fn.body.List, clearedLockState{held: held, live: true, values: maps.Clone(context)}, &returns)
 	if out.live {
 		returns = append(returns, out.held)
 	}
@@ -4212,9 +4427,12 @@ func (w *clearedLockWalk) function(fn *lockFunction, held bool) bool {
 	delete(w.active, key)
 	w.done[key] = true
 	w.result[key] = after
-	return after
+	if frame.returned {
+		w.returns[key] = frame.returns
+	}
+	return after, w.returns[key]
 }
-func joinClearedLocks(a, b clearedLockState) clearedLockState {
+func (w *clearedLockWalk) join(a, b clearedLockState) clearedLockState {
 	if !a.live {
 		return b
 	}
@@ -4233,6 +4451,16 @@ func joinClearedLocks(a, b clearedLockState) clearedLockState {
 			}
 		}
 	}
+	for object, left := range a.values {
+		if right, found := b.values[object]; found {
+			if value := w.joinValues(left, right); value != nil {
+				if joined.values == nil {
+					joined.values = map[types.Object]*clearedValue{}
+				}
+				joined.values[object] = value
+			}
+		}
+	}
 	return joined
 }
 func (state clearedLockState) bindError(object types.Object, value clearedLockError) clearedLockState {
@@ -4245,6 +4473,644 @@ func (state clearedLockState) bindError(object types.Object, value clearedLockEr
 	}
 	state.errors[object] = value
 	return state
+}
+func (state clearedLockState) setValue(object types.Object, value *clearedValue) clearedLockState {
+	if _, found := state.values[object]; value == nil && !found {
+		return state
+	}
+	state.values = maps.Clone(state.values)
+	if value == nil {
+		delete(state.values, object)
+		return state
+	}
+	if state.values == nil {
+		state.values = map[types.Object]*clearedValue{}
+	}
+	state.values[object] = value
+	return state
+}
+
+// clearedRowFilters reads, from the removal's statements, the rows each delete from a cleared
+// table clears: in its WHERE's top-level conjunction, each column of the deleted relation compared
+// equal to a string literal. A comparison that names a column of a USING relation, or one that
+// may, restricts nothing. A delete that compares no column with a literal clears every row, and
+// so does every delete of a statement that does not parse.
+func clearedRowFilters(statements []string, tables map[string]bool) clearedRows {
+	rows := clearedRows{}
+	for _, statement := range statements {
+		tree, err := sourcetest.ParseSQL(statement)
+		if err != nil {
+			for _, m := range projectDelete.FindAllStringSubmatch(statement, -1) {
+				if tables[m[1]] {
+					rows[m[1]] = append(rows[m[1]], nil)
+				}
+			}
+			continue
+		}
+		sourcetest.WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
+			deletion, ok := message.Interface().(*pg.DeleteStmt)
+			if !ok || !tables[deletion.GetRelation().GetRelname()] {
+				return
+			}
+			deleted := deletion.GetRelation().GetRelname()
+			if alias := deletion.GetRelation().GetAlias().GetAliasname(); alias != "" {
+				deleted = alias
+			}
+			joined := len(deletion.GetUsingClause()) > 0
+			predicate := map[string]map[string]bool{}
+			var conjuncts func(*pg.Node)
+			conjuncts = func(node *pg.Node) {
+				if boolean := node.GetBoolExpr(); boolean != nil && boolean.GetBoolop() == pg.BoolExprType_AND_EXPR {
+					for _, argument := range boolean.GetArgs() {
+						conjuncts(argument)
+					}
+					return
+				}
+				comparison := node.GetAExpr()
+				if comparison == nil || comparison.GetKind() != pg.A_Expr_Kind_AEXPR_OP || len(comparison.GetName()) != 1 ||
+					comparison.GetName()[0].GetString_().GetSval() != "=" {
+					return
+				}
+				for _, sides := range [][2]*pg.Node{{comparison.GetLexpr(), comparison.GetRexpr()}, {comparison.GetRexpr(), comparison.GetLexpr()}} {
+					fields, literal := sides[0].GetColumnRef().GetFields(), sides[1]
+					if literal.GetAConst().GetSval() == nil {
+						continue
+					}
+					var column string
+					switch {
+					case len(fields) == 1 && !joined:
+						column = fields[0].GetString_().GetSval()
+					case len(fields) == 2 && fields[0].GetString_().GetSval() == deleted:
+						column = fields[1].GetString_().GetSval()
+					}
+					if column == "" {
+						continue
+					}
+					if predicate[column] == nil {
+						predicate[column] = map[string]bool{}
+					}
+					predicate[column][literal.GetAConst().GetSval().GetSval()] = true
+				}
+			}
+			conjuncts(deletion.GetWhereClause())
+			table := deletion.GetRelation().GetRelname()
+			rows[table] = append(rows[table], predicate)
+		})
+	}
+	return rows
+}
+
+// insertMayClear reports whether an insert into table that statement makes, call's arguments
+// after the statement's at sqlIndex bound to its parameters, can write a row a delete of the
+// removal clears: a row keeps out of a delete when one column the delete compares holds a value
+// of none of its literals. An ON CONFLICT DO UPDATE writes the existing row that conflicts, so
+// there only a column of the conflict target the update leaves unassigned keeps that row out.
+func (w *clearedLockWalk) insertMayClear(frame *clearedFrame, state clearedLockState, call *ast.CallExpr, sqlIndex int, statement, table string) bool {
+	predicates, filtered := w.rows[table]
+	if !filtered {
+		return true
+	}
+	tree, err := sourcetest.ParseSQL(statement)
+	if err != nil {
+		return true
+	}
+	may, found := false, false
+	sourcetest.WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
+		insert, ok := message.Interface().(*pg.InsertStmt)
+		if !ok || insert.GetRelation().GetRelname() != table {
+			return
+		}
+		found = true
+		var columns []string
+		for _, column := range insert.GetCols() {
+			columns = append(columns, column.GetResTarget().GetName())
+		}
+		var conflict, assigned []string
+		upsert := insert.GetOnConflictClause().GetAction() == pg.OnConflictAction_ONCONFLICT_UPDATE
+		if upsert {
+			for _, element := range insert.GetOnConflictClause().GetInfer().GetIndexElems() {
+				conflict = append(conflict, element.GetIndexElem().GetName())
+			}
+			for _, target := range insert.GetOnConflictClause().GetTargetList() {
+				assigned = append(assigned, target.GetResTarget().GetName())
+			}
+		}
+		query := insert.GetSelectStmt().GetSelectStmt()
+		if query == nil || query.GetOp() != pg.SetOperation_SETOP_NONE {
+			may = true
+			return
+		}
+		var rows [][]*pg.Node
+		for _, list := range query.GetValuesLists() {
+			rows = append(rows, list.GetList().GetItems())
+		}
+		if len(rows) == 0 {
+			var row []*pg.Node
+			for _, target := range query.GetTargetList() {
+				row = append(row, target.GetResTarget().GetVal())
+			}
+			rows = append(rows, row)
+		}
+		for _, row := range rows {
+			for _, predicate := range predicates {
+				cleared := true
+				for column, literals := range predicate {
+					index := slices.Index(columns, column)
+					if index < 0 || index >= len(row) || w.columnMay(frame, state, call, sqlIndex, row[index], literals) ||
+						upsert && (!slices.Contains(conflict, column) || slices.Contains(assigned, column)) {
+						continue
+					}
+					cleared = false
+				}
+				may = may || cleared
+			}
+		}
+	})
+	return may || !found
+}
+func (w *clearedLockWalk) columnMay(frame *clearedFrame, state clearedLockState, call *ast.CallExpr, sqlIndex int, node *pg.Node, literals map[string]bool) bool {
+	if literal := node.GetAConst(); literal.GetSval() != nil {
+		return literals[literal.GetSval().GetSval()]
+	}
+	parameter := node.GetParamRef()
+	if parameter == nil {
+		return true
+	}
+	index := sqlIndex + int(parameter.GetNumber())
+	if index >= len(call.Args) || call.Ellipsis.IsValid() && index >= len(call.Args)-1 {
+		return true
+	}
+	value := w.value(frame, state, call.Args[index])
+	return value == nil || !value.excluded
+}
+
+// scanFunctions records what binds the values of each function: its signature, the literal a
+// function literal is, and, for each local variable, the last assignment that names it, the
+// parts of it whose address is taken, and whether a function literal that captures it assigns it.
+func (w *clearedLockWalk) scanFunctions() {
+	w.signatures = map[*lockFunction]*types.Signature{}
+	w.literalOf = map[*lockFunction]*ast.FuncLit{}
+	w.captures = map[*ast.FuncLit][]types.Object{}
+	w.untracked = map[types.Object]bool{}
+	w.addressed = map[types.Object][][]*types.Var{}
+	w.lastAssign = map[types.Object]token.Pos{}
+	info := w.graph.info
+	for object, fn := range w.graph.declared {
+		w.signatures[fn], _ = object.Type().(*types.Signature)
+	}
+	for literal, fn := range w.graph.literals {
+		w.literalOf[fn] = literal
+		w.signatures[fn], _ = info.TypeOf(literal).(*types.Signature)
+	}
+	for _, source := range w.graph.sources {
+		var stack []ast.Node
+		var literals []*ast.FuncLit
+		ast.Inspect(source.File, func(node ast.Node) bool {
+			if node == nil {
+				if _, ok := stack[len(stack)-1].(*ast.FuncLit); ok {
+					literals = literals[:len(literals)-1]
+				}
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			stack = append(stack, node)
+			var targets []ast.Expr
+			switch n := node.(type) {
+			case *ast.FuncLit:
+				literals = append(literals, n)
+			case *ast.AssignStmt:
+				for _, target := range n.Lhs {
+					if id, ok := target.(*ast.Ident); !ok || n.Tok != token.DEFINE || info.Defs[id] == nil {
+						targets = append(targets, target)
+					}
+				}
+			case *ast.IncDecStmt:
+				targets = []ast.Expr{n.X}
+			case *ast.RangeStmt:
+				if n.Tok == token.ASSIGN {
+					targets = []ast.Expr{n.Key, n.Value}
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					w.addressOf(n.X)
+				}
+			case *ast.SelectorExpr:
+				// A method of a pointer receiver called on an addressable value takes its address.
+				if selection := info.Selections[n]; selection != nil && selection.Kind() == types.MethodVal {
+					_, pointerReceiver := selection.Obj().Type().(*types.Signature).Recv().Type().(*types.Pointer)
+					if receiver := info.TypeOf(n.X); pointerReceiver && receiver != nil {
+						if _, pointer := receiver.Underlying().(*types.Pointer); !pointer {
+							w.addressOf(n.X)
+						}
+					}
+				}
+			}
+			for _, target := range targets {
+				root, _, _ := w.place(target)
+				if root == nil {
+					continue
+				}
+				w.lastAssign[root] = max(w.lastAssign[root], node.Pos())
+				if len(literals) > 0 {
+					if inner := literals[len(literals)-1]; root.Pos() < inner.Pos() || root.Pos() >= inner.End() {
+						w.untracked[root] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+func (w *clearedLockWalk) addressOf(expr ast.Expr) {
+	if root, path, _ := w.place(expr); root != nil {
+		w.addressed[root] = append(w.addressed[root], path)
+	}
+}
+
+// captured is every local variable of an enclosing function that literal names.
+func (w *clearedLockWalk) captured(literal *ast.FuncLit) []types.Object {
+	if objects, found := w.captures[literal]; found {
+		return objects
+	}
+	objects := []types.Object{}
+	ast.Inspect(literal.Body, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok {
+			if object := w.graph.info.Uses[id]; clearedLocal(object) && (object.Pos() < literal.Pos() || object.Pos() >= literal.End()) && !slices.Contains(objects, object) {
+				objects = append(objects, object)
+			}
+		}
+		return true
+	})
+	w.captures[literal] = objects
+	return objects
+}
+func clearedLocal(object types.Object) bool {
+	variable, ok := object.(*types.Var)
+	return ok && !variable.IsField() && variable.Pkg() != nil && variable.Parent() != nil && variable.Parent() != variable.Pkg().Scope()
+}
+func clearedString(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsString != 0
+}
+func clearedTracked(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, structure := t.Underlying().(*types.Struct)
+	return structure || clearedString(t)
+}
+func clearedFieldPath(t types.Type, index []int) []*types.Var {
+	path := make([]*types.Var, 0, len(index))
+	for _, position := range index {
+		if t == nil {
+			return nil
+		}
+		structure, ok := t.Underlying().(*types.Struct)
+		if !ok || position >= structure.NumFields() {
+			return nil
+		}
+		field := structure.Field(position)
+		path = append(path, field.Origin())
+		t = field.Type()
+	}
+	return path
+}
+func (w *clearedLockWalk) text(literal string) *clearedValue {
+	if w.rowLiterals[literal] {
+		return nil
+	}
+	return &clearedValue{excluded: true}
+}
+func (w *clearedLockWalk) zeroValue(t types.Type) *clearedValue {
+	switch {
+	case clearedString(t):
+		return w.text("")
+	case clearedTracked(t):
+		return &clearedValue{zero: true}
+	}
+	return nil
+}
+func (w *clearedLockWalk) field(value *clearedValue, field *types.Var) *clearedValue {
+	if value == nil || value.excluded {
+		return nil
+	}
+	if known, found := value.fields[field]; found {
+		return known
+	}
+	if value.zero {
+		return w.zeroValue(field.Type())
+	}
+	return nil
+}
+func (w *clearedLockWalk) withField(value *clearedValue, path []*types.Var, field *clearedValue) *clearedValue {
+	if len(path) == 0 {
+		return field
+	}
+	next := &clearedValue{fields: map[*types.Var]*clearedValue{}}
+	if value != nil && !value.excluded {
+		next.zero = value.zero
+		maps.Copy(next.fields, value.fields)
+	}
+	next.fields[path[0]] = w.withField(w.field(value, path[0]), path[1:], field)
+	return next
+}
+func (w *clearedLockWalk) joinValues(a, b *clearedValue) *clearedValue {
+	if a == nil || b == nil {
+		return nil
+	}
+	if a.excluded || b.excluded {
+		if a.excluded && b.excluded {
+			return a
+		}
+		return nil
+	}
+	joined := &clearedValue{zero: a.zero && b.zero, fields: map[*types.Var]*clearedValue{}}
+	for _, fields := range []map[*types.Var]*clearedValue{a.fields, b.fields} {
+		for field := range fields {
+			if _, done := joined.fields[field]; done {
+				continue
+			}
+			if value := w.joinValues(w.field(a, field), w.field(b, field)); value != nil || joined.zero {
+				joined.fields[field] = value
+			}
+		}
+	}
+	if !joined.zero && len(joined.fields) == 0 {
+		return nil
+	}
+	return joined
+}
+func (w *clearedLockWalk) joinResults(a, b []*clearedValue) []*clearedValue {
+	if len(a) != len(b) {
+		return nil
+	}
+	joined := make([]*clearedValue, len(a))
+	for index := range a {
+		joined[index] = w.joinValues(a[index], b[index])
+	}
+	return joined
+}
+func (w *clearedLockWalk) contextKey(context map[types.Object]*clearedValue) string {
+	parts := make([]string, 0, len(context))
+	for object, value := range context {
+		parts = append(parts, fmt.Sprintf("%d %s", object.Pos(), w.valueKey(value)))
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ";")
+}
+func (w *clearedLockWalk) valueKey(value *clearedValue) string {
+	switch {
+	case value == nil:
+		return "?"
+	case value.excluded:
+		return "x"
+	}
+	var parts []string
+	for field, known := range value.fields {
+		if key := w.valueKey(known); value.zero && key != w.valueKey(w.zeroValue(field.Type())) || !value.zero && known != nil {
+			parts = append(parts, fmt.Sprintf("%d=%s", field.Pos(), key))
+		}
+	}
+	slices.Sort(parts)
+	if value.zero {
+		return "{0 " + strings.Join(parts, " ") + "}"
+	}
+	return "{" + strings.Join(parts, " ") + "}"
+}
+
+// local is a local variable's value in state, its address-taken parts unknown; a variable a
+// capturing literal assigns is unknown throughout.
+func (w *clearedLockWalk) local(state clearedLockState, object types.Object) *clearedValue {
+	value, found := state.values[object]
+	if !found || w.untracked[object] {
+		return nil
+	}
+	for _, path := range w.addressed[object] {
+		if value = w.withField(value, path, nil); value == nil {
+			return nil
+		}
+	}
+	return value
+}
+func (w *clearedLockWalk) value(frame *clearedFrame, state clearedLockState, expr ast.Expr) *clearedValue {
+	if w.graph == nil {
+		return nil
+	}
+	expr = ast.Unparen(expr)
+	if typed, found := w.graph.info.Types[expr]; found && typed.Value != nil {
+		if typed.Value.Kind() == constant.String {
+			return w.text(constant.StringVal(typed.Value))
+		}
+		return nil
+	}
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return w.local(state, w.graph.info.Uses[e])
+	case *ast.SelectorExpr:
+		selection := w.graph.info.Selections[e]
+		if selection == nil || selection.Kind() != types.FieldVal || selection.Indirect() {
+			return nil
+		}
+		path := clearedFieldPath(w.graph.info.TypeOf(e.X), selection.Index())
+		if path == nil {
+			return nil
+		}
+		value := w.value(frame, state, e.X)
+		for _, field := range path {
+			value = w.field(value, field)
+		}
+		return value
+	case *ast.CompositeLit:
+		literalType := w.graph.info.TypeOf(e)
+		if literalType == nil {
+			return nil
+		}
+		structure, ok := literalType.Underlying().(*types.Struct)
+		if !ok {
+			return nil
+		}
+		value := &clearedValue{zero: true, fields: map[*types.Var]*clearedValue{}}
+		for index, element := range e.Elts {
+			var field *types.Var
+			if pair, keyed := element.(*ast.KeyValueExpr); keyed {
+				if key, named := pair.Key.(*ast.Ident); named {
+					field, _ = w.graph.info.Uses[key].(*types.Var)
+				}
+				element = pair.Value
+			} else if index < structure.NumFields() {
+				field = structure.Field(index)
+			}
+			if field == nil {
+				return nil
+			}
+			value.fields[field.Origin()] = w.value(frame, state, element)
+		}
+		return value
+	case *ast.CallExpr:
+		if typed := w.graph.info.Types[e.Fun]; typed.IsType() {
+			if len(e.Args) == 1 && clearedString(typed.Type) && clearedString(w.graph.info.TypeOf(e.Args[0])) {
+				return w.value(frame, state, e.Args[0])
+			}
+			return nil
+		}
+		if results := frame.results[e]; len(results) == 1 {
+			return results[0]
+		}
+	}
+	return nil
+}
+
+// place is the local variable an assignment to expr writes and the fields of it the write
+// names; exact is false where the write reaches through an index, so it leaves those fields
+// unknown.
+func (w *clearedLockWalk) place(expr ast.Expr) (types.Object, []*types.Var, bool) {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if object := w.graph.info.ObjectOf(e); clearedLocal(object) {
+			return object, nil, true
+		}
+	case *ast.SelectorExpr:
+		selection := w.graph.info.Selections[e]
+		if selection == nil || selection.Kind() != types.FieldVal || selection.Indirect() {
+			return nil, nil, false
+		}
+		root, path, exact := w.place(e.X)
+		fields := clearedFieldPath(w.graph.info.TypeOf(e.X), selection.Index())
+		if root == nil || fields == nil {
+			return root, path, false
+		}
+		return root, append(slices.Clone(path), fields...), exact
+	case *ast.IndexExpr:
+		root, path, _ := w.place(e.X)
+		return root, path, false
+	}
+	return nil, nil, false
+}
+func (w *clearedLockWalk) assign(state clearedLockState, target ast.Expr, value *clearedValue) clearedLockState {
+	if w.graph == nil {
+		return state
+	}
+	root, path, exact := w.place(target)
+	if root == nil || w.untracked[root] || !clearedTracked(root.Type()) {
+		return state
+	}
+	if !exact {
+		value = nil
+	}
+	return state.setValue(root, w.withField(state.values[root], path, value))
+}
+
+// invalidate leaves unknown every local variable node assigns: a loop's body before its first
+// pass, so that the one pass the walk makes stands for all, and a statement the walk does not
+// read in order.
+func (w *clearedLockWalk) invalidate(state clearedLockState, node ast.Node) clearedLockState {
+	if w.graph == nil || node == nil || len(state.values) == 0 {
+		return state
+	}
+	ast.Inspect(node, func(node ast.Node) bool {
+		var targets []ast.Expr
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			targets = n.Lhs
+		case *ast.IncDecStmt:
+			targets = []ast.Expr{n.X}
+		case *ast.RangeStmt:
+			targets = []ast.Expr{n.Key, n.Value}
+		}
+		for _, target := range targets {
+			if root, _, _ := w.place(target); root != nil {
+				state = state.setValue(root, nil)
+			}
+		}
+		return true
+	})
+	return state
+}
+
+// invocation is the context callee runs in from call: the values of the variables it captures,
+// which no assignment after the literal changes, and, where call runs callee itself rather than
+// passing it, its receiver and parameters.
+func (w *clearedLockWalk) invocation(frame *clearedFrame, state clearedLockState, call *ast.CallExpr, callee *lockFunction, direct bool) map[types.Object]*clearedValue {
+	if w.graph == nil {
+		return nil
+	}
+	context := map[types.Object]*clearedValue{}
+	bind := func(object types.Object, value *clearedValue) {
+		if object != nil && value != nil && clearedTracked(object.Type()) {
+			context[object] = value
+		}
+	}
+	if literal := w.literalOf[callee]; literal != nil {
+		for _, object := range w.captured(literal) {
+			if w.lastAssign[object] < literal.Pos() {
+				bind(object, w.local(state, object))
+			}
+		}
+	}
+	signature := w.signatures[callee]
+	if !direct || signature == nil {
+		return context
+	}
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && signature.Recv() != nil {
+		selection := w.graph.info.Selections[selector]
+		receiver := w.graph.info.TypeOf(selector.X)
+		_, pointer := signature.Recv().Type().(*types.Pointer)
+		if selection != nil && selection.Kind() == types.MethodVal && !selection.Indirect() && !pointer && receiver != nil && !types.IsInterface(receiver) {
+			bind(signature.Recv(), w.value(frame, state, selector.X))
+		}
+	}
+	var values []*clearedValue
+	if len(call.Args) == 1 {
+		if inner, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok && len(frame.results[inner]) > 1 {
+			values = frame.results[inner]
+		}
+	}
+	if values == nil {
+		for _, argument := range call.Args {
+			values = append(values, w.value(frame, state, argument))
+		}
+	}
+	params := signature.Params()
+	for index := 0; index < params.Len() && index < len(values); index++ {
+		if signature.Variadic() && index == params.Len()-1 {
+			break
+		}
+		bind(params.At(index), values[index])
+	}
+	return context
+}
+func (w *clearedLockWalk) returned(frame *clearedFrame, state clearedLockState, results []ast.Expr) {
+	values := make([]*clearedValue, frame.arity)
+	if len(results) == 1 && frame.arity > 1 {
+		if call, ok := ast.Unparen(results[0]).(*ast.CallExpr); ok && len(frame.results[call]) == frame.arity {
+			copy(values, frame.results[call])
+		}
+	} else if len(results) == frame.arity {
+		for index, result := range results {
+			values[index] = w.value(frame, state, result)
+		}
+	}
+	// A deferred function that assigns a named result, or one reached through its address,
+	// changes what the function returns after its return statement.
+	if signature := w.signatures[frame.fn]; signature != nil {
+		for index := range values {
+			if result := signature.Results().At(index); w.untracked[result] || len(w.addressed[result]) > 0 {
+				values[index] = nil
+			}
+		}
+	}
+	if !frame.returned {
+		frame.returns, frame.returned = values, true
+		return
+	}
+	for index := range frame.returns {
+		frame.returns[index] = w.joinValues(frame.returns[index], values[index])
+	}
 }
 func (w *clearedLockWalk) errorObject(value ast.Expr) types.Object {
 	if w.graph == nil {
@@ -4388,22 +5254,23 @@ func (w *clearedLockWalk) condition(state clearedLockState, condition ast.Expr, 
 	}
 	return state
 }
-func (w *clearedLockWalk) statements(fn *lockFunction, list []ast.Stmt, state clearedLockState, returns *[]bool) clearedLockState {
+func (w *clearedLockWalk) statements(frame *clearedFrame, list []ast.Stmt, state clearedLockState, returns *[]bool) clearedLockState {
 	for _, statement := range list {
 		if !state.live {
 			break
 		}
-		state = w.statement(fn, statement, state, returns)
+		state = w.statement(frame, statement, state, returns)
 	}
 	return state
 }
-func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clearedLockState, returns *[]bool) clearedLockState {
+func (w *clearedLockWalk) statement(frame *clearedFrame, node ast.Stmt, state clearedLockState, returns *[]bool) clearedLockState {
 	switch s := node.(type) {
 	case *ast.AssignStmt:
 		prior := state.errors
+		values := make([]*clearedValue, len(s.Lhs))
 		for index, value := range s.Rhs {
 			var onNil bool
-			state, onNil = w.expression(fn, value, state)
+			state, onNil = w.expression(frame, value, state)
 			if state.errors == nil {
 				prior = nil
 			}
@@ -4415,6 +5282,12 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 				for _, other := range s.Lhs[:target] {
 					state = state.bindError(w.errorObject(other), clearedLockError{})
 				}
+				if results := frame.results[call]; len(s.Lhs) > 1 && len(results) == len(s.Lhs) {
+					copy(values, results)
+				}
+			}
+			if len(s.Rhs) == len(s.Lhs) && (s.Tok == token.ASSIGN || s.Tok == token.DEFINE) {
+				values[index] = w.value(frame, state, value)
 			}
 			if target >= len(s.Lhs) {
 				continue
@@ -4426,6 +5299,9 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 			}
 			state = state.bindError(w.errorObject(s.Lhs[target]), bound)
 		}
+		for index, target := range s.Lhs {
+			state = w.assign(state, target, values[index])
+		}
 	case *ast.DeclStmt:
 		for _, spec := range s.Decl.(*ast.GenDecl).Specs {
 			declaration, ok := spec.(*ast.ValueSpec)
@@ -4435,12 +5311,26 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 			for _, name := range declaration.Names {
 				state = state.bindError(w.errorObject(name), clearedLockError{})
 			}
+			values := make([]*clearedValue, len(declaration.Names))
+			for index, name := range declaration.Names {
+				if w.graph != nil && len(declaration.Values) == 0 {
+					if object := w.graph.info.Defs[name]; object != nil {
+						values[index] = w.zeroValue(object.Type())
+					}
+				}
+			}
 			for index, value := range declaration.Values {
 				var onNil bool
-				state, onNil = w.expression(fn, value, state)
+				state, onNil = w.expression(frame, value, state)
 				target := index
 				if len(declaration.Values) == 1 {
 					target = len(declaration.Names) - 1
+					if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && len(declaration.Names) > 1 && len(frame.results[call]) == len(declaration.Names) {
+						copy(values, frame.results[call])
+					}
+				}
+				if len(declaration.Values) == len(declaration.Names) {
+					values[index] = w.value(frame, state, value)
 				}
 				bound := w.errorValue(state.errors, value)
 				if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && w.callReturnsError(call) {
@@ -4449,12 +5339,16 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 				}
 				state = state.bindError(w.errorObject(declaration.Names[target]), bound)
 			}
+			for index, name := range declaration.Names {
+				state = w.assign(state, name, values[index])
+			}
 		}
 	case *ast.ReturnStmt:
 		onNil := state.held
 		for _, value := range s.Results {
-			state, onNil = w.expression(fn, value, state)
+			state, onNil = w.expression(frame, value, state)
 		}
+		w.returned(frame, state, s.Results)
 		success := len(s.Results) == 0
 		if len(s.Results) > 0 {
 			last := ast.Unparen(s.Results[len(s.Results)-1])
@@ -4479,24 +5373,25 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 		}
 		state.live = false
 	case *ast.BlockStmt:
-		return w.statements(fn, s.List, state, returns)
+		return w.statements(frame, s.List, state, returns)
 	case *ast.IfStmt:
 		if s.Init != nil {
-			state = w.statement(fn, s.Init, state, returns)
+			state = w.statement(frame, s.Init, state, returns)
 		}
-		state, _ = w.expression(fn, s.Cond, state)
-		yes := w.statements(fn, s.Body.List, w.condition(state, s.Cond, true), returns)
+		state, _ = w.expression(frame, s.Cond, state)
+		yes := w.statements(frame, s.Body.List, w.condition(state, s.Cond, true), returns)
 		no := w.condition(state, s.Cond, false)
 		if s.Else != nil {
-			no = w.statement(fn, s.Else, no, returns)
+			no = w.statement(frame, s.Else, no, returns)
 		}
-		return joinClearedLocks(yes, no)
+		return w.join(yes, no)
 	case *ast.RangeStmt:
-		state, _ = w.expression(fn, s.X, state)
+		state, _ = w.expression(frame, s.X, state)
+		state = w.invalidate(state, s)
 		bodyState := state.bindError(w.errorObject(s.Key), clearedLockError{})
 		bodyState = bodyState.bindError(w.errorObject(s.Value), clearedLockError{})
-		body := w.statements(fn, s.Body.List, bodyState, returns)
-		state.errors = joinClearedLocks(state, body).errors
+		body := w.statements(frame, s.Body.List, bodyState, returns)
+		state.errors = w.join(state, body).errors
 		// A batch locks every id it writes; with no id the later upsert writes no row.
 		// TestFillDocumentSearchLocksEachRoomBeforeItWrites separately drives that identity.
 		if body.live && body.held {
@@ -4504,19 +5399,30 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 		}
 	case *ast.ForStmt:
 		if s.Init != nil {
-			state = w.statement(fn, s.Init, state, returns)
+			state = w.statement(frame, s.Init, state, returns)
 		}
-		state, _ = w.expression(fn, s.Cond, state)
-		body := w.statements(fn, s.Body.List, state, returns)
+		state = w.invalidate(state, s.Body)
+		state = w.invalidate(state, s.Post)
+		state, _ = w.expression(frame, s.Cond, state)
+		body := w.statements(frame, s.Body.List, state, returns)
 		if s.Post != nil && body.live {
-			body = w.statement(fn, s.Post, body, returns)
+			body = w.statement(frame, s.Post, body, returns)
 		}
-		state.errors = joinClearedLocks(state, body).errors
+		state.errors = w.join(state, body).errors
 	case *ast.SwitchStmt:
 		if s.Init != nil {
-			state = w.statement(fn, s.Init, state, returns)
+			state = w.statement(frame, s.Init, state, returns)
 		}
-		state, _ = w.expression(fn, s.Tag, state)
+		state, _ = w.expression(frame, s.Tag, state)
+		for _, item := range s.Body.List {
+			if body := item.(*ast.CaseClause).Body; len(body) > 0 {
+				// A clause reached by fallthrough starts from what the clause before it assigned.
+				if branch, ok := body[len(body)-1].(*ast.BranchStmt); ok && branch.Tok == token.FALLTHROUGH {
+					state = w.invalidate(state, s.Body)
+					break
+				}
+			}
+		}
 		var joined clearedLockState
 		exhaustive := false
 		remaining := state
@@ -4540,30 +5446,40 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 					remaining = w.condition(remaining, condition, false)
 				}
 			}
-			joined = joinClearedLocks(joined, w.statements(fn, clause.Body, branch, returns))
+			joined = w.join(joined, w.statements(frame, clause.Body, branch, returns))
 		}
 		if !exhaustive {
-			joined = joinClearedLocks(joined, remaining)
+			joined = w.join(joined, remaining)
 		}
 		return joined
 	case *ast.DeferStmt, *ast.GoStmt:
 		// A deferred rollback releases, never acquires, the lock needed before a write.
 	default:
-		state, _ = w.expression(fn, node, state)
+		state, _ = w.expression(frame, node, state)
+		state = w.invalidate(state, node)
 	}
 	return state
 }
-func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, state clearedLockState) (clearedLockState, bool) {
+func (w *clearedLockWalk) expression(frame *clearedFrame, node ast.Node, state clearedLockState) (clearedLockState, bool) {
 	if node == nil {
 		return state, state.held
 	}
+	fn := frame.fn
 	var rootCall *ast.CallExpr
 	if expr, ok := node.(ast.Expr); ok {
 		rootCall, _ = ast.Unparen(expr).(*ast.CallExpr)
 	}
 	onNil := state.held
 	ast.Inspect(node, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok {
+		if literal, ok := n.(*ast.FuncLit); ok {
+			if w.graph != nil {
+				callee := w.graph.literals[literal]
+				if w.literalRoots[callee] {
+					w.constructed[callee] = true
+					// Construction supplies captures, not a held lock or an execution.
+					w.function(callee, false, w.invocation(frame, state, nil, callee, false))
+				}
+			}
 			return false
 		}
 		call, ok := n.(*ast.CallExpr)
@@ -4571,10 +5487,10 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, state clea
 			return true
 		}
 		if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
-			state, _ = w.expression(fn, selector.X, state)
+			state, _ = w.expression(frame, selector.X, state)
 		}
 		for _, arg := range call.Args {
-			state, _ = w.expression(fn, arg, state)
+			state, _ = w.expression(frame, arg, state)
 		}
 		name := functionLeaf(call.Fun)
 		if w.graph != nil {
@@ -4619,46 +5535,61 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, state clea
 		if locked {
 			state.held = true
 		} else {
-			for _, arg := range call.Args {
-				sql, known := sourcetest.LiteralText(arg, fn.pkg, w.constants)
+			for index, arg := range call.Args {
+				statement, known := sourcetest.LiteralText(arg, fn.pkg, w.constants)
 				if !known {
 					continue
 				}
-				sql = strings.ToLower(sql)
+				sql := strings.ToLower(statement)
 				for table := range w.tables {
 					insert := regexp.MustCompile(`\binsert\s+into\s+(?:public\.)?` + regexp.QuoteMeta(table) + `\s*\(`).MatchString(sql)
 					move := changedColumns(sql)[table]["artifact_id"]
 					if table == "search_term_queue" && !strings.Contains(sql, "artifact_id") {
 						insert = false
 					}
-					if (insert || move) && !state.held {
+					if !state.held && (move || insert && w.insertMayClear(frame, state, call, index, statement, table)) {
 						w.problems = append(w.problems, ruleProjectPath(fn.source.Path)+" "+fn.name+": "+table+" writer runs before an owner or room lock on the path "+strings.Join(w.stack, " > "))
 					}
 				}
 			}
 			callees := w.callees(call)
-			if w.callReturnsError(call) && w.graph != nil {
-				var callbacks []*lockFunction
+			var passed []*lockFunction
+			if w.graph != nil {
 				for _, argument := range call.Args {
-					callbacks = append(callbacks, w.graph.functionValue(argument)...)
+					passed = append(passed, w.graph.functionValue(argument)...)
 				}
+			}
+			var results []*clearedValue
+			resolved := false
+			run := func(callee *lockFunction, held bool) bool {
+				direct := !slices.Contains(passed, callee)
+				after, values := w.function(callee, held, w.invocation(frame, state, call, callee, direct))
+				if direct && resolved {
+					results = w.joinResults(results, values)
+				} else if direct {
+					results, resolved = values, true
+				}
+				return after
+			}
+			if w.callReturnsError(call) && w.graph != nil {
 				allHeld, found := true, false
 				for _, callee := range callees {
-					if slices.Contains(callbacks, callee) {
+					if slices.Contains(passed, callee) {
 						continue
 					}
-					allHeld = w.function(callee, entry) && allHeld
+					allHeld = run(callee, entry) && allHeld
 					found = true
 				}
 				state.held = state.held || found && allHeld
-				for _, callback := range callbacks {
-					state.held = w.function(callback, state.held) || state.held
+				for _, callback := range passed {
+					state.held = run(callback, state.held) || state.held
 				}
 			} else {
 				for _, callee := range callees {
-					state.held = w.function(callee, state.held) || state.held
+					state.held = run(callee, state.held) || state.held
 				}
 			}
+			frame.results[call] = results
 		}
 		after := state.held
 		if w.callReturnsError(call) {
