@@ -100,6 +100,26 @@ export const packages = [
   },
 ] as const;
 
+/**
+ * The correctness fixes the workspace's patches hold beside their optimizations. The oracle holds
+ * each one too, from the reference patch beside this script, so that the comparison holds the
+ * optimizations alone: micromark's pull request 273, which lets a list open after indented code as
+ * CommonMark reads it (docs/upstream.md, "Editor and parser patches").
+ */
+export const corrections = [
+  {
+    name: "micromark",
+    patch: join(import.meta.dir, "parity-oracle", "micromark@4.0.2.patch"),
+    sources: [
+      { file: "lib/initialize/document.js", marker: "childFlow.currentConstruct !== codeIndented" },
+      {
+        file: "dev/lib/initialize/document.js",
+        marker: "childFlow.currentConstruct !== codeIndented",
+      },
+    ],
+  },
+] as const;
+
 export type Tree = Record<string, string>;
 
 /**
@@ -143,6 +163,15 @@ export function patchState(at: Tree, patched: boolean): void {
       }
     }
   }
+}
+
+/** Each source of `at` that lacks one of the correctness fixes, as `name/file`. */
+export function missingCorrections(at: Tree): string[] {
+  return corrections.flatMap(({ name, sources }) =>
+    sources
+      .filter(({ file, marker }) => !readFileSync(join(at[name], file), "utf8").includes(marker))
+      .map(({ file }) => `${name}/${file}`)
+  );
 }
 
 interface PackageManifest {
@@ -210,7 +239,10 @@ export function dependencyTree(at: Tree): Record<string, Dependency> {
   return roots;
 }
 
-export function oracleManifest(roots: Record<string, Dependency>): string {
+export function oracleManifest(
+  roots: Record<string, Dependency>,
+  patchedDependencies: Record<string, string>
+): string {
   const dependencies: Record<string, string> = {};
   const overrides: Record<string, string> = {};
   const seen = new Set<Dependency>();
@@ -233,7 +265,7 @@ export function oracleManifest(roots: Record<string, Dependency>): string {
     visit(node);
   }
   return `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides },
+    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides, patchedDependencies },
     null,
     2
   )}\n`;

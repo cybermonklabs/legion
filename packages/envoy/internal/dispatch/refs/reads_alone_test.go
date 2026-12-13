@@ -114,7 +114,6 @@ func TestATopLevelBlockReadAloneReadsAsInItsDocument(t *testing.T) {
 		alone                 bool
 	}{
 		{name: "an indented list", markdown: "  - a\n  - b\n\nAfter.\n", block: "- a"},
-		{name: "a list from 2 after indented code and a blank line", markdown: "Text.\n\n    code\n\n2. b\n\nText.\n", block: "2. b"},
 		{name: "a document opening a front-matter fence", markdown: "---\n- a\n- b\n", block: "- a"},
 		{name: "a footnote call", markdown: "Calls[^1].\n\n[^1]: The note.\n", block: "Calls", alone: true},
 	} {

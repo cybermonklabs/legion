@@ -51,10 +51,13 @@
  *
  * The oracle is installed under `$TMPDIR`, with each package and transitive dependency the
  * workspace resolves pinned to its version, and the workspace's own `node_modules` is never
- * written to. Before comparison the run refuses version drift and checks every optimization
- * marker: the workspace carries every marker and the oracle carries none. A partially patched or
- * drifted oracle cannot pass unnoticed, and the bound, once installed, does change the reading of
- * a chain past it, so a wrap that reached no construct cannot pass either.
+ * written to. It carries the one correctness fix the workspace's micromark patch also holds,
+ * micromark's pull request 273 (the reference patch in `parity-oracle/`), so that a difference is
+ * an optimization's alone. Before comparison the run refuses version drift, checks every
+ * optimization marker (the workspace carries every marker and the oracle carries none) and checks
+ * that both carry the correctness fix. A partially patched or drifted oracle, or a fix compared
+ * against a tree without it, cannot pass unnoticed, and the bound, once installed, does change the
+ * reading of a chain past it, so a wrap that reached no construct cannot pass either.
  *
  * The alphabet follows
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
@@ -81,9 +84,11 @@ import { recordExtensionContentStarts } from "../src/container-content-starts.js
 import { directiveContainerSyntax } from "../src/directive-container.js";
 import {
   checkVersions,
+  corrections,
   type Dependency,
   dependencyTree,
   locate,
+  missingCorrections,
   oracleManifest,
   packages,
   patchState,
@@ -125,11 +130,22 @@ function options(): Settings {
 
 /**
  * Installs the unpatched reading dependencies under `$TMPDIR`, including their transitive
- * dependencies, at the versions the workspace resolves. A matching installation is kept.
+ * dependencies, at the versions the workspace resolves, with the correctness-only reference
+ * patches applied through Bun's own patchedDependencies (so no file a Bun install shares through
+ * its cache is written). A matching installation is kept.
  */
 function installOracle(directory: string, expected: Record<string, Dependency>): Tree {
-  const manifest = oracleManifest(expected);
-  mkdirSync(directory, { recursive: true });
+  mkdirSync(join(directory, "patches"), { recursive: true });
+  const patchedDependencies: Record<string, string> = {};
+  for (const { name, patch } of corrections) {
+    const bytes = readFileSync(patch);
+    const version = expected[name].version;
+    // The file's name carries its content's hash, so a changed patch changes the manifest below.
+    const file = `patches/${name}@${version}.${Bun.hash(bytes).toString(16)}.patch`;
+    writeFileSync(join(directory, file), bytes);
+    patchedDependencies[`${name}@${version}`] = file;
+  }
+  const manifest = oracleManifest(expected, patchedDependencies);
   const manifestPath = join(directory, "package.json");
   const installed = join(directory, "node_modules");
   const current = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "";
@@ -1079,6 +1095,13 @@ const patchedAt = locate(packageDirectory);
 const oracleAt = installOracle(settings.oracle, dependencyTree(patchedAt));
 patchState(patchedAt, true);
 patchState(oracleAt, false);
+for (const [tree, at] of [
+  ["this workspace", patchedAt],
+  ["the oracle", oracleAt],
+] as const) {
+  const missing = missingCorrections(at);
+  if (missing.length > 0) throw new Error(`${tree} lacks a correctness fix in ${missing.join(", ")}`);
+}
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
 console.log(`oracle:  ${dirname(dirname(oracleAt.micromark))}`);
 for (const { name } of packages) {

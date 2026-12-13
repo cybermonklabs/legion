@@ -212,7 +212,7 @@
   },
   {
     "name": "after indented code, an item numbered 10 opens a list in the quote a line of `>` opened",
-    "why": "After indented code, a line of only `>` counts as blank only where the list opens in no container that its own line opens (pmdoc's interruptsOpenBlock). Here the `>` line opened the quote a line before the item, so the code holds nothing open on the item's line, and the item numbered 10 opens a list in the quote.",
+    "why": "Indented code ends where a line's container opens, so a list opening after it takes none of the rules of a list that interrupts a paragraph (micromark's pull request 273, which the browser editor's parser carries): the item numbered 10 opens a list in the quote, as it would on the quote's own first line.",
     "pmdoc": true,
     "lines": [
       "    code",
@@ -220,6 +220,61 @@
       "> 10. :::ask{#a state=\"answered\" answer=\"Ship it.\"}"
     ],
     "ids": ["a"]
+  },
+  {
+    "name": "after indented code and a blank line, an item numbered 2 opens a list",
+    "why": "Indented code holds none of a paragraph's rules for the list that opens after it, so an item numbered other than 1 opens one, and the ask block in it opens.",
+    "pmdoc": true,
+    "lines": [
+      "    code",
+      "",
+      "2. :::ask{#a state=\"answered\" answer=\"Ship it.\"}",
+      "   Which?",
+      "   :::"
+    ],
+    "ids": ["a"]
+  },
+  {
+    "name": "on the line after indented code, an item numbered 2 opens a list",
+    "why": "With no blank line between them the list opens as well, and the ask block in it.",
+    "pmdoc": true,
+    "lines": ["    code", "2. :::ask{#b}", "   Which?", "   :::"],
+    "ids": ["b"]
+  },
+  {
+    "name": "after indented code, an item numbered 2 opens a list in the quote its own line opens",
+    "why": "A container opening on the item's own line ends the code too, so the quote holds the list and the ask block in it.",
+    "pmdoc": true,
+    "lines": ["    code", "> 2. :::ask{#c}", ">    Which?", ">    :::"],
+    "ids": ["c"]
+  },
+  {
+    "name": "after indented code in an item, an item numbered 2 opens a list in a quote of that item",
+    "why": "The same rule inside a list item: the quote the item's line opens holds the list and the ask block in it.",
+    "pmdoc": true,
+    "lines": ["- a", "", "      code", "  > 2. :::ask{#d}", "  >    Which?", "  >    :::"],
+    "ids": ["d"]
+  },
+  {
+    "name": "after a paragraph, an item numbered 2 still opens no list",
+    "why": "A list that interrupts a paragraph must start at 1, so the line is the paragraph's and opens no ask block.",
+    "pmdoc": false,
+    "lines": ["a", "2. :::ask{#e}", "   Which?", "   :::"],
+    "ids": []
+  },
+  {
+    "name": "after indented code, an item that holds an empty item keeps the ask block four columns in",
+    "why": "The empty item opens a list nested in the outer item, and the outer item goes on past the blank line, so the ask block four columns in is the outer item's, as the browser editor's parser reads it.",
+    "pmdoc": true,
+    "lines": ["    code", "- -", "", "    :::ask{#j}", "    Which?", "    :::"],
+    "ids": ["j"]
+  },
+  {
+    "name": "with no code before it, an item that holds an empty item ends at the blank line",
+    "why": "Without indented code before the list, the scanners end the outer item at the blank line after the empty item, as goldmark does, and the parser refuses the document (emptyItemEndsOuterItem), so the ask block four columns in is indented code.",
+    "pmdoc": false,
+    "lines": ["- -", "", "    :::ask{#k}", "    Which?", "    :::"],
+    "ids": []
   },
   {
     "name": "a block opened on the line of a footnote label that holds an escaped bracket",

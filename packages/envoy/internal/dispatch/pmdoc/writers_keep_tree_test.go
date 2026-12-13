@@ -927,9 +927,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 
 	// A sublist that ends in an empty item, then another block of the spread item that holds it:
 	// the sublist's only words deleted, and then the item's own where the name says so, which
-	// leaves the item spread. goldmark, which the server builds before the one engine read with, ends
-	// an item at a blank line after an empty item inside it, so the writer writes the next block on
-	// the line right after the empty item's marker; the item's spread is left unasserted.
+	// leaves the item spread. Both writers write the item's blank line before that block, and the
+	// item reads back spread.
 	for _, emptied := range []struct {
 		name, seed string
 		words      []string
@@ -944,8 +943,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			edits = append(edits, deleting(word))
 		}
 		name := "a sublist ending in an empty item, " + emptied.name
-		add(writerTreeRow{name: name, proofSpread: spreadUnasserted}, emptied.seed, edits...)
-		add(writerTreeRow{name: name + ", in a quote", proofSpread: spreadUnasserted}, quoted(emptied.seed), edits...)
+		add(writerTreeRow{name: name, proofSpread: readsSpread}, emptied.seed, edits...)
+		add(writerTreeRow{name: name + ", in a quote", proofSpread: readsSpread}, quoted(emptied.seed), edits...)
 	}
 
 	// The heading handler drops its final run of hard breaks. Empty or left on one ATX line,

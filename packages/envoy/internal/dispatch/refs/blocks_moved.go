@@ -357,14 +357,12 @@ func versionMarkdown(ctx context.Context, q store.Queryer, artifactID string, nu
 }
 
 // standsAlone reports whether a top-level block starting at offset at of markdown starts its line
-// at the document's start, or after a blank line where the last non-blank line before it is
-// indented less than four columns, in a document that opens no front matter. Only there does it
-// read as it reads alone after a blank line (readAlone): its line's indentation sets its content
-// columns, fence indentation and tab stops; a line right before it can take it as its own; after
-// indented code, even past blank lines, the engine reads an ordered list from 2 or an empty item
-// as a paragraph's text (the corpus files lists-after-code-after-a-quote.md and
-// empty-items-in-a-quote-after-indented-code.md);
-// and a `---` opening the document reads the whole document otherwise.
+// at the document's start, or after a blank line, in a document that opens no front matter. Only
+// there does it read as it reads alone after a blank line (readAlone): its line's indentation sets
+// its content columns, fence indentation and tab stops; a line right before it can take it as its
+// own; and a `---` opening the document reads the whole document otherwise. Indented code before
+// the blank line changes nothing: it ends where the block starts, so an ordered list from 2 or an
+// empty item opens a list there as it does alone (micromark's pull request 273).
 func standsAlone(markdown string, at int) bool {
 	if strings.HasPrefix(strings.TrimPrefix(markdown, "\ufeff"), "---") {
 		return false
@@ -376,25 +374,7 @@ func standsAlone(markdown string, at int) bool {
 		return false
 	}
 	before := markdown[:at-1]
-	if strings.TrimRight(before[strings.LastIndexByte(before, '\n')+1:], " \t\r") != "" {
-		return false
-	}
-	before = strings.TrimRight(before, " \t\r\n")
-	column := 0
-	for _, c := range []byte(before[strings.LastIndexByte(before, '\n')+1:]) {
-		switch c {
-		case ' ':
-			column++
-		case '\t':
-			column += 4 - column%4
-		default:
-			return true
-		}
-		if column >= 4 {
-			return false
-		}
-	}
-	return true
+	return strings.TrimRight(before[strings.LastIndexByte(before, '\n')+1:], " \t\r") == ""
 }
 
 // standsAloneWherever reports whether text stands in markdown and stands alone there (standsAlone)

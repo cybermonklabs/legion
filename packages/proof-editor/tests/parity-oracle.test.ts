@@ -10,9 +10,11 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import {
   checkVersions,
+  corrections,
   type Dependency,
   dependencyTree,
   locate,
+  missingCorrections,
   packages,
   patchState,
   type Tree,
@@ -75,6 +77,15 @@ for (const { name, sources } of packages) {
     });
   }
 }
+
+// The workspace's micromark patch holds micromark's pull request 273 beside its optimizations, and
+// the oracle must hold it too; upstream's own sources lack it, which missingCorrections names.
+test("the workspace holds the correctness fix and upstream's sources lack it", () => {
+  expect(missingCorrections(patched)).toEqual([]);
+  expect(missingCorrections(clean)).toEqual(
+    corrections.flatMap(({ name, sources }) => sources.map(({ file }) => `${name}/${file}`))
+  );
+});
 
 function stageVersions(roots: Record<string, Dependency>): {
   directory: string;
