@@ -570,7 +570,12 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - the owner's own `register_gate` call in the session after T and by the moment.
   A session calls a tool by its name, by a `write` to its device or from eval code, so the stage reads three forms: the `legion` tool itself with `op: "register_gate"`; a `write` whose `path`, trimmed, is `xd://legion` and whose `content` is JSON with that op; and an `eval` cell, in JavaScript or in Python (`language: "py"`), that reaches the `legion` tool.
-  The stage reads such a cell on its syntax tree, TypeScript's for JavaScript and Python's `ast` for Python, which only parses it: a call of a `legion` member in any spelling (`tool.legion`, `tool["legion"]`, `tool['legion']`, `tool.legion?.()`, `getattr(tool, "legion")`), of a `legion` variable or of a `tool` member that no literal names, with the op of its one object argument or of its keyword arguments; a `write` call whose path is `xd://legion`, with the op of its content, JSON text or `JSON.stringify` or `json.dumps` of an object; and, with no op, any other such member or variable and the string `xd://legion`.
+  The stage reads such a cell on its syntax tree, TypeScript's for JavaScript and Python's `ast` for Python, which only parses it.
+  It reads calls through `tool.legion`, `tool["legion"]`, `tool['legion']`, `tool.legion?.()` and Python's `getattr(tool, "legion")`, a `legion` variable, or a `tool` member that no literal names.
+  The op is known only from one plain object-literal or dictionary argument, or Python keyword arguments: a spread or unpacking, a computed key, an accessor or method, or a `toJSON` or `__proto__` key makes it unknown.
+  A `write` to `xd://legion` names an op only through content that is a string literal holding JSON; content built by any call, including `JSON.stringify` or `json.dumps`, has an unknown op.
+  Other references to those members, variables and the device string have an unknown op.
+  The stage reads only those spellings and the literals in the cell's own code: it does not see an alias, `Reflect.get`, a helper or a prototype `toJSON` set in an earlier cell, or a call through built text.
   A cell counts as a `register_gate` call unless the op of each such place is a literal other than `register_gate`: a cell's state carries to the next, so a call whose arguments an earlier cell built names no op the stage reads, and counts, and so does a Python cell that does not parse and names `legion`.
   No record shows a gate's registration.
   The refusal names the call's time and form, T and the moment;

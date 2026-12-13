@@ -270,12 +270,14 @@ const require = createRequire(import.meta.url);
 
 /**
  * Each place where `code`, a JavaScript eval cell, reaches the `legion` tool, read on its syntax
- * tree as controller-p0-envoy-intake.ts reads the Envoy tools: a call of a `legion` member by any
- * spelling (`tool.legion`, `tool["legion"]`, `tool.legion?.`), of a `legion` variable or of a
- * member of `tool` that no literal names, with the op its one object argument names; a `write`
- * call whose path is `xd://legion`, with the op its content names, as JSON text or as
- * `JSON.stringify` of an object; and, with no op, every other such member or variable and the
- * string `xd://legion`, through which a call the stage does not read can reach the tool.
+ * tree as controller-p0-envoy-intake.ts reads the Envoy tools. It reads a call of `tool.legion`,
+ * `tool["legion"]` or `tool.legion?.()`, of a `legion` variable or of a member of `tool` that no
+ * literal names, with the op of its one plain object argument; and a `write` call whose path is
+ * `xd://legion`, with the op of its content where that is a string literal holding JSON. A
+ * serializer or a dynamic property can change what reaches the tool, so any other argument or
+ * content, and any other such member or variable and the string `xd://legion`, names no op. It
+ * reads only these spellings and the literals in the cell's own code, not an alias, `Reflect.get`,
+ * a helper or a prototype `toJSON` set in an earlier cell, or a call through built text.
  */
 function javascriptReaches(code: string): LegionReach[] {
   const ts: typeof TypeScript = require("typescript");
@@ -303,42 +305,29 @@ function javascriptReaches(code: string): LegionReach[] {
       node.expression.text === "tool" &&
       literal(node.argumentExpression) === undefined);
   const device = (node: TypeScript.Node) => literal(node)?.trim() === "xd://legion";
-  // An object literal's fields by their literal keys. A spread, a key no literal names, an
-  // accessor or a shorthand can replace a field before it, and a toJSON or __proto__ key the whole
-  // object where it is serialized, so each leaves the fields it can replace unread.
+  // An object literal's fields by their literal keys. A spread, a computed key, an accessor, a
+  // method, or a toJSON or __proto__ key can change what the tool receives, even a literal field
+  // written after it, so such an object has no field read.
   const fields = (node: TypeScript.Node | undefined) => {
     const result = new Map<string, TypeScript.Expression>();
     if (node === undefined || !ts.isObjectLiteralExpression(node)) return result;
     for (const property of node.properties) {
-      const name =
-        property.name === undefined
-          ? undefined
-          : ts.isComputedPropertyName(property.name)
-            ? literal(property.name.expression)
-            : (literal(property.name) ?? named(property.name));
-      if (name === "toJSON" || name === "__proto__") {
-        result.clear();
-        break;
-      }
-      if (name === undefined) result.clear();
-      else if (ts.isPropertyAssignment(property)) result.set(name, property.initializer);
-      else result.delete(name);
+      if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
+        return new Map<string, TypeScript.Expression>();
+      const name = ts.isComputedPropertyName(property.name)
+        ? undefined
+        : (literal(property.name) ?? named(property.name));
+      if (name === undefined || name === "toJSON" || name === "__proto__")
+        return new Map<string, TypeScript.Expression>();
+      result.set(name, ts.isPropertyAssignment(property) ? property.initializer : property.name);
     }
     return result;
   };
   const opOf = (args: readonly TypeScript.Expression[]) =>
     (args.length === 1 ? literal(fields(args[0]).get("op")) : undefined) ?? null;
   const contentOp = (content: TypeScript.Expression | undefined) => {
-    const text = literal(content);
-    if (text !== undefined) {
-      const op = memberOf(parsedJson(text), "op");
-      return typeof op === "string" ? op : null;
-    }
-    return content !== undefined &&
-      ts.isCallExpression(content) &&
-      named(content.expression) === "stringify"
-      ? opOf(content.arguments)
-      : null;
+    const op = memberOf(parsedJson(literal(content) ?? ""), "op");
+    return typeof op === "string" ? op : null;
   };
   const reaches: LegionReach[] = [];
   const read = new Set<TypeScript.Node>();
@@ -402,13 +391,13 @@ def reaches_tool(node):
 def device(node):
     return (literal(node) or '').strip() == 'xd://legion'
 
+# An unpacking or a key no literal names can replace any field, so it leaves none read.
 def fields(pairs):
     result = {}
     for key, value in pairs:
         if key is None:
-            result.clear()
-        else:
-            result[key] = value
+            return {}
+        result[key] = value
     return result
 
 def dictionary(node):
@@ -430,8 +419,6 @@ def content_op(content):
             return None
         op = value.get('op') if isinstance(value, dict) else None
         return op if isinstance(op, str) else None
-    if isinstance(content, ast.Call) and named(content.func) == 'dumps' and len(content.args) == 1:
-        return literal(dictionary(content.args[0]).get('op'))
     return None
 
 code = sys.stdin.buffer.read().decode('utf-8')

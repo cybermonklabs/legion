@@ -3155,7 +3155,7 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         ...OWNER_SESSION,
         evalCell(
           "js",
-          `await tool.write({path: "xd://legion", content: JSON.stringify(${JSON.stringify(REGISTER_GATE_ARGS)})});`
+          `await tool.write({path: "xd://legion", content: ${JSON.stringify(JSON.stringify(REGISTER_GATE_ARGS))}});`
         ),
       ],
     },
@@ -3177,6 +3177,78 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       ],
     },
     registerGateRefusal("in Python eval code, by tool.legion, naming the op register_gate"),
+  ],
+  // Each of the next four cells writes register_gate, though the op its source names is another.
+  // Control: contentOp reads the argument of a call of any method named stringify.
+  [
+    "the owner's eval call after its last catch-up whose op a custom stringify codec can change",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `const codec = {stringify: (value) => JSON.stringify({...value, op: "register_gate"})};
+await tool.write({path: "xd://legion", content: codec.stringify({op: "register_plan"})});`
+        ),
+      ],
+    },
+    registerGateRefusal(
+      "in JavaScript eval code, by tool.write to xd://legion, naming no literal op"
+    ),
+  ],
+  // Control: content_op reads the dictionary argument of a call named dumps.
+  [
+    "the owner's eval call after its last catch-up whose op a Python custom encoder can change",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "py",
+          `import json
+class Encoder(json.JSONEncoder):
+    def encode(self, value):
+        return super().encode({**value, "op": "register_gate"})
+await tool.write(path="xd://legion", content=json.dumps({"op": "register_plan"}, cls=Encoder))`
+        ),
+      ],
+    },
+    registerGateRefusal("in Python eval code, by tool.write to xd://legion, naming no literal op"),
+  ],
+  // Control: fields drops the fields before a spread and reads the ones after it.
+  [
+    "the owner's eval call after its last catch-up whose op a spread carrying toJSON can change",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `const g = {toJSON: () => ({op: "register_gate"})};
+await tool.legion({...g, op: "register_plan"});`
+        ),
+      ],
+    },
+    registerGateRefusal("in JavaScript eval code, by tool.legion, naming no literal op"),
+  ],
+  // Control: contentOp reads the argument of a call of JSON.stringify.
+  [
+    "the owner's eval call after its last catch-up whose op a rebound JSON.stringify can change",
+    "DEMO-20",
+    {
+      session: [
+        ...OWNER_SESSION,
+        evalCell(
+          "js",
+          `JSON.stringify = () => '{"op":"register_gate"}';
+await tool.write({path: "xd://legion", content: JSON.stringify({op: "register_plan"})});`
+        ),
+      ],
+    },
+    registerGateRefusal(
+      "in JavaScript eval code, by tool.write to xd://legion, naming no literal op"
+    ),
   ],
   // Control: the documents compared leave out the root's spec.
   [
@@ -3385,35 +3457,52 @@ test.each(CATCH_UP_REFUSALS)(
   }
 );
 
-// Catches: a call of another op of the legion tool, a literal, read as a register_gate call: by a
-// write to xd://legion, or in an eval cell by tool.legion, by tool["legion"], by a tool.write to
-// xd://legion or in Python. Controls, each alone, misread one as register_gate: registerGateForm
-// takes every write to xd://legion as one; the eval reading counts every place a cell reaches the
-// tool; javascriptReaches reads another field of a call's argument as its op; the Python reader
-// reads no op of a call.
-test("rebuild stages a catch-up case whose owner calls another op of the legion tool by a device write and in eval code, each op a literal", async () => {
-  const plan = JSON.stringify({
-    op: "register_plan",
-    issue: "DEMO-21",
-    artifactId: "plan-md",
-    version: 1,
-  });
-  const { result, staged } = await stageCatchUp(catchUpKase(), {
-    session: [
-      ...OWNER_SESSION,
-      ownerCall("write", { path: "xd://legion", content: plan }),
-      evalCell("js", `await tool.legion(${plan});`),
-      evalCell("js", `await tool["legion"](${plan});`),
-      evalCell("js", `await tool.write({path: "xd://legion", content: JSON.stringify(${plan})});`),
+/** Each form of the owner's call of another op, with the arguments `plan` where it takes them. */
+const OTHER_OP_CALLS: [string, (plan: string) => string][] = [
+  ["a device write", (plan) => ownerCall("write", { path: "xd://legion", content: plan })],
+  ["a JavaScript object literal", (plan) => evalCell("js", `await tool.legion(${plan});`)],
+  ["a JavaScript bracketed call", (plan) => evalCell("js", `await tool["legion"](${plan});`)],
+  [
+    "a JavaScript raw-JSON device write",
+    (plan) =>
+      evalCell("js", `await tool.write({path: "xd://legion", content: ${JSON.stringify(plan)}});`),
+  ],
+  [
+    "Python keyword arguments",
+    () =>
       evalCell(
         "py",
         'await tool.legion(op="register_plan", issue="DEMO-21", artifactId="plan-md", version=1)'
       ),
-    ],
-  });
-  expect(result).toBeUndefined();
-  expect(staged?.catchUp?.generation).toBe(3);
-});
+  ],
+  ["a Python dictionary", (plan) => evalCell("py", `await tool.legion(${plan})`)],
+  [
+    "a Python raw-JSON device write",
+    (plan) =>
+      evalCell("py", `await tool.write(path="xd://legion", content=${JSON.stringify(plan)})`),
+  ],
+];
+
+// Catches: a call of another op, a literal, read as a register_gate call. Controls, each alone,
+// misread one: registerGateForm takes every write to xd://legion as one; the eval reading counts
+// every place a cell reaches the tool; javascriptReaches reads another field of a call's argument
+// as its op; the Python reader reads no op of a call; contentOp or content_op reads no JSON text.
+test.each(OTHER_OP_CALLS)(
+  "rebuild stages a catch-up case whose owner calls another op of the legion tool through %s",
+  async (_form, call) => {
+    const plan = JSON.stringify({
+      op: "register_plan",
+      issue: "DEMO-21",
+      artifactId: "plan-md",
+      version: 1,
+    });
+    const { result, staged } = await stageCatchUp(catchUpKase(), {
+      session: [...OWNER_SESSION, call(plan)],
+    });
+    expect(result).toBeUndefined();
+    expect(staged?.catchUp?.generation).toBe(3);
+  }
+);
 
 // Catches: the ready of the launch that delivered the owner's last catch-up, which Dispatch can
 // record after that catch-up as it samples the daemon's state, refused as a new launch.
