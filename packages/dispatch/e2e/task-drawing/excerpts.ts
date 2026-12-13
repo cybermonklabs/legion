@@ -25,7 +25,7 @@ import type { ProbedFunction } from "./paint-probes";
 import { type Carried, commentsShown, expectConsumed, paintInputs } from "./rows";
 import { latestText } from "./seed";
 import { shownText, type WatchedAnswers } from "./surfaces";
-import { COMMENT, htmlOccurrences } from "./trees";
+import { COMMENT, formInputOf, htmlOccurrences } from "./trees";
 
 /** How many characters of an answer's text an ask hit draws (`ANSWER_PREVIEW_CHARS`,
  *  `AskHitStatus.tsx`), which cuts the answer's tree (`treeHead`). */
@@ -288,12 +288,13 @@ export function expectExcerptTree(
   ).toEqual([{ type: "html", value: COMMENT }]);
 }
 
-/** What the server owes the log for each read that drew `excerpt` (`logExcerptComments`): one
- *  comment event naming the node, how many comments its cut holds and how many its tree leaves
- *  out, and one miss event of its cause where it misses; nothing for a cut read in the body mode
- *  or holding no `<!-- -->`. Each read is named by when it started, and the cause a miss is owed
- *  with is named, null where none is. */
-export function loggedEvents(
+/** What the server owes the log for each read that drew `excerpt` (`logExcerptComments`), made
+ *  here from the seed and the read, never read from the server: one comment event naming the
+ *  node, how many comments its cut holds and how many its tree leaves out, and one miss event of
+ *  its cause where it misses; nothing for a cut read in the body mode or holding no `<!-- -->`.
+ *  Each read is named by when it started, and the cause a miss is owed with is named, null where
+ *  none is. The server's own lines are read from its output by `e2e/tools/excerpt-log-lines.ts`. */
+export function owedExcerptLog(
   excerpt: SeededExcerpt,
   found: readonly FoundExcerpt[]
 ): Record<string, unknown> {
@@ -597,4 +598,85 @@ export function answerTreeOf(hit: Readonly<Record<string, unknown>>): DocumentJS
       : undefined;
   if (!isTree(tree)) throw new Error(`the hit carries no answer's tree: ${JSON.stringify(ask)}`);
   return tree;
+}
+
+/** What the start of an ask hit's answer drew, where the answer's tree holds a task form's
+ *  comment: the start's tree, labelled for `expectConsumed`, the eligible ordinals it must be
+ *  drawn under, its evidence and the words it shows. */
+export interface AnswerStart {
+  readonly carried: Carried;
+  readonly eligible: readonly number[];
+  readonly evidence: Record<string, unknown>;
+  readonly shown: string;
+}
+
+/** The words the start of an ask hit's answer shows: the hit's second preview (`AskHitStatus`),
+ *  drawn to completion. */
+export async function answerStartShown(option: Locator, what: string): Promise<string> {
+  const previews = option.locator("[data-markdown-preview]");
+  await expect(previews, `${what}: the hit draws its snippet and its answer's start`).toHaveCount(2);
+  const preview = previews.nth(1);
+  await expectCompleted(preview, what);
+  return shownText(preview, what);
+}
+
+/** Asserts the start of `hit`'s answer where the answer's tree holds a task form's comment: the
+ *  start's tree, a cut of the answer's (`treeHead`), keeps the task's checked state and the block
+ *  after its first paragraph, and the start draws each such comment as nothing, every other
+ *  `html` value in order, and the words of each block after the list. Answers nothing for a hit
+ *  with no answer or whose answer holds no such comment, which `excerpt-kept` holds. */
+export async function expectAnswerStart(
+  name: string,
+  hit: Readonly<Record<string, unknown>>,
+  option: Locator
+): Promise<AnswerStart | undefined> {
+  const ask = hit.ask as { answer?: { text_tree?: unknown } | null } | null | undefined;
+  if (!isTree(ask?.answer?.text_tree)) return undefined;
+  const whole = answerTreeOf(hit);
+  const head = answerHead(whole);
+  const occurrences = htmlOccurrences(head);
+  const eligible = occurrences.flatMap(({ ordinal, qualifies }) =>
+    qualifies && ordinal !== null ? [ordinal] : []
+  );
+  if (eligible.length === 0) return undefined;
+  const what = `${name}'s answer start`;
+  const form = formInputOf(head, what);
+  const own = formInputOf(whole, `${name}'s answer`);
+  expect(
+    { block: form.block, checked: form.checked, value: form.comment.value },
+    `${what}: the tree keeps the task's state, its comment and its block`
+  ).toEqual({ block: own.block, checked: own.checked, value: COMMENT });
+  const shown = await answerStartShown(option, what);
+  let from = 0;
+  for (const occurrence of occurrences) {
+    if (occurrence.ordinal !== null && eligible.includes(occurrence.ordinal)) continue;
+    const at = shown.indexOf(occurrence.value, from);
+    expect(at, `${what} shows ${occurrence.value} after offset ${from}`).toBeGreaterThanOrEqual(0);
+    from = at + occurrence.value.length;
+  }
+  expect(commentsShown(shown), `${what} hides exactly the task form's comments`).toBe(
+    occurrences.filter((occurrence) => occurrence.ordinal !== null).length - eligible.length
+  );
+  for (const block of head.content ?? []) {
+    if (block.type === "bullet_list" || block.type === "ordered_list") continue;
+    expect(shown, `${what} shows the ${block.type} after the task`).toContain(textOf(block));
+  }
+  const preview = option.locator("[data-markdown-preview]").nth(1);
+  return {
+    carried: { label: `${name}: answer's start`, tree: head },
+    eligible,
+    evidence: {
+      case: name,
+      input: {
+        eligible,
+        head,
+        mode: "the answer's text_tree cut by treeHead (ANSWER_PREVIEW_CHARS), cut scope",
+        whole,
+      },
+      mount: "search palette ask hit, AskHitStatus MarkdownPreview of the answer's start",
+      render: await renderMode(preview),
+      shown,
+    },
+    shown,
+  };
 }

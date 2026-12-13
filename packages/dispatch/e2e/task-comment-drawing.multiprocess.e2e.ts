@@ -63,8 +63,8 @@ import {
   expectMentionExcerpt,
   foundExcerpts,
   type GraphReadOf,
-  loggedEvents,
   openedExcerpt,
+  owedExcerptLog,
   pickerParts,
   referencedByPanel,
 } from "./task-drawing/excerpts";
@@ -355,7 +355,7 @@ const ASK_SEARCH: SearchCases = {
 };
 
 // SLOW(>=2s): five asks written and answered, and one search on three contexts.
-test("task drawing/search-ask against pinned main: each ask hit draws as pinned main draws its reference cut", async ({
+test("task drawing/search-ask against pinned main: each ask hit draws as pinned main draws its reference cut, and an answer's start as pinned main draws its reference answer", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
@@ -703,7 +703,7 @@ test("task drawing/referenced-by against pinned main: each Referenced by excerpt
       if (excerpt.clamped) clamped.push({ label: excerpt.name, tree: found[0].tree });
       evidence.add({
         excerpt: excerpt.name,
-        log: loggedEvents(excerpt, found),
+        owed_log: owedExcerptLog(excerpt, found),
         tree: found[0].tree,
       });
     }
@@ -774,7 +774,7 @@ test("task drawing/picker-block against pinned main: each block row of the [[ pi
         evidence.add({
           excerpt: excerpt.name,
           head: label,
-          log: loggedEvents(excerpt, found),
+          owed_log: owedExcerptLog(excerpt, found),
           pinned: theirs,
           reference: ours,
         });
@@ -839,7 +839,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
       evidence.add({
         excerpt: excerpt.name,
         head: drawn.map(({ text }) => text),
-        log: loggedEvents(excerpt, found),
+        owed_log: owedExcerptLog(excerpt, found),
         pinned: main.map(({ text }) => text),
       });
     }
@@ -875,7 +875,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
     evidence.add({
       excerpt: mention.name,
       head: mentioned.text,
-      log: loggedEvents(mention, mentionReads),
+      owed_log: owedExcerptLog(mention, mentionReads),
       pinned: mentionedMain.text,
     });
     evidence.add({
@@ -908,7 +908,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
       const found = await foundExcerpts(picked.answers, excerpt, holder.read);
       for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
       pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
-      evidence.add({ excerpt: excerpt.name, head: label, log: loggedEvents(excerpt, found) });
+      evidence.add({ excerpt: excerpt.name, head: label, owed_log: owedExcerptLog(excerpt, found) });
     }
 
     const searched = await headContext.newPage();

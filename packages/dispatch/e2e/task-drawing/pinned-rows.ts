@@ -21,6 +21,7 @@ import {
   ordinalAtom,
   type ReferenceTarget,
 } from "./builds";
+import { answerStartShown, expectAnswerStart } from "./excerpts";
 import { type DrawingFixture, originCase } from "./fixtures";
 import { openSearch, searchOption } from "./mounts";
 import { closeBuilds, expectPinnedShowsComment, openBuilds, pageAt } from "./pinned-builds";
@@ -53,7 +54,7 @@ import {
   shownText,
   watchAnswers,
 } from "./surfaces";
-import { blockIdsOf, comparable } from "./trees";
+import { blockIdsOf, comparable, htmlOccurrences } from "./trees";
 
 /** The editors' rows: the head's drawing of each form and negative shape, pinned main's drawing
  *  of the same document, the two editors' trees the same input, and pinned main failing the
@@ -207,12 +208,22 @@ export async function searchRow(
   seeded: readonly SeededOrigin[]
 ): Promise<void> {
   const evidence = new RowEvidence(testInfo, row);
-  const targets = seeded
+  const targets: ReferenceTarget[] = seeded
     .filter(({ name }) => cases.eligible.includes(name))
     .map(({ id, name }) => {
       const [ordinal] = originCase(name).eligible;
       return { atom: ordinalAtom(ordinal), field: "snippet_tree", id, url: /^\/api\/v1\/search/ };
     });
+  if (kind === "ask") {
+    // The reference takes the task form's comment out of each answer's tree too, which is what
+    // pinned main then draws the answer's start from.
+    targets.push({
+      atom: formAtom,
+      field: "text_tree",
+      holds: (tree) => htmlOccurrences(tree).some(({ qualifies }) => qualifies),
+      url: /^\/api\/v1\/search/,
+    });
+  }
   const builds = await openBuilds(browser, targets, [ORIGIN_QUERY]);
   try {
     const read = async (context: BrowserContext, build: DispatchProcess) => {
@@ -233,15 +244,36 @@ export async function searchRow(
       snippets.push(checked.carried);
       // An ask hit's answer draws under the excerpt too (`AskHitStatus`), from its own tree.
       carried.push(checked.carried, ...answerTrees(name, hit));
+      const start = kind === "ask" ? await expectAnswerStart(name, hit, headHit.option) : undefined;
       const mainHit = await searchOption(pinned.dialog, kind, id);
       const mainCut = expectBaselineCut(name, await searchHit(pinned.answers, kind, id));
       const mainText = await shownText(mainHit.preview, `${name} on pinned main`);
       expect(commentsShown(mainText), `${name}: pinned main draws every exact comment`).toBe(
         exactComments(mainCut)
       );
+      let answerStart: Record<string, unknown> | undefined;
+      if (start !== undefined) {
+        carried.push(start.carried);
+        snippets.push(start.carried);
+        const main = await answerStartShown(mainHit.option, `${name}'s answer start on pinned main`);
+        expect(
+          commentsShown(main),
+          `${name}: pinned main draws every exact comment of the answer's start`
+        ).toBe(exactComments(start.carried.tree));
+        const referred = await searchOption(reference.dialog, kind, id);
+        const ref = await answerStartShown(
+          referred.option,
+          `${name}'s answer start of the reference`
+        );
+        expect(
+          start.shown,
+          `${name}: the head draws the answer's start as pinned main draws its reference`
+        ).toBe(ref);
+        answerStart = { head: start.evidence, pinned: main, reference: ref };
+      }
       if (cases.controls.includes(name)) {
         expect(checked.shown, `${name}: the control draws as pinned main`).toBe(mainText);
-        evidence.add({ case: name, head: checked.evidence, pinned: mainText });
+        evidence.add({ answerStart, case: name, head: checked.evidence, pinned: mainText });
         continue;
       }
       const refHit = await searchOption(reference.dialog, kind, id);
@@ -252,7 +284,13 @@ export async function searchRow(
       expect(await headHit.option.locator("mark").allTextContents()).toEqual(
         await refHit.option.locator("mark").allTextContents()
       );
-      evidence.add({ case: name, head: checked.evidence, pinned: mainText, reference: refText });
+      evidence.add({
+        answerStart,
+        case: name,
+        head: checked.evidence,
+        pinned: mainText,
+        reference: refText,
+      });
     }
     expect(builds.taken.length, "the reference answers each took one atom out").toBeGreaterThan(0);
     expectConsumed(await paintInputs(head.page), "paintInlineMarkdown", carried, snippets);

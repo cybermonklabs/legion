@@ -146,8 +146,13 @@ if dispatch_task_form_selected drawing; then
   dispatch_task_form_check drawing-two dispatch_task_form_playwright drawing-two chromium e2e/task-comment-drawing.multiprocess.e2e.ts
   dispatch_task_form_check results-drawing-two dispatch_task_form_keep_results drawing-two
   unset DISPATCH_E2E_PROCESSES DISPATCH_E2E_BINARY_B DISPATCH_E2E_WEB_DIST_B
+  # A run that --grep narrows may select no excerpt row; a whole run's rows owe events.
+  whole_run=()
+  if [[ -z $pattern ]]; then whole_run=(--require-events); fi
   for report in drawing-one drawing-two; do
     dispatch_task_form_check "slow-rows-$report" dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/check-slow-rows.ts "$out/$report-report.json"
+    dispatch_task_form_check "server-log-$report" dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/excerpt-log-lines.ts \
+      --report "$out/$report-report.json" --log "$out/$report.log" --out "$out/$report-server-log.json" "${whole_run[@]}"
   done
 fi
 if dispatch_task_form_selected writers; then
@@ -186,6 +191,9 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
       TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut \
       TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText \
       TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides
+    dispatch_task_form_go_rows go-excerpts-display ./internal/dispatch/pmdoc \
+      TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped \
+      TestADefinitionOfTheBoxAfterATaskReadsAsNoLink
   fi
 fi
 # Stop before computing the verdict so teardown failures also fail the run.
