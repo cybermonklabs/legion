@@ -329,7 +329,8 @@ function TokenRow({
  *    floor (`styles.css`), a phone among those widths, each is a 44 px square and the line is
  *    44 px tall; from `xl`, at desktop width, each is its words alone, and the card keeps 12 px
  *    above the line and 8 px under it.
- * 2. The prefix, then the scopes' short labels.
+ * 2. The prefix, then the scopes' short labels. Narrow cards tighten this line's letter spacing
+ *    so the full writable set fits beside the prefix at the same 12 px text size.
  * 3. When it was made and last used, and when it expires or how it ended (`CardFacts`).
  *
  * An ended token's card is muted, and its name opens its dialog too, which holds the whole name.
@@ -363,7 +364,9 @@ function TokenCard({
         </button>
         <TokenButtons actions={actions} live={live} size="px-1" token={token} />
       </div>
-      <div className="flex min-w-0 items-center gap-2 xl:mt-2">
+      <div
+        className="flex min-w-0 items-center gap-2 text-xs @max-[22.25rem]/token-cards:tracking-tighter xl:mt-2"
+      >
         <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
           {tokenPrefix(token)}
         </span>
