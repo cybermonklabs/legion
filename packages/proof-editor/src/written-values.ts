@@ -123,9 +123,9 @@ const containerDirective: Handle = (node, parent, state, info) => {
 /** The largest number a list item's marker holds: CommonMark reads at most nine digits. */
 const LARGEST_ORDERED = 999_999_999;
 
-/** Older server readers take a bare marker after a table as another table row and refuse it, so
- *  keep two nested empty list markers on one line. This applies to one empty sublist only:
- *  three bullet markers on one line could become a `* * *` thematic break. */
+/** A marker-only line after a table can become a refused body row in older readers, so keep two
+ *  nested empty list markers on one line. This applies to one empty sublist only: three bullet
+ *  markers on one line could become a `- - -` thematic break. */
 function sublistOnMarkerLineAfterTable(
   node: Parameters<typeof defaultHandlers.list>[0]
 ): Parameters<typeof defaultHandlers.list>[0] {
@@ -152,10 +152,7 @@ function sublistOnMarkerLineAfterTable(
 /** A lone `-` ends a standalone table in older readers, where `*` and `+` become refused body
  *  rows; after a paragraph of words `-` would underline it instead. An empty task writes no box,
  *  so the boundary depends on the blocks written, not the item's checked state. */
-function hyphenEndsTable(
-  list: Block,
-  beforeTable: Block | undefined
-): boolean {
+function hyphenEndsTable(list: Block, beforeTable: Block | undefined): boolean {
   const first = list.children?.[0];
   return (
     list.ordered !== true &&

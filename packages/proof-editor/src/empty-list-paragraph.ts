@@ -95,7 +95,7 @@ function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
  * paragraph and does not write its second block on its marker's line
  * (`writesSecondBlockOnMarkerLine`), so nothing follows its marker on that line.
  * An item that writes a heading there holds the heading's first line after its marker, so an
- * empty item over a sublist whose first item is such an item writes `* * ## x`.
+ * empty item over a sublist whose first item is such an item writes `- - ## x`.
  * The two functions call each other one list level deeper each time, so the document's depth
  * bounds them.
  */
@@ -131,7 +131,7 @@ interface OpenMdastNodes {
  * before the one engine read with, reads the table as a paragraph first, so such a build, which a
  * rollout or a rollback runs on the documents this writer saves, would take that line as one more
  * row of the table and refuse the document.
- * With the block's first line on its marker's line, as `* *`, `1. *` or a code fence after `*`,
+ * With the block's first line on its marker's line, as `- -`, `1. -` or a code fence after `-`,
  * the marker has something after it and interrupts the table, and both readers read the item there
  * holding the block.
  * A list's first item there stands after no table and keeps its bare marker, so the line holds two

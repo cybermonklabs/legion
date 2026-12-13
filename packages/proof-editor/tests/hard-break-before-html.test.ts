@@ -1452,7 +1452,7 @@ for (const markdown of ["*Use **Ctrl** **C** to copy*\n", "*`a` `b`*\n", "~~`a` 
 const taskRows = [
   ["alone", "", ""],
   ["before a code block", "  ```\n  c\n  ```\n", "  ```\n  c\n  ```\n"],
-  ["before a sublist", "  - k\n", "  * k\n"],
+  ["before a sublist", "  - k\n", "  - k\n"],
 ] as const;
 for (const [what, text, reference, tasks] of [
   ["a space", " ", "&#x20;", taskRows],
@@ -1474,7 +1474,7 @@ for (const [what, text, reference, tasks] of [
           );
           typeText(view, text);
           const tree = view.state.doc.toJSON() as DocumentJSON;
-          const written = `* [ ] ${reference}\n${writtenSuffix}`;
+          const written = `- [ ] ${reference}\n${writtenSuffix}`;
           expect(handle.getMarkdown()).toBe(written);
           expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(written);
           expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
