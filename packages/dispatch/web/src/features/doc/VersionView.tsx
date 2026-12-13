@@ -11,7 +11,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import { useKeymap } from "../shell/keymap";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
@@ -118,10 +118,7 @@ export function VersionView({
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   // Where a `#id` in this version's text resolves: the document it is a version of, whose
   // latest version's question blocks declare the asks it names, as the server reads them.
-  const textSource = useMemo(
-    () => textSourceOf("artifact", artifactId, issueKey),
-    [artifactId, issueKey]
-  );
+  const textSource = useMemo(() => documentSourceOf(artifactId, issueKey), [artifactId, issueKey]);
   const followReference = useReferenceClick();
 
   // `ProofDocument` renders this view and forwards `highlight`; `ArtifactDocument` above it

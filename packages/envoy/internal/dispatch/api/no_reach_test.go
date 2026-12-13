@@ -1482,17 +1482,22 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
 //
-// Three relations are not the fork point's, and two of them are artifact_deletions, the deleted
-// mark of a document (migration 20261210055750_artifact_deletions). In the comment read, where a
-// room holds the document, the read of its anchor block reads the stored head and the document's
-// count of deletes, its row's delete_count, in one statement
-// (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
-// the stored document is what the anchor is read from. In the block read, the read of its
-// document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
-// The third is artifact_retirements, which the block read's read of its document probes by its
-// primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
+// Besides the scope relations below, three relations are not the fork point's, and two of them
+// are artifact_deletions, the deleted mark of a document (migration
+// 20261210055750_artifact_deletions). In the comment read, where a room holds the document, the
+// read of its anchor block reads the stored head and the document's count of deletes, its row's
+// delete_count, in one statement (docs.Service.readStoredHeadAndDeletes), so that a room that
+// outlived a delete is absent and the stored document is what the anchor is read from. In the
+// block read, the read of its document (docs.ArtifactColumns) joins that row for the mark
+// (docs.ArtifactDeletionJoin). The third is artifact_retirements, which the block read's read of
+// its document probes by its primary key, the retirement read of this child (migration
+// 20261117002045_artifact_retirements).
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
+	// ScopeColumn and ReplyBlockScopeColumn resolve each comment's and reply-block holder's
+	// document for the reader in the existing side-table statement. They read artifacts, asks
+	// and messages for those scopes, and graph_nodes for reader visibility.
+	"GET /api/v1/comments/{id}": {"artifact_deletions", "artifacts", "asks", "comment_deliveries", "comment_mentions",
+		"comments", "doc_updates", "graph_nodes", "messages"},
 	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
@@ -1505,10 +1510,8 @@ var readRelations = map[string][]string{
 // the top level alone, or of the fields the document requires, passes a nested field and one Go
 // leaves out where it is empty (`omitempty`).
 //
-// Four paths are not the fork point's, and each is named where it stands: deleted_at and
-// deleted_by of the comment and of its replies, which pull request #3512 (INFRA-1523) adds to
-// every comment by its R3 and not this child. Every other path is the fork point's, so a field
-// the store adds to either read still fails here as one the read did not answer.
+// The four deletion-mark paths and the two reader-document paths are explicit additions to the
+// pinned shape, each documented beside its entry. Every other path is the fork point's.
 var readAnswerPaths = map[string][]string{
 	"GET /api/v1/comments/{id}": {
 		"comment",
@@ -1537,6 +1540,8 @@ var readAnswerPaths = map[string][]string{
 		"comment.reply_block", "comment.reply_to", "comment.resolved", "comment.resolved_at",
 		"comment.resolved_by", "comment.resolved_by.id", "comment.resolved_by.kind", "comment.resolved_by.proven",
 		"comment.suggestion", "comment.suggestion.accepted", "comment.suggestion.replace_with",
+		// The comment body's reader-visible document for resolving #ids.
+		"comment.question_document",
 		"comment.turn",
 		"replies",
 		"replies[].anchor", "replies[].answers", "replies[].artifact_id", "replies[].ask_id",
@@ -1545,7 +1550,10 @@ var readAnswerPaths = map[string][]string{
 		// INFRA-1523's R3, not #3178: the reply's delete mark, null on this seed's reply, as
 		// comment.deleted_at and comment.deleted_by above.
 		"replies[].deleted_at", "replies[].deleted_by",
-		"replies[].issue_key", "replies[].mentions", "replies[].reply_block", "replies[].reply_to",
+		"replies[].issue_key", "replies[].mentions",
+		// Each reply uses its own reader-visible document, not necessarily the root's.
+		"replies[].question_document",
+		"replies[].reply_block", "replies[].reply_to",
 		"replies[].resolved", "replies[].resolved_at", "replies[].resolved_by", "replies[].suggestion",
 		"replies[].turn",
 	},

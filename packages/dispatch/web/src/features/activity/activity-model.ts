@@ -4,6 +4,7 @@ import type { Actor, DispatchEvent } from "../../api/types";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
+  checkStateSentence,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
@@ -167,7 +168,15 @@ function describe(
                 event,
                 "payload.ask_question",
                 event.payload.ask_question,
-                textSourceOf("ask", event.payload.ask_id, event.issue_key)
+                // The quote is the ask's text, whose document the events read names apart from
+                // the reply's (`ask_question_document`): one of the two can be reserved to its
+                // author, so the reply's `question_document` cannot stand for the ask's.
+                textSourceOf(
+                  "ask",
+                  event.payload.ask_id,
+                  event.issue_key,
+                  event.ask_question_document
+                )
               ),
               "”",
             ];
@@ -249,7 +258,7 @@ function describe(
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
         "”",
       ];
@@ -364,6 +373,8 @@ function describe(
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "check.state_changed":
+      return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
       // The reason is drawn as characters: the reading list's

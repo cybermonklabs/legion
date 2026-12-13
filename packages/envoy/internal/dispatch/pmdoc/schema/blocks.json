@@ -167,6 +167,11 @@
           "kind": "string[]",
           "since": 16,
           "creatable_since": 16
+        },
+        "issue": {
+          "kind": "issue",
+          "since": 17,
+          "creatable_since": 18
         }
       },
       "since": 3,

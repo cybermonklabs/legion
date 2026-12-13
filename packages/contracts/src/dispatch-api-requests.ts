@@ -1,6 +1,7 @@
 import type {
   Actor,
   ArtifactVersionText,
+  Candidate,
   DocumentWriteAdvice,
   DuplicateCandidate,
   EditBlockPrecondition,
@@ -12,7 +13,6 @@ import type {
   TargetCandidate,
   WriteAdvice,
 } from "./dispatch-api.generated";
-import type { DisplayTree } from "./dispatch-api-core";
 import type { DispatchEvent } from "./dispatch-api-events";
 
 /**
@@ -90,30 +90,29 @@ export interface ArtifactVersionBlob {
 export type ArtifactVersionContent = ArtifactVersionText | ArtifactVersionBlob;
 
 /**
- * One item an ambiguous id prefix names (`ID_AMBIGUOUS`). `id` is the whole id the prefix
- * shortens - the item's uuid, or the block id a document block is unique under - and `ref` its
- * whole `dispatch://` reference, empty for an item that has no address (a direct message, a
- * document of an agent's conversation). At most one of `issue_key` and `document` names its
- * owner: the issue that owns it, or the reference of the project document it is written on.
- * `first_line` is the head of what tells two candidates apart, absent for a direct message a
- * caller may not read. `first_line_tree` is that line's display tree, sent only to a caller that
- * sends `Dispatch-Trees: 1` and absent wherever `first_line` is; a document's first line is its
- * file's name, drawn as the characters it is, and never has one. `edited_at` is the time a
- * comment's or a message's author last edited it, and `deleted_at` with `deleted_by` the mark of
- * one its author deleted, whose `first_line` the cleared body leaves absent; each is absent on a
- * post that stands unedited, on every other kind, and from a Dispatch older than the fields.
+ * One item an ambiguous id prefix names: an entry of the `candidates` a `409 ID_AMBIGUOUS`
+ * refusal lists (`AmbiguousIDError`). The route table answers it as `Candidate` (`refs.Candidate`)
+ * with `kind` the open string the Go field holds; this narrows `kind` to the five kinds an id
+ * prefix is resolved for (`refs.ResolvePrefix`), the closed set a reader that names each kind
+ * reads, and declares no field `Candidate` does not. `id` is the whole id the prefix shortens -
+ * the item's uuid, or the block id a document block is unique under - and `ref` its whole
+ * `dispatch://` reference, empty for an item that has no address (a direct message, a document of
+ * an agent's conversation). At most one of `issue_key` and `document` names its owner: the issue
+ * that owns it, or the reference of the project document it is written on. `first_line` is the
+ * head of what tells two candidates apart, absent for a direct message a caller may not read.
+ * `first_line_tree` is that line's display tree, absent wherever `first_line` is; a document's
+ * first line is its file's name, drawn as the characters it is, and never has one. `edited_at` is
+ * the time a comment's or a message's author last edited it, and `deleted_at` with `deleted_by`
+ * the mark of one its author deleted, whose `first_line` the cleared body leaves absent; each is
+ * absent on a post that stands unedited, on every other kind, and from a Dispatch older than the
+ * fields. `question_document` is the document a `#id` in a candidate's `first_line` resolves
+ * against for the caller (`refs.ScopeOf` of the text's holder): its id, or null where that text
+ * belongs to no document for them. An ask, a comment or a message candidate names its own scope,
+ * a document candidate names itself, and a block candidate names the document that holds it,
+ * since a block's text is its document's. It is absent only from a Dispatch older than the field.
  */
-export interface IDCandidate {
+export interface IDCandidate extends Candidate {
   readonly kind: "ask" | "comment" | "message" | "artifact" | "block";
-  readonly id: string;
-  readonly ref: string;
-  readonly issue_key?: string;
-  readonly document?: string;
-  readonly first_line?: string;
-  readonly first_line_tree?: DisplayTree;
-  readonly edited_at?: string;
-  readonly deleted_at?: string;
-  readonly deleted_by?: Actor;
 }
 
 export interface DispatchServiceErrorShape {

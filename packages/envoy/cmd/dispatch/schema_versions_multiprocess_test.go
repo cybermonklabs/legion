@@ -33,6 +33,10 @@ import (
 const taskMetadataWriter = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
 const checkBranchesWriter = `{"kind": "system", "id": "block-schema-check-branches"}`
 
+// taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
+// plan_task's issue at schema 17.
+const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
+
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
 // created from 15, and plan_task's size, skills and docs, read and created from 16. Elements this
@@ -103,12 +107,12 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 
 // schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
 // but restores just the schema nodes to 15 before either server starts. It
-// deletes the nodes and tuples of both migrations above 15, the ones
-// 20261210181500 wrote (taskMetadataWriter) and the ones 20261211221433 wrote
-// (checkBranchesWriter), since an element either adds has a since above 15,
-// which a manifest of version 15 refuses. It then reruns
+// deletes the nodes and tuples of the three migrations above 15, the ones
+// 20261210181500 wrote (taskMetadataWriter), 20261211210457 wrote (taskIssueWriter)
+// and 20261211221433 wrote (checkBranchesWriter), since each adds an element with
+// a since above 15, which a manifest of version 15 refuses. It then reruns
 // versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back
-// the version 15 attributes of the nodes those two moved. That models
+// the version 15 attributes of the nodes those migrations moved. That models
 // processes that have not installed a committed type migration yet; neither
 // process's boot reruns a migration already recorded in the ledger.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
@@ -119,7 +123,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, writer := range []string{taskMetadataWriter, checkBranchesWriter} {
+	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter} {
 		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)
 		}
