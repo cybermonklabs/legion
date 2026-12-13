@@ -262,6 +262,7 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
+
 test("compact top bar draws the count read's number", async () => {
   renderShellAt(800, 1);
 
