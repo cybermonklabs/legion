@@ -179,8 +179,8 @@ func marked(letter byte) bool {
 	return strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", letter) >= 0
 }
 
-// escaped encodes the fixture's intended literal in its original spelling. Comparisons read
-// these fixtures through the engine rather than requiring that spelling from the serializer.
+// escaped encodes a fixture's intended literal text; sameAnswer decodes it and compares via
+// engine read-back so tests hold the literal reading rather than a fixed escape spelling.
 func escaped(text string) string {
 	var out strings.Builder
 	for i := range len(text) {
@@ -729,12 +729,10 @@ var linkProbes = []linkProbe{
 	},
 }
 
-// TestFilterEmitsNoLinkInATextFrame: every form a renderer makes a link of, reduced to the text
-// a reader sees of it or dropped, counted, and escaped. Each case carries the bytes a renderer
-// needs for the link - linked - and the test checks both sides of the rule: the answer the model
-// wrote offers those bytes, and the whole text of every frame the reader gets offers them in no
-// form at all, decoded references and deleted tags included. Each case is driven at several
-// delta sizes, since a form the model splits over frames is the same form.
+// TestFilterEmitsNoLinkInATextFrame checks every form a renderer makes a link of: reduced to its
+// visible text or dropped, and counted. Each case's model input offers the bytes of linked as a
+// control, and the emitted text must read back through the engine as exact literal text with no
+// link, image, HTML, code or formatting mark, at each delta size.
 func TestFilterEmitsNoLinkInATextFrame(t *testing.T) {
 	for _, tc := range linkProbes {
 		t.Run(tc.name, func(t *testing.T) {

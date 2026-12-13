@@ -38,6 +38,9 @@ function refusal(answer: EngineAnswer): { message: string; line?: number; kind?:
 const inlineNesting = `${"**".repeat(101)}x${"**".repeat(101)}`;
 const blockNesting = `${"> ".repeat(101)}x\n`;
 const typedNesting = `${":::callout{}\n".repeat(33)}x\n${":::\n".repeat(33)}`;
+const mebibyte = 1 << 20;
+const tableHead = "| a | b |\n| - | - |\n";
+const tableRow = "| x | y |\n";
 
 test.each([
   ["list items", () => "- a\n"],
@@ -145,6 +148,13 @@ test.each([
   ["typed nesting after a list", () => `${"- a\n".repeat(70_000)}\n${typedNesting}`, 65_536],
   ["524288 plain lines", () => "a\n".repeat(1 << 19), 131_073],
   ["70000 plain lines", () => "a\n".repeat(70_000), 61_074],
+  [
+    "a 1 MiB two-column table",
+    () => `${tableHead}${tableRow.repeat(Math.floor(mebibyte / 10) + 1)}`.slice(0, mebibyte),
+    13_109,
+  ],
+  ["a table a blank line closes", () => `${tableHead}${tableRow.repeat(70_000)}\nend\n`, 30_537],
+  ["a table a heading closes", () => `${tableHead}${tableRow.repeat(70_000)}# end\n`, 30_536],
 ] as const)("a strict read keeps the parser guard's line for %s", (_shape, markdown, line) => {
   const source = markdown();
   const stopped = refusal(read(source, 65_536));
