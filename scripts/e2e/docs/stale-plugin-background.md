@@ -68,6 +68,7 @@ M launches last, so the phase reminder timer its start turn arms fires five minu
 That timer starts no turn: the fixed daemon refuses its owed check (`claims/owed`) of M's stale claim, so it sends no reminder, clears M's wake and has the pane report that wake's change, and that activity report between turns is what ends M's unreported hold.
 The driver waits for M's start turn to end on its own report before the swap clears M's report.
 It stops the old daemon with `legion stop` under the same `XDG_STATE_HOME`; the stop keeps every pane, and the fixed daemon then boots on the same socket.
+Each daemon's `PATH` starts with the shared state's launcher directory, as tmux boot requires even before the daemon writes its wrappers, followed by that side's binary directory and the caller's `PATH`.
 Each daemon gets its own `LEGION_OMP_PATH`, a wrapper that runs the real Oh My Pi under that side's profile, because the tmux server the old daemon forks keeps the old daemon's environment, `OMP_PROFILE` among it, for every later pane.
 The old side's wrapper also holds the Oh My Pi start of worker I until the driver creates I's flag.
 

@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -699,7 +700,7 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 	if side == "fixed" {
 		profile = staleNewProfile
 	}
-	path := filepath.Dir(legion) + string(os.PathListSeparator) + os.Getenv("PATH")
+	path := strings.Join([]string{workerbin.LauncherDir(r.cfg.StateDir), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	env := append(fixtureenv.Isolated(r.home), "PATH="+path, "LEGION_OMP_PATH="+r.wrappers[side], "LEGION_LISTEN_FD=3",
 		"TMUX_TMPDIR="+r.tmuxDir, "TMUX=", "OMP_PROFILE="+profile, "PI_PROFILE=")
 	if gh := os.Getenv("LEGION_GH_PATH"); gh != "" {
