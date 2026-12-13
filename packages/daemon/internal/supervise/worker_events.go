@@ -152,13 +152,15 @@ func (m *Machine) recordPromptResult(ctx context.Context, prompt WorkerEvent, er
 	m.recordWorkerEvent(ctx, result)
 }
 
-// recordPromptConfirmed records that the daemon learned from the worker's result that a send whose
-// wait ran out was taken after all (promptResulted's confirmation from the result). It names the
-// send the result's request id names, never a guess from the delivery: the shim forwards one send
-// of a delivery and holds every later one while the first is unanswered, so the send that ran need
-// not be the newest. A send this machine recorded is confirmed only where its wait ran out and the
-// lane holds no refusal of it; one this machine never made, an earlier daemon's, is confirmed as it
-// is named, since that daemon's lane holds its prompt and its result.
+// recordPromptConfirmed records that the daemon learned from a worker's result whose agent ran a
+// turn (StreamPromptResult.AgentInvoked) that the send the result names was taken: handle calls it
+// first for every such result, whatever the decision then makes of it. It names the send the
+// result's request id names, never a guess from the delivery: the shim forwards one send of a
+// delivery and holds every later one while the first is unanswered, so the send that ran need not
+// be the newest. A send this machine recorded is confirmed only where its wait ran out and the lane
+// holds no confirmation or refusal of it; one this machine holds no record of (an earlier daemon's,
+// or one older than maxRecordedSends) is confirmed as it is named: this machine cannot tell what
+// result the lane holds for it, and a confirmation of a send whose result was sent changes no reading.
 func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID string) {
 	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || sendID == "" {
 		return
