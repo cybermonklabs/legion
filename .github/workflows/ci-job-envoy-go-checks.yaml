@@ -9,7 +9,6 @@ name: CI job envoy-go-checks
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # envoy's script tests are bash harnesses over fakes, admitted on pull requests by configured
 # graph reach. .github/ci/pull-request-held-back.json does not hold this caller; merge groups
@@ -82,7 +81,6 @@ jobs:
       # holds no go_test, so the host go runs only setup-bazel's `go env`, and the cluster harness
       # only asks whether go is on PATH; it reads no module and no build cache
       # (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners).
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -123,7 +121,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-checks
       # The usage line alone: this job runs no go test, and has no Postgres to read.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true

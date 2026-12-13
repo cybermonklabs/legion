@@ -10,12 +10,10 @@ name: CI job envoy-go-build
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # envoy's Go build, vet, format, generated-code and migration checks, and the package tests that
 # need no database: held on pull requests, run in the merge group and on the daily run. Its
-# script tests are envoy-go-checks', which a pull request runs when Bazel reaches them
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# script tests are envoy-go-checks', which a pull request runs when Bazel reaches them.
 #
 # Four of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
 # the pack of the release's listener archives, the Go format check, the pmdoc differential and the
@@ -24,8 +22,8 @@ name: CI job envoy-go-build
 # beside the Bazel steps, no more of them at once than the runner has cores, and the step "Wait
 # for the script harnesses and judge them" before the uploads and the ci-ok report is their
 # verdict, with each command's log, exit status and wall and CPU seconds in its log and the job
-# summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
-# .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
+# summary
+# (.github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
 # tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
 # build run beside each other. What stays synchronous: the checkout, early Go setup and go-envoy
 # restore, the paired architecture-check and spec-check build, their composite actions and count
@@ -39,8 +37,7 @@ name: CI job envoy-go-build
 # command cannot write for later steps); and every step that runs bazel, since one Bazel
 # server runs one command at a time and a second waits for the first.
 #
-# The README guard runs in the file's second job, readme-guard, on a runner of its own
-# (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme).
+# The README guard runs in the file's second job, readme-guard, on a runner of its own.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -127,7 +124,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -186,7 +183,7 @@ jobs:
           token: ''
           cache: false
       # Restore darwin vet build cache before any Bazel step runs.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-build-darwin
@@ -208,7 +205,7 @@ jobs:
       # after the plain step that writes their base. A multi-line script is the body of a shell
       # function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs
       # a step's own script: nothing of it expands before the pool runs it, and actionlint's
-      # ShellCheck reads it as code (.github/ci-notes/ci.md#the-harness-pool says why).
+      # ShellCheck reads it as code.
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
       - name: Pack envoy binaries
         run: |
@@ -240,12 +237,13 @@ jobs:
           }
           export -f pooled_gofmt
           .github/scripts/harness-pool.sh start gofmt bash -e -c pooled_gofmt
-      # why: .github/ci-notes/ci.md#why-envoy-go-build-checks-operating-limit-declarations
+      # The limits reference is `envoy-dispatch operating-limits`, which lists only the limits that
+      # the packages linked into that binary declare.
       - name: Check that envoy-dispatch links every package that declares an operating limit
         run: .github/scripts/check-operating-limits-linked.sh
       # The base the edited-migrations check, migration lint and pmdoc differential compare with:
       # what this run's tree lands onto, which .github/scripts/edited-migrations-base.sh picks,
-      # fetches into this checkout and prints (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+      # fetches into this checkout and prints.
       # This stays a plain step: it is the job's one command that fetches with a depth
       # (edited-migrations-base.sh through fetch-depth-if-shallow.sh), and it writes GITHUB_OUTPUT
       # for the three checks below, which a pooled command cannot write.
@@ -310,7 +308,6 @@ jobs:
       # ci_unit_results.py runs the command and writes its real exit status to a receipt, which
       # the `unit envoy-go-build/openapi` job below reads. A step that did not run, or a command
       # that did not finish, leaves no receipt that proves it.
-      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
       - name: Check the OpenAPI document is generated from the route table
         run: |
           bazel build --config=ci //packages/envoy/cmd/dispatch:dispatch
@@ -407,8 +404,7 @@ jobs:
           job-status: ${{ job.status }}
 
   # The README guard, on a runner of its own, so that its two server builds take no cores from the
-  # Bazel tests and the darwin vet of this file's first job
-  # (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme). It runs
+  # Bazel tests and the darwin vet of this file's first job. It runs
   # whenever its caller does, and it ends after its README step where the README is unchanged, as
   # the guard itself would, before setup-go and the cache restore.
   readme-guard:
@@ -425,8 +421,7 @@ jobs:
         with:
           persist-credentials: false
       # The base the guard compares with, which the first job's migration-base step writes for its
-      # own checks: what this run's tree lands onto
-      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+      # own checks: what this run's tree lands onto.
       - id: base
         name: Write the base the README guard compares with
         env:
@@ -462,7 +457,7 @@ jobs:
           token: ''
           cache: false
       # go-envoy: the envoy module's dependencies and the server packages the guard builds.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - if: steps.readme.outputs.edited == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -473,7 +468,6 @@ jobs:
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
       # The command is built and then run, not run through `go run`, which turns its exit 2, a
       # check that could not be taken, into an exit 1.
-      # why: .github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme
       - name: Check that a pull request that adds a route or a setting leaves the server README alone
         if: steps.readme.outputs.edited == 'true'
         env:
