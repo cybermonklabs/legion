@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import type { MarkdownNode } from "@milkdown/kit/transformer";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 import { documentFromJSON } from "../src/document-json.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { withoutUndelimitableMarks } from "../src/undelimitable-marks.js";
 import { remarkWithoutEmptyTexts } from "../src/without-empty-texts.js";
 import { parsedWithinCostBoundsAtThreeSizes } from "./cpu-time";
 
@@ -66,4 +68,50 @@ test("dense punctuation escapes inspect only a linear number of numeric membersh
   }
   expect(engine.parseMarkdown(written).textContent).toBe(text);
   expect(candidates).toBeLessThan(16 * text.length);
+});
+
+function strongLeavesWithNextLine(count: number): MarkdownNode {
+  // Two marks over alternating inline-code and text leaves keep `joinedTexts` from collapsing the
+  // paragraph to one leaf and force `splitAroundControl` to compare marks on every leaf; placing
+  // U+0085 inside the strong run before a backslash under emphasis triggers `failingRuns` so
+  // `writingsOf` runs.
+  const children: MarkdownNode[] = [];
+  for (let index = 0; index < count; index++) {
+    children.push(
+      index === 0
+        ? { type: "text", value: "\\" }
+        : index % 2 === 1
+          ? { type: "inlineCode", value: "a" }
+          : { type: "text", value: "b" }
+    );
+  }
+  return {
+    type: "paragraph",
+    children: [
+      {
+        type: "strong",
+        isMark: true,
+        marker: "*",
+        children: [
+          { type: "text", value: "\u0085" },
+          { type: "emphasis", isMark: true, marker: "*", children },
+        ],
+      },
+    ],
+  };
+}
+
+test("a strong run over many leaves beside U+0085 grows linearly with its leaf count", () => {
+  const paragraphs = new Map<string, MarkdownNode>();
+  const repaired = parsedWithinCostBoundsAtThreeSizes(
+    "a strong run over leaves beside U+0085",
+    RUN_LENGTHS,
+    (count) => {
+      paragraphs.set(String(count), strongLeavesWithNextLine(count));
+      return String(count);
+    },
+    (key) => withoutUndelimitableMarks(paragraphs.get(key) as MarkdownNode)
+  );
+  expect(repaired.type).toBe("paragraph");
+  expect((repaired.children?.length ?? 0) > 0).toBe(true);
 });
