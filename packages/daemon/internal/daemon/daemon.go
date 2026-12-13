@@ -182,6 +182,16 @@ func storeOpenLongest(retry bootprobe.Retry) time.Duration {
 	return longest
 }
 
+// settleStep is one step of the boot's settle, in the order the settle runs them: the restore of
+// the held catch-ups, the replay of unapplied launch rows and the replay of terminal facts.
+type settleStep uint8
+
+const (
+	settleCatchUps settleStep = iota
+	settleLaunches
+	settleTerminal
+)
+
 // overrides are the parts of a daemon a test replaces, and what `legion start` hands it: the
 // listener it inherited and the build's release; the zero value is the real daemon binding its own
 // address and naming no release.
@@ -386,6 +396,14 @@ type overrides struct {
 	// on it, so a test reads what the daemon does with an event it missed. nil, in production,
 	// drops nothing.
 	dropConsumedEvent func(intake.Fact) bool
+	// beforeSettleStep runs on the settle's context immediately before each step of the boot's
+	// settle, so a whole-daemon test can hold a step and read what the daemon does meanwhile. nil,
+	// in production, runs nothing.
+	beforeSettleStep func(context.Context, settleStep)
+	// beforeSubscriptionUpdate runs immediately before the workflow's JetStream update of the
+	// repositories GitHub intake hears (workflowRuntime.updateSubscription); its error is that
+	// update's refusal, so a test can refuse or hold one. nil, in production, runs nothing.
+	beforeSubscriptionUpdate func(context.Context, []ghrepo.Repository) error
 	// failOutboxFinish answers whether the workflow's outbox's finish of row fails (outbox.finish):
 	// an error is the finish's failure, as a finish whose transaction did not commit fails, so the
 	// row is left leased and runs again once its lease lapses (outbox.settle); nil lets the finish
@@ -727,6 +745,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		workflow.beforeSubscriptionUpdate = plan.beforeSubscriptionUpdate
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}
@@ -1088,14 +1107,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		settle = func() error {
 			settling := store.WithTransactionTracking(ctx)
+			if plan.beforeSettleStep != nil {
+				plan.beforeSettleStep(settling, settleCatchUps)
+			}
 			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
 				return err
 			}
+			if plan.beforeSettleStep != nil {
+				plan.beforeSettleStep(settling, settleLaunches)
+			}
 			if err := workflow.replayLaunches(settling, bootTimeout); err != nil {
 				return err
+			}
+			if plan.beforeSettleStep != nil {
+				plan.beforeSettleStep(settling, settleTerminal)
 			}
 			return workflow.replayTerminal(settling, s.claims, bootTimeout)
 		}
@@ -1948,6 +1976,10 @@ type plan struct {
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
+	// beforeSettleStep and beforeSubscriptionUpdate are the overrides of those names; nil runs
+	// nothing.
+	beforeSettleStep         func(context.Context, settleStep)
+	beforeSubscriptionUpdate func(context.Context, []ghrepo.Repository) error
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
 	// beforeDecision is overrides.beforeDecision; nil runs nothing.
@@ -2152,7 +2184,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
-		outboxLaneCount:         o.outboxLaneCount,
+		outboxLaneCount:  o.outboxLaneCount,
+		beforeSettleStep: o.beforeSettleStep, beforeSubscriptionUpdate: o.beforeSubscriptionUpdate,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
