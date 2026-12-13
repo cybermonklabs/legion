@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -41,6 +43,13 @@ type fixtureCommentRecord struct {
 	Resolved     bool               `json:"resolved"`
 	ResolvedBy   *model.Actor       `json:"resolved_by"`
 	ResolvedAt   *time.Time         `json:"resolved_at"`
+	// EditedAt, SourceBlocks, ReplyBlock and ReplyParentBlocks are the source post's visible edit
+	// mark, its /blocks inventory, the block a historical reply quotes, and that quoted post's
+	// inventory, each passed unchanged from the source read.
+	EditedAt          *time.Time        `json:"edited_at"`
+	SourceBlocks      *model.ItemBlocks `json:"source_blocks"`
+	ReplyBlock        *replyBlockRead   `json:"reply_block"`
+	ReplyParentBlocks *model.ItemBlocks `json:"reply_parent_blocks"`
 }
 
 // fixtureCommentWrite is private to the authenticated fixture boundary. Ordinary inputs cannot
@@ -57,6 +66,10 @@ type fixtureCommentWrite struct {
 	ResolvedAt                 *time.Time
 	Allocated                  []string
 	Unresolved                 []docs.ImportedReference
+	Answers                    *string
+	EditedAt                   *time.Time
+	BlockIDs                   []string
+	Reply                      *fixtureReplySource
 }
 
 type fixtureCommentReceipt struct {
@@ -163,11 +176,55 @@ func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *f
 	if row.HandedBack && askID == nil {
 		return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment.handed_back requires a reply in its approval ask's own thread")
 	}
+	editedAt, err := readFixtureEditedAt("comment", row.EditedAt, item.CreatedAt)
+	if err != nil {
+		return commentInput{}, nil, err
+	}
+	blockIDs, err := readFixtureSourceBlocks("comment", refs.ItemComment, source, *row.SourceBody, pmdoc.LineFeeds(body), row.SourceBlocks)
+	if err != nil {
+		return commentInput{}, nil, err
+	}
+	reply, err := readFixtureReply("comment", id, source, refs.ItemComment, row.ReplyBlock, row.ReplyParentBlocks, mapped, answers)
+	if err != nil {
+		return commentInput{}, nil, err
+	}
+	if reply != nil && replyTo == nil && askID == nil {
+		return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment %s (source %s): a reply_block needs reply_to or ask_id", id, source)
+	}
 	return comment, &fixtureCommentWrite{
 		ID: id, SourceID: source, Author: item.Author, CreatedAt: item.CreatedAt, HandedBack: row.HandedBack,
 		SourceSHA256: digest, ReplyTo: replyTo, AskID: askID, Allocated: preassigned.allocated, Unresolved: unresolved,
 		Resolved: row.Resolved, ResolvedBy: row.ResolvedBy, ResolvedAt: row.ResolvedAt,
+		Answers: answers, EditedAt: editedAt, BlockIDs: blockIDs, Reply: reply,
 	}, nil
+}
+
+// restoreFixtureCommentReply is the historical relation a fixture reply stores in place of the
+// ordinary reply's current-text check: the quoted comment stands in the reply's own thread, and its
+// copy carries the source inventory's canonical block id.
+func (s *server) restoreFixtureCommentReply(ctx context.Context, tx pgx.Tx, who model.Actor, owner owner, target commentThreadTarget, fixture *fixtureCommentWrite) (*namedBlock, error) {
+	quoted, err := s.loadOwnedComment(ctx, tx, owner, fixture.Reply.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	if commentThreadKey(quoted.AskID, quoted.ReplyTo, quoted.ID) != commentThreadKey(target.AskID, target.ReplyTo, "") {
+		return nil, errorf(apicode.ArtifactInput, "the quoted comment %s is not in the reply's thread", quoted.ID)
+	}
+	excerpt, err := requireFixtureReplyBlock(ctx, tx, who, fixture.Reply)
+	if err != nil {
+		return nil, err
+	}
+	return fixtureReplyBlock(fixture.Reply, excerpt), nil
+}
+
+func commentThreadKey(askID, replyTo *string, id string) string {
+	switch {
+	case askID != nil:
+		return "ask/" + *askID
+	case replyTo != nil:
+		return "comment/" + *replyTo
+	}
+	return "comment/" + id
 }
 
 // validate checks freshness and graph time while holding the same owner lock as the shared

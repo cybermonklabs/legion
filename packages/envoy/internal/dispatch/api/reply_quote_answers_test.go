@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -122,12 +124,52 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return response
 		}
 	}
+	// Each pass imports a quoted post with its source block inventory and a historical reply that
+	// quotes its second alpha, through each fixture hook, on a server with the hooks mounted.
+	fixtureHandler, _, _ := fixtureImportServer(t)
+	fixtureIssue := createInteractionIssue(t, fixtureHandler, "COPY", "Imported reply quotes", "A spec.\n")
+	imported := func(kind string) func(*testing.T, int) *httptest.ResponseRecorder {
+		return func(t *testing.T, pass int) *httptest.ResponseRecorder {
+			t.Helper()
+			parentSource, parentID, replySource, replyID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			ids := []fixtureImportIdentity{{Kind: kind, Source: parentSource, Target: parentID}, {Kind: kind, Source: replySource, Target: replyID}}
+			var parent, reply any
+			if kind == "comment" {
+				root := fixtureCommentBody(fixtureIssue.Key, quotedTwice)
+				root.Comment.SourceID, root.Comment.ID, root.IDs = parentSource, parentID, ids
+				next := fixtureCommentBody(fixtureIssue.Key, "An imported quoting reply.")
+				next.Comment.SourceID, next.Comment.ID, next.IDs = replySource, replyID, ids
+				next.Comment.ReplyTo, next.Comment.Answers, next.Comment.CreatedAt = &parentSource, &parentSource, importTime(5, pass)
+				parent, reply = root, next
+			} else {
+				root := fixtureMessageBody(fixtureIssue.Key, quotedTwice)
+				root.Message.SourceID, root.Message.ID, root.IDs = parentSource, parentID, ids
+				next := fixtureMessageReply(root, "An imported quoting reply.", importTime(5, pass))
+				next.Message.SourceID, next.Message.ID, next.IDs = replySource, replyID, ids
+				parent, reply = root, next
+			}
+			inventory := fixtureInventory(kind, parentSource, quotedTwice, "b1")
+			parentWire, replyWire := fixtureRestoreWire(t, parent), fixtureRestoreWire(t, reply)
+			parentWire[kind].(map[string]any)["source_blocks"] = inventory
+			path := "/api/v1/" + kind + "s/_test/import"
+			if response := dispatchRequest(t, fixtureHandler, http.MethodPost, path, parentWire, "alice"); response.Code != http.StatusCreated {
+				t.Fatalf("import the quoted %s: %d %s", kind, response.Code, response.Body.String())
+			}
+			row := replyWire[kind].(map[string]any)
+			row["reply_block"] = map[string]any{"node": kind + "/" + parentSource + "#b1", "block_id": "b1", "text": quotedTwice, "removed": false, "quote": quotedWord, "occurrence": 1}
+			row["reply_parent_blocks"] = inventory
+			f.replies["fixture "+kind] = quotedReply{id: replyID, answers: "fixture " + kind}
+			return dispatchRequest(t, fixtureHandler, http.MethodPost, path, replyWire, "alice")
+		}
+	}
 	answers := map[string]struct {
 		read func(t *testing.T, pass int) *httptest.ResponseRecorder
 		// carries is the fixture's replies the read gives the block of, in each pass.
 		carries func(pass int) []string
 	}{
 		"POST /api/v1/issues/{key}/comments 201":        {repeat("comment"), always("comment")},
+		"POST /api/v1/comments/_test/import 201":        {imported("comment"), always("fixture comment")},
+		"POST /api/v1/messages/_test/import 201":        {imported("message"), always("fixture message")},
 		"POST /api/v1/artifacts/{id}/comments 201":      {repeat("document"), always("document")},
 		"POST /api/v1/comments/{id}/reply 201":          {repeat("callback"), always("callback")},
 		"POST /api/v1/comments/{id}/reply 200":          {repeat("callback again"), always("callback")},

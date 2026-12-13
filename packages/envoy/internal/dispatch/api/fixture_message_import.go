@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -28,8 +29,7 @@ import (
 
 // fixtureMessageInput is the body of POST /api/v1/messages/_test/import: the issue the message is
 // on, the message as its source created it, and the whole preassigned source-to-copy map. It
-// imports creation only: the source's delivery attempts, edits, deletion and the block a reply
-// quotes are no part of it.
+// imports stored post state, not delivery attempts or deletion.
 type fixtureMessageInput struct {
 	Issue   string                  `json:"issue" required:"true"`
 	Message fixtureMessageRecord    `json:"message" required:"true"`
@@ -42,14 +42,18 @@ type fixtureMessageInput struct {
 // recipient as the source row stores it (role:<name> or session:<id>), and a reply names none,
 // since a reply's conversation is its thread root's.
 type fixtureMessageRecord struct {
-	SourceID     string      `json:"source_id" required:"true"`
-	ID           string      `json:"id" required:"true"`
-	Author       model.Actor `json:"author" required:"true"`
-	CreatedAt    time.Time   `json:"created_at" required:"true"`
-	SourceBody   *string     `json:"source_body" required:"true"`
-	SourceSHA256 string      `json:"source_sha256" required:"true"`
-	InReplyTo    *string     `json:"in_reply_to"`
-	Target       *string     `json:"target"`
+	SourceID          string            `json:"source_id" required:"true"`
+	ID                string            `json:"id" required:"true"`
+	Author            model.Actor       `json:"author" required:"true"`
+	CreatedAt         time.Time         `json:"created_at" required:"true"`
+	SourceBody        *string           `json:"source_body" required:"true"`
+	SourceSHA256      string            `json:"source_sha256" required:"true"`
+	InReplyTo         *string           `json:"in_reply_to"`
+	Target            *string           `json:"target"`
+	EditedAt          *time.Time        `json:"edited_at"`
+	SourceBlocks      *model.ItemBlocks `json:"source_blocks"`
+	ReplyBlock        *replyBlockRead   `json:"reply_block"`
+	ReplyParentBlocks *model.ItemBlocks `json:"reply_parent_blocks"`
 }
 
 // fixtureMessageWrite is the import as writeFixtureMessage stores it, held to its shape by
@@ -65,6 +69,9 @@ type fixtureMessageWrite struct {
 	InReplyTo, Target                    *string
 	Allocated                            []string
 	Unresolved                           []docs.ImportedReference
+	EditedAt                             *time.Time
+	BlockIDs                             []string
+	Reply                                *fixtureReplySource
 }
 
 // fixtureMessageReceipt is what the import answers: the copy's id and its source's, the message as
@@ -100,6 +107,9 @@ func (s *server) importMessageFixture(w http.ResponseWriter, r *http.Request) {
 	}
 	message, err := s.writeFixtureMessage(r.Context(), fixture)
 	if err != nil {
+		if fixture.Reply != nil {
+			err = fixtureReplyRefusal("message", fixture.ID, fixture.SourceID, err)
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -157,10 +167,26 @@ func (input fixtureMessageInput) request(origins text.Origins) (fixtureMessageWr
 	if _, err := validateCreateMessage(&stored); err != nil {
 		return fixtureMessageWrite{}, err
 	}
+	editedAt, err := readFixtureEditedAt("message", row.EditedAt, item.CreatedAt)
+	if err != nil {
+		return fixtureMessageWrite{}, err
+	}
+	blockIDs, err := readFixtureSourceBlocks("message", refs.ItemMessage, source, *row.SourceBody, pmdoc.LineFeeds(body), row.SourceBlocks)
+	if err != nil {
+		return fixtureMessageWrite{}, err
+	}
+	reply, err := readFixtureReply("message", id, source, refs.ItemMessage, row.ReplyBlock, row.ReplyParentBlocks, preassigned.targets, inReplyTo)
+	if err != nil {
+		return fixtureMessageWrite{}, err
+	}
+	if reply != nil && inReplyTo == nil {
+		return fixtureMessageWrite{}, errorf(apicode.ArtifactInput, "message %s (source %s): a reply_block needs in_reply_to", id, source)
+	}
 	return fixtureMessageWrite{
 		IssueKey: input.Issue, ID: id, SourceID: source, SourceSHA256: digest,
 		Author: item.Author, CreatedAt: item.CreatedAt, Body: stored.Body,
 		InReplyTo: inReplyTo, Target: row.Target, Allocated: preassigned.allocated, Unresolved: unresolved,
+		EditedAt: editedAt, BlockIDs: blockIDs, Reply: reply,
 	}, nil
 }
 
@@ -220,10 +246,31 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 	if err != nil {
 		return model.Message{}, err
 	}
+	message.EditedAt = fixture.EditedAt
+	if fixture.Reply != nil {
+		excerpt, err := requireFixtureReplyBlock(ctx, tx, fixture.Author, fixture.Reply)
+		if err != nil {
+			return model.Message{}, err
+		}
+		block := fixtureReplyBlock(fixture.Reply, excerpt)
+		message.RepliesToBlock = block.nodeID()
+		message.ReplyBlock = block.replyBlock(issueKey, "", "")
+	}
+	var read *itemReads
+	if fixture.BlockIDs != nil {
+		index, err := refs.ReadItemIndex(ctx, tx, refs.ItemMessage, fixture.ID)
+		if err != nil {
+			return model.Message{}, err
+		}
+		if index, err = index.WithFixtureBlockIDs(fixture.BlockIDs); err != nil {
+			return model.Message{}, err
+		}
+		read = &itemReads{index: index}
+	}
 	indexing, replacement, _, err := s.planItemIndexAndReferences(
 		ctx, tx, fixture.Author, refs.ItemMessage, fixture.ID, fixture.Body,
 		refs.NewPendingDocument(string(refs.ItemMessage), refs.PendingSource{IssueKey: issueKey}),
-		fixture.CreatedAt, &fixture.CreatedAt, true, nil, nil, nil,
+		fixture.CreatedAt, &fixture.CreatedAt, true, nil, nil, read,
 	)
 	if err != nil {
 		return model.Message{}, err
@@ -232,12 +279,13 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 	if err != nil {
 		return model.Message{}, err
 	}
+	quote, occurrence := replyQuote(message.ReplyBlock)
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, node)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7)
-		`, message.ID, issueKey, author, message.Body, message.Target, message.InReplyTo, message.CreatedAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, edited_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		`, message.ID, issueKey, author, message.Body, message.Target, message.InReplyTo, message.RepliesToBlock, quote, occurrence, message.CreatedAt, fixture.EditedAt)
 		indexing.Queue(b)
 		replacement.Queue(b)
 		graphstore.QueueCaused(b, node, graphstore.NoEvent)
