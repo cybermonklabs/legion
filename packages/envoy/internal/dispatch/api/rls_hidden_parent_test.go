@@ -1229,19 +1229,32 @@ func TestLegionObservationSubjectsUseTheVisiblePopulationBeforePaging(t *testing
 	}
 }
 
+// One visible and one hidden issue each hold a stored slot. With no admission block, with a block
+// that lists no active issue, and with one whose only active issue is the hidden one, the
+// restricted reader's filtered Active list is empty, so each answer counts the visible stored slot
+// alone: the hidden key does not choose the count. Control: deciding the fallback from the
+// unfiltered Active list answers 0 for the hidden-only block, which fails both its count and its
+// comparison with the block that lists none.
 func TestLegionSlotFallbackAndP0AbsenceUseTheVisiblePopulation(t *testing.T) {
 	t.Parallel()
-	for _, recorded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("admission_recorded=%t", recorded), func(t *testing.T) {
+	slots := map[string]int{}
+	for _, admission := range []struct{ name, value string }{
+		{"no_admission", ""},
+		{"no_active", `{"cap":3}`},
+		{"hidden_active", `{"cap":3,"active":["PRIV-1"]}`},
+	} {
+		t.Run(admission.name, func(t *testing.T) {
 			w, now := legionPopulationWorld(t)
 			for _, key := range []string{"PUBA-1", "PRIV-1"} {
 				seedLegionObservation(t, w.database, "PUBA", key, legion.FieldPhase, `"implementing"`, now)
 				seedLegionObservation(t, w.database, "PUBA", key, legion.FieldSlot, `0`, now)
 			}
+			recorded := admission.value != ""
 			if recorded {
-				seedLegionObservation(t, w.database, "PUBA", legion.AdmissionKey, legion.FieldAdmission, `{"cap":3}`, now)
+				seedLegionObservation(t, w.database, "PUBA", legion.AdmissionKey, legion.FieldAdmission, admission.value, now)
 			}
 			legionPopulationBoards(t, w, func(t *testing.T, board legionBoardResponse) {
+				slots[admission.name] = board.Header.SlotsInUse
 				if got := board.Header.SlotsInUse; got != 1 {
 					t.Errorf("visible slot fallback = %d, want 1", got)
 				}
@@ -1251,6 +1264,9 @@ func TestLegionSlotFallbackAndP0AbsenceUseTheVisiblePopulation(t *testing.T) {
 				}
 			})
 		})
+	}
+	if slots["hidden_active"] != slots["no_active"] {
+		t.Errorf("slots_in_use = %d with only a hidden active issue and %d with none, want equal", slots["hidden_active"], slots["no_active"])
 	}
 }
 
