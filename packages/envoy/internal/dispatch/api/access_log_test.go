@@ -1997,12 +1997,12 @@ const v2ShapeProjectA, v2ShapeProjectB = "SHAPEA", "SHAPEB"
 // newV2SearchShapeServer is TestASearchsRequestLineNamesItsKeyAndShape's fixture over two
 // projects: in each an issue and a comment the queries' words match, embedded, with the search
 // terms' statistics counted and the embeddings' project fill done, on a server whose every
-// statement the tracer it answers records, beside the server's database.
-func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendStatements) {
+// statement the tracer it answers records, beside the server's database and the registered server.
+func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendStatements, *server) {
 	t.Helper()
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: v2DegradedQuery}
 	statements := &backendStatements{}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
 	for _, project := range []string{v2ShapeProjectA, v2ShapeProjectB} {
 		issue := createInteractionIssue(t, handler, project, "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 		searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
@@ -2010,7 +2010,7 @@ func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendS
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	recordEmbeddingProjectKeyFill(t, database, true)
-	return handler, database, statements
+	return handler, database, statements, served
 }
 
 // A /api/v2 search's request line names the keyed hash of its request as search_key and the
@@ -2022,7 +2022,7 @@ func newV2SearchShapeServer(t *testing.T) (http.Handler, *store.Store, *backendS
 // (unkeyedHashes).
 func TestAV2SearchsLineNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, _, _ := newV2SearchShapeServer(t)
+	handler, _, _, _ := newV2SearchShapeServer(t)
 	logged := captureLog(t)
 	for _, shape := range []struct {
 		name  string
@@ -2145,7 +2145,7 @@ func TestEachV2SearchMemberMovesTheKey(t *testing.T) {
 // search_shape keeps the meaning statement's meaning-scoped-several.
 func TestEachV2OnlyStatementLogsAShapeOfItsOwn(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database, statements := newV2SearchShapeServer(t)
+	handler, database, statements, served := newV2SearchShapeServer(t)
 	logged := captureLog(t)
 	const route = "/api/v2/search-results"
 	// to ends the window after every item of the fixture was written, so a search with it matches
@@ -2246,6 +2246,9 @@ func TestEachV2OnlyStatementLogsAShapeOfItsOwn(t *testing.T) {
 	}
 
 	t.Run("keyword fallback after a meaning timeout over two projects", func(t *testing.T) {
+		// The meaning statement's timeout is forced by the lock. The keyword fallback's
+		// wall-clock allowance is not under test, so a loaded machine must not end it.
+		served.searchFallbackBudget = pastTheRun
 		// 2 s, so the bound ends the held meaning statement and not the bm25 read before it, which
 		// would leave the meaning statement never started (endSearchStatementsAt says why).
 		endSearchStatementsAt(t, 2*time.Second)
