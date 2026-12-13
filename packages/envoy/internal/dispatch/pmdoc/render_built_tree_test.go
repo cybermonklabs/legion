@@ -361,8 +361,7 @@ func strongNextLines(plain, pairs int, strong bool) []any {
 	return runs
 }
 
-// paragraphOf is a document of one paragraph of runs, the JSON of its text nodes.
-func paragraphOf(t *testing.T, runs []any) *Node {
+func paragraphRunsDoc(t *testing.T, runs []any) *Node {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": runs}}})
 	if err != nil {
@@ -381,12 +380,12 @@ func paragraphOf(t *testing.T, runs []any) *Node {
 // Render does.
 func TestRenderBuiltTreeKeepsASecondWritingMoreThanNineQuartersTheFirst(t *testing.T) {
 	t.Parallel()
-	doc := paragraphOf(t, strongNextLines(0, 100, true))
+	doc := paragraphRunsDoc(t, strongNextLines(0, 100, true))
 	want, err := Render(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := Render(paragraphOf(t, strongNextLines(0, 100, false)))
+	first, err := Render(paragraphRunsDoc(t, strongNextLines(0, 100, false)))
 	if err != nil {
 		t.Fatal(err)
 	}
