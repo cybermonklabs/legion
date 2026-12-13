@@ -8,11 +8,18 @@
 # worker image packs on its own, as release.yaml does, with the same jq rewrite and `bun pm pack`;
 # the prepack (scripts/pi-plugin-prepack.sh) refuses any other omp.extensions.
 #
-#   scripts/e2e/lib/pack-plugin.sh <pi-envoy|pi-legion> <out dir>
+#   scripts/e2e/lib/pack-plugin.sh <pi-envoy|pi-legion> <out dir> [--daemon-contract <n>]
 #
 # The first argument is the package's directory under packages/, and nothing else is taken: the
 # other workspace packages are not plugins. Stdout is one line, the tarball's path; every step's own
 # output goes to stderr. <out dir> is created if missing and must hold no tarball already.
+#
+# --daemon-contract <n>, after the two arguments, makes pi-legion's packed manifest declare n, a
+# positive integer, in place of the tree's contract, so the bundle, which inlines that manifest,
+# registers n: relaunch-plugin-contract.sh packs the pi-legion of a contract before the tree's this
+# way, the plugin an older worker image carries. It is refused, with exit 2 and a line that says
+# why, for pi-envoy, which speaks no contract, and for a value that is not a positive integer.
+# Without it the pack is the release's; every other caller passes the two arguments alone.
 #
 # The pack runs in a staged copy of the checkout under this run's temp directory, never in the
 # checkout itself: a test of this checkout that reads the committed manifest while a pack runs
@@ -32,31 +39,40 @@
 #   1. stage the package                       this script's own need: the checkout is read, never written
 #   2. omp.extensions -> the packed bundle     release.yaml pi_envoy_build/pi_legion_build "Point extensions at the packed bundle"; worker.Dockerfile's `jq '.omp.extensions = …'`
 #      pi-legion: legion.daemonApiVersion ->   pi_legion_build's "Set release version"; worker.Dockerfile's same jq
-#      the tree's contract (scripts/daemon-contract.sh)
+#      the tree's contract (scripts/daemon-contract.sh), or --daemon-contract's n
 #   3. bun pm pack; its prepack builds dist/   release.yaml "Pack extension"; the prepack's `bun build`
 # Each source is cited by what it runs, never by line number: the lines move with every edit
 # above them. Of release.yaml's "Set release version", only pi-legion's contract is written here:
 # the tarball carries the checkout's own version. No committed manifest names the contract; the
 # packed one declares the tree's, the number the daemon built from this tree requires of the
-# installed manifest. The bundle is the committed manifest's one extension entry,
-# extensions/<entry>.ts, as dist/<entry>.js: the list the prepack requires. The bundle inlines
-# package.json, so it is built while the staged manifest names the packed bundle and the
-# contract, as the release builds it.
+# installed manifest, unless --daemon-contract names another. The bundle is the committed
+# manifest's one extension entry, extensions/<entry>.ts, as dist/<entry>.js: the list the prepack
+# requires. The bundle inlines package.json, so it is built while the staged manifest names the
+# packed bundle and the contract, as the release builds it.
 set -euo pipefail
 
 me=pack-plugin
+usage="usage: $0 <pi-envoy|pi-legion> <out dir> [--daemon-contract <n>]"
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 <pi-envoy|pi-legion> <out dir>" >&2
+  echo "$usage" >&2
   exit 2
 }
 
-[ $# -eq 2 ] || refuse "expected two arguments, the package to pack (pi-envoy or pi-legion) and the directory the tarball is written to"
+[ $# -eq 2 ] || [ $# -eq 4 ] || refuse "expected two arguments, the package to pack (pi-envoy or pi-legion) and the directory the tarball is written to, and optionally --daemon-contract <n> after them"
 package=$1
 case "$package" in
 pi-envoy | pi-legion) ;;
 *) refuse "'$package' is not a plugin this checkout packs; the first argument is pi-envoy or pi-legion" ;;
 esac
+# The contract the packed pi-legion declares in place of the tree's, when the caller names one.
+declared=
+if [ $# -eq 4 ]; then
+  [ "$3" = --daemon-contract ] || refuse "'$3' is no option of this script; the one it takes, after the two arguments, is --daemon-contract <n>"
+  [ "$package" = pi-legion ] || refuse "--daemon-contract is for pi-legion alone: $package speaks no daemon API contract"
+  [[ $4 =~ ^[1-9][0-9]*$ ]] || refuse "--daemon-contract takes a positive integer, and '$4' is not one"
+  declared=$4
+fi
 out=$(realpath -m -- "$2")
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 case "$out/" in
@@ -135,12 +151,17 @@ case "$entry" in
 extensions/*.ts) entry=${entry#extensions/} && entry=${entry%.ts} ;;
 *) refuse "$manifest names omp.extensions $(jq -c '.omp.extensions' "$manifest"); the committed list is one source entry, extensions/<entry>.ts" ;;
 esac
-# pi-legion's packed manifest declares the tree's daemon API contract, which its bundle inlines and
-# the daemon's boot gate reads off the installed manifest; pi-envoy speaks no contract.
+# pi-legion's packed manifest declares the tree's daemon API contract, or the one --daemon-contract
+# names, which its bundle inlines and the daemon's boot gate reads off the installed manifest;
+# pi-envoy speaks no contract.
 filter='.omp.extensions = [$bundle]'
 contract=null
 if [ "$package" = pi-legion ]; then
-  contract=$(bash "$root/scripts/daemon-contract.sh")
+  if [ -n "$declared" ]; then
+    contract=$declared
+  else
+    contract=$(bash "$root/scripts/daemon-contract.sh")
+  fi
   filter="$filter | .legion.daemonApiVersion = \$contract"
 fi
 # Written through the copy's own file, so it keeps the mode the copy took from the checkout's.

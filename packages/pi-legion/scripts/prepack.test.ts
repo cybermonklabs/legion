@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
@@ -100,12 +108,86 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
   }, 120_000);
 
+  // Catches: a --daemon-contract the pack does not write where it is read. The daemon's boot gate
+  // reads the installed manifest's legion.daemonApiVersion, and the plugin registers the number its
+  // bundle inlined from the manifest it was built with, so both carry the number named, never the
+  // tree's own contract.
+  test("--daemon-contract 7 packs a pi-legion whose package.json and bundle both declare contract 7", () => {
+    const out = path.join(work, "declared");
+    const pack = Bun.spawnSync(
+      ["bash", path.join(REPO_ROOT, PACK_SCRIPT), "pi-legion", out, "--daemon-contract", "7"],
+      { stderr: "pipe" }
+    );
+    expect({
+      exit: pack.exitCode,
+      stderr: pack.exitCode === 0 ? "" : pack.stderr.toString(),
+    }).toEqual({ exit: 0, stderr: "" });
+    const tarball = pack.stdout.toString().trim();
+    const packed = JSON.parse(
+      Bun.spawnSync(["tar", "xzOf", tarball, "package/package.json"]).stdout.toString()
+    ) as PluginManifest;
+    expect(packed.legion?.daemonApiVersion).toBe(7);
+    // The bundle of the committed entry extensions/<entry>.ts is dist/<entry>.js, and it inlines
+    // the packed manifest as an object literal, `legion: { daemonApiVersion: <n> }`.
+    const entry = manifest.omp?.extensions?.[0]?.replace(/^extensions\/(.+)\.ts$/, "dist/$1.js");
+    const bundle = Bun.spawnSync(["tar", "xzOf", tarball, `package/${entry}`], { stderr: "pipe" });
+    expect({ exit: bundle.exitCode, stderr: bundle.stderr.toString() }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(
+      [...bundle.stdout.toString().matchAll(/daemonApiVersion: (\d+)/g)].map((found) => found[1])
+    ).toEqual(["7"]);
+  });
+
+  // Catches: a --daemon-contract the pack takes where it means nothing, or writes a number no
+  // daemon reads as a contract: pi-envoy speaks no contract, and a contract is a positive integer.
+  // Each is refused before the pack makes anything, so its <out dir> does not exist after it.
+  test("refuses --daemon-contract for pi-envoy and a value that is not a positive integer, before it makes anything", () => {
+    const cases = [
+      {
+        plugin: "pi-legion",
+        value: "abc",
+        line: "pack-plugin: --daemon-contract takes a positive integer, and 'abc' is not one",
+      },
+      {
+        plugin: "pi-legion",
+        value: "0",
+        line: "pack-plugin: --daemon-contract takes a positive integer, and '0' is not one",
+      },
+      {
+        plugin: "pi-envoy",
+        value: "7",
+        line: "pack-plugin: --daemon-contract is for pi-legion alone: pi-envoy speaks no daemon API contract",
+      },
+    ];
+    const runs = cases.map(({ plugin, value, line }) => {
+      const out = path.join(work, "refused", `${plugin}-${value}`);
+      const pack = Bun.spawnSync(
+        ["bash", path.join(REPO_ROOT, PACK_SCRIPT), plugin, out, "--daemon-contract", value],
+        { stderr: "pipe" }
+      );
+      return {
+        got: {
+          exit: pack.exitCode,
+          stdout: pack.stdout.toString(),
+          firstStderrLine: pack.stderr.toString().split("\n")[0],
+          outMade: existsSync(out),
+        },
+        want: { exit: 2, stdout: "", firstStderrLine: line, outMade: false },
+      };
+    });
+    expect(runs.map(({ got }) => got)).toEqual(runs.map(({ want }) => want));
+  });
+
   // Catches: a pack from a checkout `bun install --frozen-lockfile` never ran in (a new worktree)
   // that stages it and fails in the prepack's build, on each import it cannot resolve. The script
   // finds the checkout from its own path, so each case runs a copy of it in a checkout of the case's
   // own, which holds the script, packages/pi-legion/ and in one case the root's node_modules. Its
   // TMPDIR does not exist, so the mktemp that makes the stage would fail: a refusal made after the
-  // staging would never be reached, and the run would end on mktemp's error with status 1.
+  // staging would never be reached, and the run would end on mktemp's error with status 1. The
+  // refusal's first line is held to its words; the usage line after it, which names the script's
+  // options, is not.
   test("refuses a checkout missing the root's or the package's node_modules, naming it and the install, before it stages anything", () => {
     const cases: { checkout: string; present: string[]; missing: string }[] = [
       { checkout: path.join(work, "no-install", "checkout"), present: [], missing: "node_modules" },
@@ -129,16 +211,12 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
         got: {
           exit: pack.exitCode,
           stdout: pack.stdout.toString(),
-          stderr: pack.stderr.toString(),
+          firstStderrLine: pack.stderr.toString().split("\n")[0],
         },
         want: {
           exit: 2,
           stdout: "",
-          stderr: [
-            `pack-plugin: ${path.join(checkout, missing)} is missing: run \`bun install --frozen-lockfile\` at the checkout's root ${checkout}, then pack again`,
-            `usage: ${script} <pi-envoy|pi-legion> <out dir>`,
-            "",
-          ].join("\n"),
+          firstStderrLine: `pack-plugin: ${path.join(checkout, missing)} is missing: run \`bun install --frozen-lockfile\` at the checkout's root ${checkout}, then pack again`,
         },
       };
     });

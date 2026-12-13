@@ -97,6 +97,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [adoption-delivery.sh](docs/adoption-delivery.md)
 
+## [relaunch-plugin-contract.sh](docs/relaunch-plugin-contract.md)
+
+## [silent-worker-stopped.sh](docs/silent-worker-stopped.md)
+
 ## [claim-compaction.sh](docs/claim-compaction.md)
 
 ## [role-prompt-rule.sh](docs/role-prompt-rule.md)
