@@ -56,6 +56,8 @@ export function requiredTrees(): { name: string; tree: JSONNode }[] {
 
 export const REQUIRED_TEXTS = [
   { name: "quote-autolink-line-feed-reference", md: "> <https://x.y/a>&#10;\n" },
+  { name: "feff-before-underscore", md: "\uFEFF_under_ Quokka words" },
+  { name: "underscore-without-feff-control", md: "_under_ Quokka words" },
   { name: "quote-line-feed-reference-control", md: "> a&#10;b\n" },
   { name: "paragraph-line-feed-reference-control", md: "a&#10;b\n" },
   {

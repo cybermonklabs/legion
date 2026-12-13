@@ -20,6 +20,7 @@ import {
   type DataProofResult,
   PROOF_KINDS,
 } from "./data-proof.ts";
+import { FEFF_UNDERSCORE_CLASS, type FeffUnderscore } from "./feff-underscore.ts";
 import {
   HTML_AFTER_BREAK_CLASS,
   HTML_BLOCK_LINE_CLASS,
@@ -68,6 +69,8 @@ export interface RecordResult {
   dataDispatch?: DataProofResult;
   /** A written data-dispatch tag of a kind the schema has no mark for: a defect, counted apart. */
   dispatchUnknown?: true;
+  /** A U+FEFF right before an underscore run, read as text or as emphasis. */
+  feffUnderscore?: FeffUnderscore;
   /** Each class main refuses by its own words: [class, field, main's answer, the head's]. */
   mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
   /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
@@ -147,6 +150,7 @@ export class Counts {
   tags: Record<string, Record<string, Record<string, number>>> = {};
   tagOutcomes: Record<string, number> = {};
   dispatchUnknown: Record<string, number> = {};
+  feff: Record<string, Record<FeffUnderscore | "texts", number>> = {};
   mainRefusalTexts: Record<string, number> = {};
   mainRefusalFields: Record<string, number> = {};
   rendering: Record<
@@ -248,11 +252,12 @@ export class Counts {
         else row.originalRead++;
       }
     }
-    for (const [name, tags] of [
+    for (const [name, inClass] of [
       [DATA_PROOF_CLASS, result.dataProof],
       [DATA_DISPATCH_CLASS, result.dataDispatch],
+      [FEFF_UNDERSCORE_CLASS, result.feffUnderscore],
     ] as const) {
-      if (!tags) continue;
+      if (!inClass) continue;
       for (const [field, kind] of result.outcomes) {
         const key = `${name}\t${group}\t${field}\t${kind}`;
         this.tagOutcomes[key] = (this.tagOutcomes[key] ?? 0) + 1;
@@ -378,6 +383,17 @@ export class Counts {
     }
     this.dispatchUnknown[group] ??= 0;
     if (result.dispatchUnknown) this.dispatchUnknown[group]++;
+    this.feff[group] ??= {
+      texts: 0,
+      pmdocTextEngineEmphasis: 0,
+      bothEmphasis: 0,
+      bothText: 0,
+      other: 0,
+    };
+    if (result.feffUnderscore) {
+      this.feff[group].texts++;
+      this.feff[group][result.feffUnderscore]++;
+    }
   }
 
   /** The printed tables: the kinds and the table of input class and field, then in a counts-only
@@ -571,6 +587,27 @@ export class Counts {
       "input class\ttexts"
     );
     for (const [group, texts] of byKey(this.dispatchUnknown)) lines.push(`${group}\t${texts}`);
+    lines.push(
+      "",
+      `${FEFF_UNDERSCORE_CLASS}: a U+FEFF right before an underscore run in stored text`,
+      "input class\ttexts\tmain text, engine emphasis\tboth emphasis\tboth text\tother"
+    );
+    for (const [group, row] of byKey(this.feff)) {
+      lines.push(
+        `${group}\t${row.texts}\t${row.pmdocTextEngineEmphasis}\t${row.bothEmphasis}\t${row.bothText}\t${row.other}`
+      );
+    }
+    const feffPrefix = `${FEFF_UNDERSCORE_CLASS}\t`;
+    const feffOutcomes = byKey(this.tagOutcomes).filter(([key]) => key.startsWith(feffPrefix));
+    if (feffOutcomes.length > 0) {
+      lines.push(
+        "",
+        `${FEFF_UNDERSCORE_CLASS}: caller outcomes`,
+        "input class\tfield\tkind\ttexts"
+      );
+      for (const [key, texts] of feffOutcomes)
+        lines.push(`${key.slice(feffPrefix.length)}\t${texts}`);
+    }
     return lines;
   }
 }

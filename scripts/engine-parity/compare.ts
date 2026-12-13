@@ -43,6 +43,7 @@ import {
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
 import { tagClasses } from "./data-proof.ts";
 import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts";
+import { feffUnderscore } from "./feff-underscore.ts";
 import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
 import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
@@ -940,6 +941,7 @@ function treeClasses(
       : undefined,
     tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
     ...tagClasses(pmdocTree, engineTree, headWriting),
+    feffUnderscore: feffUnderscore(markdown, pmdocTree, engineTree),
   };
 }
 
