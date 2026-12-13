@@ -158,6 +158,9 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 				t.Fatalf("commit the claim: %v", err)
 			}
 		}},
+		{write: "the delivery attempt failed", do: func() {
+			exec(`update comment_deliveries set state = 'failed', error = 'refused', claimed_at = null where comment_id = $1`, written)
+		}},
 		{write: "the delivery attempt was removed", do: func() { exec(`delete from comment_deliveries where comment_id = $1`, written) }},
 		{write: "the mention row was removed", do: func() { exec(`delete from comment_mentions where comment_id = $1`, written) }},
 		{write: "the reply to the block was deleted by its author", do: func() {

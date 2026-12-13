@@ -22,13 +22,13 @@ import (
 )
 
 // A comment list of a large issue holds thousands of comments, and its watermark moves with any one
-// of them (comment_watermarks), so building the list whole after every change read every row,
-// mention, delivery attempt and display tree again - from disk, once the database had let them go -
-// and encoded and compressed megabytes to change one row. The server keeps each list it built
-// instead (commentListCache): the JSON of every row as the answer writes it, and the answer
-// compressed in pieces. The next build reads only the comments whose mark is past the watermark the
-// kept list stood at (comment_list_marks, migration 20261213074229), shapes and encodes those
-// alone, and compresses again only the pieces they fall in.
+// of them (comment_watermarks), so a whole build after each change reads every row, mention,
+// delivery attempt and display tree again - from disk, once the database has let them go - and
+// encodes and compresses megabytes to change one row. The server keeps each list it built instead
+// (commentListCache): the JSON of every row as the answer writes it, and the answer compressed in
+// pieces. The next build reads only the comments whose mark is past the watermark the kept list
+// stood at (comment_list_marks, migration 20261213074229), shapes and encodes those alone, and
+// compresses again only the pieces they fall in.
 //
 // The answer is the one the whole build writes, byte for byte: the rows in the order the list
 // orders them (created_at, then id), each encoded as the list's encoder encodes it, between "[" and
